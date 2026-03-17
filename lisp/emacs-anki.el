@@ -40,6 +40,14 @@ If empty, the bridge auto-discovers a profile collection path."
                  (const :tag "Xwidget WebKit" xwidget))
   :group 'emacs-anki)
 
+(defcustom emacs-anki-html-renderer 'shr
+  "Preferred renderer for card question/answer HTML.
+`shr' works in TUI and GUI.
+`xwidget' opens a WebKit view in GUI when available."
+  :type '(choice (const :tag "SHR" shr)
+                 (const :tag "Xwidget WebKit" xwidget))
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-stats-default-period 0
   "Default stats period.
 0=month, 1=year, 2=all-time."
@@ -65,8 +73,8 @@ If empty, the bridge auto-discovers a profile collection path."
 
 (defcustom emacs-anki-sync-full-sync-policy 'auto
   "Policy for server-requested full sync.
-`auto' follows server direction.
-FULL_DOWNLOAD/FULL_SYNC -> download, FULL_UPLOAD -> upload."
+`auto' follows server direction except FULL_SYNC conflict,
+which requires explicit upload/download choice."
   :type '(choice (const :tag "Auto" auto)
                  (const :tag "Force download" download)
                  (const :tag "Force upload" upload))
@@ -651,7 +659,8 @@ Set to 0 to disable periodic sync."
                (password (nth 1 creds)))
           (emacs-anki--rpc "sync_run"
                            `((email . ,email)
-                             (password . ,password))
+                             (password . ,password)
+                             (fullSyncMode . ,(symbol-name emacs-anki-sync-full-sync-policy)))
                            emacs-anki-sync-timeout)
           (setq emacs-anki--sync-dirty nil))
       (error
@@ -845,6 +854,40 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
       (insert html))
     (xwidget-webkit-browse-url (concat "file://" tmp-file) t)))
 
+(defun emacs-anki--insert-rendered-html (html)
+  (let ((raw (or html ""))
+        (start (point)))
+    (insert raw)
+    (let ((end (point)))
+      (condition-case _
+          (let ((dom (libxml-parse-html-region start end)))
+            (delete-region start end)
+            (goto-char start)
+            (shr-insert-document dom))
+        (error
+         (delete-region start end)
+         (goto-char start)
+         (insert raw))))))
+
+(defun emacs-anki--xwidget-available-p ()
+  (and (eq emacs-anki-html-renderer 'xwidget)
+       (display-graphic-p)
+       (fboundp 'xwidget-webkit-browse-url)))
+
+(defun emacs-anki--render-card-webkit (title front back)
+  (let* ((tmp-dir (expand-file-name "emacs-anki" temporary-file-directory))
+         (tmp-file (expand-file-name "card.html" tmp-dir)))
+    (make-directory tmp-dir t)
+    (with-temp-file tmp-file
+      (insert "<html><head><meta charset='utf-8'></head><body>")
+      (insert (format "<h2>%s</h2>" (or title "Card")))
+      (insert "<h3>Question</h3>")
+      (insert (or front ""))
+      (insert "<hr><h3>Answer</h3>")
+      (insert (or back ""))
+      (insert "</body></html>"))
+    (xwidget-webkit-browse-url (concat "file://" tmp-file) t)))
+
 (defvar emacs-anki-stats-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
@@ -883,19 +926,24 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                  (rev (or (alist-get 'revCount remaining nil nil #'equal) 0))
                  (front (or (alist-get 'front emacs-anki--study-card nil nil #'equal) ""))
                  (back (or (alist-get 'back emacs-anki--study-card nil nil #'equal) "")))
-            (insert (format "Deck: %s\n" (or emacs-anki--study-deck "(current)")))
-            (insert (format "Remaining New/Learn/Review: %s/%s/%s\n\n" new lrn rev))
-            (insert "Question\n--------\n")
-            (insert front)
-            (insert "\n\n")
-            (if emacs-anki--study-show-back
-                (progn
-                  (insert "Answer\n------\n")
-                  (insert back)
-                  (insert "\n\nRate: 1=Again 2=Hard 3=Good 4=Easy\n"))
-              (insert "Press SPC to reveal answer.\n")))
-        (insert "No cards due.\n"))
-      (emacs-anki--finalize-special-buffer #'emacs-anki-study-mode))
+             (insert (format "Deck: %s\n" (or emacs-anki--study-deck "(current)")))
+             (insert (format "Remaining New/Learn/Review: %s/%s/%s\n\n" new lrn rev))
+             (insert "Question\n--------\n")
+             (emacs-anki--insert-rendered-html front)
+             (insert "\n\n")
+             (if emacs-anki--study-show-back
+                 (progn
+                   (insert "Answer\n------\n")
+                   (emacs-anki--insert-rendered-html back)
+                   (insert "\n\nRate: 1=Again 2=Hard 3=Good 4=Easy\n"))
+               (insert "Press SPC to reveal answer.\n")))
+         (insert "No cards due.\n"))
+       (when (and emacs-anki--study-card emacs-anki--study-show-back (emacs-anki--xwidget-available-p))
+         (emacs-anki--render-card-webkit
+          (format "Deck: %s" (or emacs-anki--study-deck "(current)"))
+          (alist-get 'front emacs-anki--study-card nil nil #'equal)
+          (alist-get 'back emacs-anki--study-card nil nil #'equal)))
+       (emacs-anki--finalize-special-buffer #'emacs-anki-study-mode))
     (pop-to-buffer buffer)))
 
 (defun emacs-anki-study-next ()
@@ -962,6 +1010,9 @@ When DECK is non-nil, study that deck."
   (emacs-anki-study-next))
 
 (defvar emacs-anki--browser-rows nil)
+(defvar-local emacs-anki--card-current nil)
+(defvar-local emacs-anki--card-edit-note-id nil)
+(defvar-local emacs-anki--card-edit-card-id nil)
 
 (defun emacs-anki--browser-entry (row)
   (let* ((card-id (number-to-string (or (alist-get 'cardId row nil nil #'equal) 0)))
@@ -991,31 +1042,144 @@ When DECK is non-nil, study that deck."
     (when entry
       (string-to-number (aref entry 0)))))
 
+(defvar emacs-anki-card-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map special-mode-map)
+    (define-key map (kbd "e") #'emacs-anki-card-edit)
+    (emacs-anki--add-common-nav-bindings map)
+    (emacs-anki--install-menu-bar map)
+    map))
+
+(define-derived-mode emacs-anki-card-mode special-mode "Anki-Card"
+  "Card detail mode for emacs-anki.")
+
+(defun emacs-anki--render-card-buffer (card)
+  (let ((buffer (get-buffer-create "*emacs-anki-card*")))
+    (with-current-buffer buffer
+      (read-only-mode -1)
+      (erase-buffer)
+      (insert (format "Card %s (Note %s)\n"
+                      (alist-get 'cardId card nil nil #'equal)
+                      (alist-get 'noteId card nil nil #'equal)))
+      (insert (format "Deck: %s\n" (alist-get 'deck card nil nil #'equal)))
+      (insert "Edit: press e to open editable field screen\n")
+      (insert (format "Tags: %s\n\n" (string-join (alist-get 'tags card nil nil #'equal) ", ")))
+      (insert "Fields\n------\n")
+      (let ((fields (alist-get 'fields card nil nil #'equal)))
+        (dolist (pair fields)
+          (insert (format "%s: %s\n" (car pair) (cdr pair)))))
+      (insert "\nFront HTML\n----------\n")
+      (emacs-anki--insert-rendered-html (or (alist-get 'front card nil nil #'equal) ""))
+      (insert "\n\nBack HTML\n---------\n")
+      (emacs-anki--insert-rendered-html (or (alist-get 'back card nil nil #'equal) ""))
+      (when (emacs-anki--xwidget-available-p)
+        (emacs-anki--render-card-webkit
+         (format "Card %s" (alist-get 'cardId card nil nil #'equal))
+         (alist-get 'front card nil nil #'equal)
+         (alist-get 'back card nil nil #'equal)))
+      (emacs-anki--finalize-special-buffer #'emacs-anki-card-mode)
+      (setq-local emacs-anki--card-current card))
+    (pop-to-buffer buffer)))
+
+(defun emacs-anki-open-card (card-id)
+  "Open detailed card view for CARD-ID." 
+  (interactive "nCard ID: ")
+  (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20)))
+    (emacs-anki--render-card-buffer card)))
+
 (defun emacs-anki-browser-open-card ()
   "Open detailed card view for current browser row."
   (interactive)
   (let ((card-id (emacs-anki-browser-card-at-point)))
     (unless card-id
       (user-error "No card at point"))
-    (let* ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
-           (buffer (get-buffer-create "*emacs-anki-card*")))
+    (emacs-anki-open-card card-id)))
+
+(defvar emacs-anki-card-edit-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map text-mode-map)
+    (define-key map (kbd "C-c C-c") #'emacs-anki-card-edit-save)
+    (define-key map (kbd "C-c C-k") #'emacs-anki-card-edit-cancel)
+    (emacs-anki--add-common-nav-bindings map)
+    (emacs-anki--install-menu-bar map)
+    map))
+
+(define-derived-mode emacs-anki-card-edit-mode text-mode "Anki-Card-Edit"
+  "Card edit mode for emacs-anki.")
+
+(defun emacs-anki-card-edit ()
+  "Open editable card fields screen from current card view." 
+  (interactive)
+  (let* ((card (or emacs-anki--card-current
+                   (and (get-buffer "*emacs-anki-card*")
+                        (with-current-buffer "*emacs-anki-card*" emacs-anki--card-current)))))
+    (unless card
+      (user-error "Open a card detail screen first"))
+    (let* ((buffer (get-buffer-create "*emacs-anki-card-edit*"))
+           (note-id (alist-get 'noteId card nil nil #'equal))
+           (card-id (alist-get 'cardId card nil nil #'equal))
+           (tags (string-join (alist-get 'tags card nil nil #'equal) ", "))
+           (fields (alist-get 'fields card nil nil #'equal)))
       (with-current-buffer buffer
-        (read-only-mode -1)
         (erase-buffer)
-        (insert (format "Card %s (Note %s)\n" (alist-get 'cardId card nil nil #'equal)
-                        (alist-get 'noteId card nil nil #'equal)))
-        (insert (format "Deck: %s\n" (alist-get 'deck card nil nil #'equal)))
-        (insert (format "Tags: %s\n\n" (string-join (alist-get 'tags card nil nil #'equal) ", ")))
-        (insert "Fields\n------\n")
-        (let ((fields (alist-get 'fields card nil nil #'equal)))
-          (dolist (pair fields)
-            (insert (format "%s: %s\n" (car pair) (cdr pair)))))
-        (insert "\nFront HTML\n----------\n")
-        (insert (or (alist-get 'front card nil nil #'equal) ""))
-        (insert "\n\nBack HTML\n---------\n")
-        (insert (or (alist-get 'back card nil nil #'equal) ""))
-        (emacs-anki--finalize-special-buffer))
+        (insert (format "Card %s (Note %s)\n\n" card-id note-id))
+        (insert (format "Tags: %s\n\n" tags))
+        (dolist (pair fields)
+          (insert (format "@@FIELD@@ %s\n" (car pair)))
+          (insert (format "%s\n\n" (cdr pair))))
+        (goto-char (point-min))
+        (emacs-anki-card-edit-mode)
+        (setq-local emacs-anki--card-edit-note-id note-id)
+        (setq-local emacs-anki--card-edit-card-id card-id))
       (pop-to-buffer buffer))))
+
+(defun emacs-anki--card-edit-parse-fields ()
+  (let ((fields '()))
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^@@FIELD@@ \\(.+\\)$" nil t)
+        (let* ((name (match-string-no-properties 1))
+               (start (line-beginning-position 2))
+               (end (save-excursion
+                      (if (re-search-forward "^@@FIELD@@ \\(.+\\)$" nil t)
+                          (match-beginning 0)
+                        (point-max))))
+               (value (string-trim-right (buffer-substring-no-properties start end))))
+          (push (cons name value) fields)
+          (goto-char end))))
+    (nreverse fields)))
+
+(defun emacs-anki--card-edit-parse-tags ()
+  (save-excursion
+    (goto-char (point-min))
+    (if (re-search-forward "^Tags:[[:space:]]*\\(.*\\)$" nil t)
+        (let ((raw (match-string-no-properties 1)))
+          (seq-filter (lambda (item) (not (string-empty-p item)))
+                      (mapcar #'string-trim (split-string raw "," t))))
+      '())))
+
+(defun emacs-anki-card-edit-save ()
+  "Save edited card fields and reopen card view." 
+  (interactive)
+  (unless emacs-anki--card-edit-note-id
+    (user-error "No note bound to this edit buffer"))
+  (let ((fields (emacs-anki--card-edit-parse-fields))
+        (tags (emacs-anki--card-edit-parse-tags)))
+    (emacs-anki--rpc "note_update"
+                     `((noteId . ,emacs-anki--card-edit-note-id)
+                       (fields . ,fields)
+                       (tags . ,tags))
+                     30)
+    (emacs-anki--mark-dirty)
+    (message "Card updated")
+    (when emacs-anki--card-edit-card-id
+      (emacs-anki-open-card emacs-anki--card-edit-card-id))))
+
+(defun emacs-anki-card-edit-cancel ()
+  "Cancel card editing and return to card view." 
+  (interactive)
+  (when emacs-anki--card-edit-card-id
+    (emacs-anki-open-card emacs-anki--card-edit-card-id)))
 
 (defvar emacs-anki-browser-mode-map
   (let ((map (make-sparse-keymap)))

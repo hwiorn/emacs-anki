@@ -95,6 +95,7 @@ class Bridge:
         self._sync_auth = None
         self._sync_jobs: dict[str, dict[str, Any]] = {}
         self._sync_lock = threading.Lock()
+        self._study_started_at: dict[int, float] = {}
 
     def _has_running_sync(self) -> bool:
         with self._sync_lock:
@@ -184,6 +185,9 @@ class Bridge:
 
         qcard = queued.cards[0]
         card = col.get_card(qcard.card.id)
+        if getattr(card, "timer_started", None) is None:
+            card.start_timer()
+        self._study_started_at[int(card.id)] = float(card.timer_started or time.time())
         return {
             "cardId": int(card.id),
             "noteId": int(card.nid),
@@ -207,7 +211,13 @@ class Bridge:
         card_id = int(args.get("cardId"))
         ease = int(args.get("ease"))
         card = col.get_card(card_id)
+        started_at = self._study_started_at.get(card_id)
+        if started_at is not None:
+            card.timer_started = started_at
+        elif getattr(card, "timer_started", None) is None:
+            card.start_timer()
         col.sched.answerCard(card, ease)
+        self._study_started_at.pop(card_id, None)
         return self._queued_summary(None)
 
     def study_undo(self) -> bool:
@@ -332,10 +342,14 @@ class Bridge:
         if required in {"FULL_DOWNLOAD", "FULL_UPLOAD", "FULL_SYNC"}:
             resolved_mode = full_sync_mode
             if resolved_mode == "auto":
-                if required in {"FULL_DOWNLOAD", "FULL_SYNC"}:
+                if required == "FULL_DOWNLOAD":
                     resolved_mode = "download"
-                else:
+                elif required == "FULL_UPLOAD":
                     resolved_mode = "upload"
+                else:
+                    raise RuntimeError(
+                        "Full sync conflict requires explicit mode. Set full_sync_mode to upload or download."
+                    )
 
             if resolved_mode not in {"download", "upload"}:
                 raise RuntimeError(
