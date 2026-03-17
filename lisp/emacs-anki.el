@@ -11,6 +11,7 @@
 (require 'subr-x)
 (require 'transient)
 (require 'easymenu)
+(require 'button)
 (require 'auth-source nil t)
 
 (defgroup emacs-anki nil
@@ -138,6 +139,13 @@ Set to 0 to disable periodic sync."
   :type 'boolean
   :group 'emacs-anki)
 
+(defcustom emacs-anki-audio-player-command nil
+  "Optional external audio player command for media playback.
+When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
+  :type '(choice (const :tag "Auto detect" nil)
+                 string)
+  :group 'emacs-anki)
+
 (defvar emacs-anki--proc nil)
 (defvar emacs-anki--proc-buffer " *emacs-anki-bridge*")
 (defvar emacs-anki--read-buffer "")
@@ -162,22 +170,32 @@ Set to 0 to disable periodic sync."
 (defvar emacs-anki--stats-period nil)
 (defvar emacs-anki--mode-line-sync "")
 (defvar emacs-anki--sync-spinner-index 0)
+(defvar emacs-anki--collection-path-cache nil)
 
 (defconst emacs-anki--sync-spinner-frames ["-" "\\" "|" "/"])
 
-(defconst emacs-anki--menu-hint
+
+(defconst emacs-anki--menu-hint-default
   "[RET] study [d] decks [r] review [b] browser [s] stats [y] sync [p] plugins [l] login [c] settings [?] menu")
 
-(defun emacs-anki--insert-inline-help-line ()
-  (insert (propertize (concat emacs-anki--menu-hint "\n\n") 'face 'shadow)))
+(defconst emacs-anki--menu-hint-study
+  "[SPC] reveal [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [u] undo [d/b/s/y] move [?] menu")
 
-(defun emacs-anki--ensure-inline-help-line ()
+(defun emacs-anki--menu-hint-for-mode (mode)
+  (if (eq mode 'emacs-anki-study-mode)
+      emacs-anki--menu-hint-study
+    emacs-anki--menu-hint-default))
+
+(defun emacs-anki--insert-inline-help-line (&optional mode)
+  (insert (propertize (concat (emacs-anki--menu-hint-for-mode (or mode major-mode)) "\n\n") 'face 'shadow)))
+
+(defun emacs-anki--ensure-inline-help-line (&optional mode)
   (let ((inhibit-read-only t))
     (save-excursion
       (goto-char (point-min))
-      (when (looking-at-p "\\[RET\\] study")
+      (when (looking-at-p "\\[")
         (delete-region (point) (line-beginning-position 3)))
-      (emacs-anki--insert-inline-help-line))))
+      (emacs-anki--insert-inline-help-line mode))))
 
 (defvar emacs-anki--mouse-menu
   (easy-menu-create-menu
@@ -213,8 +231,8 @@ Set to 0 to disable periodic sync."
   (mouse-set-point event)
   (popup-menu emacs-anki--mouse-menu))
 
-(transient-define-prefix emacs-anki-menu ()
-  "Popup command menu for emacs-anki."
+(transient-define-prefix emacs-anki-menu-general ()
+  "General emacs-anki command menu."
   [["Move"
     ("d" "Decks" emacs-anki-decks)
     ("r" "Review" emacs-anki-study)
@@ -226,6 +244,113 @@ Set to 0 to disable periodic sync."
     ("p" "Plugins" emacs-anki-plugins)
     ("l" "Login" emacs-anki-login-command)
     ("c" "Settings" emacs-anki-settings)]])
+
+(transient-define-prefix emacs-anki-menu-study ()
+  "Study-focused command menu."
+  [["Study"
+    ("SPC" "Reveal" emacs-anki-study-show-answer)
+    ("u" "Undo" emacs-anki-study-undo)
+    ("n" "Next" emacs-anki-study-next)]
+   ["Answers"
+    ("a" "Again" emacs-anki-study-answer-again)
+    ("h" "Hard" emacs-anki-study-answer-hard)
+    ("g" "Good" emacs-anki-study-answer-good)
+    ("e" "Easy" emacs-anki-study-answer-easy)]
+   ["Move"
+    ("d" "Decks" emacs-anki-decks)
+    ("b" "Browser" emacs-anki-browser)
+    ("s" "Stats" emacs-anki-stats)
+    ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-menu-browser ()
+  "Browser-focused command menu."
+  [["Browser"
+    ("RET" "Open card" emacs-anki-browser-open-card)
+    ("g" "Refresh" emacs-anki-browser-refresh)]
+   ["Move"
+    ("d" "Decks" emacs-anki-decks)
+    ("r" "Review" emacs-anki-study)
+    ("s" "Stats" emacs-anki-stats)
+    ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-menu-decks ()
+  "Deck-focused command menu."
+  [["Decks"
+    ("RET" "Study selected deck" emacs-anki-decks-start-study)
+    ("g" "Refresh" emacs-anki-decks-refresh)]
+   ["Move"
+    ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser)
+    ("s" "Stats" emacs-anki-stats)
+    ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-menu-stats ()
+  "Stats-focused command menu."
+  [["Stats"
+    ("p" "Period" emacs-anki-stats-set-period)
+    ("g" "Refresh" emacs-anki-refresh)]
+   ["Move"
+    ("d" "Decks" emacs-anki-decks)
+    ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser)
+    ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-menu-sync ()
+  "Sync-focused command menu."
+  [["Sync"
+    ("y" "Sync now" emacs-anki-sync)
+    ("l" "Login" emacs-anki-login-command)]
+   ["Move"
+    ("d" "Decks" emacs-anki-decks)
+    ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser)
+    ("s" "Stats" emacs-anki-stats)]])
+
+(transient-define-prefix emacs-anki-menu-plugins ()
+  "Plugins-focused command menu."
+  [["Plugins"
+    ("g" "Refresh" emacs-anki-plugins)
+    ("c" "Settings" emacs-anki-settings)]
+   ["Move"
+    ("d" "Decks" emacs-anki-decks)
+    ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser)
+    ("s" "Stats" emacs-anki-stats)]])
+
+(transient-define-prefix emacs-anki-menu-card ()
+  "Card-focused command menu."
+  [["Card"
+    ("e" "Edit" emacs-anki-card-edit)
+    ("r" "Review" emacs-anki-study)]
+   ["Move"
+    ("b" "Browser" emacs-anki-browser)
+    ("d" "Decks" emacs-anki-decks)
+    ("s" "Stats" emacs-anki-stats)
+    ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-menu-card-edit ()
+  "Card edit-focused command menu."
+  [["Card Edit"
+    ("C-c C-c" "Save" emacs-anki-card-edit-save)
+    ("C-c C-k" "Cancel" emacs-anki-card-edit-cancel)]
+   ["Move"
+    ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser)
+    ("d" "Decks" emacs-anki-decks)]])
+
+(defun emacs-anki-menu ()
+  "Open context-aware transient menu for current emacs-anki buffer."
+  (interactive)
+  (pcase major-mode
+    ('emacs-anki-decks-mode (emacs-anki-menu-decks))
+    ('emacs-anki-study-mode (emacs-anki-menu-study))
+    ('emacs-anki-browser-mode (emacs-anki-menu-browser))
+    ('emacs-anki-card-mode (emacs-anki-menu-card))
+    ('emacs-anki-card-edit-mode (emacs-anki-menu-card-edit))
+    ('emacs-anki-stats-mode (emacs-anki-menu-stats))
+    ('emacs-anki-sync-mode (emacs-anki-menu-sync))
+    ('emacs-anki-plugins-mode (emacs-anki-menu-plugins))
+    (_ (emacs-anki-menu-general))))
 
 (defun emacs-anki--repo-root ()
   (let* ((source (or load-file-name
@@ -252,6 +377,126 @@ Set to 0 to disable periodic sync."
   (if (string-empty-p emacs-anki-collection-path)
       nil
     (list (concat "EMACS_ANKI_COLLECTION_PATH=" emacs-anki-collection-path))))
+
+(defun emacs-anki--effective-collection-path ()
+  (or (and (stringp emacs-anki-collection-path)
+           (not (string-empty-p emacs-anki-collection-path))
+           emacs-anki-collection-path)
+      emacs-anki--collection-path-cache
+      (when (emacs-anki--process-live-p)
+        (let* ((config (ignore-errors (emacs-anki--rpc "config_get" nil 20)))
+               (path (and (listp config)
+                          (alist-get 'collectionPath config nil nil #'equal))))
+          (when (and (stringp path) (not (string-empty-p path)))
+            (setq emacs-anki--collection-path-cache path))))))
+
+(defun emacs-anki--media-base-url ()
+  (let* ((collection-path (emacs-anki--effective-collection-path))
+         (collection-dir (and collection-path (file-name-directory (expand-file-name collection-path))))
+         (media-dir (and collection-dir (expand-file-name "collection.media" collection-dir))))
+    (when (and media-dir (file-directory-p media-dir))
+      (concat "file://" (file-name-as-directory media-dir)))))
+
+(defun emacs-anki--media-dir ()
+  (let* ((collection-path (emacs-anki--effective-collection-path))
+         (collection-dir (and collection-path (file-name-directory (expand-file-name collection-path))))
+         (media-dir (and collection-dir (expand-file-name "collection.media" collection-dir))))
+    (when (and media-dir (file-directory-p media-dir))
+      media-dir)))
+
+(defun emacs-anki--media-file-path (filename)
+  (let ((media-dir (emacs-anki--media-dir)))
+    (unless media-dir
+      (user-error "Could not locate collection.media directory"))
+    (expand-file-name filename media-dir)))
+
+(defun emacs-anki-play-media-file (filename)
+  "Play media FILENAME from the active Anki collection.media directory."
+  (interactive "sMedia filename: ")
+  (let ((path (emacs-anki--media-file-path filename)))
+    (unless (file-exists-p path)
+      (user-error "Media file not found: %s" path))
+    (cond
+     ((and emacs-anki-audio-player-command
+           (executable-find emacs-anki-audio-player-command))
+      (start-process "emacs-anki-audio" nil emacs-anki-audio-player-command path))
+     ((executable-find "mpv")
+      (start-process "emacs-anki-audio" nil "mpv" "--no-terminal" "--really-quiet" path))
+     ((executable-find "ffplay")
+      (start-process "emacs-anki-audio" nil "ffplay" "-nodisp" "-autoexit" "-loglevel" "quiet" path))
+     ((fboundp 'play-sound-file)
+      (play-sound-file path))
+     (t
+      (user-error "No supported audio player found (set emacs-anki-audio-player-command)")))
+    (message "Playing media: %s" filename)))
+
+(defun emacs-anki--extract-sound-tags (html)
+  (let ((start 0)
+        (value (or html ""))
+        (files '()))
+    (while (string-match "\\[sound:\\([^]]+\\)\\]" value start)
+      (push (match-string 1 value) files)
+      (setq start (match-end 0)))
+    (nreverse files)))
+
+(defun emacs-anki--resolve-anki-play-tokens (html card)
+  (let ((start 0)
+        (value (or html ""))
+        (files '()))
+    (while (string-match "\\[anki:play:\\([qa]\\):\\([0-9]+\\)\\]" value start)
+      (let* ((side (match-string 1 value))
+             (idx (string-to-number (match-string 2 value)))
+             (pool (if (equal side "q")
+                       (alist-get 'questionAudio card nil nil #'equal)
+                     (alist-get 'answerAudio card nil nil #'equal)))
+             (file (and (listp pool) (nth idx pool))))
+        (when (and (stringp file) (not (string-empty-p file)))
+          (push file files)))
+      (setq start (match-end 0)))
+    (nreverse files)))
+
+(defun emacs-anki--audio-files-for-side (html card side)
+  (let* ((question-audio (alist-get 'questionAudio card nil nil #'equal))
+         (answer-audio (alist-get 'answerAudio card nil nil #'equal))
+         (base (if (eq side 'q)
+                   question-audio
+                 (append answer-audio
+                         (when (alist-get 'replayQuestionAudioOnAnswer card nil nil #'equal)
+                           question-audio))))
+         (from-sound (emacs-anki--extract-sound-tags html))
+         (from-play (emacs-anki--resolve-anki-play-tokens html card)))
+    (cl-remove-duplicates
+     (seq-filter #'stringp (append base from-play from-sound))
+     :test #'equal)))
+
+(defun emacs-anki--strip-media-tokens (html)
+  (let ((value (or html "")))
+    (setq value (replace-regexp-in-string "\\[anki:play:[^]]+\\]" "" value t t))
+    (setq value (replace-regexp-in-string "\\[sound:[^]]+\\]" "" value t t))
+    value))
+
+(defun emacs-anki--insert-audio-buttons (files &optional label)
+  (when files
+    (insert (propertize "Audio: " 'face 'shadow))
+    (cl-loop for file in files
+             for idx from 1
+             do
+             (insert-text-button
+              (format "[%s%s]" (or label "Play") idx)
+              'follow-link t
+              'help-echo file
+              'action (lambda (_btn)
+                        (emacs-anki-play-media-file file)))
+             (insert " "))
+    (insert "\n")))
+
+(defun emacs-anki--insert-html-section-with-media (html card side)
+  (let* ((clean-html (emacs-anki--strip-media-tokens html))
+         (audio-files (emacs-anki--audio-files-for-side html card side))
+         (label (if (eq side 'q) "Q" "A")))
+    (emacs-anki--insert-rendered-html clean-html)
+    (insert "\n")
+    (emacs-anki--insert-audio-buttons audio-files label)))
 
 (defun emacs-anki--process-filter (_proc chunk)
   (setq emacs-anki--read-buffer (concat emacs-anki--read-buffer chunk))
@@ -283,7 +528,8 @@ Set to 0 to disable periodic sync."
        (aset ticket 1 nil)
        (aset ticket 3 (format "Bridge process stopped: %s" (string-trim event))))
      emacs-anki--pending)
-    (clrhash emacs-anki--pending)))
+    (clrhash emacs-anki--pending)
+    (setq emacs-anki--collection-path-cache nil)))
 
 (defun emacs-anki--consume-line (line)
   (let* ((obj (json-parse-string line
@@ -333,7 +579,8 @@ Set to 0 to disable periodic sync."
   (emacs-anki--sync-reset-state)
   (emacs-anki--cancel-auto-sync-timer)
   (setq emacs-anki--startup-sync-done nil
-        emacs-anki--sync-auth-ready nil)
+        emacs-anki--sync-auth-ready nil
+        emacs-anki--collection-path-cache nil)
   (when (emacs-anki--process-live-p)
     (delete-process emacs-anki--proc)
     (setq emacs-anki--proc nil)
@@ -514,14 +761,14 @@ Set to 0 to disable periodic sync."
 
 (defun emacs-anki--finalize-special-buffer (&optional mode-fn)
   (goto-char (point-min))
-  (emacs-anki--insert-inline-help-line)
+  (emacs-anki--insert-inline-help-line (and (symbolp mode-fn) mode-fn))
   (if mode-fn
       (funcall mode-fn)
     (special-mode)))
 
 (defun emacs-anki--decorate-tabulated-buffer ()
   (let ((inhibit-read-only t))
-    (emacs-anki--ensure-inline-help-line)
+    (emacs-anki--ensure-inline-help-line major-mode)
     (goto-char (point-min))
     (forward-line 2)))
 
@@ -855,8 +1102,13 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
     (xwidget-webkit-browse-url (concat "file://" tmp-file) t)))
 
 (defun emacs-anki--insert-rendered-html (html)
-  (let ((raw (or html ""))
-        (start (point)))
+  (let* ((raw (or html ""))
+         (start (point))
+         (media-base (emacs-anki--media-base-url))
+         (shr-base (or media-base shr-base))
+         (shr-use-fonts t)
+         (shr-use-colors t)
+         (shr-inhibit-images nil))
     (insert raw)
     (let ((end (point)))
       (condition-case _
@@ -872,21 +1124,102 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
 (defun emacs-anki--xwidget-available-p ()
   (and (eq emacs-anki-html-renderer 'xwidget)
        (display-graphic-p)
+       (featurep 'xwidget-internal)
        (fboundp 'xwidget-webkit-browse-url)))
 
 (defun emacs-anki--render-card-webkit (title front back)
   (let* ((tmp-dir (expand-file-name "emacs-anki" temporary-file-directory))
-         (tmp-file (expand-file-name "card.html" tmp-dir)))
+         (tmp-file (expand-file-name "card.html" tmp-dir))
+         (media-base (emacs-anki--media-base-url)))
     (make-directory tmp-dir t)
     (with-temp-file tmp-file
-      (insert "<html><head><meta charset='utf-8'></head><body>")
+      (insert "<html><head><meta charset='utf-8'>")
+      (when media-base
+        (insert (format "<base href=\"%s\">" media-base)))
+      (insert "<style>body{font-family:sans-serif;margin:1.2rem;line-height:1.5;}h2,h3{margin:0.4rem 0;}img{max-width:100%;height:auto;}audio{max-width:100%;}</style>")
+      (insert "</head><body>")
       (insert (format "<h2>%s</h2>" (or title "Card")))
       (insert "<h3>Question</h3>")
       (insert (or front ""))
       (insert "<hr><h3>Answer</h3>")
       (insert (or back ""))
       (insert "</body></html>"))
-    (xwidget-webkit-browse-url (concat "file://" tmp-file) t)))
+    (condition-case err
+        (xwidget-webkit-browse-url (concat "file://" tmp-file) t)
+      (error
+       (message "xwidget render unavailable: %s" (error-message-string err))
+       nil))))
+
+(defun emacs-anki--study-answer-options (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (raw-options (alist-get 'answerOptions target nil nil #'equal)))
+    (if (and (listp raw-options) raw-options)
+        (mapcar
+         (lambda (opt)
+           (let* ((rating (or (alist-get 'rating opt nil nil #'equal) ""))
+                  (ease (or (alist-get 'ease opt nil nil #'equal) 0))
+                  (label (or (alist-get 'label opt nil nil #'equal)
+                             (capitalize rating)))
+                  (interval (or (alist-get 'interval opt nil nil #'equal) ""))
+                  (key (pcase rating
+                         ("again" "A")
+                         ("hard" "H")
+                         ("good" "G")
+                         ("easy" "E")
+                         (_ ""))))
+             (list ease label key interval rating)))
+         raw-options)
+      (let ((count (or (alist-get 'ansButtonCount target nil nil #'equal) 4)))
+        (pcase count
+          (2 '((1 "Again" "A" "" "again")
+               (2 "Good" "G" "" "good")))
+          (3 '((1 "Again" "A" "" "again")
+               (2 "Good" "G" "" "good")
+               (3 "Easy" "E" "" "easy")))
+          (_ '((1 "Again" "A" "" "again")
+               (2 "Hard" "H" "" "hard")
+               (3 "Good" "G" "" "good")
+               (4 "Easy" "E" "" "easy"))))))))
+
+(defun emacs-anki--study-answer-hint ()
+  (mapconcat (lambda (opt)
+               (let ((interval (nth 3 opt)))
+                 (format "%s/%s=%s%s"
+                         (nth 0 opt)
+                         (nth 2 opt)
+                         (nth 1 opt)
+                         (if (and interval (not (string-empty-p interval)))
+                             (format "(%s)" interval)
+                           ""))))
+             (emacs-anki--study-answer-options)
+             "  "))
+
+(defun emacs-anki--insert-study-answer-buttons ()
+  (let ((options (emacs-anki--study-answer-options emacs-anki--study-card)))
+    (insert (propertize "Answer Actions: " 'face 'shadow))
+    (dolist (opt options)
+      (let* ((ease (nth 0 opt))
+             (label (nth 1 opt))
+             (key (nth 2 opt))
+             (interval (nth 3 opt))
+             (suffix (if (and interval (not (string-empty-p interval)))
+                         (format " (%s)" interval)
+                       "")))
+        (insert-text-button
+         (format "[%s %s%s]" key label suffix)
+         'follow-link t
+         'action (lambda (_btn)
+                   (emacs-anki-study-answer ease)))
+        (insert " ")))
+    (insert "\n")
+    (insert (propertize "TAB/Shift-TAB to move  RET to trigger\n" 'face 'shadow))))
+
+(defun emacs-anki--study-answer-by-rating (rating)
+  (let* ((options (emacs-anki--study-answer-options emacs-anki--study-card))
+         (matched (seq-find (lambda (opt) (equal (nth 4 opt) rating)) options)))
+    (unless matched
+      (user-error "Rating %s is not available for this card" rating))
+    (emacs-anki-study-answer (nth 0 matched))))
 
 (defvar emacs-anki-stats-mode-map
   (let ((map (make-sparse-keymap)))
@@ -907,11 +1240,16 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                         (or period emacs-anki--stats-period emacs-anki-stats-default-period)))
          (html (emacs-anki--rpc "stats_report" `((period . ,period-value)) 60))
          (xwidget-ok (and (eq emacs-anki-stats-renderer 'xwidget)
-                          (display-graphic-p)
-                          (fboundp 'xwidget-webkit-browse-url))))
+                           (display-graphic-p)
+                           (featurep 'xwidget-internal)
+                           (fboundp 'xwidget-webkit-browse-url))))
     (setq emacs-anki--stats-period period-value)
     (if xwidget-ok
-        (emacs-anki--render-stats-xwidget html)
+        (condition-case err
+            (emacs-anki--render-stats-xwidget html)
+          (error
+           (message "xwidget stats render unavailable: %s" (error-message-string err))
+           (emacs-anki--render-stats-shr html)))
       (emacs-anki--render-stats-shr html))))
 
 (defun emacs-anki--study-render ()
@@ -926,17 +1264,18 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                  (rev (or (alist-get 'revCount remaining nil nil #'equal) 0))
                  (front (or (alist-get 'front emacs-anki--study-card nil nil #'equal) ""))
                  (back (or (alist-get 'back emacs-anki--study-card nil nil #'equal) "")))
-             (insert (format "Deck: %s\n" (or emacs-anki--study-deck "(current)")))
-             (insert (format "Remaining New/Learn/Review: %s/%s/%s\n\n" new lrn rev))
-             (insert "Question\n--------\n")
-             (emacs-anki--insert-rendered-html front)
-             (insert "\n\n")
-             (if emacs-anki--study-show-back
-                 (progn
-                   (insert "Answer\n------\n")
-                   (emacs-anki--insert-rendered-html back)
-                   (insert "\n\nRate: 1=Again 2=Hard 3=Good 4=Easy\n"))
-               (insert "Press SPC to reveal answer.\n")))
+              (insert (format "Deck: %s\n" (or emacs-anki--study-deck "(current)")))
+              (insert (format "Remaining New/Learn/Review: %s/%s/%s\n\n" new lrn rev))
+              (insert "Question\n--------\n")
+              (emacs-anki--insert-html-section-with-media front emacs-anki--study-card 'q)
+              (insert "\n\n")
+               (if emacs-anki--study-show-back
+                   (progn
+                     (insert "Answer\n------\n")
+                     (emacs-anki--insert-html-section-with-media back emacs-anki--study-card 'a)
+                     (insert (format "\nRate: %s\n" (emacs-anki--study-answer-hint)))
+                     (emacs-anki--insert-study-answer-buttons))
+                 (insert "Press SPC to reveal answer.\n")))
          (insert "No cards due.\n"))
        (when (and emacs-anki--study-card emacs-anki--study-show-back (emacs-anki--xwidget-available-p))
          (emacs-anki--render-card-webkit
@@ -966,6 +1305,13 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
   (interactive "nEase (1-4): ")
   (unless emacs-anki--study-card
     (user-error "No study card"))
+  (unless emacs-anki--study-show-back
+    (user-error "Reveal answer first (press SPC)"))
+  (let ((available (mapcar #'car (emacs-anki--study-answer-options emacs-anki--study-card))))
+    (unless (memq ease available)
+      (user-error "Ease %s not available for this card (available: %s)"
+                  ease
+                  (mapconcat #'number-to-string available ", "))))
   (let ((card-id (alist-get 'cardId emacs-anki--study-card nil nil #'equal)))
     (setq emacs-anki--study-card
           (emacs-anki--rpc "study_answer"
@@ -975,6 +1321,26 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
           emacs-anki--study-show-back nil)
     (emacs-anki--mark-dirty)
     (emacs-anki--study-render)))
+
+(defun emacs-anki-study-answer-again ()
+  "Answer current card as Again."
+  (interactive)
+  (emacs-anki--study-answer-by-rating "again"))
+
+(defun emacs-anki-study-answer-hard ()
+  "Answer current card as Hard."
+  (interactive)
+  (emacs-anki--study-answer-by-rating "hard"))
+
+(defun emacs-anki-study-answer-good ()
+  "Answer current card as Good."
+  (interactive)
+  (emacs-anki--study-answer-by-rating "good"))
+
+(defun emacs-anki-study-answer-easy ()
+  "Answer current card as Easy."
+  (interactive)
+  (emacs-anki--study-answer-by-rating "easy"))
 
 (defun emacs-anki-study-undo ()
   "Undo last review operation."
@@ -987,10 +1353,17 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
     (define-key map (kbd "SPC") #'emacs-anki-study-show-answer)
-    (define-key map (kbd "1") (lambda () (interactive) (emacs-anki-study-answer 1)))
-    (define-key map (kbd "2") (lambda () (interactive) (emacs-anki-study-answer 2)))
-    (define-key map (kbd "3") (lambda () (interactive) (emacs-anki-study-answer 3)))
-    (define-key map (kbd "4") (lambda () (interactive) (emacs-anki-study-answer 4)))
+    (define-key map (kbd "1") #'emacs-anki-study-answer-again)
+    (define-key map (kbd "2") #'emacs-anki-study-answer-hard)
+    (define-key map (kbd "3") #'emacs-anki-study-answer-good)
+    (define-key map (kbd "4") #'emacs-anki-study-answer-easy)
+    (define-key map (kbd "A") #'emacs-anki-study-answer-again)
+    (define-key map (kbd "H") #'emacs-anki-study-answer-hard)
+    (define-key map (kbd "G") #'emacs-anki-study-answer-good)
+    (define-key map (kbd "E") #'emacs-anki-study-answer-easy)
+    (define-key map (kbd "TAB") #'forward-button)
+    (define-key map (kbd "<backtab>") #'backward-button)
+    (define-key map (kbd "RET") #'push-button)
     (define-key map (kbd "n") #'emacs-anki-study-next)
     (define-key map (kbd "u") #'emacs-anki-study-undo)
     (emacs-anki--add-common-nav-bindings map)
@@ -1069,9 +1442,9 @@ When DECK is non-nil, study that deck."
         (dolist (pair fields)
           (insert (format "%s: %s\n" (car pair) (cdr pair)))))
       (insert "\nFront HTML\n----------\n")
-      (emacs-anki--insert-rendered-html (or (alist-get 'front card nil nil #'equal) ""))
+      (emacs-anki--insert-html-section-with-media (or (alist-get 'front card nil nil #'equal) "") card 'q)
       (insert "\n\nBack HTML\n---------\n")
-      (emacs-anki--insert-rendered-html (or (alist-get 'back card nil nil #'equal) ""))
+      (emacs-anki--insert-html-section-with-media (or (alist-get 'back card nil nil #'equal) "") card 'a)
       (when (emacs-anki--xwidget-available-p)
         (emacs-anki--render-card-webkit
          (format "Card %s" (alist-get 'cardId card nil nil #'equal))
@@ -1256,6 +1629,8 @@ When DECK is non-nil, study that deck."
   (interactive)
   (emacs-anki-start)
   (let* ((config (emacs-anki--rpc "config_get" nil 20))
+         (_ (setq emacs-anki--collection-path-cache
+                  (alist-get 'collectionPath config nil nil #'equal)))
          (buffer (get-buffer-create "*emacs-anki*")))
     (with-current-buffer buffer
       (emacs-anki-mode)

@@ -97,6 +97,72 @@ class Bridge:
         self._sync_lock = threading.Lock()
         self._study_started_at: dict[int, float] = {}
 
+    @staticmethod
+    def _sanitize_sched_label(text: Any) -> str:
+        return str(text).replace("\u2068", "").replace("\u2069", "")
+
+    def _card_answer_options(self, card: Any) -> list[dict[str, Any]]:
+        col = self._col_obj()
+        states = col._backend.get_scheduling_states(card.id)
+        described = [
+            self._sanitize_sched_label(label)
+            for label in col._backend.describe_next_states(states)
+        ]
+        states_dict = _msg_to_dict(states)
+
+        ordered = [
+            ("again", 1, "Again"),
+            ("hard", 2, "Hard"),
+            ("good", 3, "Good"),
+            ("easy", 4, "Easy"),
+        ]
+
+        options: list[dict[str, Any]] = []
+        described_index = 0
+        for state_key, ease, label in ordered:
+            include = False
+            if isinstance(states_dict, dict):
+                include = bool(states_dict.get(state_key))
+            if include:
+                interval = (
+                    described[described_index]
+                    if described_index < len(described)
+                    else ""
+                )
+                options.append(
+                    {
+                        "ease": ease,
+                        "rating": state_key,
+                        "label": label,
+                        "interval": interval,
+                    }
+                )
+                described_index += 1
+
+        if options:
+            return options
+
+        count = int(col.sched.answerButtons(card))
+        fallback = ordered[: max(0, min(count, 4))]
+        return [
+            {
+                "ease": ease,
+                "rating": state_key,
+                "label": label,
+                "interval": "",
+            }
+            for state_key, ease, label in fallback
+        ]
+
+    @staticmethod
+    def _av_filenames(tags: list[Any]) -> list[str]:
+        files: list[str] = []
+        for tag in tags:
+            filename = getattr(tag, "filename", None)
+            if isinstance(filename, str) and filename:
+                files.append(filename)
+        return files
+
     def _has_running_sync(self) -> bool:
         with self._sync_lock:
             return any(
@@ -188,13 +254,22 @@ class Bridge:
         if getattr(card, "timer_started", None) is None:
             card.start_timer()
         self._study_started_at[int(card.id)] = float(card.timer_started or time.time())
+        answer_options = self._card_answer_options(card)
+        question_audio = self._av_filenames(card.question_av_tags())
+        answer_audio = self._av_filenames(card.answer_av_tags())
         return {
             "cardId": int(card.id),
             "noteId": int(card.nid),
             "deckId": int(card.did),
             "front": card.question(),
             "back": card.answer(),
-            "ansButtonCount": int(col.sched.answerButtons(card)),
+            "ansButtonCount": len(answer_options),
+            "answerOptions": answer_options,
+            "questionAudio": question_audio,
+            "answerAudio": answer_audio,
+            "replayQuestionAudioOnAnswer": bool(
+                card.replay_question_audio_on_answer_side()
+            ),
             "remaining": {
                 "newCount": int(queued.new_count),
                 "lrnCount": int(queued.learning_count),
@@ -211,6 +286,11 @@ class Bridge:
         card_id = int(args.get("cardId"))
         ease = int(args.get("ease"))
         card = col.get_card(card_id)
+        allowed_eases = {opt["ease"] for opt in self._card_answer_options(card)}
+        if ease not in allowed_eases:
+            raise ValueError(
+                f"Ease {ease} not valid for current card. Allowed eases: {sorted(allowed_eases)}"
+            )
         started_at = self._study_started_at.get(card_id)
         if started_at is not None:
             card.timer_started = started_at
@@ -258,6 +338,8 @@ class Bridge:
         card = col.get_card(card_id)
         note = card.note()
         fields = {name: note[name] for name in note.keys()}
+        question_audio = self._av_filenames(card.question_av_tags())
+        answer_audio = self._av_filenames(card.answer_av_tags())
         return {
             "cardId": int(card.id),
             "noteId": int(note.id),
@@ -266,6 +348,11 @@ class Bridge:
             "tags": list(note.tags),
             "front": card.question(),
             "back": card.answer(),
+            "questionAudio": question_audio,
+            "answerAudio": answer_audio,
+            "replayQuestionAudioOnAnswer": bool(
+                card.replay_question_audio_on_answer_side()
+            ),
         }
 
     def note_update(self, args: dict[str, Any]) -> bool:
