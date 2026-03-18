@@ -12,11 +12,81 @@
 (require 'transient)
 (require 'easymenu)
 (require 'button)
+(require 'dom)
+(let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
+       (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
+  (when (and vendor-dir (file-directory-p vendor-dir))
+    (add-to-list 'load-path vendor-dir)))
+(require 'enlight nil t)
+(require 'grid nil t)
 (require 'auth-source nil t)
+
+(declare-function grid-make-row "grid" (row))
+(declare-function grid-make-column "grid" (column))
 
 (defgroup emacs-anki nil
   "Terminal-first frontend for Anki in Emacs."
   :group 'applications)
+
+(defface emacs-anki-hint-key-face
+  '((t (:inherit font-lock-keyword-face :weight bold)))
+  "Face for key tokens in inline help hints."
+  :group 'emacs-anki)
+
+(defface emacs-anki-hint-label-face
+  '((t (:inherit shadow)))
+  "Face for action labels in inline help hints."
+  :group 'emacs-anki)
+
+(defface emacs-anki-study-meta-label-face
+  '((t (:inherit shadow)))
+  "Face for study overview labels."
+  :group 'emacs-anki)
+
+(defface emacs-anki-study-deck-face
+  '((t (:inherit mode-line-emphasis :weight bold :height 1.05)))
+  "Face for current study deck name."
+  :group 'emacs-anki)
+
+(defface emacs-anki-study-new-count-face
+  '((t (:inherit success :weight bold)))
+  "Face for New card count in study overview."
+  :group 'emacs-anki)
+
+(defface emacs-anki-study-learn-count-face
+  '((t (:inherit warning :weight bold)))
+  "Face for Learn card count in study overview."
+  :group 'emacs-anki)
+
+(defface emacs-anki-study-review-count-face
+  '((t (:inherit font-lock-builtin-face :weight bold)))
+  "Face for Review card count in study overview."
+  :group 'emacs-anki)
+
+(defface emacs-anki-study-marked-face
+  '((t (:inherit font-lock-warning-face :weight bold)))
+  "Face for marked-card indicator in study mode."
+  :group 'emacs-anki)
+
+(defface emacs-anki-answer-again-face
+  '((t (:foreground "#E74C3C" :weight bold)))
+  "Face for Again answer action button."
+  :group 'emacs-anki)
+
+(defface emacs-anki-answer-hard-face
+  '((t (:foreground "#E67E22" :weight bold)))
+  "Face for Hard answer action button."
+  :group 'emacs-anki)
+
+(defface emacs-anki-answer-good-face
+  '((t (:foreground "#27AE60" :weight bold)))
+  "Face for Good answer action button."
+  :group 'emacs-anki)
+
+(defface emacs-anki-answer-easy-face
+  '((t (:foreground "#3498DB" :weight bold)))
+  "Face for Easy answer action button."
+  :group 'emacs-anki)
 
 (defcustom emacs-anki-python-command "python3"
   "Python executable used by the bridge process."
@@ -146,6 +216,60 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
                  string)
   :group 'emacs-anki)
 
+(defcustom emacs-anki-image-max-width-ratio 0.98
+  "Maximum rendered image width as ratio of the current window width."
+  :type 'number
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-layout 'auto
+  "Preferred study layout when answer is revealed.
+`auto' selects split orientation from current window shape.
+`fullscreen' keeps a single study buffer.
+`horizontal-half' shows Question/Answer side-by-side.
+`vertical-half' shows Question/Answer top-and-bottom."
+  :type '(choice (const :tag "Auto" auto)
+                 (const :tag "Fullscreen" fullscreen)
+                 (const :tag "Horizontal half (left/right)" horizontal-half)
+                 (const :tag "Vertical half (top/bottom)" vertical-half))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-autoplay-question-audio t
+  "When non-nil, automatically play the first question audio on new cards."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-autoplay-answer-audio t
+  "When non-nil, automatically play the first answer audio on reveal."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-show-overview nil
+  "When non-nil, show deck and remaining counters in study mode."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-show-flag t
+  "When non-nil, show current card flag in study mode when present."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-horizontal-min-pane-width 40
+  "Minimum per-pane width to keep horizontal Q/A layout readable.
+If horizontal panes are narrower than this during answer view, layout falls
+back to vertical for that render."
+  :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-auto-fullscreen-min-width 200
+  "Minimum window width for auto fullscreen study layout."
+  :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-auto-fullscreen-min-height 48
+  "Minimum window height for auto fullscreen study layout."
+  :type 'integer
+  :group 'emacs-anki)
+
 (defvar emacs-anki--proc nil)
 (defvar emacs-anki--proc-buffer " *emacs-anki-bridge*")
 (defvar emacs-anki--read-buffer "")
@@ -171,6 +295,16 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
 (defvar emacs-anki--mode-line-sync "")
 (defvar emacs-anki--sync-spinner-index 0)
 (defvar emacs-anki--collection-path-cache nil)
+(defvar emacs-anki--shr-default-tag-img nil)
+(defvar emacs-anki-study-mode-map)
+(defvar emacs-anki--render-max-width-chars nil)
+(defvar emacs-anki--study-resize-guard nil)
+(defvar emacs-anki--render-window nil)
+(defvar emacs-anki--render-use-fonts t)
+(defvar emacs-anki--study-last-autoplay-token nil)
+(defvar emacs-anki--bridge-script-mtime nil)
+
+(add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
 (defconst emacs-anki--sync-spinner-frames ["-" "\\" "|" "/"])
 
@@ -179,15 +313,149 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
   "[RET] study [d] decks [r] review [b] browser [s] stats [y] sync [p] plugins [l] login [c] settings [?] menu")
 
 (defconst emacs-anki--menu-hint-study
-  "[SPC] reveal [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [u] undo [d/b/s/y] move [?] menu")
+  "[SPC] reveal [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [L] layout [u] undo [d/b/s/y] move [?] menu")
 
 (defun emacs-anki--menu-hint-for-mode (mode)
   (if (eq mode 'emacs-anki-study-mode)
       emacs-anki--menu-hint-study
     emacs-anki--menu-hint-default))
 
+(defun emacs-anki--hint-key-token-p (token)
+  (and (stringp token)
+       (string-prefix-p "[" token)
+       (string-suffix-p "]" token)))
+
 (defun emacs-anki--insert-inline-help-line (&optional mode)
-  (insert (propertize (concat (emacs-anki--menu-hint-for-mode (or mode major-mode)) "\n\n") 'face 'shadow)))
+  (let ((tokens (split-string (emacs-anki--menu-hint-for-mode (or mode major-mode)) " " t)))
+    (dolist (token tokens)
+      (insert (propertize token
+                          'face (if (emacs-anki--hint-key-token-p token)
+                                    'emacs-anki-hint-key-face
+                                  'emacs-anki-hint-label-face)))
+      (insert " "))
+    (when tokens
+      (delete-char -1))
+    (insert "\n\n")))
+
+(defun emacs-anki--insert-study-overview (deck new lrn rev)
+  (insert (propertize "Deck: " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize (or deck "(current)") 'face 'emacs-anki-study-deck-face))
+  (insert "\n")
+  (insert (propertize "Remaining " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize "New " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize (number-to-string new) 'face 'emacs-anki-study-new-count-face))
+  (insert (propertize " / " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize "Learn " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize (number-to-string lrn) 'face 'emacs-anki-study-learn-count-face))
+  (insert (propertize " / " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize "Review " 'face 'emacs-anki-study-meta-label-face))
+  (insert (propertize (number-to-string rev) 'face 'emacs-anki-study-review-count-face))
+  (insert "\n\n"))
+
+(defun emacs-anki--study-card-flag (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (raw (or (alist-get 'flag target nil nil #'equal)
+                  (alist-get 'userFlag target nil nil #'equal)
+                  (alist-get 'flags target nil nil #'equal)
+                  0)))
+    (max 0 (min 7 (if (numberp raw) raw (string-to-number (format "%s" raw)))))))
+
+(defun emacs-anki--study-card-marked-p (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (marked (or (alist-get 'marked target nil nil #'equal)
+                     (alist-get 'isMarked target nil nil #'equal)
+                     (alist-get 'mark target nil nil #'equal)
+                     nil))
+         (tags (alist-get 'tags target nil nil #'equal)))
+    (or (and (numberp marked) (> marked 0))
+        (and (stringp marked)
+             (member (downcase marked) '("1" "t" "true" "yes" "marked")))
+        (eq marked t)
+        (and (listp tags)
+             (seq-some (lambda (tag)
+                         (string= (downcase (format "%s" tag)) "marked"))
+                       tags)))))
+
+(defun emacs-anki--study-detect-card-flag (card-id)
+  (let ((flag 0)
+        (idx 1))
+    (while (and (<= idx 7) (= flag 0))
+      (let* ((query (format "cid:%s flag:%s" card-id idx))
+             (res (ignore-errors
+                    (emacs-anki--rpc "browser_search"
+                                     `((query . ,query)
+                                       (offset . 0)
+                                       (limit . 1))
+                                     20)))
+             (rows (and res (alist-get 'rows res nil nil #'equal))))
+        (when rows
+          (setq flag idx))
+        (setq idx (1+ idx))))
+    flag))
+
+(defun emacs-anki--study-detect-card-marked (card-id)
+  (let* ((query (format "cid:%s tag:marked" card-id))
+         (res (ignore-errors
+                (emacs-anki--rpc "browser_search"
+                                 `((query . ,query)
+                                   (offset . 0)
+                                   (limit . 1))
+                                 20)))
+         (rows (and res (alist-get 'rows res nil nil #'equal))))
+    (and rows t)))
+
+(defun emacs-anki--study-enrich-markers (card)
+  (if (not card)
+      card
+    (let* ((card-id (alist-get 'cardId card nil nil #'equal))
+           (has-flag (or (assoc 'flag card)
+                         (assoc 'userFlag card)
+                         (assoc 'flags card)))
+           (has-marked (or (assoc 'marked card)
+                           (assoc 'isMarked card)
+                           (assoc 'mark card)
+                           (assoc 'tags card))))
+      (if (or (not card-id) (and has-flag has-marked))
+          card
+        (let ((result card))
+          (unless has-flag
+            (setq result (cons (cons 'flag (emacs-anki--study-detect-card-flag card-id)) result)))
+          (unless has-marked
+            (setq result (cons (cons 'marked (emacs-anki--study-detect-card-marked card-id)) result)))
+          result)))))
+
+(defun emacs-anki--study-flag-label-color (flag)
+  (pcase flag
+    (1 '("Red" "#E74C3C"))
+    (2 '("Orange" "#E67E22"))
+    (3 '("Green" "#27AE60"))
+    (4 '("Blue" "#3498DB"))
+    (5 '("Pink" "#E84393"))
+    (6 '("Turquoise" "#1ABC9C"))
+    (7 '("Purple" "#8E44AD"))
+    (_ nil)))
+
+(defun emacs-anki--insert-study-markers (card)
+  (let* ((flag (emacs-anki--study-card-flag card))
+         (flag-meta (emacs-anki--study-flag-label-color flag))
+         (marked (emacs-anki--study-card-marked-p card))
+         pieces)
+    (when marked
+      (push (propertize "[Marked]" 'face 'emacs-anki-study-marked-face) pieces))
+    (when flag-meta
+      (push (propertize (format "[Flag: %s]" (car flag-meta))
+                        'face `(:foreground ,(cadr flag-meta) :weight bold))
+            pieces))
+    (when pieces
+      (insert (propertize "Marks: " 'face 'emacs-anki-study-meta-label-face))
+      (insert (mapconcat #'identity (nreverse pieces) " "))
+      (insert "\n\n"))))
+
+(defun emacs-anki--insert-section-heading (title)
+  (insert (propertize (format "=== %s ===\n" title)
+                      'face '(:weight bold :height 1.1)))
+  (insert (propertize (make-string (+ 8 (length title)) ?-) 'face 'shadow))
+  (insert "\n"))
 
 (defun emacs-anki--ensure-inline-help-line (&optional mode)
   (let ((inhibit-read-only t))
@@ -250,7 +518,8 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
   [["Study"
     ("SPC" "Reveal" emacs-anki-study-show-answer)
     ("u" "Undo" emacs-anki-study-undo)
-    ("n" "Next" emacs-anki-study-next)]
+    ("n" "Next" emacs-anki-study-next)
+    ("L" "Layout" emacs-anki-study-layout-menu)]
    ["Answers"
     ("a" "Again" emacs-anki-study-answer-again)
     ("h" "Hard" emacs-anki-study-answer-hard)
@@ -261,6 +530,14 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
     ("b" "Browser" emacs-anki-browser)
     ("s" "Stats" emacs-anki-stats)
     ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-study-layout-menu ()
+  "Study layout menu."
+  [["Study Layout"
+    ("a" "Auto" emacs-anki-study-layout-auto)
+    ("f" "Fullscreen" emacs-anki-study-layout-fullscreen)
+    ("h" "Horizontal half (left/right)" emacs-anki-study-layout-horizontal-half)
+    ("v" "Vertical half (top/bottom)" emacs-anki-study-layout-vertical-half)]])
 
 (transient-define-prefix emacs-anki-menu-browser ()
   "Browser-focused command menu."
@@ -410,6 +687,74 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
       (user-error "Could not locate collection.media directory"))
     (expand-file-name filename media-dir)))
 
+(defun emacs-anki--file-url-to-path (url)
+  (when (and (stringp url) (string-prefix-p "file://" url))
+    (url-unhex-string (substring url (length "file://")))))
+
+(defun emacs-anki--image-max-width-pixels ()
+  (when (display-graphic-p)
+    (let* ((window (and (window-live-p emacs-anki--render-window)
+                        emacs-anki--render-window))
+           (char-width (max 1 (or (and window (frame-char-width (window-frame window)))
+                                  (frame-char-width)
+                                  8)))
+           (override (and emacs-anki--render-max-width-chars
+                          (integerp emacs-anki--render-max-width-chars)
+                          (> emacs-anki--render-max-width-chars 0)
+                          (* char-width emacs-anki--render-max-width-chars)))
+           (window-pixels (ignore-errors (window-pixel-width window)))
+           (frame-pixels (ignore-errors (frame-pixel-width (and window (window-frame window)))))
+           (pixel-width (cond
+                         (override override)
+                         ((and (numberp window-pixels) (> window-pixels 0)) window-pixels)
+                         ((and (numberp frame-pixels) (> frame-pixels 0)) frame-pixels)
+                         (t nil))))
+      (when pixel-width
+        (max 100 (floor (* emacs-anki-image-max-width-ratio pixel-width)))))))
+
+(defun emacs-anki--resolve-image-src-path (src)
+  (cond
+   ((or (not (stringp src)) (string-empty-p src)) nil)
+   ((string-prefix-p "file://" src)
+    (emacs-anki--file-url-to-path src))
+   ((or (string-prefix-p "http://" src)
+        (string-prefix-p "https://" src)
+        (string-prefix-p "data:" src))
+    nil)
+   ((file-name-absolute-p src)
+    src)
+   (t
+    (let ((media-dir (emacs-anki--media-dir)))
+      (and media-dir (expand-file-name src media-dir))))))
+
+(defun emacs-anki--shr-tag-img (dom)
+  (let* ((src (dom-attr dom 'src))
+         (alt (or (dom-attr dom 'alt) "[image]"))
+         (file-path (emacs-anki--resolve-image-src-path src))
+         (max-width (emacs-anki--image-max-width-pixels)))
+    (condition-case _
+        (cond
+         ((not (display-graphic-p))
+          (insert (propertize (format "[Image: %s]" (or src alt)) 'face 'shadow)))
+         ((and file-path (file-readable-p file-path))
+          (let ((image (if max-width
+                           (create-image file-path nil nil :max-width max-width)
+                         (create-image file-path nil nil))))
+            (shr-ensure-newline)
+            (insert-image image alt)
+            (shr-ensure-newline)))
+         ((and emacs-anki--shr-default-tag-img
+               (or (and (stringp src) (string-prefix-p "http://" src))
+                   (and (stringp src) (string-prefix-p "https://" src))
+                   (and (stringp src) (string-prefix-p "data:" src))))
+          (funcall emacs-anki--shr-default-tag-img dom))
+         (t
+          (insert (format "[Image missing: %s]" (or src "")))))
+      (error
+       (if emacs-anki--shr-default-tag-img
+           (funcall emacs-anki--shr-default-tag-img dom)
+         (insert (format "[Image error: %s]" (or src ""))))))))
+
 (defun emacs-anki-play-media-file (filename)
   "Play media FILENAME from the active Anki collection.media directory."
   (interactive "sMedia filename: ")
@@ -490,9 +835,9 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
              (insert " "))
     (insert "\n")))
 
-(defun emacs-anki--insert-html-section-with-media (html card side)
+(defun emacs-anki--insert-html-section-with-media (html card side &optional audio-html)
   (let* ((clean-html (emacs-anki--strip-media-tokens html))
-         (audio-files (emacs-anki--audio-files-for-side html card side))
+         (audio-files (emacs-anki--audio-files-for-side (or audio-html html) card side))
          (label (if (eq side 'q) "Q" "A")))
     (emacs-anki--insert-rendered-html clean-html)
     (insert "\n")
@@ -566,7 +911,9 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
              :sentinel #'emacs-anki--process-sentinel)))
     (set-process-query-on-exit-flag emacs-anki--proc nil)
     (setq emacs-anki--read-buffer ""
-          emacs-anki--sync-auth-ready nil))
+          emacs-anki--sync-auth-ready nil
+          emacs-anki--bridge-script-mtime
+          (nth 5 (file-attributes emacs-anki-bridge-script))))
   (emacs-anki--install-auto-sync-hooks)
   (emacs-anki--ensure-auto-sync-timer)
   (emacs-anki--schedule-startup-auto-sync)
@@ -580,16 +927,29 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
   (emacs-anki--cancel-auto-sync-timer)
   (setq emacs-anki--startup-sync-done nil
         emacs-anki--sync-auth-ready nil
-        emacs-anki--collection-path-cache nil)
+        emacs-anki--collection-path-cache nil
+        emacs-anki--bridge-script-mtime nil)
   (when (emacs-anki--process-live-p)
     (delete-process emacs-anki--proc)
     (setq emacs-anki--proc nil)
     (message "emacs-anki bridge stopped")))
 
+(defun emacs-anki--bridge-script-newer-p ()
+  (let ((mtime (nth 5 (file-attributes emacs-anki-bridge-script))))
+    (and emacs-anki--bridge-script-mtime
+         mtime
+         (time-less-p emacs-anki--bridge-script-mtime mtime))))
+
+(defun emacs-anki--maybe-restart-stale-bridge ()
+  (when (and (emacs-anki--process-live-p)
+             (emacs-anki--bridge-script-newer-p))
+    (emacs-anki-stop)))
+
 (defun emacs-anki--next-id ()
   (setq emacs-anki--seq (1+ emacs-anki--seq)))
 
 (defun emacs-anki--request (api &optional args timeout)
+  (emacs-anki--maybe-restart-stale-bridge)
   (unless (emacs-anki--process-live-p)
     (emacs-anki-start))
   (let* ((id (emacs-anki--next-id))
@@ -771,6 +1131,12 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
     (emacs-anki--ensure-inline-help-line major-mode)
     (goto-char (point-min))
     (forward-line 2)))
+
+(defun emacs-anki--after-tabulated-list-print (&rest _)
+  (when (derived-mode-p 'emacs-anki-decks-mode)
+    (emacs-anki--decorate-tabulated-buffer)))
+
+(advice-add 'tabulated-list-print :after #'emacs-anki--after-tabulated-list-print)
 
 (defun emacs-anki-settings ()
   "Open package settings."
@@ -1016,22 +1382,53 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
 
 (defvar emacs-anki--deck-table-rows nil)
 
+(defun emacs-anki--deck-display-name (fullname)
+  (let* ((parts (split-string (or fullname "") "::" t))
+         (depth (max 0 (1- (length parts))))
+         (name (if parts (car (last parts)) (or fullname ""))))
+    (if (= depth 0)
+        name
+      (concat (make-string (* 2 depth) ? ) "- " name))))
+
 (defun emacs-anki--deck-entry (row)
   (let* ((name (or (alist-get 'fullname row nil nil #'equal) ""))
+         (display-name (emacs-anki--deck-display-name name))
          (new (or (alist-get 'newCount row nil nil #'equal) 0))
          (lrn (or (alist-get 'lrnCount row nil nil #'equal) 0))
          (rev (or (alist-get 'revCount row nil nil #'equal) 0))
          (total (+ new lrn rev)))
-    (list name (vector name
+    (list name (vector display-name
                        (number-to-string new)
                        (number-to-string lrn)
                        (number-to-string rev)
                        (number-to-string total)))))
 
 (defun emacs-anki--deck-at-point ()
-  (let ((entry (tabulated-list-get-entry)))
-    (when entry
-      (aref entry 0))))
+  (tabulated-list-get-id))
+
+(defun emacs-anki-decks-sort ()
+  "Sort current decks table and keep inline help styling."
+  (interactive)
+  (unless tabulated-list-sort-key
+    (let* ((first-col (and (vectorp tabulated-list-format)
+                           (> (length tabulated-list-format) 0)
+                           (aref tabulated-list-format 0)))
+           (name (if (vectorp first-col)
+                     (aref first-col 0)
+                   (car-safe first-col))))
+      (when name
+        (setq tabulated-list-sort-key (cons name nil)))))
+  (condition-case _
+      (tabulated-list-sort)
+    (user-error
+     (tabulated-list-print t)))
+  (emacs-anki--decorate-tabulated-buffer))
+
+(defun emacs-anki-decks-col-sort (event)
+  "Sort decks table by clicked header EVENT and restore deck buffer styling."
+  (interactive "e")
+  (tabulated-list-col-sort event)
+  (emacs-anki--decorate-tabulated-buffer))
 
 (defun emacs-anki-decks-start-study ()
   "Open study screen for deck at point."
@@ -1046,6 +1443,8 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
     (set-keymap-parent map tabulated-list-mode-map)
     (emacs-anki--add-common-nav-bindings map)
     (emacs-anki--install-menu-bar map)
+    (define-key map [remap tabulated-list-sort] #'emacs-anki-decks-sort)
+    (define-key map [remap tabulated-list-col-sort] #'emacs-anki-decks-col-sort)
     (define-key map (kbd "RET") #'emacs-anki-decks-start-study)
     (define-key map (kbd "r") #'emacs-anki-decks-start-study)
     map))
@@ -1106,16 +1505,24 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
          (start (point))
          (media-base (emacs-anki--media-base-url))
          (shr-base (or media-base shr-base))
-         (shr-use-fonts t)
+         (shr-width (max 20
+                         (or emacs-anki--render-max-width-chars
+                             (and (window-live-p emacs-anki--render-window)
+                                  (window-body-width emacs-anki--render-window t))
+                             80)))
+         (fill-column shr-width)
+         (shr-use-fonts emacs-anki--render-use-fonts)
          (shr-use-colors t)
-         (shr-inhibit-images nil))
+         (shr-inhibit-images nil)
+         (emacs-anki--shr-default-tag-img (symbol-function 'shr-tag-img)))
     (insert raw)
     (let ((end (point)))
       (condition-case _
           (let ((dom (libxml-parse-html-region start end)))
             (delete-region start end)
             (goto-char start)
-            (shr-insert-document dom))
+            (cl-letf (((symbol-function 'shr-tag-img) #'emacs-anki--shr-tag-img))
+              (shr-insert-document dom)))
         (error
          (delete-region start end)
          (goto-char start)
@@ -1194,7 +1601,65 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
              (emacs-anki--study-answer-options)
              "  "))
 
-(defun emacs-anki--insert-study-answer-buttons ()
+(defun emacs-anki--study-window ()
+  (or (get-buffer-window "*emacs-anki-study*" t)
+      (selected-window)))
+
+(defun emacs-anki--study-window-width ()
+  (let ((window (emacs-anki--study-window)))
+    (if (window-live-p window)
+        (window-total-width window)
+      (window-total-width))))
+
+(defun emacs-anki--study-window-height ()
+  (let ((window (emacs-anki--study-window)))
+    (if (window-live-p window)
+        (window-total-height window)
+      (window-total-height))))
+
+(defun emacs-anki--study-layout-resolved ()
+  (pcase emacs-anki-study-layout
+    ('auto
+     (let ((width (emacs-anki--study-window-width))
+           (height (emacs-anki--study-window-height)))
+       (cond
+        ((and (>= width emacs-anki-study-auto-fullscreen-min-width)
+              (>= height emacs-anki-study-auto-fullscreen-min-height))
+         'fullscreen)
+        ((<= width 120)
+         'vertical-half)
+        ((> (/ (float width) (max 1.0 height)) 1.35) 'horizontal-half)
+        (t 'vertical-half))))
+    (_ emacs-anki-study-layout)))
+
+(defun emacs-anki-study-set-layout (layout)
+  "Set study answer layout to LAYOUT and refresh current study view."
+  (setq emacs-anki-study-layout layout)
+  (when emacs-anki--study-card
+    (emacs-anki--study-render))
+  (message "Study layout: %s" (symbol-name (emacs-anki--study-layout-resolved))))
+
+(defun emacs-anki-study-layout-auto ()
+  "Use automatic study layout selection."
+  (interactive)
+  (emacs-anki-study-set-layout 'auto))
+
+(defun emacs-anki-study-layout-fullscreen ()
+  "Use fullscreen (single buffer) study layout."
+  (interactive)
+  (emacs-anki-study-set-layout 'fullscreen))
+
+(defun emacs-anki-study-layout-vertical-half ()
+  "Use vertical half (top/bottom split) study layout."
+  (interactive)
+  (emacs-anki-study-set-layout 'vertical-half))
+
+(defun emacs-anki-study-layout-horizontal-half ()
+  "Use horizontal half (left/right split) study layout."
+  (interactive)
+  (emacs-anki-study-set-layout 'horizontal-half))
+
+(defun emacs-anki--insert-study-answer-buttons (&optional pane-width)
   (let ((options (emacs-anki--study-answer-options emacs-anki--study-card)))
     (insert (propertize "Answer Actions: " 'face 'shadow))
     (dolist (opt options)
@@ -1202,17 +1667,206 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
              (label (nth 1 opt))
              (key (nth 2 opt))
              (interval (nth 3 opt))
+             (rating (nth 4 opt))
+             (face (pcase rating
+                     ("again" 'emacs-anki-answer-again-face)
+                     ("hard" 'emacs-anki-answer-hard-face)
+                     ("good" 'emacs-anki-answer-good-face)
+                     ("easy" 'emacs-anki-answer-easy-face)
+                     (_ 'default)))
              (suffix (if (and interval (not (string-empty-p interval)))
                          (format " (%s)" interval)
                        "")))
         (insert-text-button
          (format "[%s %s%s]" key label suffix)
+         'face face
          'follow-link t
-         'action (lambda (_btn)
-                   (emacs-anki-study-answer ease)))
+          'action (lambda (_btn)
+                    (emacs-anki-study-answer ease)))
         (insert " ")))
     (insert "\n")
-    (insert (propertize "TAB/Shift-TAB to move  RET to trigger\n" 'face 'shadow))))
+    (insert (propertize (if (and pane-width (< pane-width 56))
+                            "TAB/S-TAB move  RET run\n"
+                          "TAB/Shift-TAB to move  RET to trigger\n")
+                        'face 'shadow))))
+
+(defun emacs-anki--grid-ready-p ()
+  (or (featurep 'grid)
+      (require 'grid nil t)))
+
+(defun emacs-anki--string-line-count (text)
+  (if (and (featurep 'enlight) (fboundp 'enlight--count-lines))
+      (enlight--count-lines text)
+    (with-temp-buffer
+      (insert text)
+      (count-lines (point-min) (point-max)))))
+
+(defun emacs-anki--string-max-line-width (text)
+  (if (and (featurep 'enlight) (fboundp 'enlight--longest-line-length))
+      (enlight--longest-line-length text)
+    (apply #'max (cons 1 (mapcar #'string-width (split-string text "\n"))))))
+
+(defun emacs-anki--study-question-panel-string (front &optional pane-width)
+  (with-temp-buffer
+    (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
+          (emacs-anki--render-use-fonts nil))
+      (emacs-anki--insert-section-heading "Question")
+      (emacs-anki--insert-study-markers emacs-anki--study-card)
+      (emacs-anki--insert-html-section-with-media front emacs-anki--study-card 'q))
+    (buffer-string)))
+
+(defun emacs-anki--extract-answer-side-html (html)
+  (let ((raw (or html "")))
+    (or (when (string-match "<hr[^>]*id=['\"]?answer['\"]?[^>]*>" raw)
+          (string-trim-left (substring raw (match-end 0))))
+        (when (string-match "<hr[^>]*>" raw)
+          (string-trim-left (substring raw (match-end 0))))
+        raw)))
+
+(defun emacs-anki--normalize-grid-panel-content (content pane-width)
+  (if (not pane-width)
+      content
+    (let* ((limit (max 10 (- pane-width 6)))
+           (lines (split-string (or content "") "\n" nil))
+           (normalized
+            (mapcar (lambda (line)
+                      (if (string-match-p "\\`-\\{20,\\}\\'" line)
+                          (make-string (min limit (length line)) ?-)
+                        line))
+                    lines)))
+      (string-join normalized "\n"))))
+
+(defun emacs-anki--study-answer-panel-string (back &optional pane-width)
+  (with-temp-buffer
+    (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
+          (emacs-anki--render-use-fonts nil))
+      (emacs-anki--insert-section-heading "Answer")
+      (emacs-anki--insert-html-section-with-media (emacs-anki--extract-answer-side-html back)
+                                                  emacs-anki--study-card
+                                                  'a
+                                                  back))
+    (emacs-anki--normalize-grid-panel-content (buffer-string) pane-width)))
+
+(defun emacs-anki--study-pane-width (layout total-width)
+  (let* ((available (max 20 (- total-width 2)))
+         (candidate (pcase layout
+                      ('horizontal-half (max 30 (/ (- total-width 3) 2)))
+                      ('fullscreen (max 42 (min 120 (floor (* total-width 0.78)))))
+                      (_ (max 42 (min 120 (floor (* total-width 0.92))))))))
+    (max 20 (min candidate available))))
+
+(defun emacs-anki--study-single-pane-width (total-width)
+  (let* ((available (max 20 (- total-width 2)))
+         (candidate (max 42 (min 120 (floor (* total-width 0.92))))))
+    (max 20 (min candidate available))))
+
+(defun emacs-anki--study-effective-layout (layout include-answer total-width)
+  (if (and include-answer
+           (eq layout 'horizontal-half)
+           (< (emacs-anki--study-pane-width 'horizontal-half total-width)
+              emacs-anki-study-horizontal-min-pane-width))
+      'vertical-half
+    layout))
+
+(defun emacs-anki--study-autoplay-token (card side)
+  (list side
+        (or (alist-get 'cardId card nil nil #'equal)
+            (if (eq side 'q)
+                (cons (alist-get 'front card nil nil #'equal)
+                      (alist-get 'questionAudio card nil nil #'equal))
+              (cons (alist-get 'back card nil nil #'equal)
+                    (alist-get 'answerAudio card nil nil #'equal))))))
+
+(defun emacs-anki--study-play-first-audio (files)
+  (let ((remaining files)
+        (played nil))
+    (while (and remaining (not played))
+      (let ((candidate (car remaining)))
+        (setq remaining (cdr remaining))
+        (condition-case _
+            (progn
+              (emacs-anki-play-media-file candidate)
+              (setq played t))
+          (error nil))))
+    played))
+
+(defun emacs-anki--study-maybe-autoplay-audio ()
+  (when emacs-anki--study-card
+    (let* ((side (if emacs-anki--study-show-back 'a 'q))
+           (enabled (if (eq side 'q)
+                        emacs-anki-study-autoplay-question-audio
+                      emacs-anki-study-autoplay-answer-audio))
+           (html (if (eq side 'q)
+                     (or (alist-get 'front emacs-anki--study-card nil nil #'equal) "")
+                   (or (alist-get 'back emacs-anki--study-card nil nil #'equal) "")))
+           (files (and enabled
+                        (emacs-anki--audio-files-for-side html emacs-anki--study-card side)))
+           (token (emacs-anki--study-autoplay-token emacs-anki--study-card side)))
+      (unless (equal token emacs-anki--study-last-autoplay-token)
+        (if files
+            (if (emacs-anki--study-play-first-audio files)
+                (setq emacs-anki--study-last-autoplay-token token)
+              (message "Study audio autoplay skipped: no playable media file"))
+          (setq emacs-anki--study-last-autoplay-token token))))))
+
+(defun emacs-anki--pad-to-display-width (text width)
+  (let ((pad (- width (string-width text))))
+    (if (> pad 0)
+        (concat text (make-string pad ?\s))
+      text)))
+
+(defun emacs-anki--study-compose-horizontal (question answer pane-width)
+  (let* ((gap "   ")
+         (q-lines (split-string question "\n"))
+         (a-lines (split-string answer "\n"))
+         (line-count (max (length q-lines) (length a-lines)))
+         lines)
+    (dotimes (i line-count)
+      (let* ((q (or (nth i q-lines) ""))
+             (a (or (nth i a-lines) ""))
+             (q-fit (truncate-string-to-width q pane-width 0 nil))
+             (a-fit (truncate-string-to-width a pane-width 0 nil)))
+        (push (concat (emacs-anki--pad-to-display-width q-fit pane-width)
+                      gap
+                      (emacs-anki--pad-to-display-width a-fit pane-width))
+              lines)))
+    (string-join (nreverse lines) "\n")))
+
+(defun emacs-anki--study-grid-string (layout front back &optional include-answer)
+  (let* ((width (max 60 (emacs-anki--study-window-width)))
+         (effective-layout (emacs-anki--study-effective-layout layout include-answer width))
+         (pane-width (if include-answer
+                         (emacs-anki--study-pane-width effective-layout width)
+                       (emacs-anki--study-single-pane-width width)))
+         (question (emacs-anki--study-question-panel-string front pane-width))
+         (answer (and include-answer
+                      (emacs-anki--study-answer-panel-string back pane-width))))
+    (cond
+     ((not include-answer)
+      question)
+     ((eq effective-layout 'horizontal-half)
+      (emacs-anki--study-compose-horizontal question answer pane-width))
+     (t
+      (concat question "\n\n" answer)))))
+
+(defun emacs-anki--study-window-size-change (_frame)
+  (let ((buffer (get-buffer "*emacs-anki-study*")))
+    (when (and buffer
+               (not emacs-anki--study-resize-guard)
+               (get-buffer-window buffer t))
+      (with-current-buffer buffer
+        (when (and (derived-mode-p 'emacs-anki-study-mode)
+                   emacs-anki--study-card)
+          (let ((emacs-anki--study-resize-guard t))
+            (emacs-anki--study-render)))))))
+
+(defun emacs-anki--insert-centered-content (content)
+  (let* ((line-count (emacs-anki--string-line-count content))
+         (max-width (emacs-anki--string-max-line-width content))
+         (top-margin (max 0 (/ (- (emacs-anki--study-window-height) line-count) 2))))
+    (insert-char ?\n top-margin)
+    (insert content)
+    `(space . (:align-to (- center ,(/ max-width 2))))))
 
 (defun emacs-anki--study-answer-by-rating (rating)
   (let* ((options (emacs-anki--study-answer-options emacs-anki--study-card))
@@ -1257,32 +1911,53 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
     (with-current-buffer buffer
       (read-only-mode -1)
       (erase-buffer)
+      (setq-local line-prefix nil)
+      (let ((emacs-anki--render-window (emacs-anki--study-window))
+            center-prefix)
       (if emacs-anki--study-card
-          (let* ((remaining (alist-get 'remaining emacs-anki--study-card nil nil #'equal))
-                 (new (or (alist-get 'newCount remaining nil nil #'equal) 0))
-                 (lrn (or (alist-get 'lrnCount remaining nil nil #'equal) 0))
-                 (rev (or (alist-get 'revCount remaining nil nil #'equal) 0))
+          (let* ((emacs-anki--study-card (emacs-anki--study-enrich-markers emacs-anki--study-card))
                  (front (or (alist-get 'front emacs-anki--study-card nil nil #'equal) ""))
-                 (back (or (alist-get 'back emacs-anki--study-card nil nil #'equal) "")))
-              (insert (format "Deck: %s\n" (or emacs-anki--study-deck "(current)")))
-              (insert (format "Remaining New/Learn/Review: %s/%s/%s\n\n" new lrn rev))
-              (insert "Question\n--------\n")
-              (emacs-anki--insert-html-section-with-media front emacs-anki--study-card 'q)
-              (insert "\n\n")
-               (if emacs-anki--study-show-back
-                   (progn
-                     (insert "Answer\n------\n")
-                     (emacs-anki--insert-html-section-with-media back emacs-anki--study-card 'a)
-                     (insert (format "\nRate: %s\n" (emacs-anki--study-answer-hint)))
-                     (emacs-anki--insert-study-answer-buttons))
-                 (insert "Press SPC to reveal answer.\n")))
-         (insert "No cards due.\n"))
-       (when (and emacs-anki--study-card emacs-anki--study-show-back (emacs-anki--xwidget-available-p))
-         (emacs-anki--render-card-webkit
-          (format "Deck: %s" (or emacs-anki--study-deck "(current)"))
-          (alist-get 'front emacs-anki--study-card nil nil #'equal)
-          (alist-get 'back emacs-anki--study-card nil nil #'equal)))
-       (emacs-anki--finalize-special-buffer #'emacs-anki-study-mode))
+                 (back (or (alist-get 'back emacs-anki--study-card nil nil #'equal) ""))
+                 (layout (emacs-anki--study-layout-resolved))
+                 (effective-layout (emacs-anki--study-effective-layout
+                                    layout
+                                    emacs-anki--study-show-back
+                                    (max 60 (emacs-anki--study-window-width)))))
+            (when emacs-anki-study-show-overview
+              (let* ((remaining (alist-get 'remaining emacs-anki--study-card nil nil #'equal))
+                     (new (or (alist-get 'newCount remaining nil nil #'equal) 0))
+                     (lrn (or (alist-get 'lrnCount remaining nil nil #'equal) 0))
+                     (rev (or (alist-get 'revCount remaining nil nil #'equal) 0)))
+                (emacs-anki--insert-study-overview emacs-anki--study-deck new lrn rev)))
+            (if emacs-anki--study-show-back
+                (progn
+                  (let ((content (emacs-anki--study-grid-string effective-layout front back t)))
+                    (if (eq effective-layout 'fullscreen)
+                        (setq center-prefix (emacs-anki--insert-centered-content content))
+                      (insert content)))
+                  (insert "\n")
+                  (emacs-anki--insert-study-answer-buttons
+                   (emacs-anki--study-pane-width effective-layout
+                                                 (emacs-anki--study-window-width))))
+              (let ((content (emacs-anki--study-grid-string effective-layout front nil nil)))
+                (if (eq effective-layout 'fullscreen)
+                    (setq center-prefix (emacs-anki--insert-centered-content content))
+                  (insert content)))
+              (insert "\n")
+              (insert "Press SPC to reveal answer.\n"))
+            )
+          (insert "No cards due.\n"))
+        (when (and emacs-anki--study-card emacs-anki--study-show-back (emacs-anki--xwidget-available-p))
+          (emacs-anki--render-card-webkit
+           (format "Deck: %s" (or emacs-anki--study-deck "(current)"))
+           (alist-get 'front emacs-anki--study-card nil nil #'equal)
+           (alist-get 'back emacs-anki--study-card nil nil #'equal)))
+        (emacs-anki--finalize-special-buffer #'emacs-anki-study-mode)
+        (when center-prefix
+          (setq-local line-prefix center-prefix))
+        (if emacs-anki--study-card
+            (emacs-anki--study-maybe-autoplay-audio)
+          (setq emacs-anki--study-last-autoplay-token nil))))
     (pop-to-buffer buffer)))
 
 (defun emacs-anki-study-next ()
@@ -1366,6 +2041,7 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
     (define-key map (kbd "RET") #'push-button)
     (define-key map (kbd "n") #'emacs-anki-study-next)
     (define-key map (kbd "u") #'emacs-anki-study-undo)
+    (define-key map (kbd "L") #'emacs-anki-study-layout-menu)
     (emacs-anki--add-common-nav-bindings map)
     (emacs-anki--install-menu-bar map)
     map))
@@ -1441,9 +2117,11 @@ When DECK is non-nil, study that deck."
       (let ((fields (alist-get 'fields card nil nil #'equal)))
         (dolist (pair fields)
           (insert (format "%s: %s\n" (car pair) (cdr pair)))))
-      (insert "\nFront HTML\n----------\n")
+      (insert "\n")
+      (emacs-anki--insert-section-heading "Question")
       (emacs-anki--insert-html-section-with-media (or (alist-get 'front card nil nil #'equal) "") card 'q)
-      (insert "\n\nBack HTML\n---------\n")
+      (insert "\n\n")
+      (emacs-anki--insert-section-heading "Answer")
       (emacs-anki--insert-html-section-with-media (or (alist-get 'back card nil nil #'equal) "") card 'a)
       (when (emacs-anki--xwidget-available-p)
         (emacs-anki--render-card-webkit

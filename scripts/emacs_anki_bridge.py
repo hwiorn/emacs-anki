@@ -163,6 +163,30 @@ class Bridge:
                 files.append(filename)
         return files
 
+    @staticmethod
+    def _card_user_flag(card: Any) -> int:
+        for method_name in ("user_flag", "userFlag"):
+            getter = getattr(card, method_name, None)
+            if callable(getter):
+                try:
+                    return max(0, min(7, int(getter())))
+                except Exception:
+                    pass
+        raw = getattr(card, "flags", 0)
+        try:
+            return max(0, min(7, int(raw) & 0b111))
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _card_marked(card: Any) -> bool:
+        try:
+            note = card.note()
+            tags = getattr(note, "tags", [])
+            return any(str(tag).lower() == "marked" for tag in tags)
+        except Exception:
+            return False
+
     def _has_running_sync(self) -> bool:
         with self._sync_lock:
             return any(
@@ -261,6 +285,8 @@ class Bridge:
             "cardId": int(card.id),
             "noteId": int(card.nid),
             "deckId": int(card.did),
+            "flag": self._card_user_flag(card),
+            "marked": self._card_marked(card),
             "front": card.question(),
             "back": card.answer(),
             "ansButtonCount": len(answer_options),
@@ -344,6 +370,8 @@ class Bridge:
             "cardId": int(card.id),
             "noteId": int(note.id),
             "deck": col.decks.name(card.did),
+            "flag": self._card_user_flag(card),
+            "marked": self._card_marked(card),
             "fields": fields,
             "tags": list(note.tags),
             "front": card.question(),

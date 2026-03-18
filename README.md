@@ -13,7 +13,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Entry screen (deck-first): `M-x emacs-anki`
 - Dashboard/home: `M-x emacs-anki-home`
 - Deck table: `M-x emacs-anki-decks` (`RET` starts study on selected deck)
-- Study: `M-x emacs-anki-study` (answer keys `1..4`, `SPC` reveal, `u` undo)
+- Study: `M-x emacs-anki-study` (`SPC` reveal, answer keys `1..4` or `A/H/G/E`, `TAB`/`S-TAB`/`RET` for action buttons, `L` layout menu: auto/fullscreen/horizontal-left-right/vertical-top-bottom; in `auto`, layout switches with window size across fullscreen/horizontal/vertical, question/answer audio auto-play on card show/reveal, deck/remaining header hidden by default, and markers line shows `Marked` plus full Anki flag colors when present)
 - Browser: `M-x emacs-anki-browser`
 - Stats: `M-x emacs-anki-stats` (`shr` default, optional xwidget)
 - Sync: `M-x emacs-anki-sync`

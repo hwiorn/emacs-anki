@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "emacs-mcp": {
+      "command": "npx",
+      "args": [
+        "-y", "@keegancsmith/emacs-mcp-server"
+      ]
+    }
+  }
+}
