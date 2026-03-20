@@ -12,11 +12,43 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 
 - Entry screen (deck-first): `M-x emacs-anki`
 - Dashboard/home: `M-x emacs-anki-home`
-- Deck table: `M-x emacs-anki-decks` (`RET` starts study on selected deck)
-- Study: `M-x emacs-anki-study` (`SPC` reveal, answer keys `1..4` or `A/H/G/E`, `TAB`/`S-TAB`/`RET` for action buttons, `L` layout menu: auto/fullscreen/horizontal-left-right/vertical-top-bottom; in `auto`, layout switches with window size across fullscreen/horizontal/vertical, question/answer audio auto-play on card show/reveal, deck/remaining header hidden by default, and markers line shows `Marked` plus full Anki flag colors when present)
-- Browser: `M-x emacs-anki-browser`
+- Deck table: `M-x emacs-anki-decks`
+  - `RET`/`r`/`d` opens deck detail (Anki-like pre-study screen); `P` creates query-based custom filtered study; `C` create deck; `i/I` import/default+advanced; `x/X` export/default+advanced; `R` rebuild filtered deck, `E` empty filtered deck, `O` show filtered order labels.
+  - Deck detail: `RET` starts study, `P` custom study, `B` browse deck query, `R/E/O` filtered deck actions, `d` back to deck list.
+  - **Hierarchy-Aware Sorting**: Sorting by any column (name, new, learn, review, total) preserves the deck tree structure, keeping parent and child subtrees contiguous.
+- Study: `M-x emacs-anki-study` (`SPC` reveal, `t` typed-input entry for type-answer templates, answer keys `1..4` or `A/H/G/E`, `TAB`/`S-TAB`/`RET` for action buttons, `L` layout menu, `f` set user flag (0-7), `m` toggle marked tag, `z` toggle leech tag (info only), `j/J` add/remove tags; layouts: auto/fullscreen/horizontal-left-right/vertical-top-bottom. In `auto`, layout switches with window size across fullscreen/horizontal/vertical, question/answer audio auto-play on card show/reveal, deck/remaining header hidden by default, and markers line shows `Marked`, `Leech`, and full Anki flag colors when present.)
+  - Leech note: `z` edits the note tag directly. Scheduler lapse logic can add/remove `leech` again later.
+  - Script-template note: JavaScript-heavy templates (for example Memrise-style templates) render as simplified fallback in terminal; in GUI, xwidget auto-opens by default (`emacs-anki-auto-webview-for-script-templates`).
+- Cloze: question heading shows cloze index (`Question (Cloze N)`) and marks typed cloze cards as `Question (Cloze N, Type)`; cloze answer rendering keeps full answer HTML (no forced `<hr>` split), and cards with type-answer markers (for example MemCloze `[[type:cloze:Text]]`) prompt typed input before reveal.
+- Browser: `M-x emacs-anki-browser` opens browser results; use `/` for Anki query search, `Q` for search-cards style entry, `h` for query examples, and `P` to create a filtered study deck from selected rows/current row.
+  - Status edits in browser: `S/U/B/M/N/F` (suspend/unsuspend/bury/bury-note/unbury/forget), `f` flag, `m` toggle marked tag, `z` toggle leech tag (info only), `t/T` add/remove tags, `K` reschedule, `D` set due.
+  - Leech note: this toggles only the `leech` tag on the note. It does not clear lapse history.
+  - Scheduler: `D` set due date string, `K` reschedule interval range (`min-max` days)
+  - Example queries: `tag:*foo*`, `tag:leech`, `deck:foo::bar`, `note:Cloze`, `prop:lapses>7`, `(tag:foo or tag:bar) -is:buried`
+- Browser entry behavior for `[b]` is configurable via `emacs-anki-browser-entry-behavior`:
+  - `search-first` (default): opens the search prompt first.
+  - `open`: immediately shows all browser results.
+- Card Editing: open a card detail (`RET` in browser) then press `e`
+  - Hybrid session workflow: overview buffer + per-field editor (`e` in overview)
+  - **Discoverability**: `C-c C-c` (Save), `C-c C-k` (Cancel), and per-field media insert `C-c C-m`
+- Media v1:
+  - Supports adding media files, importing media, and field reference insertion.
+  - **Constraint**: No physical deletion from the collection's media storage to ensure data safety in this phase.
+- Card scheduler actions in study/browser/card views: `S` suspend, `U` unsuspend, `B` bury card, `M` bury note, `N` unbury, `F` forget, `f` set flag, `D` set due, `K` interval-range reschedule
+- Browser/card quick tag actions: `t` add tags, `T` remove tags
 - Stats: `M-x emacs-anki-stats` (`shr` default, optional xwidget)
 - Sync: `M-x emacs-anki-sync`
+- Import: `M-x emacs-anki-import-file` (`.apkg/.colpkg` package import and CSV/text import)
+- Export: `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
+- Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
+- CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)
+- Advanced export: `M-x emacs-anki-export-file-advanced` (format-specific media/scheduling/legacy and text-column toggles)
+  - Format selection guide:
+    - Import: `emacs-anki-import-file` prompts format (`auto`, `package`, `csv/text`); `auto` resolves by extension (`.apkg/.colpkg/.zip` => package, others => CSV/text)
+    - Export: `emacs-anki-export-file` always prompts format (`apkg`, `colpkg`, `notes_txt`, `cards_txt`)
+    - Use advanced commands when you need explicit scheduling/media/deck-config or CSV delimiter/duplicate handling options
+- Custom study/scheduling status:
+  - Implemented: deck custom-study (`P` in deck view), browser selected-card custom-study (`P` in browser), filtered deck rebuild/empty/order-labels (`R/E/O`), card due-date override (`D`), interval-range reschedule (`K`), forget/reset (`F`), suspend/bury/unbury actions
 - Plugins list: `M-x emacs-anki-plugins`
 - Settings: `M-x emacs-anki-settings`
 
@@ -24,6 +56,9 @@ UI notes:
 - Deck list is the first screen (Anki-like start flow).
 - Each screen prints a one-line key guide in buffer body.
 - `?` opens transient command menu, and right-click (`mouse-3`) opens mouse popup menu.
+- Tag-edit key split is intentional: study uses `j/J`, while browser/card views use `t/T`.
+- Leech toggles are informational tag edits; they do not reset lapse history.
+- Script-template cards may include helper markup that is hidden in Anki WebView; terminal rendering now strips common helper blocks for cleaner fallback output.
 - `g` refreshes the current emacs-anki screen while keeping key hints intact.
 - `c` opens settings from all emacs-anki screens.
 - Stats opens immediately with default period; press `p` in stats buffer to change period.
@@ -83,6 +118,7 @@ Run checks:
 
 ```bash
 python3 -m py_compile scripts/emacs_anki_bridge.py
+python3 -m unittest discover -s test -p "test_bridge.py" -q
 emacs -Q --batch -L lisp -f batch-byte-compile lisp/emacs-anki.el test/emacs-anki-test.el
 emacs -Q --batch -L lisp -L test -l test/emacs-anki-test.el -f ert-run-tests-batch-and-exit
 ```

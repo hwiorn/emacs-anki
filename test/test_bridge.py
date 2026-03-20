@@ -1,0 +1,1043 @@
+import unittest
+import tempfile
+import os
+
+from scripts.emacs_anki_bridge import Bridge
+
+
+class _FakeChanges:
+    def __init__(self, count):
+        self.count = count
+
+
+class _FakeDecks:
+    def __init__(self, *, filtered=True, deck_lookup=None):
+        self.filtered = filtered
+        self.deck_lookup = deck_lookup or {}
+
+    def is_filtered(self, deck_id):
+        return self.filtered
+
+    def by_name(self, name):
+        return self.deck_lookup.get(name)
+
+
+class _FakeSched:
+    def __init__(self):
+        self.rebuild_called = False
+        self.empty_called = False
+
+    def rebuild_filtered_deck(self, _deck_id):
+        self.rebuild_called = True
+        return _FakeChanges(4)
+
+    def empty_filtered_deck(self, _deck_id):
+        self.empty_called = True
+
+
+class _FakeChangesCounter:
+    def __init__(self, count):
+        self.count = count
+
+
+class _FakeCard:
+    def __init__(self, nid):
+        self.nid = nid
+
+
+class _FakeBurySched:
+    def __init__(self):
+        self.last_bury_cards = None
+        self.last_bury_notes = None
+
+    def bury_cards(self, card_ids):
+        self.last_bury_cards = list(card_ids)
+        return _FakeChangesCounter(len(card_ids))
+
+    def bury_notes(self, note_ids):
+        self.last_bury_notes = list(note_ids)
+        return _FakeChangesCounter(len(note_ids))
+
+
+class _FakeCol:
+    def __init__(self, *, filtered=True, deck_lookup=None):
+        self.decks = _FakeDecks(filtered=filtered, deck_lookup=deck_lookup)
+        self.sched = _FakeSched()
+
+
+class BridgeFilteredDeckTests(unittest.TestCase):
+    def _bridge_with_col(self, col):
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: col
+        return bridge
+
+    def test_filtered_rebuild_rejects_non_filtered_deck(self):
+        col = _FakeCol(filtered=False)
+        bridge = self._bridge_with_col(col)
+        with self.assertRaisesRegex(ValueError, "not a filtered deck"):
+            bridge.filtered_deck_rebuild({"deckId": 12})
+        self.assertFalse(col.sched.rebuild_called)
+
+    def test_filtered_empty_rejects_non_filtered_deck(self):
+        col = _FakeCol(filtered=False)
+        bridge = self._bridge_with_col(col)
+        with self.assertRaisesRegex(ValueError, "not a filtered deck"):
+            bridge.filtered_deck_empty({"deckId": 12})
+        self.assertFalse(col.sched.empty_called)
+
+    def test_filtered_rebuild_accepts_deck_name_lookup(self):
+        col = _FakeCol(filtered=True, deck_lookup={"Filtered::Today": {"id": 15}})
+        bridge = self._bridge_with_col(col)
+        result = bridge.filtered_deck_rebuild({"deck": "Filtered::Today"})
+        self.assertEqual(result["count"], 4)
+        self.assertTrue(col.sched.rebuild_called)
+
+
+class BridgeDeckTests(unittest.TestCase):
+    def test_deck_create_returns_id_and_name(self):
+        class _FakeChangesWithId:
+            def __init__(self, id_value):
+                self.id = id_value
+
+        class _FakeDeckManager:
+            def __init__(self):
+                self.created_name = None
+
+            def add_normal_deck_with_name(self, name):
+                self.created_name = name
+                return _FakeChangesWithId(321)
+
+        class _FakeCol:
+            def __init__(self):
+                self.decks = _FakeDeckManager()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.deck_create({"name": "Lang::Korean"})
+
+        self.assertEqual(result["deckId"], 321)
+        self.assertEqual(result["name"], "Lang::Korean")
+        self.assertEqual(bridge._col.decks.created_name, "Lang::Korean")
+
+    def test_deck_create_requires_non_empty_name(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "name is required"):
+            bridge.deck_create({"name": "   "})
+
+    def test_dispatch_routes_deck_create(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.deck_create = lambda args: {"deckId": 77, "name": args["name"]}
+
+        result = bridge.dispatch("deck_create", {"name": "Lang::JP"})
+
+        self.assertEqual(result["deckId"], 77)
+        self.assertEqual(result["name"], "Lang::JP")
+
+    def test_filtered_deck_create_sets_search_terms_and_rebuilds(self):
+        class _SearchTerm:
+            def __init__(self):
+                self.search = ""
+                self.limit = 0
+                self.order = 0
+
+        class _SearchTerms(list):
+            def add(self):
+                term = _SearchTerm()
+                self.append(term)
+                return term
+
+        class _FilteredConfig:
+            def __init__(self):
+                self.search_terms = _SearchTerms()
+                self.reschedule = False
+                self.preview_delay = 0
+
+        class _FilteredDeck:
+            def __init__(self):
+                self.id = 0
+                self.name = ""
+                self.allow_empty = False
+                self.config = _FilteredConfig()
+
+        class _FakeSched:
+            def __init__(self):
+                self.filtered = _FilteredDeck()
+                self.updated = None
+                self.rebuilt = None
+
+            def get_or_create_filtered_deck(self, did):
+                self.filtered.id = int(did)
+                return self.filtered
+
+            def add_or_update_filtered_deck(self, deck):
+                self.updated = deck
+                return _FakeChanges(0)
+
+            def rebuild_filtered_deck(self, did):
+                self.rebuilt = int(did)
+                return _FakeChanges(12)
+
+        class _FakeDecks:
+            def __init__(self):
+                self.created = None
+
+            def new_filtered(self, name):
+                self.created = name
+                return 55
+
+        class _FakeCol:
+            def __init__(self):
+                self.decks = _FakeDecks()
+                self.sched = _FakeSched()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.filtered_deck_create(
+            {
+                "name": "Filtered::Selection Test",
+                "query": "cid:1,2,3",
+                "limit": 3,
+                "order": 6,
+                "rebuild": True,
+                "allowEmpty": True,
+                "reschedule": True,
+            }
+        )
+
+        self.assertEqual(result["deckId"], 55)
+        self.assertEqual(result["count"], 12)
+        self.assertEqual(bridge._col.decks.created, "Filtered::Selection Test")
+        self.assertEqual(bridge._col.sched.rebuilt, 55)
+        self.assertEqual(len(bridge._col.sched.updated.config.search_terms), 1)
+        term = bridge._col.sched.updated.config.search_terms[0]
+        self.assertEqual(term.search, "cid:1,2,3")
+        self.assertEqual(term.limit, 3)
+        self.assertEqual(term.order, 6)
+
+    def test_dispatch_routes_filtered_deck_create(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.filtered_deck_create = lambda args: {
+            "deckId": 99,
+            "name": args["name"],
+            "query": args["query"],
+        }
+
+        result = bridge.dispatch(
+            "filtered_deck_create",
+            {"name": "Filtered::X", "query": "cid:1,2"},
+        )
+
+        self.assertEqual(result["deckId"], 99)
+        self.assertEqual(result["name"], "Filtered::X")
+
+    def test_deck_tree_flat_includes_parent_rows_and_keeps_hierarchy_order(self):
+        class _DeckName:
+            def __init__(self, name):
+                self.name = name
+
+        class _DeckNode:
+            def __init__(
+                self, name, new_count, learn_count, review_count, children=None
+            ):
+                self.name = name
+                self.new_count = new_count
+                self.learn_count = learn_count
+                self.review_count = review_count
+                self.children = children or []
+
+        class _FakeDecks:
+            @staticmethod
+            def all_names_and_ids(skip_empty_default=False, include_filtered=True):
+                return [
+                    _DeckName("Parent"),
+                    _DeckName("Parent::Child"),
+                    _DeckName("Parent::Sibling"),
+                ]
+
+        class _FakeSched:
+            @staticmethod
+            def deck_due_tree():
+                return _DeckNode(
+                    "",
+                    0,
+                    0,
+                    0,
+                    children=[
+                        _DeckNode(
+                            "Parent::Child",
+                            2,
+                            1,
+                            0,
+                            children=[],
+                        ),
+                    ],
+                )
+
+        class _FakeCol:
+            def __init__(self):
+                self.decks = _FakeDecks()
+                self.sched = _FakeSched()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        rows = bridge.deck_tree_flat()
+        names = [row["fullname"] for row in rows]
+        self.assertEqual(names, ["Parent", "Parent::Child", "Parent::Sibling"])
+        self.assertEqual(rows[0]["newCount"], 0)
+        self.assertEqual(rows[1]["newCount"], 2)
+
+    def test_deck_tree_flat_synthesizes_missing_ancestor_rows(self):
+        class _DeckName:
+            def __init__(self, name):
+                self.name = name
+
+        class _DeckNode:
+            def __init__(
+                self, name, new_count, learn_count, review_count, children=None
+            ):
+                self.name = name
+                self.new_count = new_count
+                self.learn_count = learn_count
+                self.review_count = review_count
+                self.children = children or []
+
+        class _FakeDecks:
+            @staticmethod
+            def all_names_and_ids(skip_empty_default=False, include_filtered=True):
+                return [_DeckName("Solo::Leaf")]
+
+        class _FakeSched:
+            @staticmethod
+            def deck_due_tree():
+                return _DeckNode(
+                    "",
+                    0,
+                    0,
+                    0,
+                    children=[
+                        _DeckNode(
+                            "Solo::Leaf",
+                            1,
+                            0,
+                            0,
+                            children=[],
+                        ),
+                    ],
+                )
+
+        class _FakeCol:
+            def __init__(self):
+                self.decks = _FakeDecks()
+                self.sched = _FakeSched()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        rows = bridge.deck_tree_flat()
+        names = [row["fullname"] for row in rows]
+        self.assertEqual(names, ["Solo", "Solo::Leaf"])
+        self.assertEqual(rows[0]["newCount"], 0)
+        self.assertEqual(rows[1]["newCount"], 1)
+
+
+class BridgeImportExportTests(unittest.TestCase):
+    def test_resolve_export_format_prefers_request(self):
+        self.assertEqual(
+            Bridge._resolve_export_format("/tmp/out.txt", {"format": "cards_txt"}),
+            "cards_txt",
+        )
+
+    def test_resolve_export_format_from_extension(self):
+        self.assertEqual(Bridge._resolve_export_format("/tmp/out.apkg", {}), "apkg")
+        self.assertEqual(Bridge._resolve_export_format("/tmp/out.colpkg", {}), "colpkg")
+        self.assertEqual(Bridge._resolve_export_format("/tmp/out.txt", {}), "notes_txt")
+
+    def test_import_requires_existing_file(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "not found"):
+            bridge.import_file({"path": "/tmp/definitely-missing.emacs-anki.csv"})
+
+    def test_import_csv_metadata_requires_existing_file(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "CSV file not found"):
+            bridge.import_csv_metadata(
+                {"path": "/tmp/definitely-missing.emacs-anki.csv"}
+            )
+
+
+class BridgeStudyCardTypeTests(unittest.TestCase):
+    def test_study_card_type_info_reports_basic(self):
+        class _Card:
+            @staticmethod
+            def note_type():
+                return {"type": 0}
+
+        bridge = Bridge.__new__(Bridge)
+        card_type, cloze_index = bridge._study_card_type_info(_Card())
+        self.assertEqual(card_type, "basic")
+        self.assertIsNone(cloze_index)
+
+    def test_study_card_type_info_reports_cloze_with_index(self):
+        class _Card:
+            ord = 2
+
+            @staticmethod
+            def note_type():
+                return {"type": 1}
+
+        bridge = Bridge.__new__(Bridge)
+        card_type, cloze_index = bridge._study_card_type_info(_Card())
+        self.assertEqual(card_type, "cloze")
+        self.assertEqual(cloze_index, 3)
+
+    def test_study_typed_answer_info_extracts_prompt_and_expected_for_cloze(self):
+        bridge = Bridge.__new__(Bridge)
+        front = (
+            '<div class="mem-typing"><label class="mem-typeprompt">Definition</label>'
+            "[[type:cloze:Text]]</div>"
+        )
+        back = (
+            '<div class="mem-question">'
+            '<span class="cloze" data-ordinal="2">[...]</span></div>'
+            '<div class="card-content back">'
+            '<span class="cloze" data-ordinal="2">word2</span></div>'
+        )
+        required, prompt, expected = bridge._study_typed_answer_info(
+            "cloze", 2, front, back
+        )
+        self.assertTrue(required)
+        self.assertEqual(prompt, "Definition")
+        self.assertEqual(expected, "word2")
+
+    def test_study_typed_answer_info_returns_disabled_without_markers(self):
+        bridge = Bridge.__new__(Bridge)
+        required, prompt, expected = bridge._study_typed_answer_info(
+            "basic", None, "<div>front</div>", "<div>back</div>"
+        )
+        self.assertFalse(required)
+        self.assertEqual(prompt, "")
+        self.assertEqual(expected, "")
+
+    def test_import_csv_metadata_returns_preview(self):
+        class _Row:
+            def __init__(self, vals):
+                self.vals = vals
+
+        class _FakeMeta:
+            delimiter = 4
+            column_labels = ["Front", "Back"]
+            preview = [_Row(["a", "b"]), _Row(["c", "d"])]
+            is_html = False
+            tags_column = 0
+
+        class _FakeCol:
+            def get_csv_metadata(self, path, delimiter):
+                return _FakeMeta()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+        with tempfile.NamedTemporaryFile(suffix=".csv") as tmp:
+            result = bridge.import_csv_metadata(
+                {"path": tmp.name, "delimiter": "COMMA"}
+            )
+        self.assertEqual(result["delimiter"], 4)
+        self.assertEqual(result["columnLabels"], ["Front", "Back"])
+        self.assertEqual(result["preview"], [["a", "b"], ["c", "d"]])
+
+
+class BridgeBrowserCardTests(unittest.TestCase):
+    def test_browser_card_includes_card_type_and_cloze_index(self):
+        class _FakeNote(dict):
+            def __init__(self):
+                super().__init__({"Text": "{{c1::x}}", "Extra": "note"})
+                self.id = 202
+                self.tags = ["marked", "leech"]
+
+        class _FakeCard:
+            def __init__(self):
+                self.id = 101
+                self.nid = 202
+                self.did = 303
+                self.ord = 1
+                self._note = _FakeNote()
+
+            @staticmethod
+            def note_type():
+                return {"type": 1}
+
+            def note(self):
+                return self._note
+
+            @staticmethod
+            def question():
+                return "<div>{{c2::word}}</div>"
+
+            @staticmethod
+            def answer():
+                return "<div>{{c2::word}}</div>"
+
+            @staticmethod
+            def question_av_tags():
+                return []
+
+            @staticmethod
+            def answer_av_tags():
+                return []
+
+            @staticmethod
+            def replay_question_audio_on_answer_side():
+                return False
+
+        class _FakeDecks:
+            @staticmethod
+            def name(_did):
+                return "Default"
+
+        class _FakeCol:
+            def __init__(self):
+                self.decks = _FakeDecks()
+
+            @staticmethod
+            def get_card(_cid):
+                return _FakeCard()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.browser_card({"cardId": 101})
+
+        self.assertEqual(result["cardType"], "cloze")
+        self.assertEqual(result["clozeIndex"], 2)
+        self.assertTrue(result["marked"])
+        self.assertTrue(result["leech"])
+        self.assertIn("typedAnswerRequired", result)
+
+    def test_export_requires_deck_for_deck_formats(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._run_export = lambda *_: 0
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "deck.apkg")
+            with self.assertRaisesRegex(ValueError, "deck or deckId is required"):
+                bridge.export_file({"path": out_path, "format": "apkg"})
+
+    def test_export_colpkg_does_not_require_deck(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._run_export = lambda *_: 8
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "collection.colpkg")
+            result = bridge.export_file({"path": out_path, "format": "colpkg"})
+            self.assertEqual(result["format"], "colpkg")
+            self.assertEqual(result["deckId"], None)
+            self.assertEqual(result["count"], 8)
+
+    def test_colpkg_export_captures_count_before_close_and_resets_handle(self):
+        class _FakeCol:
+            def __init__(self):
+                self.closed = False
+
+            def card_count(self):
+                if self.closed:
+                    raise RuntimeError("collection already closed")
+                return 22
+
+            def export_collection_package(self, out_path, include_media, legacy):
+                self.closed = True
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+        count = bridge._run_export("colpkg", "/tmp/dummy.colpkg", {})
+        self.assertEqual(count, 22)
+        self.assertIsNone(bridge._col)
+
+
+class BridgeMediaImportTests(unittest.TestCase):
+    def test_media_import_returns_canonical_filename(self):
+        class _FakeMedia:
+            def add_file(self, path):
+                self.path = path
+                return "image_1.png"
+
+        class _FakeCol:
+            def __init__(self):
+                self.media = _FakeMedia()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
+            result = bridge.media_import({"path": tmp.name})
+
+        self.assertEqual(result["filename"], "image_1.png")
+        self.assertTrue(
+            result["path"].endswith(os.path.basename(bridge._col.media.path))
+        )
+
+    def test_media_import_requires_existing_path(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "Media file not found"):
+            bridge.media_import({"path": "/tmp/not-real-media-file.mp3"})
+
+    def test_dispatch_routes_media_import(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.media_import = lambda args: {"filename": "x.png", "path": args["path"]}
+
+        result = bridge.dispatch("media_import", {"path": "/tmp/a.png"})
+
+        self.assertEqual(result["filename"], "x.png")
+
+    def test_media_import_duplicate_returns_backend_renamed_filename(self):
+        class _FakeMedia:
+            def add_file(self, _path):
+                return "image (1).png"
+
+        class _FakeCol:
+            def __init__(self):
+                self.media = _FakeMedia()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
+            result = bridge.media_import({"path": tmp.name})
+
+        self.assertEqual(result["filename"], "image (1).png")
+
+
+class BridgeNoteUpdateTests(unittest.TestCase):
+    def _bridge_with_note(self):
+        class _FakeNote(dict):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+        class _FakeCol:
+            def __init__(self):
+                self.note = _FakeNote()
+                self.updated = False
+
+            def get_note(self, _note_id):
+                return self.note
+
+            def update_note(self, _note):
+                self.updated = True
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+        return bridge
+
+    def test_note_update_rejects_non_list_tags(self):
+        bridge = self._bridge_with_note()
+        with self.assertRaisesRegex(ValueError, "tags must be a list of strings"):
+            bridge.note_update({"noteId": 1, "fields": {"Front": "Q"}, "tags": "a b"})
+
+    def test_note_update_rejects_non_string_tags(self):
+        bridge = self._bridge_with_note()
+        with self.assertRaisesRegex(ValueError, "tags must be a list of strings"):
+            bridge.note_update(
+                {"noteId": 1, "fields": {"Front": "Q"}, "tags": ["ok", 1]}
+            )
+
+    def test_note_update_accepts_valid_tags_and_updates_note(self):
+        bridge = self._bridge_with_note()
+        result = bridge.note_update(
+            {"noteId": 1, "fields": {"Front": "Q", "Back": "A"}, "tags": ["x", "y"]}
+        )
+        self.assertTrue(result)
+        self.assertEqual(bridge._col.note["Front"], "Q")
+        self.assertEqual(bridge._col.note["Back"], "A")
+        self.assertEqual(bridge._col.note.tags, ["x", "y"])
+        self.assertTrue(bridge._col.updated)
+
+
+class BridgeNoteCreateTests(unittest.TestCase):
+    def _bridge_with_collection(self):
+        class _FakeCardRow:
+            def __init__(self, card_id):
+                self.id = int(card_id)
+
+        class _FakeNote(dict):
+            def __init__(self, field_names, note_id, card_ids):
+                super().__init__({name: "" for name in field_names})
+                self.tags = []
+                self.id = int(note_id)
+                self._cards = [_FakeCardRow(cid) for cid in card_ids]
+
+            def cards(self):
+                return list(self._cards)
+
+        class _FakeModels:
+            def __init__(self):
+                self._by_name = {
+                    "Basic": {
+                        "name": "Basic",
+                        "flds": [{"name": "Front"}, {"name": "Back"}],
+                    },
+                    "Cloze": {
+                        "name": "Cloze",
+                        "flds": [{"name": "Text"}, {"name": "Back Extra"}],
+                    },
+                }
+
+            def by_name(self, name):
+                return self._by_name.get(name)
+
+            def current(self):
+                return self._by_name["Basic"]
+
+        class _FakeDecks:
+            @staticmethod
+            def by_name(name):
+                if name == "ClozeOrder::c1c2-check":
+                    return {"id": 55}
+                if name == "Default":
+                    return {"id": 1}
+                return None
+
+        class _FakeCol:
+            def __init__(self):
+                self.models = _FakeModels()
+                self.decks = _FakeDecks()
+                self.added_note = None
+                self.added_deck_id = None
+
+            def new_note(self, model):
+                model_name = str(model.get("name") or "")
+                if model_name == "Cloze":
+                    return _FakeNote(["Text", "Back Extra"], 7001, [9001, 9002])
+                return _FakeNote(["Front", "Back"], 7002, [9003])
+
+            def add_note(self, note, deck_id):
+                self.added_note = note
+                self.added_deck_id = int(deck_id)
+                return len(note.cards())
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+        return bridge
+
+    def test_note_create_creates_note_with_fields_tags_and_deck(self):
+        bridge = self._bridge_with_collection()
+
+        result = bridge.note_create(
+            {
+                "deck": "ClozeOrder::c1c2-check",
+                "noteType": "Cloze",
+                "fields": {
+                    "Text": "{{c1::alpha}} {{c2::beta}}",
+                    "Back Extra": "seq-check",
+                },
+                "tags": ["mcp", "seq"],
+            }
+        )
+
+        self.assertEqual(result["deckId"], 55)
+        self.assertEqual(result["noteType"], "Cloze")
+        self.assertEqual(result["noteId"], 7001)
+        self.assertEqual(result["cardIds"], [9001, 9002])
+        self.assertEqual(result["cardsCreated"], 2)
+        self.assertEqual(bridge._col.added_deck_id, 55)
+        self.assertEqual(bridge._col.added_note["Text"], "{{c1::alpha}} {{c2::beta}}")
+        self.assertEqual(bridge._col.added_note["Back Extra"], "seq-check")
+        self.assertEqual(bridge._col.added_note.tags, ["mcp", "seq"])
+
+    def test_note_create_rejects_empty_fields(self):
+        bridge = self._bridge_with_collection()
+        with self.assertRaisesRegex(ValueError, "fields must be a non-empty object"):
+            bridge.note_create({"deck": "Default", "fields": {}})
+
+    def test_note_create_rejects_unknown_note_type(self):
+        bridge = self._bridge_with_collection()
+        with self.assertRaisesRegex(ValueError, "Note type not found"):
+            bridge.note_create(
+                {
+                    "deck": "Default",
+                    "noteType": "Nope",
+                    "fields": {"Front": "Q", "Back": "A"},
+                }
+            )
+
+    def test_note_create_rejects_unknown_field_name(self):
+        bridge = self._bridge_with_collection()
+        with self.assertRaisesRegex(ValueError, "Unknown fields"):
+            bridge.note_create(
+                {
+                    "deck": "Default",
+                    "fields": {"Nope": "Q"},
+                }
+            )
+
+    def test_dispatch_routes_note_create(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        captured = {}
+
+        def _fake_note_create(args):
+            captured["args"] = args
+            return {"noteId": 77, "cardsCreated": 2}
+
+        bridge.note_create = _fake_note_create
+        payload = {
+            "deck": "ClozeOrder::c1c2-check",
+            "noteType": "Cloze",
+            "fields": {"Text": "{{c1::x}} {{c2::y}}"},
+        }
+        result = bridge.dispatch("note_create", payload)
+
+        self.assertEqual(result["noteId"], 77)
+        self.assertEqual(result["cardsCreated"], 2)
+        self.assertEqual(captured["args"], payload)
+
+
+class BridgeSchedulerActionTests(unittest.TestCase):
+    def test_cards_bury_as_note_uses_bury_notes(self):
+        class _FakeCol:
+            def __init__(self):
+                self.sched = _FakeBurySched()
+
+            def get_card(self, cid):
+                return _FakeCard(9000 + int(cid))
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.cards_bury({"cardIds": [7, 9], "asNote": True})
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(bridge._col.sched.last_bury_notes, [9007, 9009])
+        self.assertIsNone(bridge._col.sched.last_bury_cards)
+
+    def test_cards_bury_without_as_note_uses_bury_cards(self):
+        class _FakeCol:
+            def __init__(self):
+                self.sched = _FakeBurySched()
+
+            def get_card(self, _cid):
+                raise AssertionError("get_card should not be called for card bury")
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.cards_bury({"cardIds": [11]})
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(bridge._col.sched.last_bury_cards, [11])
+        self.assertIsNone(bridge._col.sched.last_bury_notes)
+
+    def test_cards_set_flag_calls_collection_api(self):
+        class _FakeCol:
+            def __init__(self):
+                self.flag = None
+                self.cids = None
+
+            def set_user_flag_for_cards(self, flag, cids):
+                self.flag = int(flag)
+                self.cids = list(cids)
+                return _FakeChangesCounter(len(cids))
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.cards_set_flag({"cardIds": [4, 8], "flag": 3})
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["flag"], 3)
+        self.assertEqual(bridge._col.flag, 3)
+        self.assertEqual(bridge._col.cids, [4, 8])
+
+    def test_cards_set_flag_rejects_out_of_range(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "between 0 and 7"):
+            bridge.cards_set_flag({"cardIds": [2], "flag": 9})
+
+    def test_cards_set_flag_requires_flag(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "flag is required"):
+            bridge.cards_set_flag({"cardIds": [2]})
+
+    def test_cards_set_flag_rejects_non_integer(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "flag must be an integer"):
+            bridge.cards_set_flag({"cardIds": [2], "flag": "blue"})
+
+    def test_cards_reschedule_uses_due_range_with_bang_suffix(self):
+        class _FakeSched:
+            def __init__(self):
+                self.calls = []
+
+            def set_due_date(self, card_ids, days):
+                self.calls.append((list(card_ids), days))
+
+        class _FakeCol:
+            def __init__(self):
+                self.sched = _FakeSched()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.cards_reschedule(
+            {"cardIds": [4, 8], "minDays": 3, "maxDays": 9}
+        )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["days"], "3-9!")
+        self.assertEqual(bridge._col.sched.calls, [([4, 8], "3-9!")])
+
+    def test_cards_reschedule_rejects_invalid_range(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "maxDays must be >= minDays"):
+            bridge.cards_reschedule({"cardIds": [1], "minDays": 7, "maxDays": 2})
+
+    def test_dispatch_routes_cards_reschedule(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.cards_reschedule = lambda args: {
+            "count": len(args["cardIds"]),
+            "minDays": int(args["minDays"]),
+            "maxDays": int(args["maxDays"]),
+        }
+
+        result = bridge.dispatch(
+            "cards_reschedule", {"cardIds": [7], "minDays": 1, "maxDays": 4}
+        )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["minDays"], 1)
+        self.assertEqual(result["maxDays"], 4)
+
+    def test_dispatch_routes_cards_set_flag(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.cards_set_flag = lambda args: {"count": 1, "flag": int(args["flag"])}
+
+        result = bridge.dispatch("cards_set_flag", {"cardIds": [1], "flag": 4})
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["flag"], 4)
+
+    def test_note_tags_add_uses_note_ids_from_card_ids(self):
+        class _FakeTagManager:
+            def __init__(self):
+                self.note_ids = None
+                self.tags = None
+
+            def bulk_add(self, note_ids, tags):
+                self.note_ids = list(note_ids)
+                self.tags = tags
+                return _FakeChangesCounter(len(note_ids))
+
+        class _FakeCol:
+            def __init__(self):
+                self.tags = _FakeTagManager()
+
+            def get_card(self, cid):
+                return _FakeCard(8000 + int(cid))
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.note_tags_add(
+            {"cardIds": [3, 5], "tags": ["korean", "grammar"]}
+        )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["noteIds"], [8003, 8005])
+        self.assertEqual(result["tags"], ["korean", "grammar"])
+        self.assertEqual(bridge._col.tags.note_ids, [8003, 8005])
+        self.assertEqual(bridge._col.tags.tags, "korean grammar")
+
+    def test_note_tags_remove_accepts_note_ids_and_string_tags(self):
+        class _FakeTagManager:
+            def __init__(self):
+                self.note_ids = None
+                self.tags = None
+
+            def bulk_remove(self, note_ids, tags):
+                self.note_ids = list(note_ids)
+                self.tags = tags
+                return _FakeChangesCounter(len(note_ids))
+
+        class _FakeCol:
+            def __init__(self):
+                self.tags = _FakeTagManager()
+
+            def get_card(self, _cid):
+                raise AssertionError(
+                    "get_card should not be called when noteIds provided"
+                )
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+
+        result = bridge.note_tags_remove({"noteIds": [42], "tags": "korean grammar"})
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["noteIds"], [42])
+        self.assertEqual(result["tags"], ["korean", "grammar"])
+        self.assertEqual(bridge._col.tags.note_ids, [42])
+        self.assertEqual(bridge._col.tags.tags, "korean grammar")
+
+    def test_note_tags_add_requires_tags(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "tags is required"):
+            bridge.note_tags_add({"noteIds": [1], "tags": []})
+
+    def test_dispatch_routes_note_tags_add(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        captured = {}
+
+        def _fake_note_tags_add(args):
+            captured["args"] = args
+            return {"count": 1, "tags": list(args["tags"])}
+
+        bridge.note_tags_add = _fake_note_tags_add
+        payload = {"cardIds": [1], "tags": ["x"]}
+        result = bridge.dispatch("note_tags_add", payload)
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["tags"], ["x"])
+        self.assertEqual(captured["args"], payload)
+
+    def test_dispatch_routes_note_tags_remove(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        captured = {}
+
+        def _fake_note_tags_remove(args):
+            captured["args"] = args
+            return {"count": 1, "tags": list(args["tags"])}
+
+        bridge.note_tags_remove = _fake_note_tags_remove
+        payload = {"cardIds": [2], "tags": ["x"]}
+        result = bridge.dispatch("note_tags_remove", payload)
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["tags"], ["x"])
+        self.assertEqual(captured["args"], payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

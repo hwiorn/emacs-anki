@@ -1,8 +1,10 @@
 ;;; emacs-anki-test.el --- Tests for emacs-anki -*- lexical-binding: t; -*-
 
 (require 'ert)
-(require 'cl-lib)
-(setq load-prefer-newer t)
+;; Ensure the lisp directory is on the load-path for tests
+(let ((root (file-name-directory (or load-file-name (buffer-file-name)))))
+  (when (and root (file-directory-p (expand-file-name "lisp" root)))
+    (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki)
 
 (ert-deftest emacs-anki-deck-entry-builds-total ()
@@ -42,7 +44,7 @@
     (with-current-buffer "*emacs-anki*"
       (should (derived-mode-p 'emacs-anki-mode))
       (should (search-forward "Current Deck" nil t))
-      (should (search-forward "Decks -> RET to Study" nil t))
+      (should (search-forward "Decks -> RET for deck detail -> RET to Study" nil t))
       (should (search-forward "Browser" nil t)))))
 
 (ert-deftest emacs-anki-entry-opens-decks-screen ()
@@ -53,7 +55,7 @@
       (emacs-anki)
       (should called))))
 
-(ert-deftest emacs-anki-decks-enter-opens-study ()
+(ert-deftest emacs-anki-decks-enter-opens-detail ()
   (let (called-deck)
     (cl-letf (((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional _args _timeout)
@@ -63,15 +65,26 @@
                                         (lrnCount . 2)
                                         (revCount . 3))) )
                    (_ (error "Unexpected API %s" api)))))
-              ((symbol-function 'emacs-anki-study)
-               (lambda (deck)
-                 (setq called-deck deck)))
-              ((symbol-function 'emacs-anki--deck-at-point)
-               (lambda () "Default")))
+               ((symbol-function 'emacs-anki-deck)
+                (lambda (deck)
+                  (setq called-deck deck)))
+               ((symbol-function 'emacs-anki--deck-at-point)
+                  (lambda () "Default")))
       (emacs-anki-decks)
       (with-current-buffer "*emacs-anki-decks*"
-        (emacs-anki-decks-start-study))
+        (emacs-anki-decks-open-detail))
       (should (equal called-deck "Default")))))
+
+(ert-deftest emacs-anki-deck-start-study-uses-current-deck-detail ()
+  (let (called-deck)
+    (cl-letf (((symbol-function 'emacs-anki-study)
+               (lambda (deck)
+                 (setq called-deck deck))))
+      (with-temp-buffer
+        (emacs-anki-deck-mode)
+        (setq-local emacs-anki--deck-current "Default")
+        (emacs-anki-decks-start-study)
+        (should (equal called-deck "Default"))))))
 
 (ert-deftest emacs-anki-study-flow-advances-cards ()
   (let ((state 0))
@@ -235,6 +248,13 @@
   (should-not (emacs-anki--study-card-marked-p '((marked . nil))))
   (should-not (emacs-anki--study-card-marked-p '((tags . ("foo" "bar"))))))
 
+(ert-deftest emacs-anki-study-card-leech-detects-bool-and-tags ()
+  (should (emacs-anki--study-card-leech-p '((leech . t))))
+  (should (emacs-anki--study-card-leech-p '((leech . "true"))))
+  (should (emacs-anki--study-card-leech-p '((tags . ("foo" "leech")))))
+  (should-not (emacs-anki--study-card-leech-p '((leech . nil))))
+  (should-not (emacs-anki--study-card-leech-p '((tags . ("foo" "bar"))))))
+
 (ert-deftest emacs-anki-study-enrich-markers-fills-missing-fields ()
   (let ((card '((cardId . 42)
                 (front . "Q")
@@ -257,6 +277,7 @@
         (card '((cardId . 43)
                 (flag . 2)
                 (marked . t)
+                (leech . nil)
                 (front . "Q")
                 (back . "A"))))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
@@ -332,6 +353,204 @@
     (should (string-match-p "I have a lot of work in March\\." panel))
     (should-not (string-match-p "I\\nhave\\na\\nlot\\nof\\nwork\\nin\\nMarch\\." panel))))
 
+(ert-deftest emacs-anki-study-answer-panel-cloze-keeps-full-back-html ()
+  (let ((emacs-anki--study-card '((front . "<span class=\"cloze\">[...]</span>")))
+        captured)
+    (cl-letf (((symbol-function 'emacs-anki--insert-html-section-with-media)
+               (lambda (html &rest _)
+                 (setq captured html)
+                 (insert "rendered"))))
+      (emacs-anki--study-answer-panel-string
+       "before<hr id='answer'>after <span class=\"cloze\">x</span>"
+       80)
+      (should (equal captured "before<hr id='answer'>after <span class=\"cloze\">x</span>")))))
+
+(ert-deftest emacs-anki-study-answer-panel-typed-cloze-prefers-back-content-div ()
+  (let ((emacs-anki--study-card '((cardType . "cloze") (typedAnswerRequired . t)))
+        captured)
+    (cl-letf (((symbol-function 'emacs-anki--insert-html-section-with-media)
+               (lambda (html &rest _)
+                 (setq captured html)
+                 (insert "rendered"))))
+      (emacs-anki--study-answer-panel-string
+       "<div class=\"mem-question\"><div>Q</div></div><div class=\"card-content back\"><div class=\"mem-field\"><h2>A</h2></div></div><script>noise()</script>"
+       80)
+      (should (string-match-p "card-content back" captured))
+      (should-not (string-match-p "mem-question" captured))
+      (should-not (string-match-p "<script" captured)))))
+
+(ert-deftest emacs-anki-study-answer-html-removes-hidden-blocks-for-typed-cloze ()
+  (let ((emacs-anki--study-card '((cardType . "cloze") (typedAnswerRequired . t)))
+        (html "<div class=\"card-content back\"><div>Visible</div><div class=\"mem-field hidden\"><h3>Hidden</h3></div></div>"))
+    (let ((rendered (emacs-anki--study-answer-html html)))
+      (should (string-match-p "Visible" rendered))
+      (should-not (string-match-p "Hidden" rendered)))))
+
+(ert-deftest emacs-anki-study-question-html-strips-type-markers-when-typed ()
+  (let ((emacs-anki--study-card '((typedAnswerRequired . t))))
+    (let ((rendered (emacs-anki--study-question-html "Prompt [[type:cloze:Text]] {{type:Text}}")))
+      (should (string-match-p "Prompt" rendered))
+      (should-not (string-match-p "\\[\\[type:" rendered))
+      (should-not (string-match-p "{{type:" rendered)))))
+
+(ert-deftest emacs-anki-study-cloze-index-prefers-backend-metadata ()
+  (should (= (emacs-anki--study-cloze-index '((cardType . "cloze") (clozeIndex . 4))) 4))
+  (should (= (emacs-anki--study-cloze-index '((front . "{{c1::x}}"))) 1))
+  (should (= (emacs-anki--study-cloze-index '((cardType . "basic"))) 1)))
+
+(ert-deftest emacs-anki-study-cloze-detection-respects-basic-metadata ()
+  (should-not (emacs-anki--study-cloze-card-p '((cardType . "basic")
+                                                  (front . "{{c1::x}}")
+                                                  (back . "<span class=\"cloze\">x</span>"))))
+  (should (emacs-anki--study-cloze-card-p '((cardType . "cloze")
+                                             (front . "Q")))))
+
+(ert-deftest emacs-anki-study-typed-required-prefers-explicit-metadata ()
+  (should (emacs-anki--study-typed-required-p '((typedAnswerRequired . t)
+                                                 (front . "<div>x</div>"))))
+  (should-not (emacs-anki--study-typed-required-p '((typedAnswerRequired . nil)
+                                                     (front . "[[type:cloze:Text]]"))))
+  (should (emacs-anki--study-typed-required-p '((front . "[[type:cloze:Text]]")))))
+
+(ert-deftest emacs-anki-study-typed-required-detects-js-typeans-fallback ()
+  (should (emacs-anki--study-typed-required-p
+           '((front . "<script>document.getElementById('typeans')</script>")))))
+
+(ert-deftest emacs-anki-study-typed-expected-falls-back-to-back-cloze-span ()
+  (let ((card '((cardType . "cloze")
+                (clozeIndex . 2)
+                (typedAnswerRequired . t)
+                (back . "<span class=\"cloze\" data-ordinal=\"2\">word2</span>"))))
+    (should (equal (emacs-anki--study-typed-expected card) "word2"))))
+
+(ert-deftest emacs-anki-study-typed-expected-skips-placeholder-and-uses-answer-span ()
+  (let ((card '((cardType . "cloze")
+                (front . "<span class=\"cloze\" data-ordinal=\"2\">[...]</span>")
+                (back . "<span class=\"cloze\" data-ordinal=\"2\">[...]</span><span class=\"cloze\" data-ordinal=\"2\">word2</span>")
+                (typedAnswerRequired . t))))
+    (should (equal (emacs-anki--study-cloze-index card) 2))
+    (should (equal (emacs-anki--study-typed-expected card) "word2"))))
+
+(ert-deftest emacs-anki-study-typed-expected-decodes-entity-and-nested-markup ()
+  (let ((card '((cardType . "cloze")
+                (clozeIndex . 1)
+                (typedAnswerRequired . t)
+                (back . "<span class=\"cloze\" data-ordinal=\"1\"><b>word&amp;1</b></span>"))))
+    (should (equal (emacs-anki--study-typed-expected card) "word&1"))))
+
+(ert-deftest emacs-anki-study-show-answer-prompts-for-typed-input ()
+  (let ((emacs-anki--study-card '((typedAnswerRequired . t)
+                                  (typedAnswerPrompt . "Definition")
+                                  (typedAnswerExpected . "word2")))
+        (emacs-anki--study-show-back nil)
+        prompted)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (prompt &rest _)
+                 (setq prompted prompt)
+                 "word2"))
+              ((symbol-function 'emacs-anki--study-render)
+               (lambda () nil)))
+      (emacs-anki-study-show-answer)
+      (should emacs-anki--study-show-back)
+      (should (equal prompted "Definition: "))
+      (should emacs-anki--study-typed-checked)
+      (should emacs-anki--study-typed-correct))))
+
+(ert-deftest emacs-anki-study-toggle-marked-updates-state-and-rpc ()
+  (let ((emacs-anki--study-card '((cardId . 101) (marked . nil)))
+        called-api
+        called-tags
+        rendered)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (setq called-api api
+                       called-tags (alist-get 'tags args nil nil #'equal))
+                 t))
+              ((symbol-function 'emacs-anki--study-render)
+               (lambda () (setq rendered t))))
+      (emacs-anki-study-toggle-marked)
+      (should (equal called-api "note_tags_add"))
+      (should (equal called-tags '("marked")))
+      (should rendered)
+      (should (eq (alist-get 'marked emacs-anki--study-card nil nil #'equal) t)))))
+
+(ert-deftest emacs-anki-study-toggle-leech-removes-existing-tag ()
+  (let ((emacs-anki--study-card '((cardId . 102) (leech . t)))
+        called-api)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                 (setq called-api api)
+                 t))
+              ((symbol-function 'emacs-anki--study-render)
+               (lambda () nil)))
+      (emacs-anki-study-toggle-leech)
+      (should (equal called-api "note_tags_remove"))
+      (should-not (alist-get 'leech emacs-anki--study-card nil nil #'equal)))))
+
+(ert-deftest emacs-anki-browser-toggle-marked-dispatches-tag-action ()
+  (let (called-api called-args)
+    (cl-letf (((symbol-function 'emacs-anki-browser--card-id-at-point)
+               (lambda () 77))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                  (if (equal api "browser_card")
+                      '((tags . ("foo" "marked")))
+                    (error "Unexpected api %s" api))))
+              ((symbol-function 'emacs-anki-browser--card-action)
+               (lambda (api args)
+                 (setq called-api api
+                       called-args args))))
+      (emacs-anki-browser-toggle-marked)
+      (should (equal called-api "note_tags_remove"))
+      (should (equal called-args '((tags . ("marked"))))))))
+
+(ert-deftest emacs-anki-browser-toggle-leech-dispatches-add-when-missing ()
+  (let (called-api)
+    (cl-letf (((symbol-function 'emacs-anki-browser--card-id-at-point)
+               (lambda () 78))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                 (if (equal api "browser_card")
+                     '((tags . ("foo")))
+                   (error "Unexpected api %s" api))))
+              ((symbol-function 'emacs-anki-browser--card-action)
+               (lambda (api _args)
+                 (setq called-api api))))
+      (emacs-anki-browser-toggle-leech)
+      (should (equal called-api "note_tags_add")))))
+
+(ert-deftest emacs-anki-study-question-panel-includes-cloze-index-heading ()
+  (let ((emacs-anki--study-card '((cardType . "cloze") (clozeIndex . 2)))
+        captured-title)
+    (cl-letf (((symbol-function 'emacs-anki--insert-section-heading)
+               (lambda (title)
+                 (setq captured-title title)
+                 (insert (format "=== %s ===\n" title))))
+              ((symbol-function 'emacs-anki--insert-study-markers)
+               (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki--insert-html-section-with-media)
+               (lambda (&rest _)
+                 (insert "q"))))
+      (emacs-anki--study-question-panel-string "front" 70)
+      (should (equal captured-title "Question (Cloze 2)")))))
+
+(ert-deftest emacs-anki-study-question-panel-includes-typed-cloze-heading ()
+  (let ((emacs-anki--study-card '((cardType . "cloze")
+                                  (clozeIndex . 2)
+                                  (typedAnswerRequired . t)))
+        captured-title)
+    (cl-letf (((symbol-function 'emacs-anki--insert-section-heading)
+               (lambda (title)
+                 (setq captured-title title)
+                 (insert (format "=== %s ===\n" title))))
+              ((symbol-function 'emacs-anki--insert-study-markers)
+               (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki--insert-html-section-with-media)
+               (lambda (&rest _)
+                 (insert "q"))))
+      (emacs-anki--study-question-panel-string "front" 70)
+      (should (equal captured-title "Question (Cloze 2, Type)")))))
+
 (ert-deftest emacs-anki-resolve-image-src-path-handles-relative-and-file-url ()
   (cl-letf (((symbol-function 'emacs-anki--media-dir)
              (lambda () "/tmp/collection.media")))
@@ -394,6 +613,123 @@
     (with-current-buffer "*emacs-anki-card*"
       (should (search-forward "Card 1" nil t))
       (should (search-forward "=== Answer ===" nil t)))))
+
+(ert-deftest emacs-anki-import-detected-format-uses-path-extension ()
+  (should (eq (emacs-anki--import-detected-format "/tmp/in.apkg") 'package))
+  (should (eq (emacs-anki--import-detected-format "/tmp/in.colpkg") 'package))
+  (should (eq (emacs-anki--import-detected-format "/tmp/in.zip") 'package))
+  (should (eq (emacs-anki--import-detected-format "/tmp/in.csv") 'csv))
+  (should (eq (emacs-anki--import-detected-format "/tmp/in.txt") 'csv)))
+
+(ert-deftest emacs-anki-import-file-rejects-package-choice-for-csv-extension ()
+  (should-error (emacs-anki-import-file "/tmp/in.csv" 'package)
+                :type 'user-error))
+
+(ert-deftest emacs-anki-import-file-csv-choice-can-preview-before-run ()
+  (let (preview-called run-args)
+    (cl-letf (((symbol-function 'emacs-anki--read-bool)
+               (lambda (&rest _) t))
+              ((symbol-function 'called-interactively-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki-import-csv-preview)
+               (lambda (path delimiter)
+                 (setq preview-called (list path delimiter))))
+              ((symbol-function 'emacs-anki--run-import)
+               (lambda (args)
+                 (setq run-args args))))
+      (emacs-anki-import-file "/tmp/in.csv" 'csv)
+      (should (equal preview-called '("/tmp/in.csv" "auto")))
+      (should (equal (alist-get 'path run-args nil nil #'equal) "/tmp/in.csv")))))
+
+(ert-deftest emacs-anki-read-export-format-maps-description-label-to-value ()
+  (cl-letf (((symbol-function 'completing-read)
+             (lambda (&rest _) "notes_txt - Notes text export")))
+    (should (equal (emacs-anki--read-export-format) "notes_txt"))))
+
+(ert-deftest emacs-anki-browser-study-selected-builds-cid-query-and-opens-study ()
+  (let (captured study-deck)
+    (cl-letf (((symbol-function 'emacs-anki-browser--selected-card-ids)
+               (lambda () '(11 22 33)))
+              ((symbol-function 'emacs-anki--filtered-deck-create)
+               (lambda (name query limit order)
+                 (setq captured (list name query limit order))
+                 '((count . 3))))
+              ((symbol-function 'emacs-anki-study)
+               (lambda (deck)
+                 (setq study-deck deck)))
+              ((symbol-function 'emacs-anki--mark-dirty)
+               (lambda () nil))
+              ((symbol-function 'message)
+               (lambda (&rest _) nil)))
+      (emacs-anki-browser-study-selected "Filtered::Selection Test" 3 "DUE")
+      (should (equal captured
+                     '("Filtered::Selection Test" "cid:11,22,33" 3 "DUE")))
+      (should (equal study-deck "Filtered::Selection Test")))))
+
+(ert-deftest emacs-anki-decks-custom-study-creates-filtered-deck-and-starts-study ()
+  (let (captured study-deck)
+    (cl-letf (((symbol-function 'emacs-anki--filtered-deck-create)
+               (lambda (name query limit order)
+                 (setq captured (list name query limit order))
+                 '((count . 7))))
+              ((symbol-function 'emacs-anki-study)
+               (lambda (deck)
+                 (setq study-deck deck)))
+              ((symbol-function 'emacs-anki--mark-dirty)
+               (lambda () nil))
+              ((symbol-function 'message)
+               (lambda (&rest _) nil)))
+      (emacs-anki-decks-custom-study "Filtered::Deck Custom" "deck:\"Default\" tag:foo" 25 "RANDOM")
+      (should (equal captured
+                     '("Filtered::Deck Custom" "deck:\"Default\" tag:foo" 25 "RANDOM")))
+      (should (equal study-deck "Filtered::Deck Custom")))))
+
+(ert-deftest emacs-anki-study-reschedule-card-calls-cards-reschedule-api ()
+  (let (api args)
+    (setq emacs-anki--study-card '((cardId . 88)))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (rpc-api &optional rpc-args _timeout)
+                 (setq api rpc-api
+                       args rpc-args)
+                 t))
+              ((symbol-function 'emacs-anki-study-next)
+               (lambda () nil))
+              ((symbol-function 'emacs-anki--mark-dirty)
+               (lambda () nil)))
+      (emacs-anki-study-reschedule-card 3 9)
+      (should (equal api "cards_reschedule"))
+      (should (equal (alist-get 'minDays args nil nil #'equal) 3))
+      (should (equal (alist-get 'maxDays args nil nil #'equal) 9)))))
+
+(ert-deftest emacs-anki-browser-reschedule-card-dispatches-through-browser-action ()
+  (let (api args)
+    (cl-letf (((symbol-function 'emacs-anki-browser--selected-card-ids)
+               (lambda () '(9 10)))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (rpc-api &optional rpc-args _timeout)
+                 (setq api rpc-api
+                       args rpc-args)
+                 t))
+              ((symbol-function 'emacs-anki--mark-dirty)
+               (lambda () nil))
+              ((symbol-function 'emacs-anki-browser-refresh)
+               (lambda () nil)))
+      (emacs-anki-browser-reschedule-card 2 6)
+      (should (equal api "cards_reschedule"))
+      (should (equal (alist-get 'cardIds args nil nil #'equal) '(9 10)))
+      (should (equal (alist-get 'minDays args nil nil #'equal) 2))
+      (should (equal (alist-get 'maxDays args nil nil #'equal) 6)))))
+
+(ert-deftest emacs-anki-card-reschedule-dispatches-through-card-action ()
+  (let (api args)
+    (cl-letf (((symbol-function 'emacs-anki--card-action)
+               (lambda (action extra)
+                 (setq api action
+                       args extra))))
+      (emacs-anki-card-reschedule 1 4)
+      (should (equal api "cards_reschedule"))
+      (should (equal (alist-get 'minDays args nil nil #'equal) 1))
+      (should (equal (alist-get 'maxDays args nil nil #'equal) 4)))))
 
 (ert-deftest emacs-anki-login-calls-sync-login-and-saves-email ()
   (let (api args)
@@ -504,11 +840,14 @@
       (should (equal stored '("store@example.com" "secret"))))))
 
 (ert-deftest emacs-anki-keybindings-and-mouse-menu-exist ()
+  (should (eq (lookup-key emacs-anki-decks-mode-map (kbd "RET")) #'emacs-anki-decks-open-detail))
   (should (eq (lookup-key emacs-anki-decks-mode-map (kbd "?")) #'emacs-anki-menu))
   (should (eq (lookup-key emacs-anki-decks-mode-map (kbd "g")) #'emacs-anki-refresh))
   (should (eq (lookup-key emacs-anki-decks-mode-map (kbd "c")) #'emacs-anki-settings))
   (should (eq (lookup-key emacs-anki-decks-mode-map [remap tabulated-list-sort]) #'emacs-anki-decks-sort))
   (should (eq (lookup-key emacs-anki-decks-mode-map [remap tabulated-list-col-sort]) #'emacs-anki-decks-col-sort))
+  (should (eq (lookup-key emacs-anki-decks-mode-map (kbd "TAB")) #'emacs-anki-decks-toggle-subtree))
+  (should (eq (lookup-key emacs-anki-decks-mode-map (kbd "B")) #'emacs-anki-decks-browse))
   (should (eq (lookup-key emacs-anki-decks-mode-map [down-mouse-3]) #'emacs-anki-popup-menu))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "l")) #'emacs-anki-login-command))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "A")) #'emacs-anki-study-answer-again))
@@ -516,10 +855,21 @@
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "G")) #'emacs-anki-study-answer-good))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "E")) #'emacs-anki-study-answer-easy))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "SPC")) #'emacs-anki-study-show-answer))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "t")) #'emacs-anki-study-type-answer))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "TAB")) #'forward-button))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "<backtab>")) #'backward-button))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "RET")) #'push-button))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "P")) #'emacs-anki-study-custom-study))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "R")) #'emacs-anki-study-filtered-rebuild))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "e")) #'emacs-anki-study-filtered-empty))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "m")) #'emacs-anki-study-toggle-marked))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "z")) #'emacs-anki-study-toggle-leech))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "j")) #'emacs-anki-study-tags-add))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "J")) #'emacs-anki-study-tags-remove))
+  (should (eq (lookup-key emacs-anki-deck-mode-map (kbd "RET")) #'emacs-anki-decks-start-study))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "L")) #'emacs-anki-study-layout-menu))
+  (should (eq (lookup-key emacs-anki-browser-mode-map (kbd "m")) #'emacs-anki-browser-toggle-marked))
+  (should (eq (lookup-key emacs-anki-browser-mode-map (kbd "z")) #'emacs-anki-browser-toggle-leech))
   (should (eq (lookup-key emacs-anki-browser-mode-map [down-mouse-3]) #'emacs-anki-popup-menu))
   (should (eq (lookup-key emacs-anki-plugins-mode-map (kbd "d")) #'emacs-anki-decks))
   (should (eq (lookup-key emacs-anki-mode-map (kbd "l")) #'emacs-anki-login-command))
@@ -530,6 +880,9 @@
     (cl-letf (((symbol-function 'emacs-anki-menu-study)
                (lambda ()
                  (setq called 'study)))
+              ((symbol-function 'emacs-anki-menu-deck)
+               (lambda ()
+                 (setq called 'deck)))
               ((symbol-function 'emacs-anki-menu-general)
                (lambda ()
                  (setq called 'general))))
@@ -537,6 +890,11 @@
         (emacs-anki-study-mode)
         (emacs-anki-menu)
         (should (eq called 'study)))
+      (setq called nil)
+      (with-temp-buffer
+        (emacs-anki-deck-mode)
+        (emacs-anki-menu)
+        (should (eq called 'deck)))
       (setq called nil)
       (with-temp-buffer
         (special-mode)
@@ -554,7 +912,15 @@
     (should (eq (get-text-property (match-beginning 0) 'face)
                 'emacs-anki-hint-label-face))))
 
-(ert-deftest emacs-anki-key-input-transitions-from-decks-to-study ()
+(ert-deftest emacs-anki-inline-help-line-browser-shows-browser-hints ()
+  (with-temp-buffer
+    (emacs-anki--insert-inline-help-line 'emacs-anki-browser-mode)
+    (goto-char (point-min))
+    (should (search-forward "[/]" nil t))
+    (should (search-forward "[t/T]" nil t))
+    (should (search-forward "[S/U/B/M/N/F]" nil t))))
+
+(ert-deftest emacs-anki-key-input-transitions-from-decks-to-deck-detail ()
   (let (called-deck)
     (cl-letf (((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional _args _timeout)
@@ -566,12 +932,30 @@
                    (_ (error "Unexpected API %s" api)))))
               ((symbol-function 'emacs-anki--deck-at-point)
                (lambda () "Default"))
-              ((symbol-function 'emacs-anki-study)
+               ((symbol-function 'emacs-anki-deck)
+                (lambda (deck)
+                  (setq called-deck deck))))
+      (emacs-anki-decks)
+      (with-current-buffer "*emacs-anki-decks*"
+        (execute-kbd-macro (kbd "r")))
+      (should (equal called-deck "Default")))))
+
+(ert-deftest emacs-anki-decks-ret-opens-first-row-detail-on-fresh-render ()
+  (let (called-deck)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional _args _timeout)
+                 (pcase api
+                   ("deck_tree_flat" '(((fullname . "Default")
+                                        (newCount . 1)
+                                        (lrnCount . 0)
+                                        (revCount . 0))))
+                   (_ (error "Unexpected API %s" api)))))
+              ((symbol-function 'emacs-anki-deck)
                (lambda (deck)
                  (setq called-deck deck))))
       (emacs-anki-decks)
       (with-current-buffer "*emacs-anki-decks*"
-        (execute-kbd-macro (kbd "r")))
+        (execute-kbd-macro (kbd "RET")))
       (should (equal called-deck "Default")))))
 
 (ert-deftest emacs-anki-mouse-menu-dispatches-popup ()
@@ -583,6 +967,17 @@
                  t)))
       (emacs-anki-popup-menu nil)
       (should menu-called))))
+
+(ert-deftest emacs-anki-browser-mouse-menu-dispatches-browser-menu ()
+  (let (menu-called)
+    (cl-letf (((symbol-function 'popup-menu)
+               (lambda (menu)
+                 (setq menu-called menu)
+                 t)))
+      (with-temp-buffer
+        (emacs-anki-browser-mode)
+        (emacs-anki-popup-menu nil)
+        (should (eq menu-called emacs-anki--mouse-menu-browser))))))
 
 (ert-deftest emacs-anki-process-filter-ignores-non-json-noise ()
   (let* ((emacs-anki--read-buffer "")
@@ -720,7 +1115,7 @@
     (with-current-buffer "*emacs-anki-decks*"
       (execute-kbd-macro (kbd "g"))
       (goto-char (point-min))
-      (should (search-forward "[RET] study" nil t)))))
+      (should (search-forward "[RET] deck" nil t)))))
 
 (ert-deftest emacs-anki-decks-sort-keeps-inline-help-line ()
   (let (sorted)
@@ -742,6 +1137,181 @@
         (goto-char (point-min))
         (should (search-forward "[RET] study" nil t))))))
 
+(ert-deftest emacs-anki-decks-hierarchy-sort-preserves-subtrees-ascending ()
+  (with-temp-buffer
+    (emacs-anki-decks-mode)
+    (setq tabulated-list-sort-key '("New" . nil)
+          tabulated-list-entries
+          (mapcar
+           #'emacs-anki--deck-entry
+           '(((fullname . "Zoo") (newCount . 5) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Zoo::Beta") (newCount . 1) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Zoo::Alpha") (newCount . 3) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha") (newCount . 2) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Gamma") (newCount . 9) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Beta") (newCount . 0) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Beta::Leaf") (newCount . 4) (lrnCount . 0) (revCount . 0)))))
+    (emacs-anki--decks-apply-hierarchy-sort)
+    (should (equal (mapcar #'car tabulated-list-entries)
+                   '("Alpha"
+                     "Alpha::Beta"
+                     "Alpha::Beta::Leaf"
+                     "Alpha::Gamma"
+                     "Zoo"
+                     "Zoo::Beta"
+                     "Zoo::Alpha")))))
+
+(ert-deftest emacs-anki-decks-hierarchy-sort-preserves-subtrees-descending ()
+  (with-temp-buffer
+    (emacs-anki-decks-mode)
+    (setq tabulated-list-sort-key '("New" . t)
+          tabulated-list-entries
+          (mapcar
+           #'emacs-anki--deck-entry
+           '(((fullname . "Zoo") (newCount . 5) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Zoo::Beta") (newCount . 1) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Zoo::Alpha") (newCount . 3) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha") (newCount . 2) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Gamma") (newCount . 9) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Beta") (newCount . 0) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Beta::Leaf") (newCount . 4) (lrnCount . 0) (revCount . 0)))))
+    (emacs-anki--decks-apply-hierarchy-sort)
+    (should (equal (mapcar #'car tabulated-list-entries)
+                   '("Zoo"
+                     "Zoo::Alpha"
+                     "Zoo::Beta"
+                     "Alpha"
+                     "Alpha::Gamma"
+                      "Alpha::Beta"
+                      "Alpha::Beta::Leaf")))))
+
+(ert-deftest emacs-anki-deck-entries-visible-hides-collapsed-descendants ()
+  (let* ((emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+         (entries (mapcar
+                   #'emacs-anki--deck-entry
+                   '(((fullname . "Parent") (newCount . 1) (lrnCount . 0) (revCount . 0))
+                     ((fullname . "Parent::Child") (newCount . 1) (lrnCount . 0) (revCount . 0))
+                     ((fullname . "Parent::Child::Leaf") (newCount . 1) (lrnCount . 0) (revCount . 0))
+                     ((fullname . "Solo") (newCount . 1) (lrnCount . 0) (revCount . 0))))))
+    (puthash "Parent" t emacs-anki--deck-collapsed)
+    (let ((visible (emacs-anki--deck-entries-visible entries)))
+      (should (equal (mapcar #'car visible) '("Parent" "Solo")))
+      (should (string-prefix-p "[+] " (aref (cadr (car visible)) 0))))))
+
+(ert-deftest emacs-anki-decks-toggle-subtree-toggles-collapse-state ()
+  (let ((emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+        (emacs-anki--deck-table-rows
+         (mapcar
+          #'emacs-anki--deck-entry
+          '(((fullname . "Parent") (newCount . 1) (lrnCount . 0) (revCount . 0))
+            ((fullname . "Parent::Child") (newCount . 1) (lrnCount . 0) (revCount . 0)))))
+        rendered)
+    (cl-letf (((symbol-function 'emacs-anki--deck-name-at-point) (lambda () "Parent"))
+              ((symbol-function 'emacs-anki--decks-render) (lambda () (setq rendered t))))
+      (emacs-anki-decks-toggle-subtree)
+      (should rendered)
+      (should (gethash "Parent" emacs-anki--deck-collapsed))
+      (setq rendered nil)
+      (emacs-anki-decks-toggle-subtree)
+      (should rendered)
+      (should-not (gethash "Parent" emacs-anki--deck-collapsed)))))
+
+(ert-deftest emacs-anki-decks-render-keeps-point-on-toggle ()
+  (let ((emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+        (emacs-anki--deck-table-rows
+         (mapcar
+          #'emacs-anki--deck-entry
+          '(((fullname . "Parent") (newCount . 1) (lrnCount . 0) (revCount . 0))
+            ((fullname . "Parent::Child") (newCount . 1) (lrnCount . 0) (revCount . 0))
+            ((fullname . "Solo") (newCount . 1) (lrnCount . 0) (revCount . 0)))))
+        (id-before nil)
+        (id-after nil))
+    (with-temp-buffer
+      (emacs-anki-decks-mode)
+      (emacs-anki--decks-render)
+      (goto-char (point-min))
+      (while (and (not (eobp)) (not (equal (tabulated-list-get-id) "Parent")))
+        (forward-line 1))
+      (setq id-before (tabulated-list-get-id))
+      (emacs-anki-decks-toggle-subtree)
+      (setq id-after (tabulated-list-get-id))
+      (should (equal id-before "Parent"))
+      (should (equal id-after "Parent")))))
+
+(ert-deftest emacs-anki-decks-hierarchy-sort-handles-propertized-sort-key ()
+  (with-temp-buffer
+    (emacs-anki-decks-mode)
+    (setq tabulated-list-sort-key (cons (propertize "New" 'face 'bold) nil)
+          tabulated-list-entries
+          (mapcar
+           #'emacs-anki--deck-entry
+           '(((fullname . "Zoo") (newCount . 5) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Zoo::Beta") (newCount . 1) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Zoo::Alpha") (newCount . 3) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha") (newCount . 2) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Gamma") (newCount . 9) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Beta") (newCount . 0) (lrnCount . 0) (revCount . 0))
+             ((fullname . "Alpha::Beta::Leaf") (newCount . 4) (lrnCount . 0) (revCount . 0)))))
+    (emacs-anki--decks-apply-hierarchy-sort)
+    (should (equal (mapcar #'car tabulated-list-entries)
+                   '("Alpha"
+                     "Alpha::Beta"
+                     "Alpha::Beta::Leaf"
+                     "Alpha::Gamma"
+                     "Zoo"
+                     "Zoo::Beta"
+                     "Zoo::Alpha")))))
+
+(ert-deftest emacs-anki-study-filtered-rebuild-uses-current-study-deck ()
+  (let ((emacs-anki--study-deck "Filtered::Deck")
+        sent-deck
+        next-called)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args _timeout)
+                 (pcase api
+                   ("filtered_deck_rebuild"
+                    (setq sent-deck (alist-get 'deck args nil nil #'equal))
+                    '((count . 12)))
+                   (_ (error "Unexpected API %s" api)))))
+              ((symbol-function 'emacs-anki-study-next)
+               (lambda () (setq next-called t))))
+      (emacs-anki-study-filtered-rebuild)
+      (should (equal sent-deck "Filtered::Deck"))
+      (should next-called))))
+
+(ert-deftest emacs-anki-decks-col-sort-preserves-subtrees ()
+  (let (col-sort-called)
+    (cl-letf (((symbol-function 'tabulated-list-col-sort)
+               (lambda (_event)
+                 (setq col-sort-called t
+                        tabulated-list-sort-key '("New" . t))))
+              ((symbol-function 'tabulated-list-print)
+               (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki--decorate-tabulated-buffer)
+               (lambda () nil)))
+      (with-temp-buffer
+        (emacs-anki-decks-mode)
+        (setq tabulated-list-entries
+              (mapcar
+               #'emacs-anki--deck-entry
+               '(((fullname . "Zoo") (newCount . 5) (lrnCount . 0) (revCount . 0))
+                 ((fullname . "Zoo::Beta") (newCount . 1) (lrnCount . 0) (revCount . 0))
+                 ((fullname . "Zoo::Alpha") (newCount . 3) (lrnCount . 0) (revCount . 0))
+                 ((fullname . "Alpha") (newCount . 2) (lrnCount . 0) (revCount . 0))
+                 ((fullname . "Alpha::Gamma") (newCount . 9) (lrnCount . 0) (revCount . 0))
+                 ((fullname . "Alpha::Beta") (newCount . 0) (lrnCount . 0) (revCount . 0))
+                 ((fullname . "Alpha::Beta::Leaf") (newCount . 4) (lrnCount . 0) (revCount . 0)))))
+        (emacs-anki-decks-col-sort nil)
+        (should col-sort-called)
+        (should (equal (mapcar #'car tabulated-list-entries)
+                       '("Zoo"
+                         "Zoo::Alpha"
+                         "Zoo::Beta"
+                         "Alpha"
+                         "Alpha::Gamma"
+                         "Alpha::Beta"
+                         "Alpha::Beta::Leaf")))))))
+
 (ert-deftest emacs-anki-decks-tabulated-print-keeps-inline-help-line ()
   (cl-letf (((symbol-function 'emacs-anki--rpc)
              (lambda (api &optional _args _timeout)
@@ -762,7 +1332,7 @@
         (delete-region (point-min) (line-beginning-position 3)))
       (tabulated-list-print t)
       (goto-char (point-min))
-      (should (search-forward "[RET] study" nil t)))))
+      (should (search-forward "[RET] deck" nil t)))))
 
 (ert-deftest emacs-anki-plugins-mode-has-navigation-bindings ()
   (cl-letf (((symbol-function 'emacs-anki--rpc)
@@ -826,15 +1396,16 @@
         (emacs-anki-card-edit))
       (with-current-buffer "*emacs-anki-card-edit*"
         (should (derived-mode-p 'emacs-anki-card-edit-mode))
-        (goto-char (point-min))
-        (re-search-forward "^Tags:.*$" nil t)
-        (delete-region (line-beginning-position) (line-end-position))
-        (insert "Tags: tag1, edited")
-        (goto-char (point-min))
-        (re-search-forward "^@@FIELD@@ Front$" nil t)
-        (forward-line 1)
-        (kill-line)
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (&rest _)
+                     "tag1, edited")))
+          (emacs-anki-card-edit-edit-tags))
+        (emacs-anki-card-edit-open-field "Front"))
+      (with-current-buffer "*emacs-anki-card-edit-field*"
+        (erase-buffer)
         (insert "Edited front")
+        (emacs-anki-card-edit-field-save))
+      (with-current-buffer "*emacs-anki-card-edit*"
         (emacs-anki-card-edit-save))
       (should saved-update-args)
       (should (equal (alist-get 'noteId saved-update-args nil nil #'equal) 10))
@@ -849,6 +1420,287 @@
 (ert-deftest emacs-anki-card-mode-has-edit-keybinding ()
   (should (eq (lookup-key emacs-anki-card-mode-map (kbd "e")) #'emacs-anki-card-edit))
   (should (eq (lookup-key emacs-anki-card-edit-mode-map (kbd "C-c C-c")) #'emacs-anki-card-edit-save)))
+
+(ert-deftest emacs-anki-card-edit-session-overview-shows-explicit-actions ()
+  "Failing-first: hybrid session edit overview must show explicit action hints."
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             (lambda (api &optional _args _timeout)
+               (pcase api
+                 ("browser_card"
+                  '((cardId . 1)
+                    (noteId . 10)
+                    (deck . "Default")
+                    (fields . (("Front" . "Front text")
+                               ("Back" . "Back text")))
+                    (tags . ("tag1"))
+                    (front . "<div>Front</div>")
+                    (back . "<div>Back</div>")))
+                 (_ (error "Unexpected API %s" api))))))
+    (emacs-anki-open-card 1)
+    (with-current-buffer "*emacs-anki-card*"
+      (emacs-anki-card-edit))
+    (with-current-buffer "*emacs-anki-card-edit*"
+      (goto-char (point-min))
+      (should (search-forward "Actions: [C-c C-c] Save" nil t))
+      (goto-char (point-min))
+      (should (search-forward "[C-c C-k] Cancel" nil t))
+      (should buffer-read-only))))
+
+(ert-deftest emacs-anki-card-edit-session-cancel-prompts-when-dirty ()
+  "Failing-first: dirty cancel should prompt and respect decline path."
+  (let ((opened-card-id nil)
+        (prompted nil))
+    (with-current-buffer (get-buffer-create "*emacs-anki-card-edit*")
+      (let ((inhibit-read-only t))
+        (read-only-mode -1)
+        (erase-buffer))
+      (emacs-anki-card-edit-mode)
+      (setq-local emacs-anki--card-edit-card-id 77)
+      (setq-local emacs-anki--card-edit-session '(:dirty t))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt)
+                   (setq prompted t)
+                   nil))
+                ((symbol-function 'emacs-anki-open-card)
+                 (lambda (card-id)
+                   (setq opened-card-id card-id))))
+        (emacs-anki-card-edit-cancel)
+        (should prompted)
+        (should-not opened-card-id)))))
+
+(ert-deftest emacs-anki-card-edit-session-save-preserves-literal-field-markers ()
+  "Failing-first: literal @@FIELD@@ lines in values must survive round-trip."
+  (let* ((front-value "Line 1\n@@FIELD@@ NotAMarker\nLine 3")
+         saved-update-args)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args _timeout)
+                 (pcase api
+                   ("browser_card"
+                    `((cardId . 1)
+                      (noteId . 10)
+                      (deck . "Default")
+                      (fields . (("Front" . ,front-value)
+                                 ("Back" . "Back text")))
+                      (tags . ("tag1"))
+                      (front . "<div>Front</div>")
+                      (back . "<div>Back</div>")))
+                   ("note_update"
+                    (setq saved-update-args args)
+                    t)
+                   (_ (error "Unexpected API %s" api))))))
+      (emacs-anki-open-card 1)
+      (with-current-buffer "*emacs-anki-card*"
+        (emacs-anki-card-edit))
+      (with-current-buffer "*emacs-anki-card-edit*"
+        (emacs-anki-card-edit-save))
+      (should (equal (alist-get "Front" (alist-get 'fields saved-update-args nil nil #'equal) nil nil #'equal)
+                     front-value)))))
+
+(ert-deftest emacs-anki-card-edit-session-cancel-confirm-discard-reopens-card ()
+  (let ((opened-card-id nil)
+        (note-updated nil))
+    (with-current-buffer (get-buffer-create "*emacs-anki-card-edit*")
+      (let ((inhibit-read-only t))
+        (read-only-mode -1)
+        (erase-buffer))
+      (emacs-anki-card-edit-mode)
+      (setq-local emacs-anki--card-edit-card-id 77)
+      (setq-local emacs-anki--card-edit-session '(:dirty t))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt) t))
+                ((symbol-function 'emacs-anki-open-card)
+                 (lambda (card-id)
+                   (setq opened-card-id card-id)))
+                ((symbol-function 'emacs-anki--rpc)
+                 (lambda (api &optional _args _timeout)
+                   (when (equal api "note_update")
+                     (setq note-updated t))
+                   t)))
+        (emacs-anki-card-edit-cancel)
+        (should (equal opened-card-id 77))
+        (should-not note-updated)))))
+
+(ert-deftest emacs-anki-card-edit-session-field-editor-round-trips-multiline ()
+  (let* ((edited "Line 1\n@@FIELD@@ literal\nLine 3")
+         saved-update-args)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args _timeout)
+                 (pcase api
+                   ("browser_card"
+                    '((cardId . 1)
+                      (noteId . 10)
+                      (deck . "Default")
+                      (fields . (("Front" . "Front text")
+                                 ("Back" . "Back text")))
+                      (tags . ("tag1"))
+                      (front . "<div>Front</div>")
+                      (back . "<div>Back</div>")))
+                   ("note_update"
+                    (setq saved-update-args args)
+                    t)
+                   (_ (error "Unexpected API %s" api))))))
+      (emacs-anki-open-card 1)
+      (with-current-buffer "*emacs-anki-card*"
+        (emacs-anki-card-edit))
+      (with-current-buffer "*emacs-anki-card-edit*"
+        (emacs-anki-card-edit-open-field "Front"))
+      (with-current-buffer "*emacs-anki-card-edit-field*"
+        (erase-buffer)
+        (insert edited)
+        (emacs-anki-card-edit-field-save))
+      (with-current-buffer "*emacs-anki-card-edit*"
+        (emacs-anki-card-edit-save))
+      (should (equal (alist-get "Front" (alist-get 'fields saved-update-args nil nil #'equal) nil nil #'equal)
+                     edited)))))
+
+(ert-deftest emacs-anki-card-edit-media-insert-image-token-and-save ()
+  (let (saved-update-args)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args _timeout)
+                 (pcase api
+                   ("browser_card"
+                    '((cardId . 1)
+                      (noteId . 10)
+                      (deck . "Default")
+                      (fields . (("Front" . "Front text")
+                                 ("Back" . "Back text")))
+                      (tags . ("tag1"))
+                      (front . "<div>Front</div>")
+                      (back . "<div>Back</div>")))
+                   ("media_import"
+                    (should (equal (alist-get 'path args nil nil #'equal) "/tmp/local.png"))
+                    '((filename . "canonical-name.png")))
+                   ("note_update"
+                    (setq saved-update-args args)
+                    t)
+                   (_ (error "Unexpected API %s" api))))))
+      (emacs-anki-open-card 1)
+      (with-current-buffer "*emacs-anki-card*"
+        (emacs-anki-card-edit))
+      (with-current-buffer "*emacs-anki-card-edit*"
+        (emacs-anki-card-edit-open-field "Front"))
+      (with-current-buffer "*emacs-anki-card-edit-field*"
+        (goto-char (point-max))
+        (emacs-anki-card-edit-field-insert-media "/tmp/local.png")
+        (emacs-anki-card-edit-field-save))
+      (with-current-buffer "*emacs-anki-card-edit*"
+        (emacs-anki-card-edit-save))
+      (should (equal (alist-get "Front" (alist-get 'fields saved-update-args nil nil #'equal) nil nil #'equal)
+                     "Front text<img src=\"canonical-name.png\">")))))
+
+(ert-deftest emacs-anki-card-edit-media-import-failure-keeps-field-unchanged ()
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             (lambda (api &optional _args _timeout)
+               (pcase api
+                 ("browser_card"
+                  '((cardId . 1)
+                    (noteId . 10)
+                    (deck . "Default")
+                    (fields . (("Front" . "Front text")
+                               ("Back" . "Back text")))
+                    (tags . ("tag1"))
+                    (front . "<div>Front</div>")
+                    (back . "<div>Back</div>")))
+                 ("media_import"
+                  (error "import failed"))
+                 (_ (error "Unexpected API %s" api))))))
+    (emacs-anki-open-card 1)
+    (with-current-buffer "*emacs-anki-card*"
+      (emacs-anki-card-edit))
+    (with-current-buffer "*emacs-anki-card-edit*"
+      (emacs-anki-card-edit-open-field "Front"))
+    (with-current-buffer "*emacs-anki-card-edit-field*"
+      (let ((before (buffer-string)))
+        (should-error (emacs-anki-card-edit-field-insert-media "/tmp/missing.png")
+                      :type 'user-error)
+        (should (equal (buffer-string) before))))))
+
+(ert-deftest emacs-anki-card-edit-field-cancel-prompts-when-buffer-modified ()
+  (let ((parent (get-buffer-create "*emacs-anki-card-edit*"))
+        (prompted nil))
+    (with-current-buffer parent
+      (emacs-anki-card-edit-mode))
+    (with-current-buffer (get-buffer-create "*emacs-anki-card-edit-field*")
+      (erase-buffer)
+      (insert "edited")
+      (emacs-anki-card-edit-field-mode)
+      (set-buffer-modified-p t)
+      (setq-local emacs-anki--card-edit-parent-buffer parent)
+      (setq-local kill-buffer-query-functions
+                  (cons #'emacs-anki--card-edit-field-kill-buffer-query
+                        kill-buffer-query-functions))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt)
+                   (setq prompted t)
+                   nil)))
+        (emacs-anki-card-edit-field-cancel)
+        (should prompted)
+        (should (buffer-live-p (current-buffer)))))))
+
+(ert-deftest emacs-anki-card-edit-open-field-starts-unmodified ()
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             (lambda (api &optional _args _timeout)
+               (pcase api
+                 ("browser_card"
+                  '((cardId . 1)
+                    (noteId . 10)
+                    (deck . "Default")
+                    (fields . (("Front" . "Front text")
+                               ("Back" . "Back text")))
+                    (tags . ("tag1"))
+                    (front . "<div>Front</div>")
+                    (back . "<div>Back</div>")))
+                 (_ (error "Unexpected API %s" api))))))
+    (emacs-anki-open-card 1)
+    (with-current-buffer "*emacs-anki-card*"
+      (emacs-anki-card-edit))
+    (with-current-buffer "*emacs-anki-card-edit*"
+      (emacs-anki-card-edit-open-field "Front"))
+    (with-current-buffer "*emacs-anki-card-edit-field*"
+      (should-not (buffer-modified-p)))))
+
+(ert-deftest emacs-anki-card-edit-field-cancel-confirm-discard-returns-parent ()
+  (let ((parent (get-buffer-create "*emacs-anki-card-edit*"))
+        (field (get-buffer-create "*emacs-anki-card-edit-field*")))
+    (with-current-buffer parent
+      (emacs-anki-card-edit-mode))
+    (with-current-buffer field
+      (erase-buffer)
+      (insert "edited")
+      (emacs-anki-card-edit-field-mode)
+      (set-buffer-modified-p t)
+      (setq-local emacs-anki--card-edit-parent-buffer parent)
+      (setq-local kill-buffer-query-functions
+                  (cons #'emacs-anki--card-edit-field-kill-buffer-query
+                        kill-buffer-query-functions))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt)
+                   t)))
+        (emacs-anki-card-edit-field-cancel)
+        (should-not (buffer-live-p field))))))
+
+(ert-deftest emacs-anki-card-edit-field-cancel-prompts-once-when-confirmed ()
+  (let ((parent (get-buffer-create "*emacs-anki-card-edit*"))
+        (field (get-buffer-create "*emacs-anki-card-edit-field*"))
+        (prompt-count 0))
+    (with-current-buffer parent
+      (emacs-anki-card-edit-mode))
+    (with-current-buffer field
+      (erase-buffer)
+      (insert "edited")
+      (emacs-anki-card-edit-field-mode)
+      (set-buffer-modified-p t)
+      (setq-local emacs-anki--card-edit-parent-buffer parent)
+      (setq-local kill-buffer-query-functions
+                  (cons #'emacs-anki--card-edit-field-kill-buffer-query
+                        kill-buffer-query-functions))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt)
+                   (setq prompt-count (1+ prompt-count))
+                   t)))
+        (emacs-anki-card-edit-field-cancel)
+        (should (= prompt-count 1))
+        (should-not (buffer-live-p field))))))
 
 (ert-deftest emacs-anki-insert-rendered-html-renders-and-falls-back ()
   (with-temp-buffer
@@ -1063,6 +1915,26 @@
     (with-current-buffer "*emacs-anki-study*"
       (should (search-forward "Marks: [Marked] [Flag: Red]" nil t)))))
 
+(ert-deftest emacs-anki-study-render-shows-leech-when-present ()
+  (let ((emacs-anki--study-deck "Default")
+        (emacs-anki--study-show-back nil)
+        (emacs-anki-study-show-flag t)
+        (emacs-anki-study-show-leech t)
+        (emacs-anki--study-card
+         '((cardId . 88)
+           (front . "<b>Q</b>")
+           (back . "<b>A</b>")
+           (flag . 0)
+           (marked . nil)
+           (leech . t)
+           (remaining . ((newCount . 1) (lrnCount . 0) (revCount . 0)))))
+        (emacs-anki-study-show-overview nil))
+    (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) nil)))
+      (emacs-anki--study-render))
+    (with-current-buffer "*emacs-anki-study*"
+      (goto-char (point-min))
+      (should (search-forward "Marks: [Leech]" nil t)))))
+
 (ert-deftest emacs-anki-study-render-enriches-markers-when-missing-in-card ()
   (let ((emacs-anki--study-deck "Default")
         (emacs-anki-study-show-overview nil)
@@ -1092,6 +1964,71 @@
   (let* ((html "Question area<hr id='answer'>Answer area")
          (result (emacs-anki--extract-answer-side-html html)))
     (should (equal result "Answer area"))))
+
+(ert-deftest emacs-anki-extract-answer-side-html-uses-last-hr-when-id-missing ()
+  (let* ((html "Q part<hr class='mid'>still question<hr>Answer area")
+         (result (emacs-anki--extract-answer-side-html html)))
+    (should (equal result "Answer area"))))
+
+(ert-deftest emacs-anki-extract-answer-side-html-preserves-leading-style-blocks ()
+  (let* ((html "<style>.mem{color:red;}</style>Question<hr id='answer'><div class='back'>Answer</div>")
+         (result (emacs-anki--extract-answer-side-html html)))
+    (should (string-prefix-p "<style>.mem{color:red;}</style>" result))
+    (should (string-match-p "<div class='back'>Answer</div>" result))))
+
+(ert-deftest emacs-anki-extract-back-content-div-html-preserves-leading-style-blocks ()
+  (let* ((html "<style>.mem{color:red;}</style><div class='card-content back'>A</div><div>x</div>")
+         (result (emacs-anki--extract-back-content-div-html html)))
+    (should (string-prefix-p "<style>.mem{color:red;}</style>" result))
+    (should (string-match-p "card-content back'>A</div>" result))))
+
+(ert-deftest emacs-anki-sanitize-script-template-html-removes-script-and-noise-elements ()
+  (let* ((html "<div id='static_keys'>qwerty</div><script>console.log('x')</script><div id='main'>Question</div>")
+         (result (emacs-anki--sanitize-script-template-html html)))
+    (should-not (string-match-p "qwerty" result))
+    (should-not (string-match-p "<script" result))
+    (should (string-match-p "Question" result))))
+
+(ert-deftest emacs-anki-study-render-script-template-shows-simplified-fallback-note ()
+  (let ((emacs-anki--study-deck "Memrise cards [template]")
+        (emacs-anki-auto-webview-for-script-templates nil)
+        (emacs-anki--study-show-back nil)
+        (emacs-anki--study-card
+         '((front . "<div id='static_keys'>qwerty</div><script>noop()</script><div>Question text</div>")
+           (back . "<div>Answer text</div>")
+           (remaining . ((newCount . 0) (lrnCount . 0) (revCount . 0))))))
+    (cl-letf (((symbol-function 'pop-to-buffer)
+               (lambda (&rest _) nil)))
+      (emacs-anki--study-render))
+    (with-current-buffer "*emacs-anki-study*"
+      (goto-char (point-min))
+      (should (search-forward "JavaScript template detected; terminal renderer shows simplified fallback." nil t))
+      (goto-char (point-min))
+      (should (search-forward "Question text" nil t))
+      (goto-char (point-min))
+      (should-not (search-forward "qwerty" nil t)))))
+
+(ert-deftest emacs-anki-study-render-invokes-webkit-for-script-template-when-runtime-available ()
+  (let ((emacs-anki--study-deck "Memrise cards [template]")
+        (emacs-anki-html-renderer 'shr)
+        (emacs-anki-auto-webview-for-script-templates t)
+        (emacs-anki--study-show-back t)
+        (emacs-anki--study-card
+         '((front . "<script>noop()</script><div>Q</div>")
+           (back . "<div>A</div>")
+           (remaining . ((newCount . 0) (lrnCount . 0) (revCount . 0)))))
+        webkit-args)
+    (cl-letf (((symbol-function 'emacs-anki--xwidget-available-p)
+               (lambda () nil))
+              ((symbol-function 'emacs-anki--xwidget-runtime-available-p)
+               (lambda () t))
+              ((symbol-function 'emacs-anki--render-card-webkit)
+               (lambda (title front back)
+                 (setq webkit-args (list title front back))))
+              ((symbol-function 'pop-to-buffer)
+               (lambda (&rest _) nil)))
+      (emacs-anki--study-render))
+    (should (equal webkit-args '("Deck: Memrise cards [template]" "<script>noop()</script><div>Q</div>" "<div>A</div>")))))
 
 (ert-deftest emacs-anki-study-render-question-only-uses-grid-path ()
   (let ((emacs-anki--study-deck "Default")
@@ -1134,6 +2071,75 @@
       (should (search-forward "=== Question ===" nil t))
       (goto-char (point-min))
       (should (search-forward "=== Answer ===" nil t)))))
+
+(ert-deftest emacs-anki-study-render-typed-cloze-uses-answer-only-layout-after-reveal ()
+  (let ((emacs-anki--study-deck "MemCloze")
+        (emacs-anki-study-layout 'vertical-half)
+        (emacs-anki--study-show-back t)
+        (emacs-anki--study-card
+         '((cardType . "cloze")
+           (typedAnswerRequired . t)
+           (front . "<b>Q</b>")
+           (back . "<b>A</b>")
+           (answerOptions . (((ease . 1) (rating . "again") (label . "Again") (interval . "10m"))))
+           (remaining . ((newCount . 0) (lrnCount . 0) (revCount . 0)))))
+        grid-called
+        answer-called)
+    (cl-letf (((symbol-function 'emacs-anki--study-grid-string)
+               (lambda (&rest _)
+                 (setq grid-called t)
+                 "GRID"))
+              ((symbol-function 'emacs-anki--study-answer-panel-string)
+               (lambda (&rest _)
+                 (setq answer-called t)
+                 "ANSWER-ONLY"))
+              ((symbol-function 'emacs-anki--grid-ready-p)
+               (lambda () nil))
+              ((symbol-function 'pop-to-buffer)
+               (lambda (&rest _)
+                 nil)))
+      (emacs-anki--study-render))
+    (with-current-buffer "*emacs-anki-study*"
+      (goto-char (point-min))
+      (should (search-forward "ANSWER-ONLY" nil t))
+      (goto-char (point-min))
+      (should-not (search-forward "GRID" nil t)))
+    (should answer-called)
+    (should-not grid-called)))
+
+(ert-deftest emacs-anki-study-render-cloze-uses-answer-only-layout-after-reveal ()
+  (let ((emacs-anki--study-deck "Cloze")
+        (emacs-anki-study-layout 'vertical-half)
+        (emacs-anki--study-show-back t)
+        (emacs-anki--study-card
+         '((cardType . "cloze")
+           (front . "<b>Q</b>")
+           (back . "<b>A</b>")
+           (answerOptions . (((ease . 1) (rating . "again") (label . "Again") (interval . "10m"))))
+           (remaining . ((newCount . 0) (lrnCount . 0) (revCount . 0)))))
+        grid-called
+        answer-called)
+    (cl-letf (((symbol-function 'emacs-anki--study-grid-string)
+               (lambda (&rest _)
+                 (setq grid-called t)
+                 "GRID"))
+              ((symbol-function 'emacs-anki--study-answer-panel-string)
+               (lambda (&rest _)
+                 (setq answer-called t)
+                 "ANSWER-ONLY"))
+              ((symbol-function 'emacs-anki--grid-ready-p)
+               (lambda () nil))
+              ((symbol-function 'pop-to-buffer)
+               (lambda (&rest _)
+                 nil)))
+      (emacs-anki--study-render))
+    (with-current-buffer "*emacs-anki-study*"
+      (goto-char (point-min))
+      (should (search-forward "ANSWER-ONLY" nil t))
+      (goto-char (point-min))
+      (should-not (search-forward "GRID" nil t)))
+    (should answer-called)
+    (should-not grid-called)))
 
 (ert-deftest emacs-anki-study-render-fullscreen-enables-centering-prefix ()
   (let ((emacs-anki--study-deck "Default")

@@ -68,6 +68,11 @@
   "Face for marked-card indicator in study mode."
   :group 'emacs-anki)
 
+(defface emacs-anki-study-leech-face
+  '((t (:inherit error :weight bold)))
+  "Face for leech-card indicator in study mode."
+  :group 'emacs-anki)
+
 (defface emacs-anki-answer-again-face
   '((t (:foreground "#E74C3C" :weight bold)))
   "Face for Again answer action button."
@@ -119,6 +124,12 @@ If empty, the bridge auto-discovers a profile collection path."
                  (const :tag "Xwidget WebKit" xwidget))
   :group 'emacs-anki)
 
+(defcustom emacs-anki-auto-webview-for-script-templates t
+  "When non-nil, auto-open xwidget for JavaScript-heavy templates in GUI.
+This keeps script-driven card templates usable when SHR cannot reproduce them."
+  :type 'boolean
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-stats-default-period 0
   "Default stats period.
 0=month, 1=year, 2=all-time."
@@ -130,6 +141,14 @@ If empty, the bridge auto-discovers a profile collection path."
 (defcustom emacs-anki-browser-default-limit 200
   "Default card limit per browser query."
   :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-browser-entry-behavior 'search-first
+  "Behavior of Browser entry command.
+`open' opens browser immediately with current query.
+`search-first' prompts query first and then opens browser with results."
+  :type '(choice (const :tag "Open browser" open)
+                 (const :tag "Search cards first" search-first))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-sync-poll-interval 1.0
@@ -253,6 +272,11 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
   :type 'boolean
   :group 'emacs-anki)
 
+(defcustom emacs-anki-study-show-leech t
+  "When non-nil, show current card leech marker in study mode when present."
+  :type 'boolean
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-study-horizontal-min-pane-width 40
   "Minimum per-pane width to keep horizontal Q/A layout readable.
 If horizontal panes are narrower than this during answer view, layout falls
@@ -280,7 +304,48 @@ back to vertical for that render."
 (defvar emacs-anki--study-deck nil)
 (defvar emacs-anki--study-card nil)
 (defvar emacs-anki--study-show-back nil)
+(defvar emacs-anki--study-typed-input nil)
+(defvar emacs-anki--study-typed-checked nil)
+(defvar emacs-anki--study-typed-correct nil)
 (defvar emacs-anki--browser-query "")
+(defvar emacs-anki--browser-query-history nil)
+(defconst emacs-anki--browser-query-snippets
+  '(""
+    "deck:current"
+    "deck:*"
+    "deck:foo::bar"
+    "-deck:filtered"
+    "tag:marked"
+    "tag:leech"
+    "tag:*"
+    "tag:*foo*"
+    "is:new"
+    "is:learn"
+    "is:review"
+    "is:due"
+    "is:suspended"
+    "is:buried"
+    "flag:0"
+    "flag:1"
+    "flag:2"
+    "flag:3"
+    "flag:4"
+    "flag:5"
+    "flag:6"
+    "flag:7"
+    "nid:"
+    "cid:"
+    "front:"
+    "back:"
+    "note:"
+    "card:"
+    "rated:1"
+    "rated:1:2"
+    "added:7"
+    "prop:due<=1"
+    "prop:lapses>7"
+    "(tag:foo or tag:bar)")
+  "Helpful Anki browser query snippets for completion.")
 (defvar emacs-anki--browser-total 0)
 (defvar emacs-anki--sync-job-id nil)
 (defvar emacs-anki--sync-poll-timer nil)
@@ -308,17 +373,69 @@ back to vertical for that render."
 
 (defconst emacs-anki--sync-spinner-frames ["-" "\\" "|" "/"])
 
+(defconst emacs-anki--script-template-hidden-element-ids
+  '("static_keys" "random_keys" "choices" "typeans" "scr-keyboard" "HintButton" "correctAnswer")
+  "Element IDs commonly used as JS template helper/noise blocks.")
+
 
 (defconst emacs-anki--menu-hint-default
-  "[RET] study [d] decks [r] review [b] browser [s] stats [y] sync [p] plugins [l] login [c] settings [?] menu")
+"[d] decks [r] review [b] browser [s] stats [y] sync [p] plugins [i/x] io [I/X] io+ [l] login [c] settings [?] menu")
+
+(defconst emacs-anki--menu-hint-decks
+  "[RET] deck [TAB] collapse [B] browse [P] custom-study [R/E/O] filtered [b] browser [s] stats [y] sync [p] plugins [i/x] io [I/X] io+ [l] login [c] settings [?] menu")
+
+(defconst emacs-anki--menu-hint-deck
+  "[RET] study [P] custom-study [B] browse [R/E/O] filtered [d] decks [b] browser [s] stats [y] sync [i/x] io [I/X] io+ [?] menu")
 
 (defconst emacs-anki--menu-hint-study
-  "[SPC] reveal [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [L] layout [u] undo [d/b/s/y] move [?] menu")
+  "[SPC] reveal [t] type [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [m/z] mark/leech [j/J] tags [f] flag [L] layout [P] custom [R/e] filtered [K] resched [u] undo [d/b/s/y] move [i/x] io [I/X] io+ [?] menu")
+
+(defconst emacs-anki--menu-hint-browser
+  "[/] search [Q] cards [RET] open [g] refresh [P] study [m/z] mark/leech [t/T] tags [f] flag [S/U/B/M/N/F] sched [K] resched [D] due [d/r/s/y] move [i/x] io [I/X] io+ [?] menu")
+
+(defconst emacs-anki--flag-choice-alist
+  '(("0 None" . 0)
+    ("1 Red" . 1)
+    ("2 Orange" . 2)
+    ("3 Green" . 3)
+    ("4 Blue" . 4)
+    ("5 Pink" . 5)
+    ("6 Turquoise" . 6)
+    ("7 Purple" . 7)))
+
+(defconst emacs-anki--filtered-order-alist
+  '(("Oldest reviewed first" . "OLDEST_REVIEWED_FIRST")
+    ("Random" . "RANDOM")
+    ("Intervals ascending" . "INTERVALS_ASCENDING")
+    ("Intervals descending" . "INTERVALS_DESCENDING")
+    ("Lapses" . "LAPSES")
+    ("Added" . "ADDED")
+    ("Due" . "DUE")
+    ("Reverse added" . "REVERSE_ADDED")
+    ("Retrievability ascending" . "RETRIEVABILITY_ASCENDING")
+    ("Retrievability descending" . "RETRIEVABILITY_DESCENDING"))
+  "Order labels for filtered deck search term sorting.")
+
+(defconst emacs-anki--import-format-choice-alist
+  '(("Auto (from extension)" . auto)
+    ("Package (.apkg/.colpkg/.zip)" . package)
+    ("CSV/Text (delimiter-aware)" . csv))
+  "Display labels for import format choice prompt.")
+
+(defconst emacs-anki--export-format-choice-alist
+  '(("apkg - Deck package" . "apkg")
+    ("colpkg - Full collection package" . "colpkg")
+    ("notes_txt - Notes text export" . "notes_txt")
+    ("cards_txt - Cards text export" . "cards_txt"))
+  "Display labels for export format choice prompt.")
 
 (defun emacs-anki--menu-hint-for-mode (mode)
-  (if (eq mode 'emacs-anki-study-mode)
-      emacs-anki--menu-hint-study
-    emacs-anki--menu-hint-default))
+  (cond
+   ((eq mode 'emacs-anki-study-mode) emacs-anki--menu-hint-study)
+   ((eq mode 'emacs-anki-browser-mode) emacs-anki--menu-hint-browser)
+   ((eq mode 'emacs-anki-deck-mode) emacs-anki--menu-hint-deck)
+   ((eq mode 'emacs-anki-decks-mode) emacs-anki--menu-hint-decks)
+   (t emacs-anki--menu-hint-default)))
 
 (defun emacs-anki--hint-key-token-p (token)
   (and (stringp token)
@@ -376,6 +493,21 @@ back to vertical for that render."
                          (string= (downcase (format "%s" tag)) "marked"))
                        tags)))))
 
+(defun emacs-anki--study-card-leech-p (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (leech (or (alist-get 'leech target nil nil #'equal)
+                    (alist-get 'isLeech target nil nil #'equal)
+                    nil))
+         (tags (alist-get 'tags target nil nil #'equal)))
+    (or (and (numberp leech) (> leech 0))
+        (and (stringp leech)
+             (member (downcase leech) '("1" "t" "true" "yes" "leech")))
+        (eq leech t)
+        (and (listp tags)
+             (seq-some (lambda (tag)
+                         (string= (downcase (format "%s" tag)) "leech"))
+                       tags)))))
+
 (defun emacs-anki--study-detect-card-flag (card-id)
   (let ((flag 0)
         (idx 1))
@@ -404,6 +536,17 @@ back to vertical for that render."
          (rows (and res (alist-get 'rows res nil nil #'equal))))
     (and rows t)))
 
+(defun emacs-anki--study-detect-card-leech (card-id)
+  (let* ((query (format "cid:%s tag:leech" card-id))
+         (res (ignore-errors
+                (emacs-anki--rpc "browser_search"
+                                 `((query . ,query)
+                                   (offset . 0)
+                                   (limit . 1))
+                                 20)))
+         (rows (and res (alist-get 'rows res nil nil #'equal))))
+    (and rows t)))
+
 (defun emacs-anki--study-enrich-markers (card)
   (if (not card)
       card
@@ -414,14 +557,19 @@ back to vertical for that render."
            (has-marked (or (assoc 'marked card)
                            (assoc 'isMarked card)
                            (assoc 'mark card)
-                           (assoc 'tags card))))
-      (if (or (not card-id) (and has-flag has-marked))
+                           (assoc 'tags card)))
+           (has-leech (or (assoc 'leech card)
+                          (assoc 'isLeech card)
+                          (assoc 'tags card))))
+      (if (or (not card-id) (and has-flag has-marked has-leech))
           card
         (let ((result card))
           (unless has-flag
             (setq result (cons (cons 'flag (emacs-anki--study-detect-card-flag card-id)) result)))
           (unless has-marked
             (setq result (cons (cons 'marked (emacs-anki--study-detect-card-marked card-id)) result)))
+          (unless has-leech
+            (setq result (cons (cons 'leech (emacs-anki--study-detect-card-leech card-id)) result)))
           result)))))
 
 (defun emacs-anki--study-flag-label-color (flag)
@@ -435,13 +583,46 @@ back to vertical for that render."
     (7 '("Purple" "#8E44AD"))
     (_ nil)))
 
+(defun emacs-anki--flag-label (flag)
+  (or (car (emacs-anki--study-flag-label-color flag))
+      "None"))
+
+(defun emacs-anki--read-flag (&optional prompt)
+  (or (alist-get
+       (completing-read (or prompt "Flag (0-7): ")
+                        (mapcar #'car emacs-anki--flag-choice-alist)
+                        nil t nil nil "0 None")
+       emacs-anki--flag-choice-alist nil nil #'equal)
+      0))
+
+(defun emacs-anki--read-filtered-order (&optional prompt)
+  (or (alist-get
+       (completing-read (or prompt "Filtered order: ")
+                        (mapcar #'car emacs-anki--filtered-order-alist)
+                        nil t nil nil "Oldest reviewed first")
+       emacs-anki--filtered-order-alist nil nil #'equal)
+      "OLDEST_REVIEWED_FIRST"))
+
+(defun emacs-anki--read-reschedule-range (&optional min-prompt max-prompt)
+  (let* ((min-days (read-number (or min-prompt "Minimum interval days: ") 1))
+         (max-days (read-number (or max-prompt "Maximum interval days: ") min-days)))
+    (when (< min-days 0)
+      (user-error "Minimum interval must be >= 0"))
+    (when (< max-days min-days)
+      (user-error "Maximum interval must be >= minimum interval"))
+    (list min-days max-days)))
+
 (defun emacs-anki--insert-study-markers (card)
   (let* ((flag (emacs-anki--study-card-flag card))
          (flag-meta (emacs-anki--study-flag-label-color flag))
          (marked (emacs-anki--study-card-marked-p card))
+         (leech (and emacs-anki-study-show-leech
+                     (emacs-anki--study-card-leech-p card)))
          pieces)
     (when marked
       (push (propertize "[Marked]" 'face 'emacs-anki-study-marked-face) pieces))
+    (when leech
+      (push (propertize "[Leech]" 'face 'emacs-anki-study-leech-face) pieces))
     (when flag-meta
       (push (propertize (format "[Flag: %s]" (car flag-meta))
                         'face `(:foreground ,(cadr flag-meta) :weight bold))
@@ -471,23 +652,108 @@ back to vertical for that render."
    '("Emacs-Anki"
      ["Decks" emacs-anki-decks t]
      ["Review" emacs-anki-study t]
-     ["Browser" emacs-anki-browser t]
+     ["Browser" emacs-anki-browser-entry t]
      ["Stats" emacs-anki-stats t]
      ["Sync" emacs-anki-sync t]
      ["Plugins" emacs-anki-plugins t]
+     ["Import" emacs-anki-import-file t]
+     ["Import (Advanced)" emacs-anki-import-file-advanced t]
+     ["Export" emacs-anki-export-file t]
+     ["Export (Advanced)" emacs-anki-export-file-advanced t]
      ["Login" emacs-anki-login-command t]
      ["Settings" emacs-anki-settings t]
      ["Home" emacs-anki-home t]
      ["Menu" emacs-anki-menu t])))
 
+(defvar emacs-anki--mouse-menu-decks
+  (easy-menu-create-menu
+   "Deck"
+   '("Deck"
+     ["Open deck details" emacs-anki-decks-open-detail t]
+     ["Toggle collapse" emacs-anki-decks-toggle-subtree t]
+     ["Collapse all" emacs-anki-decks-collapse-all t]
+     ["Expand all" emacs-anki-decks-expand-all t]
+     ["Browse selected deck" emacs-anki-decks-browse t]
+     ["Custom study" emacs-anki-decks-custom-study t]
+     ["Rebuild filtered" emacs-anki-decks-filtered-rebuild t]
+     ["Empty filtered" emacs-anki-decks-filtered-empty t]
+     ["Filtered order labels" emacs-anki-decks-filtered-order-labels t]
+     ["Main menu" emacs-anki-menu t])))
+
+(defvar emacs-anki--mouse-menu-deck
+  (easy-menu-create-menu
+   "Deck Detail"
+   '("Deck Detail"
+     ["Start study" emacs-anki-decks-start-study t]
+     ["Browse deck" emacs-anki-decks-browse t]
+     ["Custom study" emacs-anki-decks-custom-study t]
+     ["Rebuild filtered" emacs-anki-decks-filtered-rebuild t]
+     ["Empty filtered" emacs-anki-decks-filtered-empty t]
+     ["Filtered order labels" emacs-anki-decks-filtered-order-labels t]
+     ["Back to decks" emacs-anki-decks t]
+     ["Main menu" emacs-anki-menu t])))
+
+(defvar emacs-anki--mouse-menu-study
+  (easy-menu-create-menu
+   "Study"
+   '("Study"
+     ["Reveal answer" emacs-anki-study-show-answer t]
+     ["Type answer" emacs-anki-study-type-answer t]
+     ["Toggle marked" emacs-anki-study-toggle-marked t]
+     ["Toggle leech tag (info)" emacs-anki-study-toggle-leech t]
+     ["Add tags" emacs-anki-study-tags-add t]
+     ["Remove tags" emacs-anki-study-tags-remove t]
+     ["Answer Again" emacs-anki-study-answer-again t]
+     ["Answer Hard" emacs-anki-study-answer-hard t]
+     ["Answer Good" emacs-anki-study-answer-good t]
+     ["Answer Easy" emacs-anki-study-answer-easy t]
+     ["Custom study query" emacs-anki-study-custom-study t]
+     ["Rebuild filtered" emacs-anki-study-filtered-rebuild t]
+     ["Empty filtered" emacs-anki-study-filtered-empty t]
+     ["Set flag" emacs-anki-study-set-flag t]
+     ["Reschedule interval" emacs-anki-study-reschedule-card t]
+     ["Set due" emacs-anki-study-set-due-date t]
+     ["Undo" emacs-anki-study-undo t]
+     ["Main menu" emacs-anki-menu t])))
+
+(defvar emacs-anki--mouse-menu-browser
+  (easy-menu-create-menu
+   "Browser"
+   '("Browser"
+     ["Search" emacs-anki-browser-search t]
+     ["Search cards" emacs-anki-browser-search-cards t]
+     ["Study selected" emacs-anki-browser-study-selected t]
+     ["Open card" emacs-anki-browser-open-card t]
+     ["Refresh" emacs-anki-browser-refresh t]
+     "--"
+     ["Suspend" emacs-anki-browser-suspend-card t]
+     ["Unsuspend" emacs-anki-browser-unsuspend-card t]
+     ["Bury" emacs-anki-browser-bury-card t]
+     ["Bury note" emacs-anki-browser-bury-note t]
+     ["Unbury" emacs-anki-browser-unbury-card t]
+     ["Forget" emacs-anki-browser-forget-card t]
+     ["Set flag" emacs-anki-browser-set-flag t]
+     ["Set due" emacs-anki-browser-set-due-date t]
+     ["Reschedule interval" emacs-anki-browser-reschedule-card t]
+     "--"
+     ["Toggle marked tag" emacs-anki-browser-toggle-marked t]
+     ["Toggle leech tag (info)" emacs-anki-browser-toggle-leech t]
+     ["Add tags" emacs-anki-browser-tags-add t]
+     ["Remove tags" emacs-anki-browser-tags-remove t]
+     ["Main menu" emacs-anki-menu t])))
+
 (defconst emacs-anki--menu-bar-spec
   '("Emacs-Anki"
     ["Decks" emacs-anki-decks t]
     ["Review" emacs-anki-study t]
-    ["Browser" emacs-anki-browser t]
+    ["Browser" emacs-anki-browser-entry t]
     ["Stats" emacs-anki-stats t]
     ["Sync" emacs-anki-sync t]
     ["Plugins" emacs-anki-plugins t]
+    ["Import" emacs-anki-import-file t]
+    ["Import (Advanced)" emacs-anki-import-file-advanced t]
+    ["Export" emacs-anki-export-file t]
+    ["Export (Advanced)" emacs-anki-export-file-advanced t]
     ["Login" emacs-anki-login-command t]
     ["Settings" emacs-anki-settings t]
     ["Home" emacs-anki-home t]
@@ -496,20 +762,32 @@ back to vertical for that render."
 (defun emacs-anki-popup-menu (event)
   "Open mouse menu for EVENT."
   (interactive "e")
-  (mouse-set-point event)
-  (popup-menu emacs-anki--mouse-menu))
+  (when event
+    (mouse-set-point event))
+  (popup-menu
+   (pcase major-mode
+     ('emacs-anki-decks-mode emacs-anki--mouse-menu-decks)
+     ('emacs-anki-deck-mode emacs-anki--mouse-menu-deck)
+     ('emacs-anki-study-mode emacs-anki--mouse-menu-study)
+     ('emacs-anki-browser-mode emacs-anki--mouse-menu-browser)
+     (_ emacs-anki--mouse-menu))))
 
 (transient-define-prefix emacs-anki-menu-general ()
   "General emacs-anki command menu."
   [["Move"
     ("d" "Decks" emacs-anki-decks)
     ("r" "Review" emacs-anki-study)
-    ("b" "Browser" emacs-anki-browser)
+    ("b" "Browser" emacs-anki-browser-entry)
     ("h" "Home" emacs-anki-home)]
    ["Actions"
-    ("s" "Stats" emacs-anki-stats)
-    ("y" "Sync" emacs-anki-sync)
-    ("p" "Plugins" emacs-anki-plugins)
+     ("s" "Stats" emacs-anki-stats)
+     ("y" "Sync" emacs-anki-sync)
+     ("p" "Plugins" emacs-anki-plugins)
+     ("v" "CSV preview" emacs-anki-import-csv-preview)
+     ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+    ("X" "Export (advanced)" emacs-anki-export-file-advanced)
     ("l" "Login" emacs-anki-login-command)
     ("c" "Settings" emacs-anki-settings)]])
 
@@ -517,6 +795,7 @@ back to vertical for that render."
   "Study-focused command menu."
   [["Study"
     ("SPC" "Reveal" emacs-anki-study-show-answer)
+    ("t" "Type answer" emacs-anki-study-type-answer)
     ("u" "Undo" emacs-anki-study-undo)
     ("n" "Next" emacs-anki-study-next)
     ("L" "Layout" emacs-anki-study-layout-menu)]
@@ -524,12 +803,34 @@ back to vertical for that render."
     ("a" "Again" emacs-anki-study-answer-again)
     ("h" "Hard" emacs-anki-study-answer-hard)
     ("g" "Good" emacs-anki-study-answer-good)
-    ("e" "Easy" emacs-anki-study-answer-easy)]
+    ("E" "Easy" emacs-anki-study-answer-easy)]
+   ["Card"
+    ("S" "Suspend" emacs-anki-study-suspend-card)
+    ("U" "Unsuspend" emacs-anki-study-unsuspend-card)
+    ("B" "Bury" emacs-anki-study-bury-card)
+    ("M" "Bury note" emacs-anki-study-bury-note)
+    ("N" "Unbury" emacs-anki-study-unbury-card)
+     ("F" "Forget" emacs-anki-study-forget-card)
+     ("m" "Toggle marked" emacs-anki-study-toggle-marked)
+     ("z" "Toggle leech tag (info)" emacs-anki-study-toggle-leech)
+     ("j" "Add tags" emacs-anki-study-tags-add)
+     ("J" "Remove tags" emacs-anki-study-tags-remove)
+     ("f" "Set flag" emacs-anki-study-set-flag)
+     ("K" "Reschedule interval" emacs-anki-study-reschedule-card)
+     ("D" "Set due" emacs-anki-study-set-due-date)]
+   ["Custom Study"
+    ("P" "Custom study query" emacs-anki-study-custom-study)
+    ("R" "Rebuild filtered" emacs-anki-study-filtered-rebuild)
+    ("e" "Empty filtered" emacs-anki-study-filtered-empty)]
    ["Move"
-    ("d" "Decks" emacs-anki-decks)
-    ("b" "Browser" emacs-anki-browser)
-    ("s" "Stats" emacs-anki-stats)
-    ("y" "Sync" emacs-anki-sync)]])
+      ("d" "Decks" emacs-anki-decks)
+      ("b" "Browser" emacs-anki-browser-entry)
+      ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+     ("X" "Export (advanced)" emacs-anki-export-file-advanced)
+     ("s" "Stats" emacs-anki-stats)
+     ("y" "Sync" emacs-anki-sync)]])
 
 (transient-define-prefix emacs-anki-study-layout-menu ()
   "Study layout menu."
@@ -542,24 +843,74 @@ back to vertical for that render."
 (transient-define-prefix emacs-anki-menu-browser ()
   "Browser-focused command menu."
   [["Browser"
+    ("/" "Search" emacs-anki-browser-search)
+    ("Q" "Search cards" emacs-anki-browser-search-cards)
+    ("P" "Study selected" emacs-anki-browser-study-selected)
+    ("h" "Query help" emacs-anki-browser-query-help)
     ("RET" "Open card" emacs-anki-browser-open-card)
-    ("g" "Refresh" emacs-anki-browser-refresh)]
+    ("g" "Refresh" emacs-anki-browser-refresh)
+    ("S" "Suspend" emacs-anki-browser-suspend-card)
+    ("U" "Unsuspend" emacs-anki-browser-unsuspend-card)
+    ("B" "Bury" emacs-anki-browser-bury-card)
+    ("M" "Bury note" emacs-anki-browser-bury-note)
+    ("N" "Unbury" emacs-anki-browser-unbury-card)
+    ("F" "Forget" emacs-anki-browser-forget-card)
+    ("m" "Toggle marked" emacs-anki-browser-toggle-marked)
+    ("z" "Toggle leech tag (info)" emacs-anki-browser-toggle-leech)
+    ("t" "Add tags" emacs-anki-browser-tags-add)
+    ("T" "Remove tags" emacs-anki-browser-tags-remove)
+    ("f" "Set flag" emacs-anki-browser-set-flag)
+    ("K" "Reschedule interval" emacs-anki-browser-reschedule-card)
+    ("D" "Set due" emacs-anki-browser-set-due-date)]
    ["Move"
-    ("d" "Decks" emacs-anki-decks)
-    ("r" "Review" emacs-anki-study)
-    ("s" "Stats" emacs-anki-stats)
-    ("y" "Sync" emacs-anki-sync)]])
+     ("d" "Decks" emacs-anki-decks)
+     ("r" "Review" emacs-anki-study)
+     ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+     ("X" "Export (advanced)" emacs-anki-export-file-advanced)
+     ("s" "Stats" emacs-anki-stats)
+     ("y" "Sync" emacs-anki-sync)]])
 
 (transient-define-prefix emacs-anki-menu-decks ()
   "Deck-focused command menu."
-  [["Decks"
-    ("RET" "Study selected deck" emacs-anki-decks-start-study)
-    ("g" "Refresh" emacs-anki-decks-refresh)]
+    [["Decks"
+     ("RET" "Open deck details" emacs-anki-decks-open-detail)
+     ("TAB" "Toggle collapse subtree" emacs-anki-decks-toggle-subtree)
+     ("B" "Browse selected deck" emacs-anki-decks-browse)
+     ("P" "Custom study" emacs-anki-decks-custom-study)
+     ("g" "Refresh" emacs-anki-decks-refresh)
+       ("C" "Create deck" emacs-anki-decks-create)
+      ("v" "CSV preview" emacs-anki-import-csv-preview)
+      ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+     ("X" "Export (advanced)" emacs-anki-export-file-advanced)
+     ("R" "Rebuild filtered" emacs-anki-decks-filtered-rebuild)
+     ("E" "Empty filtered" emacs-anki-decks-filtered-empty)
+     ("O" "Filtered order labels" emacs-anki-decks-filtered-order-labels)
+     ("+" "Expand all" emacs-anki-decks-expand-all)
+     ("-" "Collapse all" emacs-anki-decks-collapse-all)]
    ["Move"
-    ("r" "Review" emacs-anki-study)
-    ("b" "Browser" emacs-anki-browser)
-    ("s" "Stats" emacs-anki-stats)
-    ("y" "Sync" emacs-anki-sync)]])
+     ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser-entry)
+     ("s" "Stats" emacs-anki-stats)
+     ("y" "Sync" emacs-anki-sync)]])
+
+(transient-define-prefix emacs-anki-menu-deck ()
+  "Deck detail command menu."
+    [["Deck"
+      ("RET" "Start study" emacs-anki-decks-start-study)
+      ("B" "Browse deck" emacs-anki-decks-browse)
+      ("P" "Custom study" emacs-anki-decks-custom-study)
+      ("R" "Rebuild filtered" emacs-anki-decks-filtered-rebuild)
+      ("E" "Empty filtered" emacs-anki-decks-filtered-empty)
+      ("O" "Filtered order labels" emacs-anki-decks-filtered-order-labels)
+      ("d" "Back to decks" emacs-anki-decks)]
+     ["Move"
+      ("b" "Browser" emacs-anki-browser-entry)
+      ("s" "Stats" emacs-anki-stats)
+      ("y" "Sync" emacs-anki-sync)]])
 
 (transient-define-prefix emacs-anki-menu-stats ()
   "Stats-focused command menu."
@@ -567,10 +918,14 @@ back to vertical for that render."
     ("p" "Period" emacs-anki-stats-set-period)
     ("g" "Refresh" emacs-anki-refresh)]
    ["Move"
-    ("d" "Decks" emacs-anki-decks)
-    ("r" "Review" emacs-anki-study)
-    ("b" "Browser" emacs-anki-browser)
-    ("y" "Sync" emacs-anki-sync)]])
+      ("d" "Decks" emacs-anki-decks)
+      ("r" "Review" emacs-anki-study)
+      ("b" "Browser" emacs-anki-browser-entry)
+      ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+     ("X" "Export (advanced)" emacs-anki-export-file-advanced)
+     ("y" "Sync" emacs-anki-sync)]])
 
 (transient-define-prefix emacs-anki-menu-sync ()
   "Sync-focused command menu."
@@ -578,29 +933,48 @@ back to vertical for that render."
     ("y" "Sync now" emacs-anki-sync)
     ("l" "Login" emacs-anki-login-command)]
    ["Move"
-    ("d" "Decks" emacs-anki-decks)
-    ("r" "Review" emacs-anki-study)
-    ("b" "Browser" emacs-anki-browser)
-    ("s" "Stats" emacs-anki-stats)]])
+      ("d" "Decks" emacs-anki-decks)
+      ("r" "Review" emacs-anki-study)
+      ("b" "Browser" emacs-anki-browser-entry)
+      ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+     ("X" "Export (advanced)" emacs-anki-export-file-advanced)
+     ("s" "Stats" emacs-anki-stats)]])
 
 (transient-define-prefix emacs-anki-menu-plugins ()
   "Plugins-focused command menu."
-  [["Plugins"
-    ("g" "Refresh" emacs-anki-plugins)
-    ("c" "Settings" emacs-anki-settings)]
+   [["Plugins"
+     ("g" "Refresh" emacs-anki-plugins)
+     ("i" "Import" emacs-anki-import-file)
+     ("I" "Import (advanced)" emacs-anki-import-file-advanced)
+     ("x" "Export" emacs-anki-export-file)
+     ("X" "Export (advanced)" emacs-anki-export-file-advanced)
+     ("c" "Settings" emacs-anki-settings)]
    ["Move"
-    ("d" "Decks" emacs-anki-decks)
-    ("r" "Review" emacs-anki-study)
-    ("b" "Browser" emacs-anki-browser)
-    ("s" "Stats" emacs-anki-stats)]])
+      ("d" "Decks" emacs-anki-decks)
+      ("r" "Review" emacs-anki-study)
+     ("b" "Browser" emacs-anki-browser-entry)
+     ("s" "Stats" emacs-anki-stats)]])
 
 (transient-define-prefix emacs-anki-menu-card ()
   "Card-focused command menu."
   [["Card"
     ("e" "Edit" emacs-anki-card-edit)
+    ("S" "Suspend" emacs-anki-card-suspend)
+    ("U" "Unsuspend" emacs-anki-card-unsuspend)
+    ("B" "Bury" emacs-anki-card-bury)
+    ("M" "Bury note" emacs-anki-card-bury-note)
+    ("N" "Unbury" emacs-anki-card-unbury)
+    ("F" "Forget" emacs-anki-card-forget)
+    ("t" "Add tags" emacs-anki-card-tags-add)
+    ("T" "Remove tags" emacs-anki-card-tags-remove)
+    ("f" "Set flag" emacs-anki-card-set-flag)
+    ("K" "Reschedule interval" emacs-anki-card-reschedule)
+    ("D" "Set due" emacs-anki-card-set-due-date)
     ("r" "Review" emacs-anki-study)]
    ["Move"
-    ("b" "Browser" emacs-anki-browser)
+    ("b" "Browser" emacs-anki-browser-entry)
     ("d" "Decks" emacs-anki-decks)
     ("s" "Stats" emacs-anki-stats)
     ("y" "Sync" emacs-anki-sync)]])
@@ -611,8 +985,8 @@ back to vertical for that render."
     ("C-c C-c" "Save" emacs-anki-card-edit-save)
     ("C-c C-k" "Cancel" emacs-anki-card-edit-cancel)]
    ["Move"
-    ("r" "Review" emacs-anki-study)
-    ("b" "Browser" emacs-anki-browser)
+     ("r" "Review" emacs-anki-study)
+    ("b" "Browser" emacs-anki-browser-entry)
     ("d" "Decks" emacs-anki-decks)]])
 
 (defun emacs-anki-menu ()
@@ -620,6 +994,7 @@ back to vertical for that render."
   (interactive)
   (pcase major-mode
     ('emacs-anki-decks-mode (emacs-anki-menu-decks))
+    ('emacs-anki-deck-mode (emacs-anki-menu-deck))
     ('emacs-anki-study-mode (emacs-anki-menu-study))
     ('emacs-anki-browser-mode (emacs-anki-menu-browser))
     ('emacs-anki-card-mode (emacs-anki-menu-card))
@@ -1091,6 +1466,7 @@ back to vertical for that render."
   (interactive)
   (pcase major-mode
     ('emacs-anki-decks-mode (emacs-anki-decks-refresh))
+    ('emacs-anki-deck-mode (emacs-anki-deck-refresh))
     ('emacs-anki-browser-mode (emacs-anki-browser-refresh))
     ('emacs-anki-study-mode (emacs-anki-study-next))
     ('emacs-anki-plugins-mode (emacs-anki-plugins))
@@ -1103,10 +1479,14 @@ back to vertical for that render."
 (defun emacs-anki--add-common-nav-bindings (map)
   (define-key map (kbd "d") #'emacs-anki-decks)
   (define-key map (kbd "r") #'emacs-anki-study)
-  (define-key map (kbd "b") #'emacs-anki-browser)
+  (define-key map (kbd "b") #'emacs-anki-browser-entry)
   (define-key map (kbd "s") #'emacs-anki-stats)
   (define-key map (kbd "y") #'emacs-anki-sync)
   (define-key map (kbd "p") #'emacs-anki-plugins)
+  (define-key map (kbd "i") #'emacs-anki-import-file)
+  (define-key map (kbd "I") #'emacs-anki-import-file-advanced)
+  (define-key map (kbd "x") #'emacs-anki-export-file)
+  (define-key map (kbd "X") #'emacs-anki-export-file-advanced)
   (define-key map (kbd "l") #'emacs-anki-login-command)
   (define-key map (kbd "c") #'emacs-anki-settings)
   (define-key map (kbd "h") #'emacs-anki-home)
@@ -1130,7 +1510,10 @@ back to vertical for that render."
   (let ((inhibit-read-only t))
     (emacs-anki--ensure-inline-help-line major-mode)
     (goto-char (point-min))
-    (forward-line 2)))
+    (forward-line 2)
+    (when (eq major-mode 'emacs-anki-decks-mode)
+      (while (and (not (eobp)) (null (tabulated-list-get-id)))
+        (forward-line 1)))))
 
 (defun emacs-anki--after-tabulated-list-print (&rest _)
   (when (derived-mode-p 'emacs-anki-decks-mode)
@@ -1186,7 +1569,7 @@ back to vertical for that render."
       (insert (apply #'format format-string args) "\n"))))
 
 (defun emacs-anki--post-sync-refresh ()
-  (dolist (buffer-name '("*emacs-anki-decks*" "*emacs-anki-browser*" "*emacs-anki*"))
+  (dolist (buffer-name '("*emacs-anki-decks*" "*emacs-anki-deck*" "*emacs-anki-browser*" "*emacs-anki*"))
     (let ((buffer (get-buffer buffer-name)))
       (when buffer
         (with-current-buffer buffer
@@ -1252,7 +1635,7 @@ back to vertical for that render."
     (and idle-seconds
          (>= idle-seconds emacs-anki-auto-sync-idle-seconds)
          (not (minibufferp (window-buffer (selected-window))))
-         (not (memq mode '(emacs-anki-study-mode emacs-anki-browser-mode))))))
+         (not (memq mode '(emacs-anki-study-mode emacs-anki-browser-mode emacs-anki-deck-mode))))))
 
 (defun emacs-anki--maybe-auto-sync ()
   (when (and emacs-anki--sync-dirty
@@ -1381,6 +1764,95 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
   (emacs-anki-sync-start nil))
 
 (defvar emacs-anki--deck-table-rows nil)
+(defvar emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+(defvar-local emacs-anki--deck-current nil)
+
+(defun emacs-anki--deck-canonical-name (name)
+  (string-trim (substring-no-properties (format "%s" (or name "")))))
+
+(defun emacs-anki--deck-parent-name (name)
+  (let* ((parts (split-string (emacs-anki--deck-canonical-name name) "::" t)))
+    (when (> (length parts) 1)
+      (mapconcat #'identity (butlast parts) "::"))))
+
+(defun emacs-anki--deck-hidden-by-collapse-p (name)
+  (let ((parent (emacs-anki--deck-parent-name name))
+        hidden)
+    (while (and parent (not hidden))
+      (when (gethash parent emacs-anki--deck-collapsed)
+        (setq hidden t))
+      (setq parent (emacs-anki--deck-parent-name parent)))
+    hidden))
+
+(defun emacs-anki--deck-has-children-p (name entries)
+  (let ((prefix (concat (emacs-anki--deck-canonical-name name) "::"))
+        found)
+    (while (and entries (not found))
+      (when (string-prefix-p prefix
+                             (emacs-anki--deck-canonical-name (caar entries)))
+        (setq found t))
+      (setq entries (cdr entries)))
+    found))
+
+(defun emacs-anki--deck-entries-visible (entries)
+  (let ((children-map (make-hash-table :test 'equal))
+        visible)
+    (dolist (entry entries)
+      (let ((parent (emacs-anki--deck-parent-name (car entry))))
+        (when parent
+          (puthash parent t children-map))))
+    (dolist (entry entries)
+      (let* ((name (emacs-anki--deck-canonical-name (car entry)))
+             (columns (cadr entry)))
+        (unless (emacs-anki--deck-hidden-by-collapse-p name)
+          (let* ((child-p (gethash name children-map))
+                 (prefix (if child-p
+                             (if (gethash name emacs-anki--deck-collapsed) "[+] " "[-] ")
+                           "    "))
+                 (base-name (emacs-anki--deck-display-name name))
+                 (rendered-columns (if (vectorp columns)
+                                       (copy-sequence columns)
+                                     (vconcat columns))))
+            (aset rendered-columns 0 (concat prefix base-name))
+            (push (list name rendered-columns) visible)))))
+    (nreverse visible)))
+
+(defun emacs-anki--decks-render ()
+  (let ((anchor (and (tabulated-list-get-id)
+                     (emacs-anki--deck-canonical-name (tabulated-list-get-id))))
+        (col (current-column)))
+    (setq tabulated-list-entries (emacs-anki--deck-entries-visible emacs-anki--deck-table-rows))
+    (let ((saved-sort tabulated-list-sort-key))
+      (let ((tabulated-list-sort-key nil))
+        (tabulated-list-print t))
+      (setq tabulated-list-sort-key saved-sort)
+      (tabulated-list-init-header))
+    (emacs-anki--decorate-tabulated-buffer)
+    (when anchor
+      (let ((target (emacs-anki--deck-canonical-name anchor))
+            found)
+        (goto-char (point-min))
+        (while (and (not found) (not (eobp)))
+          (let ((id (tabulated-list-get-id)))
+            (when (and id
+                       (equal (emacs-anki--deck-canonical-name id) target))
+              (setq found t))
+            (unless found
+              (forward-line 1))))
+        (unless found
+          (let ((parent (emacs-anki--deck-parent-name target)))
+            (while (and parent (not found))
+              (goto-char (point-min))
+              (while (and (not found) (not (eobp)))
+                (let ((id (tabulated-list-get-id)))
+                  (when (and id
+                             (equal (emacs-anki--deck-canonical-name id) parent))
+                    (setq found t))
+                  (unless found
+                    (forward-line 1))))
+              (setq parent (and (not found) (emacs-anki--deck-parent-name parent))))))
+        (when found
+          (move-to-column col t))))))
 
 (defun emacs-anki--deck-display-name (fullname)
   (let* ((parts (split-string (or fullname "") "::" t))
@@ -1391,7 +1863,8 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
       (concat (make-string (* 2 depth) ? ) "- " name))))
 
 (defun emacs-anki--deck-entry (row)
-  (let* ((name (or (alist-get 'fullname row nil nil #'equal) ""))
+  (let* ((name (emacs-anki--deck-canonical-name
+                (or (alist-get 'fullname row nil nil #'equal) "")))
          (display-name (emacs-anki--deck-display-name name))
          (new (or (alist-get 'newCount row nil nil #'equal) 0))
          (lrn (or (alist-get 'lrnCount row nil nil #'equal) 0))
@@ -1404,11 +1877,125 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
                        (number-to-string total)))))
 
 (defun emacs-anki--deck-at-point ()
-  (tabulated-list-get-id))
+  (let ((id (tabulated-list-get-id)))
+    (and id (emacs-anki--deck-canonical-name id))))
+
+(defun emacs-anki--decks-sort-column-index ()
+  "Return active deck sort column index, or nil when unavailable."
+  (let* ((name-raw (car-safe tabulated-list-sort-key))
+         (name (and name-raw
+                    (substring-no-properties (format "%s" name-raw))))
+         (idx 0)
+         found)
+    (when (and name (vectorp tabulated-list-format))
+      (while (and (< idx (length tabulated-list-format)) (not found))
+        (let* ((col (aref tabulated-list-format idx))
+               (col-name-raw (if (vectorp col) (aref col 0) (car-safe col)))
+               (col-name (and col-name-raw
+                              (substring-no-properties (format "%s" col-name-raw)))))
+          (when (equal col-name name)
+            (setq found idx)))
+        (setq idx (1+ idx))))
+    found))
+
+(defun emacs-anki--decks-sort-column-numeric-p (column-index)
+  "Return non-nil when COLUMN-INDEX should be sorted numerically."
+  (memq column-index '(1 2 3 4)))
+
+(defun emacs-anki--decks-sort-column-value (entry column-index)
+  "Extract sortable value from deck ENTRY at COLUMN-INDEX."
+  (let* ((columns (cadr entry))
+         (raw (if (and (vectorp columns)
+                       (integerp column-index)
+                       (>= column-index 0)
+                       (< column-index (length columns)))
+                  (aref columns column-index)
+                "")))
+    (if (emacs-anki--decks-sort-column-numeric-p column-index)
+        (string-to-number (format "%s" raw))
+      (downcase (format "%s" raw)))))
+
+(defun emacs-anki--decks-sort-entry-leaf-name (entry)
+  "Return leaf deck name for ENTRY id/fullname."
+  (let* ((id (emacs-anki--deck-canonical-name (car entry)))
+         (parts (split-string id "::" t)))
+    (if parts (downcase (car (last parts))) (downcase id))))
+
+(defun emacs-anki--decks-sort-less-p (a b column-index descending)
+  "Return non-nil when deck ENTRY A should come before B."
+  (let* ((av (emacs-anki--decks-sort-column-value a column-index))
+         (bv (emacs-anki--decks-sort-column-value b column-index))
+         (a-id (emacs-anki--deck-canonical-name (car a)))
+         (b-id (emacs-anki--deck-canonical-name (car b))))
+    (cond
+     ((and (numberp av) (numberp bv) (/= av bv))
+      (if descending (> av bv) (< av bv)))
+     ((not (equal av bv))
+      (if descending (string< bv av) (string< av bv)))
+     (t
+      (let ((a-leaf (emacs-anki--decks-sort-entry-leaf-name a))
+            (b-leaf (emacs-anki--decks-sort-entry-leaf-name b)))
+        (if (not (equal a-leaf b-leaf))
+            (if descending (string< b-leaf a-leaf) (string< a-leaf b-leaf))
+          (string< a-id b-id)))))))
+
+(defun emacs-anki--decks-apply-hierarchy-sort ()
+  "Sort deck entries by siblings while keeping each subtree contiguous."
+  (let ((column-index (emacs-anki--decks-sort-column-index))
+        (descending (cdr-safe tabulated-list-sort-key)))
+    (when (and column-index (listp tabulated-list-entries))
+        (let ((nodes (make-hash-table :test 'equal))
+            roots)
+        (dolist (entry tabulated-list-entries)
+          (let ((id (emacs-anki--deck-canonical-name (car entry))))
+            (puthash id (list :id id :entry entry :children nil) nodes)))
+        (maphash
+         (lambda (id _node)
+           (let* ((parts (split-string id "::" t))
+                  (parent-id (and (> (length parts) 1)
+                                  (mapconcat #'identity (butlast parts) "::")))
+                  (parent-node (and parent-id (gethash parent-id nodes))))
+             (if parent-node
+                 (progn
+                   (setf (plist-get parent-node :children)
+                         (cons id (plist-get parent-node :children)))
+                   (puthash parent-id parent-node nodes))
+               (setq roots (cons id roots)))))
+         nodes)
+        (cl-labels
+            ((sort-ids (ids)
+               (let ((sorted-ids
+                      (sort ids
+                            (lambda (a-id b-id)
+                              (let* ((a-node (gethash a-id nodes))
+                                     (b-node (gethash b-id nodes))
+                                     (a-entry (plist-get a-node :entry))
+                                     (b-entry (plist-get b-node :entry)))
+                                (emacs-anki--decks-sort-less-p
+                                 a-entry b-entry column-index descending))))))
+                 (dolist (id sorted-ids)
+                   (let ((node (gethash id nodes)))
+                     (setf (plist-get node :children)
+                           (sort-ids (plist-get node :children)))
+                     (puthash id node nodes)))
+                 sorted-ids))
+             (flatten-ids (ids)
+               (apply #'append
+                      (mapcar
+                       (lambda (id)
+                         (let ((node (gethash id nodes)))
+                           (cons (plist-get node :entry)
+                                 (flatten-ids (plist-get node :children)))))
+                       ids))))
+          (setq roots (sort-ids roots))
+          (setq tabulated-list-entries (flatten-ids roots)
+                emacs-anki--deck-table-rows tabulated-list-entries))))))
 
 (defun emacs-anki-decks-sort ()
   "Sort current decks table and keep inline help styling."
   (interactive)
+  (unless emacs-anki--deck-table-rows
+    (setq emacs-anki--deck-table-rows tabulated-list-entries))
   (unless tabulated-list-sort-key
     (let* ((first-col (and (vectorp tabulated-list-format)
                            (> (length tabulated-list-format) 0)
@@ -1418,25 +2005,203 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
                    (car-safe first-col))))
       (when name
         (setq tabulated-list-sort-key (cons name nil)))))
+  (setq tabulated-list-entries emacs-anki--deck-table-rows)
   (condition-case _
       (tabulated-list-sort)
     (user-error
-     (tabulated-list-print t)))
-  (emacs-anki--decorate-tabulated-buffer))
+      nil))
+  (emacs-anki--decks-apply-hierarchy-sort)
+  (emacs-anki--decks-render))
 
 (defun emacs-anki-decks-col-sort (event)
   "Sort decks table by clicked header EVENT and restore deck buffer styling."
   (interactive "e")
+  (unless emacs-anki--deck-table-rows
+    (setq emacs-anki--deck-table-rows tabulated-list-entries))
   (tabulated-list-col-sort event)
-  (emacs-anki--decorate-tabulated-buffer))
+  (setq tabulated-list-entries emacs-anki--deck-table-rows)
+  (emacs-anki--decks-apply-hierarchy-sort)
+  (emacs-anki--decks-render))
 
 (defun emacs-anki-decks-start-study ()
-  "Open study screen for deck at point."
+  "Open study screen for selected deck."
   (interactive)
-  (let ((deck (emacs-anki--deck-at-point)))
-    (unless deck
-      (user-error "No deck at point"))
+  (let ((deck (emacs-anki--selected-deck-name)))
     (emacs-anki-study deck)))
+
+(defun emacs-anki--deck-row-by-name (deck)
+  (seq-find
+   (lambda (row)
+     (let ((name (emacs-anki--deck-canonical-name
+                  (alist-get 'fullname row nil nil #'equal))))
+       (string= name deck)))
+   (emacs-anki--rpc "deck_tree_flat" nil 20)))
+
+(defun emacs-anki-deck-refresh ()
+  "Refresh the current deck detail screen."
+  (interactive)
+  (let ((deck (or emacs-anki--deck-current
+                  (user-error "No deck selected"))))
+    (emacs-anki-deck deck)))
+
+(defun emacs-anki-deck (deck)
+  "Open deck detail view for DECK."
+  (interactive (list (emacs-anki--deck-name-at-point)))
+  (let* ((name (emacs-anki--deck-canonical-name deck))
+         (row (emacs-anki--deck-row-by-name name))
+         (new (or (alist-get 'newCount row nil nil #'equal) 0))
+         (lrn (or (alist-get 'lrnCount row nil nil #'equal) 0))
+         (rev (or (alist-get 'revCount row nil nil #'equal) 0))
+         (total (+ new lrn rev))
+         (buffer (get-buffer-create "*emacs-anki-deck*")))
+    (with-current-buffer buffer
+      (read-only-mode -1)
+      (erase-buffer)
+      (insert (propertize "Deck Overview\n" 'face '(:weight bold :height 1.2)))
+      (insert (propertize "-------------\n\n" 'face 'shadow))
+      (insert (format "Deck: %s\n" name))
+      (insert (format "New: %d  Learn: %d  Review: %d  Total: %d\n\n" new lrn rev total))
+      (insert "Actions\n")
+      (insert "- RET: Start study\n")
+      (insert "- P: Custom study\n")
+      (insert "- B: Browse this deck\n")
+      (insert "- R/E: Rebuild or empty filtered deck\n")
+      (insert "- O: Show filtered order labels\n")
+      (insert "- d: Back to deck list\n\n")
+      (emacs-anki--finalize-special-buffer #'emacs-anki-deck-mode)
+      (setq-local emacs-anki--deck-current name))
+    (pop-to-buffer buffer)))
+
+(defun emacs-anki-decks-open-detail ()
+  "Open detail view for selected deck from the deck list."
+  (interactive)
+  (emacs-anki-deck (emacs-anki--deck-name-at-point)))
+
+(defun emacs-anki-decks-browse ()
+  "Open browser filtered to the selected deck."
+  (interactive)
+  (let ((deck (emacs-anki--selected-deck-name)))
+    (emacs-anki-browser (format "deck:\"%s\"" deck))))
+
+(defun emacs-anki-decks-toggle-subtree ()
+  "Toggle collapsed/expanded state of selected deck subtree."
+  (interactive)
+  (let ((deck (emacs-anki--deck-name-at-point)))
+    (unless (emacs-anki--deck-has-children-p deck emacs-anki--deck-table-rows)
+      (user-error "Selected deck has no child decks"))
+    (if (gethash deck emacs-anki--deck-collapsed)
+        (remhash deck emacs-anki--deck-collapsed)
+      (puthash deck t emacs-anki--deck-collapsed))
+    (emacs-anki--decks-render)))
+
+(defun emacs-anki-decks-collapse-all ()
+  "Collapse every deck subtree that has children."
+  (interactive)
+  (setq emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+  (dolist (entry emacs-anki--deck-table-rows)
+    (let ((name (emacs-anki--deck-canonical-name (car entry))))
+      (when (emacs-anki--deck-has-children-p name emacs-anki--deck-table-rows)
+        (puthash name t emacs-anki--deck-collapsed))))
+  (emacs-anki--decks-render))
+
+(defun emacs-anki-decks-expand-all ()
+  "Expand all collapsed deck subtrees."
+  (interactive)
+  (setq emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+  (emacs-anki--decks-render))
+
+(defun emacs-anki--deck-name-at-point ()
+  (or (and (derived-mode-p 'emacs-anki-decks-mode)
+           (emacs-anki--deck-at-point))
+      (user-error "No deck at point")))
+
+(defun emacs-anki--selected-deck-name ()
+  (emacs-anki--deck-canonical-name
+   (or (and (derived-mode-p 'emacs-anki-deck-mode) emacs-anki--deck-current)
+       (and (derived-mode-p 'emacs-anki-decks-mode) (emacs-anki--deck-at-point))
+       (user-error "No deck selected"))))
+
+(defun emacs-anki-decks-filtered-rebuild ()
+  "Rebuild selected filtered deck."
+  (interactive)
+  (let* ((deck (emacs-anki--selected-deck-name))
+         (result (emacs-anki--rpc "filtered_deck_rebuild" `((deck . ,deck)) 20))
+         (count (or (alist-get 'count result nil nil #'equal) 0)))
+    (message "Rebuilt filtered deck %s (%s cards)" deck count)
+    (emacs-anki--mark-dirty)
+    (if (derived-mode-p 'emacs-anki-deck-mode)
+        (emacs-anki-deck-refresh)
+      (emacs-anki-decks-refresh))))
+
+(defun emacs-anki-decks-filtered-empty ()
+  "Empty selected filtered deck."
+  (interactive)
+  (let ((deck (emacs-anki--selected-deck-name)))
+    (emacs-anki--rpc "filtered_deck_empty" `((deck . ,deck)) 20)
+    (message "Emptied filtered deck %s" deck)
+    (emacs-anki--mark-dirty)
+    (if (derived-mode-p 'emacs-anki-deck-mode)
+        (emacs-anki-deck-refresh)
+      (emacs-anki-decks-refresh))))
+
+(defun emacs-anki-decks-filtered-order-labels ()
+  "Show filtered deck order labels from the backend scheduler."
+  (interactive)
+  (let* ((result (emacs-anki--rpc "filtered_deck_order_labels" nil 20))
+         (labels (alist-get 'labels result nil nil #'equal)))
+    (if (and (listp labels) labels)
+        (message "Filtered order labels: %s" (mapconcat #'identity labels ", "))
+      (message "Filtered order labels unavailable"))))
+
+(defun emacs-anki--filtered-deck-create (name query limit order)
+  "Create/rebuild filtered deck and return backend response.
+NAME is deck name, QUERY is Anki search syntax, LIMIT is card count cap,
+and ORDER is backend order enum keyword string."
+  (emacs-anki--rpc "filtered_deck_create"
+                   `((name . ,name)
+                     (query . ,query)
+                     (limit . ,limit)
+                     (order . ,order)
+                     (rebuild . t)
+                     (allowEmpty . t)
+                     (reschedule . t))
+                   30))
+
+(defun emacs-anki-decks-custom-study (name query limit order)
+  "Create a filtered deck from QUERY and immediately start study.
+This provides a deck-driven custom study workflow."
+  (interactive
+   (let* ((deck (emacs-anki--selected-deck-name))
+           (default-name (format "%s::Custom Study" deck))
+           (default-query (format "deck:\"%s\"" deck))
+           (name (string-trim (read-string "Filtered deck name: " default-name)))
+          (query (string-trim (read-string "Custom study query: " default-query)))
+          (limit (read-number "Card limit: " 100))
+          (order (emacs-anki--read-filtered-order)))
+     (list name query limit order)))
+  (when (string-empty-p name)
+    (user-error "Filtered deck name is required"))
+  (when (string-empty-p query)
+    (user-error "Custom study query is required"))
+  (when (<= limit 0)
+    (user-error "Card limit must be positive"))
+  (let* ((result (emacs-anki--filtered-deck-create name query limit order))
+         (count (or (alist-get 'count result nil nil #'equal) 0)))
+    (emacs-anki--mark-dirty)
+    (message "Prepared custom study deck %s (%s cards)" name count)
+    (emacs-anki-study name)))
+
+(defun emacs-anki-decks-create (name)
+  "Create a new deck named NAME and refresh deck list."
+  (interactive (list (read-string "New deck name: ")))
+  (let ((trimmed (string-trim name)))
+    (when (string-empty-p trimmed)
+      (user-error "Deck name is required"))
+    (let* ((result (emacs-anki--rpc "deck_create" `((name . ,trimmed)) 20))
+           (deck-name (or (alist-get 'name result nil nil #'equal) trimmed)))
+      (emacs-anki--mark-dirty)
+      (emacs-anki-decks-refresh)
+      (message "Created deck %s" deck-name))))
 
 (defvar emacs-anki-decks-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1445,8 +2210,33 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
     (emacs-anki--install-menu-bar map)
     (define-key map [remap tabulated-list-sort] #'emacs-anki-decks-sort)
     (define-key map [remap tabulated-list-col-sort] #'emacs-anki-decks-col-sort)
+    (define-key map (kbd "TAB") #'emacs-anki-decks-toggle-subtree)
+    (define-key map (kbd "RET") #'emacs-anki-decks-open-detail)
+    (define-key map (kbd "r") #'emacs-anki-decks-open-detail)
+    (define-key map (kbd "d") #'emacs-anki-decks-open-detail)
+    (define-key map (kbd "B") #'emacs-anki-decks-browse)
+    (define-key map (kbd "C") #'emacs-anki-decks-create)
+    (define-key map (kbd "P") #'emacs-anki-decks-custom-study)
+    (define-key map (kbd "R") #'emacs-anki-decks-filtered-rebuild)
+    (define-key map (kbd "E") #'emacs-anki-decks-filtered-empty)
+    (define-key map (kbd "O") #'emacs-anki-decks-filtered-order-labels)
+    (define-key map (kbd "+") #'emacs-anki-decks-expand-all)
+    (define-key map (kbd "-") #'emacs-anki-decks-collapse-all)
+    map))
+
+(defvar emacs-anki-deck-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map special-mode-map)
+    (emacs-anki--add-common-nav-bindings map)
+    (emacs-anki--install-menu-bar map)
     (define-key map (kbd "RET") #'emacs-anki-decks-start-study)
     (define-key map (kbd "r") #'emacs-anki-decks-start-study)
+    (define-key map (kbd "B") #'emacs-anki-decks-browse)
+    (define-key map (kbd "P") #'emacs-anki-decks-custom-study)
+    (define-key map (kbd "R") #'emacs-anki-decks-filtered-rebuild)
+    (define-key map (kbd "E") #'emacs-anki-decks-filtered-empty)
+    (define-key map (kbd "O") #'emacs-anki-decks-filtered-order-labels)
+    (define-key map (kbd "d") #'emacs-anki-decks)
     map))
 
 (define-derived-mode emacs-anki-decks-mode tabulated-list-mode "Anki-Decks"
@@ -1460,15 +2250,17 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
   (add-hook 'tabulated-list-revert-hook #'emacs-anki-decks-refresh nil t)
   (tabulated-list-init-header))
 
+(define-derived-mode emacs-anki-deck-mode special-mode "Anki-Deck"
+  "Deck detail mode for emacs-anki.")
+
 (defun emacs-anki-decks-refresh ()
   "Refresh deck table rows."
   (interactive)
   (setq emacs-anki--deck-table-rows
         (mapcar #'emacs-anki--deck-entry
                 (emacs-anki--rpc "deck_tree_flat" nil 20)))
-  (setq tabulated-list-entries emacs-anki--deck-table-rows)
-  (tabulated-list-print t)
-  (emacs-anki--decorate-tabulated-buffer))
+  (emacs-anki--decks-apply-hierarchy-sort)
+  (emacs-anki--decks-render))
 
 (defun emacs-anki-decks ()
   "Show deck list as tabulated list."
@@ -1500,8 +2292,32 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
       (insert html))
     (xwidget-webkit-browse-url (concat "file://" tmp-file) t)))
 
+(defun emacs-anki--script-template-html-p (html)
+  (let ((raw (or html "")))
+    (or (string-match-p "<script\\b" raw)
+        (string-match-p "id=[\"']\\(?:static_keys\\|random_keys\\|choices\\|typeans\\|scr-keyboard\\|HintButton\\|correctAnswer\\)[\"']" raw))))
+
+(defun emacs-anki--strip-html-elements-by-id (html element-id)
+  (let ((value (or html ""))
+        (pattern (format "<\\([[:alpha:]][-[:alnum:]]*\\)\\b[^>]*\\bid=[\"']%s[\"'][^>]*>\\(?:.\\|\n\\)*?</\\1>"
+                         (regexp-quote element-id))))
+    (while (string-match pattern value)
+      (setq value (replace-match "" t t value)))
+    value))
+
+(defun emacs-anki--sanitize-script-template-html (html)
+  (let ((value (or html "")))
+    (setq value (replace-regexp-in-string "<script\\b[^>]*>\\(?:.\\|\n\\)*?</script>" "" value t t))
+    (setq value (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" value t t))
+    (dolist (element-id emacs-anki--script-template-hidden-element-ids)
+      (setq value (emacs-anki--strip-html-elements-by-id value element-id)))
+    value))
+
 (defun emacs-anki--insert-rendered-html (html)
-  (let* ((raw (or html ""))
+  (let* ((raw-source (or html ""))
+         (raw (if (emacs-anki--script-template-html-p raw-source)
+                  (emacs-anki--sanitize-script-template-html raw-source)
+                raw-source))
          (start (point))
          (media-base (emacs-anki--media-base-url))
          (shr-base (or media-base shr-base))
@@ -1528,11 +2344,26 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
          (goto-char start)
          (insert raw))))))
 
-(defun emacs-anki--xwidget-available-p ()
-  (and (eq emacs-anki-html-renderer 'xwidget)
-       (display-graphic-p)
+(defun emacs-anki--xwidget-runtime-available-p ()
+  (and (display-graphic-p)
        (featurep 'xwidget-internal)
        (fboundp 'xwidget-webkit-browse-url)))
+
+(defun emacs-anki--script-template-card-p (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (front (and target (alist-get 'front target nil nil #'equal)))
+         (back (and target (alist-get 'back target nil nil #'equal))))
+    (or (emacs-anki--script-template-html-p front)
+        (emacs-anki--script-template-html-p back))))
+
+(defun emacs-anki--script-template-webview-available-p (&optional card)
+  (and emacs-anki-auto-webview-for-script-templates
+       (emacs-anki--xwidget-runtime-available-p)
+       (emacs-anki--script-template-card-p card)))
+
+(defun emacs-anki--xwidget-available-p ()
+  (and (eq emacs-anki-html-renderer 'xwidget)
+       (emacs-anki--xwidget-runtime-available-p)))
 
 (defun emacs-anki--render-card-webkit (title front back)
   (let* ((tmp-dir (expand-file-name "emacs-anki" temporary-file-directory))
@@ -1710,18 +2541,235 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
   (with-temp-buffer
     (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
           (emacs-anki--render-use-fonts nil))
-      (emacs-anki--insert-section-heading "Question")
+      (if (emacs-anki--study-cloze-card-p emacs-anki--study-card)
+          (emacs-anki--insert-section-heading
+           (format "Question (Cloze %d%s)"
+                   (emacs-anki--study-cloze-index emacs-anki--study-card)
+                   (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
+                       ", Type"
+                     "")))
+        (emacs-anki--insert-section-heading "Question"))
       (emacs-anki--insert-study-markers emacs-anki--study-card)
-      (emacs-anki--insert-html-section-with-media front emacs-anki--study-card 'q))
+      (emacs-anki--insert-html-section-with-media
+       (emacs-anki--study-question-html front)
+       emacs-anki--study-card
+       'q))
     (buffer-string)))
 
 (defun emacs-anki--extract-answer-side-html (html)
-  (let ((raw (or html "")))
-    (or (when (string-match "<hr[^>]*id=['\"]?answer['\"]?[^>]*>" raw)
-          (string-trim-left (substring raw (match-end 0))))
-        (when (string-match "<hr[^>]*>" raw)
-          (string-trim-left (substring raw (match-end 0))))
-        raw)))
+  (let* ((raw (or html ""))
+         (styles (emacs-anki--extract-style-blocks raw))
+         (answer (or (when (string-match "<hr[^>]*id=['\"]?answer['\"]?[^>]*>" raw)
+                       (string-trim-left (substring raw (match-end 0))))
+                     (let ((start 0)
+                           (last-end nil))
+                       (while (string-match "<hr[^>]*>" raw start)
+                         (setq last-end (match-end 0)
+                               start (match-end 0)))
+                       (when last-end
+                         (string-trim-left (substring raw last-end))))
+                     raw)))
+    (if (string-empty-p styles)
+        answer
+      (concat styles answer))))
+
+(defun emacs-anki--extract-style-blocks (html)
+  (let ((raw (or html ""))
+        (start 0)
+        blocks)
+    (while (string-match "<style\\b[^>]*>\\(?:.\\|\n\\)*?</style>" raw start)
+      (push (match-string 0 raw) blocks)
+      (setq start (match-end 0)))
+    (mapconcat #'identity (nreverse blocks) "\n")))
+
+(defun emacs-anki--extract-back-content-div-html (html)
+  (let ((raw (or html ""))
+        (styles (emacs-anki--extract-style-blocks html)))
+    (when (string-match
+           "<div[^>]*class=[\"'][^\"']*card-content[^\"']*\\bback\\b[^\"']*[\"'][^>]*>"
+           raw)
+      (let ((start (match-beginning 0))
+            (scan (match-end 0))
+            (depth 1)
+            done)
+        (while (and (not done)
+                    (string-match "<\\(/?\\)div\\b[^>]*>" raw scan))
+          (if (string= (match-string 1 raw) "/")
+              (setq depth (1- depth))
+            (setq depth (1+ depth)))
+          (setq scan (match-end 0))
+          (when (<= depth 0)
+            (setq done t)))
+        (when done
+          (let ((segment (substring raw start scan)))
+            (if (string-empty-p styles)
+                segment
+              (concat styles "\n" segment))))))))
+
+(defun emacs-anki--strip-type-answer-markers (html)
+  (let ((value (or html "")))
+    (setq value (replace-regexp-in-string "\\[\\[type:[^]]+\\]\\]" "" value t t))
+    (setq value (replace-regexp-in-string "{{type:[^}]+}}" "" value t t))
+    value))
+
+(defun emacs-anki--remove-hidden-html-blocks (html)
+  (let ((value (or html ""))
+        (pattern "<\\(div\\|section\\|span\\)[^>]*class=[\"'][^\"']*\\bhidden\\b[^\"']*[\"'][^>]*>\\(?:.\\|\n\\)*?</\\1>"))
+    (while (string-match pattern value)
+      (setq value (replace-match "" t t value)))
+    value))
+
+(defun emacs-anki--study-answer-only-p (&optional card)
+  (let ((target (or card emacs-anki--study-card)))
+    (emacs-anki--study-cloze-card-p target)))
+
+(defun emacs-anki--study-question-html (front)
+  (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
+      (emacs-anki--strip-type-answer-markers front)
+    (or front "")))
+
+(defun emacs-anki--study-answer-html (back)
+  (cond
+   ((and (emacs-anki--study-cloze-card-p emacs-anki--study-card)
+         (emacs-anki--study-typed-required-p emacs-anki--study-card))
+    (emacs-anki--remove-hidden-html-blocks
+     (or (emacs-anki--extract-back-content-div-html back)
+         (or back ""))))
+   ((emacs-anki--study-cloze-card-p emacs-anki--study-card)
+    (or back ""))
+   (t (emacs-anki--extract-answer-side-html back))))
+
+(defun emacs-anki--study-cloze-card-p (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (card-type (downcase (format "%s" (or (alist-get 'cardType target nil nil #'equal) ""))))
+         (front (downcase (or (alist-get 'front target nil nil #'equal) "")))
+         (back (downcase (or (alist-get 'back target nil nil #'equal) ""))))
+    (cond
+     ((string= card-type "cloze") t)
+     ((string= card-type "basic") nil)
+     (t (or (string-match-p "class=[\"'][^\"']*cloze" front)
+            (string-match-p "class=[\"'][^\"']*cloze" back)
+            (string-match-p "{{c[0-9]+::" front)
+            (string-match-p "{{c[0-9]+::" back))))))
+
+(defun emacs-anki--study-cloze-index (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (raw (alist-get 'clozeIndex target nil nil #'equal))
+         (front (or (alist-get 'front target nil nil #'equal) ""))
+         (ordinal nil))
+    (when (not raw)
+      (cond
+       ((string-match "data-ordinal=[\"']\\([0-9]+\\)[\"']" front)
+        (setq ordinal (string-to-number (match-string 1 front))))
+       ((string-match "data-ordinal=\\([0-9]+\\)" front)
+        (setq ordinal (string-to-number (match-string 1 front))))))
+    (if (emacs-anki--study-cloze-card-p target)
+        (max 1 (if (numberp raw)
+                   raw
+                 (if ordinal ordinal (string-to-number (format "%s" (or raw 1))))))
+      1)))
+
+(defun emacs-anki--study-typed-required-p (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (meta (assoc 'typedAnswerRequired target))
+         (front (or (alist-get 'front target nil nil #'equal) ""))
+         (back (or (alist-get 'back target nil nil #'equal) "")))
+    (if meta
+        (let ((raw (cdr meta)))
+          (or (eq raw t)
+              (and (numberp raw) (> raw 0))
+              (and (stringp raw)
+                   (member (downcase raw) '("1" "t" "true" "yes")))))
+      (and (or (string-match-p "\\[\\[type:" front)
+               (string-match-p "\\[\\[type:" back)
+               (string-match-p "{{type:" front)
+               (string-match-p "{{type:" back)
+               (string-match-p "id=['\"]?typeans" front)
+               (string-match-p "id=['\"]?typeans" back)
+               (string-match-p "getElementById(['\"]typeans" front)
+               (string-match-p "getElementById(['\"]typeans" back))
+           t))))
+
+(defun emacs-anki--study-typed-prompt (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (meta (string-trim (format "%s" (or (alist-get 'typedAnswerPrompt target nil nil #'equal) "")))))
+    (if (string-empty-p meta)
+        "Type answer"
+      meta)))
+
+(defun emacs-anki--study-strip-html (html)
+  (let ((text (replace-regexp-in-string "<[^>]+>" " " (or html ""))))
+    (setq text (replace-regexp-in-string "&#x\([0-9A-Fa-f]+\);"
+                                         (lambda (m)
+                                           (char-to-string (string-to-number (match-string 1 m) 16)))
+                                         text t t))
+    (setq text (replace-regexp-in-string "&#\([0-9]+\);"
+                                         (lambda (m)
+                                           (char-to-string (string-to-number (match-string 1 m))))
+                                         text t t))
+    (setq text (replace-regexp-in-string "&nbsp;" " " text t t))
+    (setq text (replace-regexp-in-string "&amp;" "&" text t t))
+    (setq text (replace-regexp-in-string "&lt;" "<" text t t))
+    (setq text (replace-regexp-in-string "&gt;" ">" text t t))
+    (setq text (replace-regexp-in-string "&quot;" "\"" text t t))
+    (setq text (replace-regexp-in-string "&#39;" "'" text t t))
+    (string-trim
+     (replace-regexp-in-string "[[:space:]]+" " " text))))
+
+(defun emacs-anki--study-first-cloze-span-text (html start-pattern)
+  (let ((start 0)
+        value)
+    (while (and (not value) (string-match start-pattern html start))
+      (let* ((tag-start (match-beginning 0))
+             (content-start (match-end 0))
+             (tag-end (and content-start (string-match "</span>" html content-start))))
+        (if (not tag-end)
+            (setq start (or content-start (1+ start)))
+          (let* ((span (substring html tag-start (+ tag-end (length "</span>"))))
+                 (stripped (emacs-anki--study-strip-html span)))
+            (unless (or (string-empty-p stripped) (string= stripped "[...]"))
+              (setq value stripped))
+            (setq start (+ tag-end (length "</span>")))))))
+    value))
+
+(defun emacs-anki--study-typed-expected-from-back (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (back (or (alist-get 'back target nil nil #'equal) ""))
+         (ordinal (emacs-anki--study-cloze-index target))
+         (ordinal-pattern (format "<span[^>]*class=[\"'][^\"']*cloze[^\"']*[\"'][^>]*data-ordinal=[\"']?%d[\"']?[^>]*>" ordinal))
+         (generic-pattern "<span[^>]*class=[\"'][^\"']*cloze[^\"']*[\"'][^>]*>")
+         (candidate (emacs-anki--study-first-cloze-span-text back ordinal-pattern)))
+    (unless candidate
+      (setq candidate (emacs-anki--study-first-cloze-span-text back generic-pattern)))
+    (if (or (null candidate) (string= candidate "[...]"))
+        ""
+      candidate)))
+
+(defun emacs-anki--study-typed-expected (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (meta (string-trim (format "%s" (or (alist-get 'typedAnswerExpected target nil nil #'equal) "")))))
+    (cond
+     ((not (string-empty-p meta)) meta)
+     ((emacs-anki--study-typed-required-p target)
+      (emacs-anki--study-typed-expected-from-back target))
+     (t ""))))
+
+(defun emacs-anki--study-normalize-typed-text (text)
+  (downcase
+   (string-trim
+    (replace-regexp-in-string "[[:space:]]+" " " (or text "")))))
+
+(defun emacs-anki--study-check-typed-input (input)
+  (let* ((typed (or input ""))
+         (expected (emacs-anki--study-typed-expected emacs-anki--study-card))
+         (typed-normalized (emacs-anki--study-normalize-typed-text typed))
+         (expected-normalized (emacs-anki--study-normalize-typed-text expected))
+         (correct (and (not (string-empty-p expected-normalized))
+                       (string= typed-normalized expected-normalized))))
+    (setq emacs-anki--study-typed-input typed
+          emacs-anki--study-typed-checked t
+          emacs-anki--study-typed-correct correct)
+    correct))
 
 (defun emacs-anki--normalize-grid-panel-content (content pane-width)
   (if (not pane-width)
@@ -1741,7 +2789,7 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
     (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
           (emacs-anki--render-use-fonts nil))
       (emacs-anki--insert-section-heading "Answer")
-      (emacs-anki--insert-html-section-with-media (emacs-anki--extract-answer-side-html back)
+      (emacs-anki--insert-html-section-with-media (emacs-anki--study-answer-html back)
                                                   emacs-anki--study-card
                                                   'a
                                                   back))
@@ -1919,35 +2967,72 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                  (front (or (alist-get 'front emacs-anki--study-card nil nil #'equal) ""))
                  (back (or (alist-get 'back emacs-anki--study-card nil nil #'equal) ""))
                  (layout (emacs-anki--study-layout-resolved))
+                 (answer-only (emacs-anki--study-answer-only-p emacs-anki--study-card))
                  (effective-layout (emacs-anki--study-effective-layout
-                                    layout
-                                    emacs-anki--study-show-back
-                                    (max 60 (emacs-anki--study-window-width)))))
+                                     layout
+                                     emacs-anki--study-show-back
+                                     (max 60 (emacs-anki--study-window-width)))))
             (when emacs-anki-study-show-overview
               (let* ((remaining (alist-get 'remaining emacs-anki--study-card nil nil #'equal))
                      (new (or (alist-get 'newCount remaining nil nil #'equal) 0))
                      (lrn (or (alist-get 'lrnCount remaining nil nil #'equal) 0))
                      (rev (or (alist-get 'revCount remaining nil nil #'equal) 0)))
                 (emacs-anki--insert-study-overview emacs-anki--study-deck new lrn rev)))
+            (when (and (emacs-anki--script-template-card-p emacs-anki--study-card)
+                       (not (or (emacs-anki--xwidget-available-p)
+                                (emacs-anki--script-template-webview-available-p emacs-anki--study-card))))
+              (insert (propertize
+                       "Note: JavaScript template detected; terminal renderer shows simplified fallback.\n\n"
+                       'face 'shadow)))
             (if emacs-anki--study-show-back
                 (progn
-                  (let ((content (emacs-anki--study-grid-string effective-layout front back t)))
+                  (let* ((window-width (max 60 (emacs-anki--study-window-width)))
+                         (pane-width (if answer-only
+                                         (emacs-anki--study-single-pane-width window-width)
+                                       (emacs-anki--study-pane-width effective-layout window-width)))
+                         (content (if answer-only
+                                      (emacs-anki--study-answer-panel-string back pane-width)
+                                    (emacs-anki--study-grid-string effective-layout front back t))))
                     (if (eq effective-layout 'fullscreen)
                         (setq center-prefix (emacs-anki--insert-centered-content content))
                       (insert content)))
                   (insert "\n")
+                  (when (emacs-anki--study-typed-required-p emacs-anki--study-card)
+                    (insert (propertize "Typed input: " 'face 'emacs-anki-study-meta-label-face))
+                    (if emacs-anki--study-typed-checked
+                        (insert (propertize (if emacs-anki--study-typed-correct
+                                                "correct"
+                                              "incorrect")
+                                            'face (if emacs-anki--study-typed-correct
+                                                      'emacs-anki-answer-easy-face
+                                                    'emacs-anki-answer-again-face)))
+                      (insert (propertize "not provided" 'face 'shadow)))
+                    (let ((expected (emacs-anki--study-typed-expected emacs-anki--study-card)))
+                      (unless (string-empty-p expected)
+                        (insert (format " (expected: %s)" expected))))
+                    (insert "\n\n"))
                   (emacs-anki--insert-study-answer-buttons
-                   (emacs-anki--study-pane-width effective-layout
-                                                 (emacs-anki--study-window-width))))
+                   (if answer-only
+                       (emacs-anki--study-single-pane-width (emacs-anki--study-window-width))
+                     (emacs-anki--study-pane-width effective-layout
+                                                  (emacs-anki--study-window-width)))))
               (let ((content (emacs-anki--study-grid-string effective-layout front nil nil)))
                 (if (eq effective-layout 'fullscreen)
                     (setq center-prefix (emacs-anki--insert-centered-content content))
                   (insert content)))
               (insert "\n")
-              (insert "Press SPC to reveal answer.\n"))
+              (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
+                  (progn
+                    (if emacs-anki--study-typed-checked
+                        (insert (format "Typed input captured. Press SPC to reveal answer (%s).\n"
+                                        (if emacs-anki--study-typed-correct "correct" "incorrect")))
+                      (insert "Typed input required. Press t to enter answer before reveal.\n")))
+                (insert "Press SPC to reveal answer.\n")))
             )
           (insert "No cards due.\n"))
-        (when (and emacs-anki--study-card emacs-anki--study-show-back (emacs-anki--xwidget-available-p))
+        (when (and emacs-anki--study-card emacs-anki--study-show-back
+                   (or (emacs-anki--xwidget-available-p)
+                       (emacs-anki--script-template-webview-available-p emacs-anki--study-card)))
           (emacs-anki--render-card-webkit
            (format "Deck: %s" (or emacs-anki--study-deck "(current)"))
            (alist-get 'front emacs-anki--study-card nil nil #'equal)
@@ -1966,14 +3051,166 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
   (setq emacs-anki--study-card (emacs-anki--rpc "study_next"
                                                  `((deckName . ,(or emacs-anki--study-deck "")))
                                                  20)
-        emacs-anki--study-show-back nil)
+        emacs-anki--study-show-back nil
+        emacs-anki--study-typed-input nil
+        emacs-anki--study-typed-checked nil
+        emacs-anki--study-typed-correct nil)
   (emacs-anki--study-render))
 
 (defun emacs-anki-study-show-answer ()
   "Reveal current card answer."
   (interactive)
+  (when (and emacs-anki--study-card
+             (emacs-anki--study-typed-required-p emacs-anki--study-card)
+             (not emacs-anki--study-typed-checked))
+    (let ((prompt (emacs-anki--study-typed-prompt emacs-anki--study-card)))
+      (emacs-anki--study-check-typed-input
+       (read-string (format "%s: " prompt)))))
   (setq emacs-anki--study-show-back t)
   (emacs-anki--study-render))
+
+(defun emacs-anki-study-type-answer ()
+  "Enter and check typed answer for current card.
+This is used by cloze-input templates such as MemCloze."
+  (interactive)
+  (unless emacs-anki--study-card
+    (user-error "No study card"))
+  (unless (emacs-anki--study-typed-required-p emacs-anki--study-card)
+    (user-error "Current card does not require typed input"))
+  (let ((prompt (emacs-anki--study-typed-prompt emacs-anki--study-card)))
+    (if (emacs-anki--study-check-typed-input
+         (read-string (format "%s: " prompt)))
+        (message "Typed answer: correct")
+      (let ((expected (emacs-anki--study-typed-expected emacs-anki--study-card)))
+        (if (string-empty-p expected)
+            (message "Typed answer captured (expected text unavailable)")
+          (message "Typed answer: expected %s" expected)))))
+  (emacs-anki--study-render))
+
+(defun emacs-anki--study-card-id ()
+  (or (alist-get 'cardId emacs-anki--study-card nil nil #'equal)
+      (user-error "No study card")))
+
+(defun emacs-anki--study-card-action (api &optional args)
+  (let ((card-id (emacs-anki--study-card-id)))
+    (emacs-anki--rpc api
+                     (append `((cardIds . (,card-id))) args)
+                     20)
+    (emacs-anki--mark-dirty)
+    (emacs-anki-study-next)))
+
+(defun emacs-anki--tag-present-p (tags tag)
+  (let ((needle (downcase (format "%s" tag))))
+    (seq-some (lambda (item)
+                (string= (downcase (format "%s" item)) needle))
+              tags)))
+
+(defun emacs-anki--study-note-tag-action (api tags)
+  (let ((card-id (emacs-anki--study-card-id)))
+    (emacs-anki--rpc api
+                     `((cardIds . (,card-id))
+                       (tags . ,tags))
+                     20)
+    (emacs-anki--mark-dirty)))
+
+(defun emacs-anki-study-tags-add (tags)
+  "Add TAGS to current study card note and keep card visible."
+  (interactive (list (emacs-anki--read-tag-list "Add tags (space-separated): ")))
+  (emacs-anki--study-note-tag-action "note_tags_add" tags)
+  (when (emacs-anki--tag-present-p tags "marked")
+    (setf (alist-get 'marked emacs-anki--study-card nil t #'equal) t))
+  (when (emacs-anki--tag-present-p tags "leech")
+    (setf (alist-get 'leech emacs-anki--study-card nil t #'equal) t))
+  (emacs-anki--study-render)
+  (message "Added tags: %s" (string-join tags ", ")))
+
+(defun emacs-anki-study-tags-remove (tags)
+  "Remove TAGS from current study card note and keep card visible."
+  (interactive (list (emacs-anki--read-tag-list "Remove tags (space-separated): ")))
+  (emacs-anki--study-note-tag-action "note_tags_remove" tags)
+  (when (emacs-anki--tag-present-p tags "marked")
+    (setf (alist-get 'marked emacs-anki--study-card nil t #'equal) nil))
+  (when (emacs-anki--tag-present-p tags "leech")
+    (setf (alist-get 'leech emacs-anki--study-card nil t #'equal) nil))
+  (emacs-anki--study-render)
+  (message "Removed tags: %s" (string-join tags ", ")))
+
+(defun emacs-anki-study-toggle-marked ()
+  "Toggle the `marked' tag for current study card note."
+  (interactive)
+  (let ((marked (emacs-anki--study-card-marked-p emacs-anki--study-card)))
+    (emacs-anki--study-note-tag-action (if marked "note_tags_remove" "note_tags_add")
+                                       '("marked"))
+    (setf (alist-get 'marked emacs-anki--study-card nil t #'equal) (not marked))
+    (emacs-anki--study-render)
+    (message "Marked tag: %s" (if marked "off" "on"))))
+
+(defun emacs-anki-study-toggle-leech ()
+  "Toggle the `leech' tag for current study card note.
+Note: Anki can also manage this tag automatically from lapse logic."
+  (interactive)
+  (let ((leech (emacs-anki--study-card-leech-p emacs-anki--study-card)))
+    (emacs-anki--study-note-tag-action (if leech "note_tags_remove" "note_tags_add")
+                                       '("leech"))
+    (setf (alist-get 'leech emacs-anki--study-card nil t #'equal) (not leech))
+    (emacs-anki--study-render)
+    (message "Leech tag (info only): %s" (if leech "off" "on"))))
+
+(defun emacs-anki-study-suspend-card ()
+  "Suspend current study card and fetch the next card."
+  (interactive)
+  (emacs-anki--study-card-action "cards_suspend"))
+
+(defun emacs-anki-study-bury-card ()
+  "Bury current study card and fetch the next card."
+  (interactive)
+  (emacs-anki--study-card-action "cards_bury"))
+
+(defun emacs-anki-study-bury-note ()
+  "Bury current study note and fetch the next card."
+  (interactive)
+  (emacs-anki--study-card-action "cards_bury" '((asNote . t))))
+
+(defun emacs-anki-study-unsuspend-card ()
+  "Unsuspend current study card and fetch the next card."
+  (interactive)
+  (emacs-anki--study-card-action "cards_unsuspend"))
+
+(defun emacs-anki-study-unbury-card ()
+  "Unbury current study card and fetch the next card."
+  (interactive)
+  (emacs-anki--study-card-action "cards_unbury"))
+
+(defun emacs-anki-study-forget-card ()
+  "Reset current study card as new and fetch the next card."
+  (interactive)
+  (emacs-anki--study-card-action "cards_forget"))
+
+(defun emacs-anki-study-set-due-date (days)
+  "Set due date DAYS for current study card and fetch the next card."
+  (interactive "sDue days (e.g. 5 or 5-7): ")
+  (emacs-anki--study-card-action "cards_set_due_date" `((days . ,days))))
+
+(defun emacs-anki-study-reschedule-card (min-days max-days)
+  "Reschedule current study card into interval range MIN-DAYS..MAX-DAYS."
+  (interactive (emacs-anki--read-reschedule-range))
+  (emacs-anki--study-card-action "cards_reschedule"
+                                 `((minDays . ,min-days)
+                                   (maxDays . ,max-days))))
+
+(defun emacs-anki-study-set-flag (flag)
+  "Set FLAG (0-7) for current study card and keep current card visible."
+  (interactive (list (emacs-anki--read-flag "Study flag (0-7): ")))
+  (let* ((card-id (emacs-anki--study-card-id))
+         (chosen (if (numberp flag) flag (string-to-number (format "%s" flag)))))
+    (emacs-anki--rpc "cards_set_flag"
+                     `((cardIds . (,card-id))
+                       (flag . ,chosen))
+                     20)
+    (emacs-anki--mark-dirty)
+    (setf (alist-get 'flag emacs-anki--study-card nil t #'equal) chosen)
+    (emacs-anki--study-render)
+    (message "Set study flag: %s" (emacs-anki--flag-label chosen))))
 
 (defun emacs-anki-study-answer (ease)
   "Answer current study card with EASE."
@@ -1993,7 +3230,10 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                            `((cardId . ,card-id)
                              (ease . ,ease))
                            20)
-          emacs-anki--study-show-back nil)
+          emacs-anki--study-show-back nil
+          emacs-anki--study-typed-input nil
+          emacs-anki--study-typed-checked nil
+          emacs-anki--study-typed-correct nil)
     (emacs-anki--mark-dirty)
     (emacs-anki--study-render)))
 
@@ -2024,10 +3264,61 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
   (emacs-anki--mark-dirty)
   (emacs-anki-study-next))
 
+(defun emacs-anki--study-deck-name-required ()
+  (or emacs-anki--study-deck
+      (user-error "Study deck is not set")))
+
+(defun emacs-anki-study-custom-study (name query limit order)
+  "Create filtered study deck from QUERY while in study mode."
+  (interactive
+   (let* ((deck (or emacs-anki--study-deck ""))
+          (default-name (if (string-empty-p deck)
+                            "Filtered::Custom Study"
+                          (format "%s::Custom Study" deck)))
+          (default-query (if (string-empty-p deck)
+                             ""
+                           (format "deck:\"%s\"" deck)))
+          (name (string-trim (read-string "Filtered deck name: " default-name)))
+          (query (string-trim (read-string "Custom study query: " default-query)))
+          (limit (read-number "Card limit: " 100))
+          (order (emacs-anki--read-filtered-order)))
+     (list name query limit order)))
+  (when (string-empty-p name)
+    (user-error "Filtered deck name is required"))
+  (when (string-empty-p query)
+    (user-error "Custom study query is required"))
+  (when (<= limit 0)
+    (user-error "Card limit must be positive"))
+  (let* ((result (emacs-anki--filtered-deck-create name query limit order))
+         (count (or (alist-get 'count result nil nil #'equal) 0)))
+    (emacs-anki--mark-dirty)
+    (message "Prepared custom study deck %s (%s cards)" name count)
+    (emacs-anki-study name)))
+
+(defun emacs-anki-study-filtered-rebuild ()
+  "Rebuild current filtered study deck."
+  (interactive)
+  (let* ((deck (emacs-anki--study-deck-name-required))
+         (result (emacs-anki--rpc "filtered_deck_rebuild" `((deck . ,deck)) 20))
+         (count (or (alist-get 'count result nil nil #'equal) 0)))
+    (emacs-anki--mark-dirty)
+    (message "Rebuilt filtered deck %s (%s cards)" deck count)
+    (emacs-anki-study-next)))
+
+(defun emacs-anki-study-filtered-empty ()
+  "Empty current filtered study deck."
+  (interactive)
+  (let ((deck (emacs-anki--study-deck-name-required)))
+    (emacs-anki--rpc "filtered_deck_empty" `((deck . ,deck)) 20)
+    (emacs-anki--mark-dirty)
+    (message "Emptied filtered deck %s" deck)
+    (emacs-anki-study-next)))
+
 (defvar emacs-anki-study-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
     (define-key map (kbd "SPC") #'emacs-anki-study-show-answer)
+    (define-key map (kbd "t") #'emacs-anki-study-type-answer)
     (define-key map (kbd "1") #'emacs-anki-study-answer-again)
     (define-key map (kbd "2") #'emacs-anki-study-answer-hard)
     (define-key map (kbd "3") #'emacs-anki-study-answer-good)
@@ -2040,6 +3331,22 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
     (define-key map (kbd "<backtab>") #'backward-button)
     (define-key map (kbd "RET") #'push-button)
     (define-key map (kbd "n") #'emacs-anki-study-next)
+    (define-key map (kbd "S") #'emacs-anki-study-suspend-card)
+    (define-key map (kbd "U") #'emacs-anki-study-unsuspend-card)
+    (define-key map (kbd "B") #'emacs-anki-study-bury-card)
+    (define-key map (kbd "M") #'emacs-anki-study-bury-note)
+    (define-key map (kbd "N") #'emacs-anki-study-unbury-card)
+    (define-key map (kbd "F") #'emacs-anki-study-forget-card)
+    (define-key map (kbd "m") #'emacs-anki-study-toggle-marked)
+    (define-key map (kbd "z") #'emacs-anki-study-toggle-leech)
+    (define-key map (kbd "j") #'emacs-anki-study-tags-add)
+    (define-key map (kbd "J") #'emacs-anki-study-tags-remove)
+    (define-key map (kbd "f") #'emacs-anki-study-set-flag)
+    (define-key map (kbd "K") #'emacs-anki-study-reschedule-card)
+    (define-key map (kbd "D") #'emacs-anki-study-set-due-date)
+    (define-key map (kbd "P") #'emacs-anki-study-custom-study)
+    (define-key map (kbd "R") #'emacs-anki-study-filtered-rebuild)
+    (define-key map (kbd "e") #'emacs-anki-study-filtered-empty)
     (define-key map (kbd "u") #'emacs-anki-study-undo)
     (define-key map (kbd "L") #'emacs-anki-study-layout-menu)
     (emacs-anki--add-common-nav-bindings map)
@@ -2062,6 +3369,9 @@ When DECK is non-nil, study that deck."
 (defvar-local emacs-anki--card-current nil)
 (defvar-local emacs-anki--card-edit-note-id nil)
 (defvar-local emacs-anki--card-edit-card-id nil)
+(defvar-local emacs-anki--card-edit-session nil)
+(defvar-local emacs-anki--card-edit-field-name nil)
+(defvar-local emacs-anki--card-edit-parent-buffer nil)
 
 (defun emacs-anki--browser-entry (row)
   (let* ((card-id (number-to-string (or (alist-get 'cardId row nil nil #'equal) 0)))
@@ -2091,10 +3401,104 @@ When DECK is non-nil, study that deck."
     (when entry
       (string-to-number (aref entry 0)))))
 
+(defun emacs-anki--card-current-id ()
+  (or (and emacs-anki--card-current
+           (alist-get 'cardId emacs-anki--card-current nil nil #'equal))
+      (user-error "Open a card detail screen first")))
+
+(defun emacs-anki--card-action (api &optional args)
+  (let ((card-id (emacs-anki--card-current-id)))
+    (emacs-anki--rpc api
+                     (append `((cardIds . (,card-id))) args)
+                     20)
+    (emacs-anki--mark-dirty)
+    (emacs-anki-open-card card-id)))
+
+(defun emacs-anki-card-suspend ()
+  "Suspend current card in card detail mode."
+  (interactive)
+  (emacs-anki--card-action "cards_suspend"))
+
+(defun emacs-anki-card-bury ()
+  "Bury current card in card detail mode."
+  (interactive)
+  (emacs-anki--card-action "cards_bury"))
+
+(defun emacs-anki-card-bury-note ()
+  "Bury current card's note in card detail mode."
+  (interactive)
+  (emacs-anki--card-action "cards_bury" '((asNote . t))))
+
+(defun emacs-anki-card-unsuspend ()
+  "Unsuspend current card in card detail mode."
+  (interactive)
+  (emacs-anki--card-action "cards_unsuspend"))
+
+(defun emacs-anki-card-unbury ()
+  "Unbury current card in card detail mode."
+  (interactive)
+  (emacs-anki--card-action "cards_unbury"))
+
+(defun emacs-anki-card-forget ()
+  "Reset current card as new in card detail mode."
+  (interactive)
+  (emacs-anki--card-action "cards_forget"))
+
+(defun emacs-anki-card-set-due-date (days)
+  "Set due date DAYS for current card in card detail mode."
+  (interactive "sDue days (e.g. 5 or 5-7): ")
+  (emacs-anki--card-action "cards_set_due_date" `((days . ,days))))
+
+(defun emacs-anki-card-reschedule (min-days max-days)
+  "Reschedule current card to interval range MIN-DAYS..MAX-DAYS."
+  (interactive (emacs-anki--read-reschedule-range))
+  (emacs-anki--card-action "cards_reschedule"
+                           `((minDays . ,min-days)
+                             (maxDays . ,max-days))))
+
+(defun emacs-anki-card-set-flag (flag)
+  "Set FLAG (0-7) for current card in card detail mode."
+  (interactive (list (emacs-anki--read-flag "Card flag (0-7): ")))
+  (let ((chosen (if (numberp flag) flag (string-to-number (format "%s" flag)))))
+    (emacs-anki--card-action "cards_set_flag" `((flag . ,chosen)))
+    (message "Set card flag: %s" (emacs-anki--flag-label chosen))))
+
+(defun emacs-anki--card-tag-action (api tags)
+  (let ((card-id (emacs-anki--card-current-id)))
+    (emacs-anki--rpc api
+                     `((cardIds . (,card-id))
+                       (tags . ,tags))
+                     20)
+    (emacs-anki--mark-dirty)
+    (emacs-anki-open-card card-id)))
+
+(defun emacs-anki-card-tags-add (tags)
+  "Add TAGS to current card's note in card detail mode."
+  (interactive (list (emacs-anki--read-tag-list "Add tags (space-separated): ")))
+  (emacs-anki--card-tag-action "note_tags_add" tags)
+  (message "Added tags: %s" (string-join tags ", ")))
+
+(defun emacs-anki-card-tags-remove (tags)
+  "Remove TAGS from current card's note in card detail mode."
+  (interactive (list (emacs-anki--read-tag-list "Remove tags (space-separated): ")))
+  (emacs-anki--card-tag-action "note_tags_remove" tags)
+  (message "Removed tags: %s" (string-join tags ", ")))
+
 (defvar emacs-anki-card-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
     (define-key map (kbd "e") #'emacs-anki-card-edit)
+    (define-key map (kbd "S") #'emacs-anki-card-suspend)
+    (define-key map (kbd "U") #'emacs-anki-card-unsuspend)
+    (define-key map (kbd "B") #'emacs-anki-card-bury)
+    (define-key map (kbd "M") #'emacs-anki-card-bury-note)
+    (define-key map (kbd "N") #'emacs-anki-card-unbury)
+    (define-key map (kbd "F") #'emacs-anki-card-forget)
+    (define-key map (kbd "t") #'emacs-anki-card-tags-add)
+    (define-key map (kbd "T") #'emacs-anki-card-tags-remove)
+    (define-key map (kbd "f") #'emacs-anki-card-set-flag)
+    (define-key map (kbd "K") #'emacs-anki-card-reschedule)
+    (define-key map (kbd "D") #'emacs-anki-card-set-due-date)
     (emacs-anki--add-common-nav-bindings map)
     (emacs-anki--install-menu-bar map)
     map))
@@ -2113,6 +3517,12 @@ When DECK is non-nil, study that deck."
       (insert (format "Deck: %s\n" (alist-get 'deck card nil nil #'equal)))
       (insert "Edit: press e to open editable field screen\n")
       (insert (format "Tags: %s\n\n" (string-join (alist-get 'tags card nil nil #'equal) ", ")))
+      (when (and (emacs-anki--script-template-card-p card)
+                 (not (or (emacs-anki--xwidget-available-p)
+                          (emacs-anki--script-template-webview-available-p card))))
+        (insert (propertize
+                 "Note: JavaScript template detected; showing simplified fallback.\n\n"
+                 'face 'shadow)))
       (insert "Fields\n------\n")
       (let ((fields (alist-get 'fields card nil nil #'equal)))
         (dolist (pair fields)
@@ -2123,7 +3533,8 @@ When DECK is non-nil, study that deck."
       (insert "\n\n")
       (emacs-anki--insert-section-heading "Answer")
       (emacs-anki--insert-html-section-with-media (or (alist-get 'back card nil nil #'equal) "") card 'a)
-      (when (emacs-anki--xwidget-available-p)
+      (when (or (emacs-anki--xwidget-available-p)
+                (emacs-anki--script-template-webview-available-p card))
         (emacs-anki--render-card-webkit
          (format "Card %s" (alist-get 'cardId card nil nil #'equal))
          (alist-get 'front card nil nil #'equal)
@@ -2146,17 +3557,249 @@ When DECK is non-nil, study that deck."
       (user-error "No card at point"))
     (emacs-anki-open-card card-id)))
 
+(defun emacs-anki-browser--card-id-at-point ()
+  (or (emacs-anki-browser-card-at-point)
+      (user-error "No card at point")))
+
+(defun emacs-anki-browser--card-action (api &optional args)
+  (let ((card-id (emacs-anki-browser--card-id-at-point)))
+    (emacs-anki--rpc api
+                     (append `((cardIds . (,card-id))) args)
+                     20)
+    (emacs-anki--mark-dirty)
+    (emacs-anki-browser-refresh)))
+
+(defun emacs-anki-browser--selected-card-ids ()
+  "Return unique browser card ids from active region, else current row id."
+  (if (use-region-p)
+      (let ((start (min (region-beginning) (region-end)))
+            (end (max (region-beginning) (region-end)))
+            ids)
+        (save-excursion
+          (goto-char start)
+          (beginning-of-line)
+          (while (<= (point) end)
+            (let ((id (tabulated-list-get-id)))
+              (when id
+                (push (string-to-number (format "%s" id)) ids)))
+            (forward-line 1)))
+        (setq ids (delete-dups (nreverse ids)))
+        (or ids (list (emacs-anki-browser--card-id-at-point))))
+    (list (emacs-anki-browser--card-id-at-point))))
+
+(defun emacs-anki--cid-query (card-ids)
+  "Build a cid query from CARD-IDS list."
+  (format "cid:%s" (mapconcat #'number-to-string card-ids ",")))
+
+(defun emacs-anki-browser-study-selected (&optional name limit order)
+  "Create a filtered deck from selected browser cards and start study.
+Use an active region in browser to include multiple rows; without region,
+the card at point is used."
+  (interactive)
+  (let* ((ids (emacs-anki-browser--selected-card-ids))
+         (query (emacs-anki--cid-query ids))
+         (default-name (format "Filtered::Selection %s" (format-time-string "%m%d-%H%M")))
+         (deck-name (or name (string-trim (read-string "Filtered deck name: " default-name))))
+         (deck-limit (or limit (read-number "Card limit: " (length ids))))
+         (deck-order (or order (emacs-anki--read-filtered-order)))
+         (result (emacs-anki--filtered-deck-create deck-name query deck-limit deck-order))
+         (count (or (alist-get 'count result nil nil #'equal) 0)))
+    (when (string-empty-p deck-name)
+      (user-error "Filtered deck name is required"))
+    (when (<= deck-limit 0)
+      (user-error "Card limit must be positive"))
+    (emacs-anki--mark-dirty)
+    (message "Prepared selected-card study deck %s (%s cards)" deck-name count)
+    (emacs-anki-study deck-name)))
+
+(defun emacs-anki-browser-suspend-card ()
+  "Suspend browser card at point."
+  (interactive)
+  (emacs-anki-browser--card-action "cards_suspend"))
+
+(defun emacs-anki-browser-bury-card ()
+  "Bury browser card at point."
+  (interactive)
+  (emacs-anki-browser--card-action "cards_bury"))
+
+(defun emacs-anki-browser-bury-note ()
+  "Bury browser note at point."
+  (interactive)
+  (emacs-anki-browser--card-action "cards_bury" '((asNote . t))))
+
+(defun emacs-anki-browser-unsuspend-card ()
+  "Unsuspend browser card at point."
+  (interactive)
+  (emacs-anki-browser--card-action "cards_unsuspend"))
+
+(defun emacs-anki-browser-unbury-card ()
+  "Unbury browser card at point."
+  (interactive)
+  (emacs-anki-browser--card-action "cards_unbury"))
+
+(defun emacs-anki-browser-forget-card ()
+  "Reset browser card at point as new."
+  (interactive)
+  (emacs-anki-browser--card-action "cards_forget"))
+
+(defun emacs-anki-browser-set-due-date (days)
+  "Set due date DAYS for browser card at point."
+  (interactive "sDue days (e.g. 5 or 5-7): ")
+  (emacs-anki-browser--card-action "cards_set_due_date" `((days . ,days))))
+
+(defun emacs-anki-browser-reschedule-card (min-days max-days)
+  "Reschedule selected browser cards into interval range MIN-DAYS..MAX-DAYS.
+With active region, apply to rows in region; otherwise apply to card at point."
+  (interactive (emacs-anki--read-reschedule-range))
+  (let ((ids (emacs-anki-browser--selected-card-ids)))
+    (emacs-anki--rpc "cards_reschedule"
+                     `((cardIds . ,ids)
+                       (minDays . ,min-days)
+                       (maxDays . ,max-days))
+                     20)
+    (emacs-anki--mark-dirty)
+    (emacs-anki-browser-refresh)))
+
+(defun emacs-anki-browser-set-flag (flag)
+  "Set FLAG (0-7) for browser card at point."
+  (interactive (list (emacs-anki--read-flag "Browser flag (0-7): ")))
+  (let ((chosen (if (numberp flag) flag (string-to-number (format "%s" flag)))))
+    (emacs-anki-browser--card-action "cards_set_flag" `((flag . ,chosen)))
+    (message "Set browser flag: %s" (emacs-anki--flag-label chosen))))
+
+(defun emacs-anki-browser-tags-add (tags)
+  "Add TAGS to browser card note at point."
+  (interactive (list (emacs-anki--read-tag-list "Add tags (space-separated): ")))
+  (emacs-anki-browser--card-action "note_tags_add" `((tags . ,tags)))
+  (message "Added tags: %s" (string-join tags ", ")))
+
+(defun emacs-anki-browser-tags-remove (tags)
+  "Remove TAGS from browser card note at point."
+  (interactive (list (emacs-anki--read-tag-list "Remove tags (space-separated): ")))
+  (emacs-anki-browser--card-action "note_tags_remove" `((tags . ,tags)))
+  (message "Removed tags: %s" (string-join tags ", ")))
+
+(defun emacs-anki-browser-toggle-marked ()
+  "Toggle the `marked' note tag for browser card at point."
+  (interactive)
+  (let* ((card-id (emacs-anki-browser--card-id-at-point))
+         (card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
+         (tags (or (alist-get 'tags card nil nil #'equal) '()))
+         (marked (emacs-anki--tag-present-p tags "marked")))
+    (emacs-anki-browser--card-action (if marked "note_tags_remove" "note_tags_add")
+                                     '((tags . ("marked"))))
+    (message "Marked tag: %s" (if marked "off" "on"))))
+
+(defun emacs-anki-browser-toggle-leech ()
+  "Toggle the `leech' note tag for browser card at point.
+Note: Anki can also manage this tag automatically from lapse logic."
+  (interactive)
+  (let* ((card-id (emacs-anki-browser--card-id-at-point))
+         (card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
+         (tags (or (alist-get 'tags card nil nil #'equal) '()))
+         (leech (emacs-anki--tag-present-p tags "leech")))
+    (emacs-anki-browser--card-action (if leech "note_tags_remove" "note_tags_add")
+                                     '((tags . ("leech"))))
+    (message "Leech tag (info only): %s" (if leech "off" "on"))))
+
 (defvar emacs-anki-card-edit-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map text-mode-map)
     (define-key map (kbd "C-c C-c") #'emacs-anki-card-edit-save)
     (define-key map (kbd "C-c C-k") #'emacs-anki-card-edit-cancel)
+    (define-key map (kbd "e") #'emacs-anki-card-edit-open-field)
+    (define-key map (kbd "t") #'emacs-anki-card-edit-edit-tags)
     (emacs-anki--add-common-nav-bindings map)
     (emacs-anki--install-menu-bar map)
     map))
 
 (define-derived-mode emacs-anki-card-edit-mode text-mode "Anki-Card-Edit"
   "Card edit mode for emacs-anki.")
+
+(defvar emacs-anki-card-edit-field-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map text-mode-map)
+    (define-key map (kbd "C-c C-c") #'emacs-anki-card-edit-field-save)
+    (define-key map (kbd "C-c C-k") #'emacs-anki-card-edit-field-cancel)
+    (define-key map (kbd "C-c C-m") #'emacs-anki-card-edit-field-insert-media)
+    map))
+
+(define-derived-mode emacs-anki-card-edit-field-mode text-mode "Anki-Field-Edit"
+  "Per-field edit mode for emacs-anki card edit sessions.")
+
+(defun emacs-anki--card-edit-session-from-card (card)
+  "Build session plist from CARD payload."
+  (list :note-id (alist-get 'noteId card nil nil #'equal)
+        :card-id (alist-get 'cardId card nil nil #'equal)
+        :fields (copy-tree (alist-get 'fields card nil nil #'equal))
+        :tags (copy-sequence (or (alist-get 'tags card nil nil #'equal) '()))
+        :dirty nil))
+
+(defun emacs-anki--card-edit-session-field-names (session)
+  "Return field names from SESSION in original order."
+  (mapcar #'car (plist-get session :fields)))
+
+(defun emacs-anki--card-edit-session-field-value (session field)
+  "Return FIELD value from SESSION."
+  (or (alist-get field (plist-get session :fields) nil nil #'equal) ""))
+
+(defun emacs-anki--card-edit-session-set-field (session field value)
+  "Set FIELD VALUE in SESSION and mark it dirty."
+  (let ((fields (copy-tree (plist-get session :fields))))
+    (if (assoc field fields)
+        (setf (alist-get field fields nil nil #'equal) value)
+      (setq fields (append fields (list (cons field value)))))
+    (plist-put session :fields fields)
+    (plist-put session :dirty t)
+    session))
+
+(defun emacs-anki--card-edit-session-set-tags (session tags)
+  "Set TAGS in SESSION and mark dirty."
+  (plist-put session :tags tags)
+  (plist-put session :dirty t)
+  session)
+
+(defun emacs-anki--card-edit-overview-at-point-field ()
+  "Return field name at point in overview buffer, if any."
+  (save-excursion
+    (beginning-of-line)
+    (when (looking-at "^\\* \\(.+\\)$")
+      (match-string-no-properties 1))))
+
+(defun emacs-anki--card-edit-render-overview ()
+  "Render card-edit overview from `emacs-anki--card-edit-session'."
+  (let* ((session emacs-anki--card-edit-session)
+         (dirty (plist-get session :dirty))
+         (note-id (plist-get session :note-id))
+         (card-id (plist-get session :card-id))
+         (tags (plist-get session :tags))
+         (fields (plist-get session :fields))
+         (inhibit-read-only t))
+    (erase-buffer)
+    (insert (format "Card %s (Note %s)\n" card-id note-id))
+    (insert (format "Dirty: %s\n" (if dirty "yes" "no")))
+    (insert "Actions: [C-c C-c] Save  [C-c C-k] Cancel  [e] Edit field  [t] Edit tags\n\n")
+    (insert (format "Tags: %s\n\n" (string-join tags ", ")))
+    (insert "Fields\n------\n")
+    (dolist (pair fields)
+      (let* ((name (car pair))
+             (value (cdr pair))
+             (preview (car (split-string (or value "") "\n"))))
+        (insert (format "* %s\n" name))
+        (insert (format "  %s\n\n" (or preview "")))))
+    (goto-char (point-min))
+    (read-only-mode 1)
+    (setq-local emacs-anki--card-edit-note-id note-id)
+    (setq-local emacs-anki--card-edit-card-id card-id)))
+
+(defun emacs-anki--card-edit-discard-confirmed-p ()
+  "Return non-nil when it is safe to discard pending card-edit changes."
+  (or (not (plist-get emacs-anki--card-edit-session :dirty))
+      (yes-or-no-p "Discard unsaved card edits? ")))
+
+(defun emacs-anki--card-edit-kill-buffer-query ()
+  "Block killing edit buffer when dirty unless user confirms discard."
+  (emacs-anki--card-edit-discard-confirmed-p))
 
 (defun emacs-anki-card-edit ()
   "Open editable card fields screen from current card view." 
@@ -2167,60 +3810,126 @@ When DECK is non-nil, study that deck."
     (unless card
       (user-error "Open a card detail screen first"))
     (let* ((buffer (get-buffer-create "*emacs-anki-card-edit*"))
-           (note-id (alist-get 'noteId card nil nil #'equal))
-           (card-id (alist-get 'cardId card nil nil #'equal))
-           (tags (string-join (alist-get 'tags card nil nil #'equal) ", "))
-           (fields (alist-get 'fields card nil nil #'equal)))
+           (session (emacs-anki--card-edit-session-from-card card)))
       (with-current-buffer buffer
-        (erase-buffer)
-        (insert (format "Card %s (Note %s)\n\n" card-id note-id))
-        (insert (format "Tags: %s\n\n" tags))
-        (dolist (pair fields)
-          (insert (format "@@FIELD@@ %s\n" (car pair)))
-          (insert (format "%s\n\n" (cdr pair))))
-        (goto-char (point-min))
         (emacs-anki-card-edit-mode)
-        (setq-local emacs-anki--card-edit-note-id note-id)
-        (setq-local emacs-anki--card-edit-card-id card-id))
+        (setq-local emacs-anki--card-edit-session session)
+        (emacs-anki--card-edit-render-overview)
+        (setq-local kill-buffer-query-functions
+                    (cons #'emacs-anki--card-edit-kill-buffer-query
+                          kill-buffer-query-functions)))
       (pop-to-buffer buffer))))
 
-(defun emacs-anki--card-edit-parse-fields ()
-  (let ((fields '()))
-    (save-excursion
-      (goto-char (point-min))
-      (while (re-search-forward "^@@FIELD@@ \\(.+\\)$" nil t)
-        (let* ((name (match-string-no-properties 1))
-               (start (line-beginning-position 2))
-               (end (save-excursion
-                      (if (re-search-forward "^@@FIELD@@ \\(.+\\)$" nil t)
-                          (match-beginning 0)
-                        (point-max))))
-               (value (string-trim-right (buffer-substring-no-properties start end))))
-          (push (cons name value) fields)
-          (goto-char end))))
-    (nreverse fields)))
+(defun emacs-anki-card-edit-open-field (&optional field)
+  "Open per-field edit buffer for FIELD in current card-edit session."
+  (interactive)
+  (unless emacs-anki--card-edit-session
+    (user-error "No card edit session"))
+  (let* ((fields (emacs-anki--card-edit-session-field-names emacs-anki--card-edit-session))
+         (target (or field
+                     (emacs-anki--card-edit-overview-at-point-field)
+                     (completing-read "Field: " fields nil t)))
+         (value (emacs-anki--card-edit-session-field-value emacs-anki--card-edit-session target))
+         (parent (current-buffer))
+         (buffer (get-buffer-create "*emacs-anki-card-edit-field*")))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (read-only-mode -1)
+        (erase-buffer)
+        (insert value)
+        (set-buffer-modified-p nil)
+        (goto-char (point-min))
+        (emacs-anki-card-edit-field-mode)
+        (setq-local emacs-anki--card-edit-parent-buffer parent)
+        (setq-local emacs-anki--card-edit-field-name target)
+        (setq-local kill-buffer-query-functions
+                    (cons #'emacs-anki--card-edit-field-kill-buffer-query
+                          kill-buffer-query-functions)))
+      (setq header-line-format
+            (format "Editing field: %s  [C-c C-c] Save  [C-c C-k] Cancel  [C-c C-m] Add media"
+                    target)))
+    (pop-to-buffer buffer)))
 
-(defun emacs-anki--card-edit-parse-tags ()
-  (save-excursion
-    (goto-char (point-min))
-    (if (re-search-forward "^Tags:[[:space:]]*\\(.*\\)$" nil t)
-        (let ((raw (match-string-no-properties 1)))
-          (seq-filter (lambda (item) (not (string-empty-p item)))
-                      (mapcar #'string-trim (split-string raw "," t))))
-      '())))
+(defun emacs-anki--card-edit-field-kill-buffer-query ()
+  "Prompt when killing a modified per-field edit buffer."
+  (or (not (buffer-modified-p))
+      (yes-or-no-p "Discard unsaved field edits? ")))
+
+(defun emacs-anki--media-reference-token (filename)
+  "Build a field token for imported media FILENAME."
+  (let ((ext (downcase (or (file-name-extension filename) ""))))
+    (cond
+     ((member ext '("png" "jpg" "jpeg" "gif" "webp" "svg" "bmp"))
+      (format "<img src=\"%s\">" filename))
+     ((member ext '("mp3" "wav" "ogg" "m4a" "flac" "aac"))
+      (format "[sound:%s]" filename))
+     (t filename))))
+
+(defun emacs-anki-card-edit-field-insert-media (path)
+  "Import media from PATH and insert canonical token at point."
+  (interactive (list (read-file-name "Media file: " nil nil t)))
+  (let* ((result (condition-case err
+                     (emacs-anki--rpc "media_import" `((path . ,path)) 30)
+                   (error
+                    (user-error "%s" (error-message-string err)))))
+         (filename (alist-get 'filename result nil nil #'equal))
+         (token (emacs-anki--media-reference-token filename)))
+    (insert token)
+    (message "Inserted media token: %s" token)))
+
+(defun emacs-anki-card-edit-field-save ()
+  "Save current field buffer content back to parent edit session."
+  (interactive)
+  (unless (and (buffer-live-p emacs-anki--card-edit-parent-buffer)
+               emacs-anki--card-edit-field-name)
+    (user-error "No parent edit session"))
+  (let ((value (buffer-substring-no-properties (point-min) (point-max)))
+        (field emacs-anki--card-edit-field-name)
+        (parent emacs-anki--card-edit-parent-buffer))
+    (with-current-buffer parent
+      (setq-local emacs-anki--card-edit-session
+                  (emacs-anki--card-edit-session-set-field emacs-anki--card-edit-session field value))
+      (emacs-anki--card-edit-render-overview))
+    (set-buffer-modified-p nil)
+    (kill-buffer (current-buffer))
+    (pop-to-buffer parent)
+    (message "Updated field: %s" field)))
+
+(defun emacs-anki-card-edit-field-cancel ()
+  "Cancel per-field editing and return to card-edit overview."
+  (interactive)
+  (unless (buffer-live-p emacs-anki--card-edit-parent-buffer)
+    (user-error "No parent edit session"))
+  (let ((parent emacs-anki--card-edit-parent-buffer))
+    (when (kill-buffer (current-buffer))
+      (pop-to-buffer parent))))
+
+(defun emacs-anki-card-edit-edit-tags ()
+  "Edit session tags in one prompt (comma-separated)."
+  (interactive)
+  (unless emacs-anki--card-edit-session
+    (user-error "No card edit session"))
+  (let* ((current (string-join (plist-get emacs-anki--card-edit-session :tags) ", "))
+         (raw (read-string "Tags (comma-separated): " current))
+         (tags (seq-filter (lambda (item) (not (string-empty-p item)))
+                           (mapcar #'string-trim (split-string raw "," t)))))
+    (setq-local emacs-anki--card-edit-session
+                (emacs-anki--card-edit-session-set-tags emacs-anki--card-edit-session tags))
+    (emacs-anki--card-edit-render-overview)))
 
 (defun emacs-anki-card-edit-save ()
   "Save edited card fields and reopen card view." 
   (interactive)
-  (unless emacs-anki--card-edit-note-id
+  (unless (and emacs-anki--card-edit-session emacs-anki--card-edit-note-id)
     (user-error "No note bound to this edit buffer"))
-  (let ((fields (emacs-anki--card-edit-parse-fields))
-        (tags (emacs-anki--card-edit-parse-tags)))
+  (let ((fields (plist-get emacs-anki--card-edit-session :fields))
+        (tags (plist-get emacs-anki--card-edit-session :tags)))
     (emacs-anki--rpc "note_update"
                      `((noteId . ,emacs-anki--card-edit-note-id)
-                       (fields . ,fields)
-                       (tags . ,tags))
-                     30)
+                        (fields . ,fields)
+                        (tags . ,tags))
+                      30)
+    (plist-put emacs-anki--card-edit-session :dirty nil)
     (emacs-anki--mark-dirty)
     (message "Card updated")
     (when emacs-anki--card-edit-card-id
@@ -2229,14 +3938,30 @@ When DECK is non-nil, study that deck."
 (defun emacs-anki-card-edit-cancel ()
   "Cancel card editing and return to card view." 
   (interactive)
-  (when emacs-anki--card-edit-card-id
+  (when (and emacs-anki--card-edit-card-id
+             (emacs-anki--card-edit-discard-confirmed-p))
     (emacs-anki-open-card emacs-anki--card-edit-card-id)))
 
 (defvar emacs-anki-browser-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map tabulated-list-mode-map)
     (define-key map (kbd "RET") #'emacs-anki-browser-open-card)
-    (define-key map (kbd "/") #'emacs-anki-browser)
+    (define-key map (kbd "/") #'emacs-anki-browser-search)
+    (define-key map (kbd "P") #'emacs-anki-browser-study-selected)
+    (define-key map (kbd "h") #'emacs-anki-browser-query-help)
+    (define-key map (kbd "S") #'emacs-anki-browser-suspend-card)
+    (define-key map (kbd "U") #'emacs-anki-browser-unsuspend-card)
+    (define-key map (kbd "B") #'emacs-anki-browser-bury-card)
+    (define-key map (kbd "M") #'emacs-anki-browser-bury-note)
+    (define-key map (kbd "N") #'emacs-anki-browser-unbury-card)
+    (define-key map (kbd "F") #'emacs-anki-browser-forget-card)
+    (define-key map (kbd "m") #'emacs-anki-browser-toggle-marked)
+    (define-key map (kbd "z") #'emacs-anki-browser-toggle-leech)
+    (define-key map (kbd "t") #'emacs-anki-browser-tags-add)
+    (define-key map (kbd "T") #'emacs-anki-browser-tags-remove)
+    (define-key map (kbd "f") #'emacs-anki-browser-set-flag)
+    (define-key map (kbd "K") #'emacs-anki-browser-reschedule-card)
+    (define-key map (kbd "D") #'emacs-anki-browser-set-due-date)
     (emacs-anki--add-common-nav-bindings map)
     (emacs-anki--install-menu-bar map)
     map))
@@ -2253,14 +3978,328 @@ When DECK is non-nil, study that deck."
   (tabulated-list-init-header))
 
 (defun emacs-anki-browser (&optional query)
-  "Open browser buffer with QUERY." 
+  "Open browser buffer.
+When QUERY is non-nil, set the browser query before refreshing." 
   (interactive)
-  (setq emacs-anki--browser-query (or query (read-string "Anki search query: " emacs-anki--browser-query)))
+  (when query
+    (setq emacs-anki--browser-query (string-trim query)))
   (let ((buffer (get-buffer-create "*emacs-anki-browser*")))
     (with-current-buffer buffer
       (emacs-anki-browser-mode)
       (emacs-anki-browser-refresh))
     (pop-to-buffer buffer)))
+
+(defun emacs-anki--read-browser-query (&optional prompt initial)
+  (string-trim
+   (completing-read (or prompt "Anki search query: ")
+                    emacs-anki--browser-query-snippets
+                    nil nil
+                    initial
+                    'emacs-anki--browser-query-history
+                    initial)))
+
+(defun emacs-anki-browser-query-help ()
+  "Show common Anki browser query examples and operators."
+  (interactive)
+  (let ((buffer (get-buffer-create "*emacs-anki-browser-query-help*")))
+    (with-current-buffer buffer
+      (read-only-mode -1)
+      (erase-buffer)
+      (insert "Anki Browser Query Examples\n\n")
+      (insert "- Tags: tag:marked, tag:leech, tag:*foo*, -tag:bar\n")
+      (insert "- Decks: deck:current, deck:foo::bar, -deck:filtered\n")
+      (insert "- States: is:new, is:review, is:due, is:suspended\n")
+      (insert "- Fields/Type: front:word, back:*hint*, note:Cloze, card:1\n")
+      (insert "- IDs: cid:12345, nid:67890\n")
+      (insert "- Date/Props: rated:1:2, added:7, prop:due<=1, prop:lapses>7\n")
+      (insert "- Logic: (tag:foo or tag:bar) -is:buried\n\n")
+      (insert "Use / in browser to run query in-place, or Q to open browser from query.\n")
+      (emacs-anki--finalize-special-buffer))
+    (pop-to-buffer buffer)))
+
+(defun emacs-anki-browser-search-cards (&optional query)
+  "Prompt QUERY (Anki search syntax) and open browser with results." 
+  (interactive)
+  (let ((chosen (or query
+                    (emacs-anki--read-browser-query
+                     "Search cards (Anki query): "
+                     emacs-anki--browser-query))))
+    (emacs-anki-browser chosen)))
+
+(defun emacs-anki-browser-entry ()
+  "Entry command for Browser according to `emacs-anki-browser-entry-behavior'."
+  (interactive)
+  (if (eq emacs-anki-browser-entry-behavior 'search-first)
+      (call-interactively #'emacs-anki-browser-search-cards)
+    (emacs-anki-browser)))
+
+(defun emacs-anki-browser-search (query)
+  "Prompt for QUERY and refresh browser results in-place."
+  (interactive (list (emacs-anki--read-browser-query "Anki search query: " emacs-anki--browser-query)))
+  (setq emacs-anki--browser-query (string-trim query))
+  (if (derived-mode-p 'emacs-anki-browser-mode)
+      (emacs-anki-browser-refresh)
+    (emacs-anki-browser emacs-anki--browser-query)))
+
+(defun emacs-anki--export-default-extension (format)
+  (pcase format
+    ("apkg" "apkg")
+    ("colpkg" "colpkg")
+    (_ "txt")))
+
+(defun emacs-anki--read-bool (prompt default)
+  (let* ((hint (if default "Y/n" "y/N"))
+         (value (downcase (string-trim (read-string (format "%s (%s): " prompt hint))))))
+    (cond
+     ((string-empty-p value) default)
+     ((member value '("y" "yes" "true" "1")) t)
+     ((member value '("n" "no" "false" "0")) nil)
+     (t (user-error "Please answer yes or no")))))
+
+(defun emacs-anki--split-space-tags (raw)
+  (let ((text (string-trim (or raw ""))))
+    (and (not (string-empty-p text))
+         (split-string text "[ \t]+" t))))
+
+(defun emacs-anki--read-tag-list (prompt)
+  (or (emacs-anki--split-space-tags (read-string prompt))
+      (user-error "At least one tag is required")))
+
+(defun emacs-anki--import-package-path-p (path)
+  (let ((ext (downcase (or (file-name-extension path t) ""))))
+    (member ext '(".apkg" ".colpkg" ".zip"))))
+
+(defun emacs-anki--import-detected-format (path)
+  "Detect import format symbol from PATH extension.
+Returns either `package' or `csv'."
+  (if (emacs-anki--import-package-path-p path)
+      'package
+    'csv))
+
+(defun emacs-anki--read-import-format (path)
+  "Prompt for import format choice for PATH.
+Returns one of `auto', `package', or `csv'."
+  (let* ((detected (emacs-anki--import-detected-format path))
+         (default-label
+          (if (eq detected 'package)
+              "Package (.apkg/.colpkg/.zip)"
+            "CSV/Text (delimiter-aware)")))
+    (or (alist-get
+         (completing-read "Import format: "
+                          (mapcar #'car emacs-anki--import-format-choice-alist)
+                          nil t nil nil default-label)
+         emacs-anki--import-format-choice-alist nil nil #'equal)
+        'auto)))
+
+(defun emacs-anki--resolve-import-format (path choice)
+  "Resolve CHOICE for PATH to concrete format symbol.
+CHOICE should be one of `auto', `package', or `csv'."
+  (if (eq choice 'auto)
+      (emacs-anki--import-detected-format path)
+    choice))
+
+(defun emacs-anki--import-default-args (path)
+  `((path . ,path)))
+
+(defun emacs-anki--import-advanced-args (path)
+  (if (emacs-anki--import-package-path-p path)
+      `((path . ,path)
+        (mergeNotetypes . ,(emacs-anki--read-bool "Merge notetypes" t))
+        (updateNotes . ,(completing-read "Update existing notes: "
+                                         '("if_newer" "always" "never")
+                                         nil t nil nil "if_newer"))
+        (updateNotetypes . ,(completing-read "Update existing notetypes: "
+                                             '("if_newer" "always" "never")
+                                             nil t nil nil "if_newer"))
+        (withScheduling . ,(emacs-anki--read-bool "Include scheduling" t))
+        (withDeckConfigs . ,(emacs-anki--read-bool "Include deck configs" t)))
+    (let* ((delimiter (completing-read "CSV delimiter (auto/TAB/PIPE/SEMICOLON/COLON/COMMA/SPACE): "
+                                       '("auto" "TAB" "PIPE" "SEMICOLON" "COLON" "COMMA" "SPACE")
+                                       nil t nil nil "auto"))
+           (dupe (completing-read "Duplicate handling: "
+                                  '("UPDATE" "PRESERVE" "DUPLICATE")
+                                  nil t nil nil "UPDATE"))
+           (is-html (emacs-anki--read-bool "Treat text as HTML" nil))
+           (deck (string-trim (read-string "Import deck name (optional): ")))
+           (tags (emacs-anki--split-space-tags
+                  (read-string "Global tags (space-separated, optional): ")))
+           (args `((path . ,path)
+                   (dupeResolution . ,dupe)
+                   (isHTML . ,is-html))))
+      (unless (string= delimiter "auto")
+        (setq args (append args `((delimiter . ,delimiter)))))
+      (unless (string-empty-p deck)
+        (setq args (append args `((deck . ,deck)))))
+      (when tags
+        (setq args (append args `((globalTags . ,tags)))))
+      args)))
+
+(defun emacs-anki--run-import (args)
+  (let* ((result (emacs-anki--rpc "import_file" args 120))
+         (count (or (alist-get 'count result nil nil #'equal) 0))
+         (importer (or (alist-get 'importer result nil nil #'equal) "import")))
+    (emacs-anki--mark-dirty)
+    (message "Imported %s notes/cards via %s" count importer)
+    (cond
+     ((eq major-mode 'emacs-anki-sync-mode)
+      (emacs-anki--sync-render-final-state))
+     ((memq major-mode '(emacs-anki-decks-mode
+                         emacs-anki-browser-mode
+                         emacs-anki-mode
+                         emacs-anki-study-mode
+                         emacs-anki-stats-mode
+                         emacs-anki-plugins-mode))
+      (emacs-anki-refresh)))))
+
+(defun emacs-anki-import-csv-preview (path &optional delimiter)
+  "Preview CSV metadata for PATH using optional DELIMITER.
+DELIMITER should be one of TAB, PIPE, SEMICOLON, COLON, COMMA, SPACE, or auto." 
+  (interactive
+   (let* ((path (read-file-name "CSV file for preview: " nil nil t))
+          (delimiter (completing-read "Delimiter (auto/TAB/PIPE/SEMICOLON/COLON/COMMA/SPACE): "
+                                      '("auto" "TAB" "PIPE" "SEMICOLON" "COLON" "COMMA" "SPACE")
+                                      nil t nil nil "auto")))
+     (list path delimiter)))
+  (let* ((normalized-delimiter (downcase (or delimiter "")))
+         (args `((path . ,path)))
+         (_ (unless (or (string-empty-p normalized-delimiter)
+                        (string= normalized-delimiter "auto"))
+              (setq args (append args `((delimiter . ,delimiter))))))
+         (result (emacs-anki--rpc "import_csv_metadata" args 60))
+         (columns (alist-get 'columnLabels result nil nil #'equal))
+         (preview (alist-get 'preview result nil nil #'equal))
+         (buffer (get-buffer-create "*emacs-anki-import-preview*")))
+    (with-current-buffer buffer
+      (read-only-mode -1)
+      (erase-buffer)
+      (insert (format "CSV Preview: %s\n\n" (or (alist-get 'path result nil nil #'equal) path)))
+      (insert (format "Delimiter enum: %s\n" (or (alist-get 'delimiter result nil nil #'equal) 0)))
+      (insert (format "isHTML: %s\n" (if (alist-get 'isHTML result nil nil #'equal) "true" "false")))
+      (insert (format "tagsColumn: %s\n\n" (or (alist-get 'tagsColumn result nil nil #'equal) 0)))
+      (insert "Columns\n-------\n")
+      (if (and (listp columns) columns)
+          (dolist (col columns)
+            (insert (format "- %s\n" col)))
+        (insert "(none)\n"))
+      (insert "\nPreview Rows\n------------\n")
+      (if (and (listp preview) preview)
+          (dolist (row preview)
+            (insert (format "%s\n"
+                            (if (listp row)
+                                (mapconcat (lambda (item)
+                                             (format "%s" item))
+                                           row
+                                           " | ")
+                              (format "%s" row)))))
+        (insert "(none)\n"))
+      (emacs-anki--finalize-special-buffer))
+    (pop-to-buffer buffer)))
+
+(defun emacs-anki-import-file (path &optional format-choice)
+  "Import PATH using selected format and bridge import API."
+  (interactive
+   (let* ((path (read-file-name "Import file: " nil nil t))
+           (choice (emacs-anki--read-import-format path)))
+     (list path choice)))
+  (let* ((real-path (expand-file-name path))
+         (format (emacs-anki--resolve-import-format real-path (or format-choice 'auto))))
+    (when (and (eq format 'package)
+               (not (emacs-anki--import-package-path-p real-path)))
+      (user-error "Package import requires .apkg/.colpkg/.zip"))
+    (when (and (eq format 'csv)
+               (emacs-anki--import-package-path-p real-path))
+      (user-error "CSV/text import cannot use package archive extension"))
+    (when (and (eq format 'csv)
+               (called-interactively-p 'interactive)
+               (emacs-anki--read-bool "Preview CSV parse before import" nil))
+      (emacs-anki-import-csv-preview real-path "auto"))
+    (emacs-anki--run-import (emacs-anki--import-default-args real-path))))
+
+(defun emacs-anki--read-export-format (&optional prompt)
+  "Prompt for export format with descriptions."
+  (or (alist-get
+       (completing-read (or prompt "Export format: ")
+                        (mapcar #'car emacs-anki--export-format-choice-alist)
+                        nil t nil nil "apkg - Deck package")
+       emacs-anki--export-format-choice-alist nil nil #'equal)
+      "apkg"))
+
+(defun emacs-anki-import-file-advanced (path)
+  "Import PATH with explicit import options."
+  (interactive (list (read-file-name "Import file (advanced): " nil nil t)))
+  (emacs-anki--run-import (emacs-anki--import-advanced-args path)))
+
+(defun emacs-anki--default-export-deck (format)
+  (unless (equal format "colpkg")
+    (or (and (derived-mode-p 'emacs-anki-decks-mode)
+             (ignore-errors (emacs-anki--deck-name-at-point)))
+        (and (derived-mode-p 'emacs-anki-study-mode)
+             emacs-anki--study-deck)
+        (read-string "Deck name for export: "))))
+
+(defun emacs-anki--export-basic-args (format path)
+  (let ((deck (emacs-anki--default-export-deck format)))
+    (append `((format . ,format)
+              (path . ,path))
+            (when deck `((deck . ,deck))))))
+
+(defun emacs-anki--export-advanced-args (format path)
+  (let* ((deck (emacs-anki--default-export-deck format))
+         (args (append `((format . ,format)
+                         (path . ,path))
+                       (when deck `((deck . ,deck))))))
+    (pcase format
+      ("apkg"
+       (setq args (append args
+                          `((includeMedia . ,(emacs-anki--read-bool "Include media" t))
+                            (withScheduling . ,(emacs-anki--read-bool "Include scheduling" nil))
+                            (withDeckConfigs . ,(emacs-anki--read-bool "Include deck configs" nil))
+                            (legacy . ,(emacs-anki--read-bool "Use legacy package format" nil))))))
+      ("colpkg"
+       (setq args (append args
+                          `((includeMedia . ,(emacs-anki--read-bool "Include media" t))
+                            (legacy . ,(emacs-anki--read-bool "Use legacy package format" nil))))))
+      ("notes_txt"
+       (setq args (append args
+                          `((includeHTML . ,(emacs-anki--read-bool "Include HTML" t))
+                            (includeTags . ,(emacs-anki--read-bool "Include tags" t))
+                            (includeDeck . ,(emacs-anki--read-bool "Include deck column" t))
+                            (includeNotetype . ,(emacs-anki--read-bool "Include notetype column" t))
+                            (includeGuid . ,(emacs-anki--read-bool "Include GUID column" nil))))))
+      ("cards_txt"
+       (setq args (append args
+                          `((includeHTML . ,(emacs-anki--read-bool "Include HTML" t)))))))
+    args))
+
+(defun emacs-anki--run-export (args)
+  (let* ((result (emacs-anki--rpc "export_file" args 120))
+         (count (or (alist-get 'count result nil nil #'equal) 0))
+         (path (or (alist-get 'path result nil nil #'equal)
+                   (alist-get 'path args nil nil #'equal))))
+    (message "Exported %s items to %s" count path)))
+
+(defun emacs-anki-export-file (format path)
+  "Export collection or deck to PATH using FORMAT.
+FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
+  (interactive
+   (let* ((format (emacs-anki--read-export-format "Export format: "))
+           (path (read-file-name "Export path: "
+                                 nil nil nil
+                                 (format "anki-export.%s"
+                                         (emacs-anki--export-default-extension format)))))
+     (list format path)))
+  (emacs-anki--run-export (emacs-anki--export-basic-args format path)))
+
+(defun emacs-anki-export-file-advanced (format path)
+  "Export with explicit options for FORMAT and PATH."
+  (interactive
+   (let* ((format (emacs-anki--read-export-format "Export format (advanced): "))
+           (path (read-file-name "Export path: "
+                                 nil nil nil
+                                 (format "anki-export.%s"
+                                         (emacs-anki--export-default-extension format)))))
+     (list format path)))
+  (emacs-anki--run-export (emacs-anki--export-advanced-args format path)))
 
 (defun emacs-anki-plugins ()
   "Show installed add-ons from the current profile path."
@@ -2320,12 +4359,16 @@ When DECK is non-nil, study that deck."
       (insert (format "Current Model: %s\n" (alist-get 'currentModel config nil nil #'equal)))
       (insert (format "Collection   : %s\n\n" (alist-get 'collectionPath config nil nil #'equal)))
       (insert "Flow\n")
-      (insert "  d  Decks -> RET to Study\n")
+      (insert "  d  Decks -> RET for deck detail -> RET to Study\n")
       (insert "  r  Study (current deck)\n")
       (insert "  b  Browser\n")
       (insert "  s  Stats\n")
       (insert "  y  Sync\n")
       (insert "  p  Plugins\n")
+      (insert "  i  Import file\n")
+      (insert "  I  Import file (advanced options)\n")
+      (insert "  x  Export file\n")
+      (insert "  X  Export file (advanced options)\n")
       (insert "  l  Login (verify credentials)\n")
       (insert "  L  Login status\n")
       (insert "  c  Settings\n")

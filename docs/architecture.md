@@ -47,6 +47,7 @@ The bridge uses official `anki` Python APIs and communicates with Emacs over JSO
 - Decks (`emacs-anki-decks`)
   - tabulated due counts by deck
   - `RET` enters study for selected deck
+  - **Hierarchy-aware sorting**: sorting by any column (name, new, learn, review, total) preserves the deck hierarchy, keeping parent and child subtrees contiguous.
 - Study (`emacs-anki-study`)
   - card question/answer view
   - ease rating keys `1..4`
@@ -54,6 +55,13 @@ The bridge uses official `anki` Python APIs and communicates with Emacs over JSO
 - Browser (`emacs-anki-browser`)
   - query-based card list
   - `RET` opens detailed card screen
+  - **Entry Behavior**: configurable via `emacs-anki-browser-entry-behavior` to `search-first` (default, prompt for query) or `open` (show all results immediately).
+- Card Editing
+  - **Intent**: hybrid session workflow with an overview buffer and per-field text editing.
+  - **Discoverability**: uses `C-c C-c` for save, `C-c C-k` for cancel/discard, and `C-c C-m` for media insertion in field buffers.
+- Media v1
+  - **Scope**: limited to media file addition, import, and field reference insertion.
+  - **Boundaries**: physical deletion from the collection's media storage is not supported in this phase to prevent accidental data loss.
 - Stats (`emacs-anki-stats`)
   - `shr` renderer by default
   - optional `xwidget-webkit` renderer in GUI

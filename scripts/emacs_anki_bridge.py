@@ -6,11 +6,14 @@ from __future__ import annotations
 import json
 import io
 import os
+import re
 import sys
 import threading
 import time
 import traceback
 import uuid
+import mimetypes
+import html
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -89,6 +92,8 @@ def _msg_to_dict(value: Any) -> Any:
 
 
 class Bridge:
+    MODEL_CLOZE = 1
+
     def __init__(self) -> None:
         self.collection_path = _discover_collection_path()
         self._col = None
@@ -187,12 +192,99 @@ class Bridge:
         except Exception:
             return False
 
+    @staticmethod
+    def _card_leech(card: Any) -> bool:
+        try:
+            note = card.note()
+            tags = getattr(note, "tags", [])
+            return any(str(tag).lower() == "leech" for tag in tags)
+        except Exception:
+            return False
+
     def _has_running_sync(self) -> bool:
         with self._sync_lock:
             return any(
                 job["state"] in {"queued", "running"}
                 for job in self._sync_jobs.values()
             )
+
+    def _study_card_type_info(self, card: Any) -> tuple[str, int | None]:
+        try:
+            note_type = card.note_type()
+            model_type = note_type.get("type") if isinstance(note_type, dict) else None
+            is_cloze = model_type == self.MODEL_CLOZE
+        except Exception:
+            is_cloze = False
+        if not is_cloze:
+            return ("basic", None)
+        try:
+            ord_value = int(getattr(card, "ord", 0))
+        except Exception:
+            ord_value = 0
+        return ("cloze", max(1, ord_value + 1))
+
+    @staticmethod
+    def _strip_html_text(value: str) -> str:
+        text = re.sub(r"<[^>]+>", "", value or "")
+        text = html.unescape(text)
+        text = re.sub(r"\s+", " ", text)
+        return text.strip()
+
+    @staticmethod
+    def _typed_prompt_from_html(front: str, back: str) -> str:
+        for source in (front or "", back or ""):
+            match = re.search(
+                r"<label[^>]*typeprompt[^>]*>(.*?)</label>", source, re.I | re.S
+            )
+            if match:
+                label = Bridge._strip_html_text(match.group(1))
+                if label:
+                    return label
+        return "Type answer"
+
+    @staticmethod
+    def _typed_expected_from_back(back: str, cloze_index: int | None) -> str:
+        raw = back or ""
+        if cloze_index is not None:
+            ordinal_pattern = re.compile(
+                rf"<span[^>]*class=[\"'][^\"']*cloze[^\"']*[\"'][^>]*data-ordinal=[\"']{cloze_index}[\"'][^>]*>(.*?)</span>",
+                re.I | re.S,
+            )
+            for match in ordinal_pattern.finditer(raw):
+                candidate = Bridge._strip_html_text(match.group(1))
+                if candidate and candidate != "[...]":
+                    return candidate
+        generic_pattern = re.compile(
+            r"<span[^>]*class=[\"'][^\"']*cloze[^\"']*[\"'][^>]*>(.*?)</span>",
+            re.I | re.S,
+        )
+        for match in generic_pattern.finditer(raw):
+            candidate = Bridge._strip_html_text(match.group(1))
+            if candidate and candidate != "[...]":
+                return candidate
+        return ""
+
+    def _study_typed_answer_info(
+        self,
+        card_type: str,
+        cloze_index: int | None,
+        front: str,
+        back: str,
+    ) -> tuple[bool, str, str]:
+        combined = f"{front or ''}\n{back or ''}"
+        typed_required = bool(
+            re.search(r"\[\[type:", combined, re.I)
+            or re.search(r"\{\{type:", combined, re.I)
+            or re.search(r"id=[\"']?typeans", combined, re.I)
+            or re.search(r"getElementById\(['\"]typeans", combined, re.I)
+        )
+        if not typed_required:
+            return (False, "", "")
+        prompt = self._typed_prompt_from_html(front, back)
+        expected = self._typed_expected_from_back(
+            back, cloze_index if card_type == "cloze" else None
+        )
+        return (True, prompt, expected)
 
     def _col_obj(self):
         if self._col is None:
@@ -233,27 +325,141 @@ class Bridge:
         col.decks.set_current(deck["id"])
         return True
 
+    def deck_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        name = str(args.get("name", "")).strip()
+        if not name:
+            raise ValueError("name is required")
+        col = self._col_obj()
+        changes = col.decks.add_normal_deck_with_name(name)
+        return {"deckId": int(changes.id), "name": name}
+
+    @staticmethod
+    def _filtered_order_value(raw_order: Any) -> int:
+        from anki.decks_pb2 import Deck
+
+        order_enum = Deck.Filtered.SearchTerm.Order
+        if raw_order is None:
+            return int(order_enum.OLDEST_REVIEWED_FIRST)
+        if isinstance(raw_order, int):
+            return int(raw_order)
+        value = str(raw_order).strip().upper()
+        aliases = {
+            "OLDEST": order_enum.OLDEST_REVIEWED_FIRST,
+            "OLDEST_REVIEWED_FIRST": order_enum.OLDEST_REVIEWED_FIRST,
+            "RANDOM": order_enum.RANDOM,
+            "INTERVALS_ASCENDING": order_enum.INTERVALS_ASCENDING,
+            "INTERVALS_DESCENDING": order_enum.INTERVALS_DESCENDING,
+            "LAPSES": order_enum.LAPSES,
+            "ADDED": order_enum.ADDED,
+            "DUE": order_enum.DUE,
+            "REVERSE_ADDED": order_enum.REVERSE_ADDED,
+            "RETRIEVABILITY_ASCENDING": order_enum.RETRIEVABILITY_ASCENDING,
+            "RETRIEVABILITY_DESCENDING": order_enum.RETRIEVABILITY_DESCENDING,
+        }
+        if value in aliases:
+            return int(aliases[value])
+        raise ValueError(
+            "order must be one of: OLDEST_REVIEWED_FIRST, RANDOM, INTERVALS_ASCENDING, "
+            "INTERVALS_DESCENDING, LAPSES, ADDED, DUE, REVERSE_ADDED, RETRIEVABILITY_ASCENDING, "
+            "RETRIEVABILITY_DESCENDING"
+        )
+
+    def filtered_deck_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        name = str(args.get("name", "")).strip()
+        query = str(args.get("query", "")).strip()
+        if not name:
+            raise ValueError("name is required")
+        if not query:
+            raise ValueError("query is required")
+
+        limit = int(args.get("limit", 100))
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        order = self._filtered_order_value(args.get("order"))
+        preview_delay = int(args.get("previewDelay", 10))
+        if preview_delay < 0:
+            raise ValueError("previewDelay must be >= 0")
+
+        deck_id = int(col.decks.new_filtered(name))
+        filtered = col.sched.get_or_create_filtered_deck(deck_id)
+        filtered.id = deck_id
+        filtered.name = name
+        filtered.allow_empty = bool(args.get("allowEmpty", True))
+        filtered.config.reschedule = bool(args.get("reschedule", True))
+        filtered.config.preview_delay = preview_delay
+        del filtered.config.search_terms[:]
+        term = filtered.config.search_terms.add()
+        term.search = query
+        term.limit = limit
+        term.order = order
+        col.sched.add_or_update_filtered_deck(filtered)
+
+        count = 0
+        if bool(args.get("rebuild", True)):
+            changes = col.sched.rebuild_filtered_deck(deck_id)
+            count = int(getattr(changes, "count", 0) or 0)
+
+        return {
+            "deckId": deck_id,
+            "name": name,
+            "query": query,
+            "limit": limit,
+            "order": order,
+            "count": count,
+        }
+
     def deck_tree_flat(self) -> list[dict[str, Any]]:
         col = self._col_obj()
-        rows: list[dict[str, Any]] = []
+        due_counts: dict[str, dict[str, int]] = {}
 
         def walk(node: Any, prefix: str = "") -> None:
             for child in node.children:
                 fullname = f"{prefix}{child.name}" if prefix else child.name
-                rows.append(
-                    {
-                        "name": child.name,
-                        "fullname": fullname,
-                        "newCount": int(child.new_count),
-                        "lrnCount": int(child.learn_count),
-                        "revCount": int(child.review_count),
-                    }
-                )
+                due_counts[fullname] = {
+                    "newCount": int(child.new_count),
+                    "lrnCount": int(child.learn_count),
+                    "revCount": int(child.review_count),
+                }
                 walk(child, fullname + "::")
 
         tree = col.sched.deck_due_tree()
         walk(tree)
-        rows.sort(key=lambda row: row["fullname"])
+        all_names = {
+            str(item.name)
+            for item in col.decks.all_names_and_ids(
+                skip_empty_default=False, include_filtered=True
+            )
+        }
+        all_names.update(due_counts.keys())
+        expanded_names = set(all_names)
+        for fullname in list(all_names):
+            parts = [part for part in str(fullname).split("::") if part]
+            for idx in range(1, len(parts)):
+                expanded_names.add("::".join(parts[:idx]))
+        all_names = expanded_names
+
+        rows: list[dict[str, Any]] = []
+        for fullname in sorted(
+            all_names, key=lambda name: tuple(part.lower() for part in name.split("::"))
+        ):
+            counts = due_counts.get(
+                fullname,
+                {
+                    "newCount": 0,
+                    "lrnCount": 0,
+                    "revCount": 0,
+                },
+            )
+            rows.append(
+                {
+                    "name": fullname.split("::")[-1],
+                    "fullname": fullname,
+                    "newCount": counts["newCount"],
+                    "lrnCount": counts["lrnCount"],
+                    "revCount": counts["revCount"],
+                }
+            )
         return rows
 
     def stats_report(self, args: dict[str, Any]) -> str:
@@ -279,16 +485,31 @@ class Bridge:
             card.start_timer()
         self._study_started_at[int(card.id)] = float(card.timer_started or time.time())
         answer_options = self._card_answer_options(card)
+        card_type, cloze_index = self._study_card_type_info(card)
+        front = card.question()
+        back = card.answer()
+        typed_required, typed_prompt, typed_expected = self._study_typed_answer_info(
+            card_type,
+            cloze_index,
+            front,
+            back,
+        )
         question_audio = self._av_filenames(card.question_av_tags())
         answer_audio = self._av_filenames(card.answer_av_tags())
         return {
             "cardId": int(card.id),
             "noteId": int(card.nid),
             "deckId": int(card.did),
+            "cardType": card_type,
+            "clozeIndex": cloze_index,
+            "typedAnswerRequired": typed_required,
+            "typedAnswerPrompt": typed_prompt,
+            "typedAnswerExpected": typed_expected,
             "flag": self._card_user_flag(card),
             "marked": self._card_marked(card),
-            "front": card.question(),
-            "back": card.answer(),
+            "leech": self._card_leech(card),
+            "front": front,
+            "back": back,
             "ansButtonCount": len(answer_options),
             "answerOptions": answer_options,
             "questionAudio": question_audio,
@@ -333,6 +554,452 @@ class Bridge:
         col.undo()
         return True
 
+    @staticmethod
+    def _card_ids(args: dict[str, Any]) -> list[int]:
+        raw_ids = args.get("cardIds")
+        if raw_ids is None and "cardId" in args:
+            raw_ids = [args.get("cardId")]
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise ValueError("cardIds or cardId is required")
+        ids = [int(cid) for cid in raw_ids]
+        if any(cid <= 0 for cid in ids):
+            raise ValueError("cardIds must be positive")
+        return ids
+
+    @staticmethod
+    def _tag_list(args: dict[str, Any]) -> list[str]:
+        raw_tags = args.get("tags")
+        if isinstance(raw_tags, str):
+            tags = [part.strip() for part in raw_tags.split() if part.strip()]
+        elif isinstance(raw_tags, list):
+            tags = [str(part).strip() for part in raw_tags if str(part).strip()]
+        else:
+            tags = []
+        if not tags:
+            raise ValueError("tags is required")
+        return tags
+
+    def _note_ids_from_args(self, args: dict[str, Any]) -> list[int]:
+        raw_note_ids = args.get("noteIds")
+        if isinstance(raw_note_ids, list) and raw_note_ids:
+            note_ids = [int(nid) for nid in raw_note_ids]
+            if any(nid <= 0 for nid in note_ids):
+                raise ValueError("noteIds must be positive")
+            return list(dict.fromkeys(note_ids))
+        col = self._col_obj()
+        card_ids = self._card_ids(args)
+        note_ids = [int(col.get_card(cid).nid) for cid in card_ids]
+        return list(dict.fromkeys(note_ids))
+
+    def cards_suspend(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        ids = self._card_ids(args)
+        changes = col.sched.suspend_cards(ids)
+        return {"count": int(getattr(changes, "count", len(ids)))}
+
+    def cards_unsuspend(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        ids = self._card_ids(args)
+        col.sched.unsuspend_cards(ids)
+        return {"count": len(ids)}
+
+    def cards_bury(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        ids = self._card_ids(args)
+        as_note = bool(args.get("asNote", False))
+        if as_note:
+            note_ids = [int(col.get_card(cid).nid) for cid in ids]
+            changes = col.sched.bury_notes(note_ids)
+        else:
+            changes = col.sched.bury_cards(ids)
+        return {"count": int(getattr(changes, "count", len(ids)))}
+
+    def cards_unbury(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        ids = self._card_ids(args)
+        col.sched.unbury_cards(ids)
+        return {"count": len(ids)}
+
+    def cards_set_due_date(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        ids = self._card_ids(args)
+        days = str(args.get("days", "")).strip()
+        if not days:
+            raise ValueError("days is required")
+        col.sched.set_due_date(ids, days)
+        return {"count": len(ids), "days": days}
+
+    def cards_reschedule(self, args: dict[str, Any]) -> dict[str, Any]:
+        ids = self._card_ids(args)
+        if args.get("minDays") is None or args.get("maxDays") is None:
+            raise ValueError("minDays and maxDays are required")
+        min_days = int(args.get("minDays"))
+        max_days = int(args.get("maxDays"))
+        if min_days < 0 or max_days < 0:
+            raise ValueError("minDays/maxDays must be >= 0")
+        if max_days < min_days:
+            raise ValueError("maxDays must be >= minDays")
+        if min_days == max_days:
+            days = f"{min_days}!"
+        else:
+            days = f"{min_days}-{max_days}!"
+        col = self._col_obj()
+        col.sched.set_due_date(ids, days)
+        return {
+            "count": len(ids),
+            "minDays": min_days,
+            "maxDays": max_days,
+            "days": days,
+        }
+
+    def cards_set_flag(self, args: dict[str, Any]) -> dict[str, Any]:
+        ids = self._card_ids(args)
+        raw_flag = args.get("flag")
+        if raw_flag is None:
+            raise ValueError("flag is required")
+        try:
+            flag = int(raw_flag)
+        except Exception as exc:
+            raise ValueError("flag must be an integer between 0 and 7") from exc
+        if flag < 0 or flag > 7:
+            raise ValueError("flag must be between 0 and 7")
+        col = self._col_obj()
+        changes = col.set_user_flag_for_cards(flag, ids)
+        return {
+            "count": int(getattr(changes, "count", len(ids))),
+            "flag": flag,
+        }
+
+    def cards_forget(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        ids = self._card_ids(args)
+        restore = bool(args.get("restorePosition", False))
+        reset_counts = bool(args.get("resetCounts", False))
+        col.sched.schedule_cards_as_new(
+            ids,
+            restore_position=restore,
+            reset_counts=reset_counts,
+        )
+        return {
+            "count": len(ids),
+            "restorePosition": restore,
+            "resetCounts": reset_counts,
+        }
+
+    def note_tags_add(self, args: dict[str, Any]) -> dict[str, Any]:
+        tags = self._tag_list(args)
+        note_ids = self._note_ids_from_args(args)
+        col = self._col_obj()
+        changes = col.tags.bulk_add(note_ids, " ".join(tags))
+        return {
+            "count": int(getattr(changes, "count", len(note_ids))),
+            "noteIds": note_ids,
+            "tags": tags,
+        }
+
+    def note_tags_remove(self, args: dict[str, Any]) -> dict[str, Any]:
+        tags = self._tag_list(args)
+        note_ids = self._note_ids_from_args(args)
+        col = self._col_obj()
+        changes = col.tags.bulk_remove(note_ids, " ".join(tags))
+        return {
+            "count": int(getattr(changes, "count", len(note_ids))),
+            "noteIds": note_ids,
+            "tags": tags,
+        }
+
+    def filtered_deck_rebuild(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        deck_id = self._deck_id(args)
+        self._require_filtered_deck(col, deck_id)
+        changes = col.sched.rebuild_filtered_deck(deck_id)
+        return {"count": int(getattr(changes, "count", 0))}
+
+    def filtered_deck_empty(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        deck_id = self._deck_id(args)
+        self._require_filtered_deck(col, deck_id)
+        col.sched.empty_filtered_deck(deck_id)
+        return {"ok": True}
+
+    def filtered_deck_order_labels(self) -> dict[str, Any]:
+        col = self._col_obj()
+        return {"labels": list(col.sched.filtered_deck_order_labels())}
+
+    @staticmethod
+    def _import_log_summary(log: Any) -> dict[str, Any]:
+        return {
+            "new": len(getattr(log, "new", [])),
+            "updated": len(getattr(log, "updated", [])),
+            "duplicate": len(getattr(log, "duplicate", [])),
+            "conflicting": len(getattr(log, "conflicting", [])),
+            "missingNotetype": len(getattr(log, "missing_notetype", [])),
+            "missingDeck": len(getattr(log, "missing_deck", [])),
+            "emptyFirstField": len(getattr(log, "empty_first_field", [])),
+            "foundNotes": int(getattr(log, "found_notes", 0)),
+        }
+
+    @staticmethod
+    def _update_condition_value(raw_value: Any) -> int:
+        import anki.import_export_pb2 as import_export_pb2
+
+        value = str(raw_value or "if_newer").strip().lower().replace("-", "_")
+        mapping = {
+            "if_newer": import_export_pb2.IMPORT_ANKI_PACKAGE_UPDATE_CONDITION_IF_NEWER,
+            "always": import_export_pb2.IMPORT_ANKI_PACKAGE_UPDATE_CONDITION_ALWAYS,
+            "never": import_export_pb2.IMPORT_ANKI_PACKAGE_UPDATE_CONDITION_NEVER,
+        }
+        if value not in mapping:
+            raise ValueError("update condition must be if_newer, always, or never")
+        return int(mapping[value])
+
+    @staticmethod
+    def _delimiter_value(raw_value: Any) -> Any:
+        from anki.collection import Delimiter
+
+        if raw_value is None:
+            return None
+        value = str(raw_value).strip().upper()
+        if not value:
+            return None
+        if value not in Delimiter.keys():
+            raise ValueError(
+                "delimiter must be one of: TAB, PIPE, SEMICOLON, COLON, COMMA, SPACE"
+            )
+        return getattr(Delimiter, value)
+
+    @staticmethod
+    def _dupe_resolution_value(raw_value: Any) -> Any:
+        from anki.collection import DupeResolution
+
+        if raw_value is None:
+            return None
+        value = str(raw_value).strip().upper()
+        if not value:
+            return None
+        if value not in DupeResolution.keys():
+            raise ValueError(
+                "dupeResolution must be one of: UPDATE, PRESERVE, DUPLICATE"
+            )
+        return getattr(DupeResolution, value)
+
+    def import_file(self, args: dict[str, Any]) -> dict[str, Any]:
+        path_raw = str(args.get("path", "")).strip()
+        if not path_raw:
+            raise ValueError("path is required")
+        path = os.path.abspath(os.path.expanduser(path_raw))
+        if not os.path.isfile(path):
+            raise ValueError(f"Import file not found: {path}")
+        col = self._col_obj()
+
+        ext = Path(path).suffix.lower()
+        if ext in {".apkg", ".colpkg", ".zip"}:
+            from anki.collection import (
+                ImportAnkiPackageOptions,
+                ImportAnkiPackageRequest,
+            )
+
+            options = ImportAnkiPackageOptions(
+                merge_notetypes=bool(args.get("mergeNotetypes", True)),
+                update_notes=self._update_condition_value(args.get("updateNotes")),
+                update_notetypes=self._update_condition_value(
+                    args.get("updateNotetypes")
+                ),
+                with_scheduling=bool(args.get("withScheduling", True)),
+                with_deck_configs=bool(args.get("withDeckConfigs", True)),
+            )
+            response = col.import_anki_package(
+                ImportAnkiPackageRequest(package_path=path, options=options)
+            )
+            summary = self._import_log_summary(response.log)
+            count = summary["new"] + summary["updated"]
+            importer = "ImportAnkiPackageRequest"
+        else:
+            from anki.collection import ImportCsvRequest
+
+            delimiter = self._delimiter_value(args.get("delimiter"))
+            metadata = col.get_csv_metadata(path=path, delimiter=delimiter)
+            if args.get("dupeResolution") is not None:
+                metadata.dupe_resolution = self._dupe_resolution_value(
+                    args.get("dupeResolution")
+                )
+            if args.get("isHTML") is not None:
+                metadata.is_html = bool(args.get("isHTML"))
+            if args.get("deck") or args.get("deckId"):
+                metadata.deck_id = self._deck_id(args)
+            global_tags = args.get("globalTags")
+            if isinstance(global_tags, list):
+                metadata.global_tags[:] = [str(tag) for tag in global_tags]
+
+            response = col.import_csv(ImportCsvRequest(path=path, metadata=metadata))
+            summary = self._import_log_summary(response.log)
+            count = summary["new"] + summary["updated"]
+            importer = "ImportCsvRequest"
+
+        return {
+            "path": path,
+            "importer": importer,
+            "count": int(count),
+            "summary": summary,
+        }
+
+    def import_csv_metadata(self, args: dict[str, Any]) -> dict[str, Any]:
+        path_raw = str(args.get("path", "")).strip()
+        if not path_raw:
+            raise ValueError("path is required")
+        path = os.path.abspath(os.path.expanduser(path_raw))
+        if not os.path.isfile(path):
+            raise ValueError(f"CSV file not found: {path}")
+
+        col = self._col_obj()
+        delimiter = self._delimiter_value(args.get("delimiter"))
+        metadata = col.get_csv_metadata(path=path, delimiter=delimiter)
+
+        preview_rows: list[list[str]] = []
+        for row in list(getattr(metadata, "preview", [])):
+            if hasattr(row, "vals"):
+                preview_rows.append([str(item) for item in list(row.vals)])
+            elif isinstance(row, list):
+                preview_rows.append([str(item) for item in row])
+            else:
+                preview_rows.append([str(row)])
+
+        return {
+            "path": path,
+            "delimiter": int(getattr(metadata, "delimiter", 0)),
+            "columnLabels": list(getattr(metadata, "column_labels", [])),
+            "preview": preview_rows,
+            "isHTML": bool(getattr(metadata, "is_html", False)),
+            "tagsColumn": int(getattr(metadata, "tags_column", 0)),
+        }
+
+    @staticmethod
+    def _resolve_export_format(path: str, args: dict[str, Any]) -> str:
+        requested = str(args.get("format", "")).strip().lower()
+        if requested:
+            return requested
+        ext = Path(path).suffix.lower()
+        if ext == ".apkg":
+            return "apkg"
+        if ext == ".colpkg":
+            return "colpkg"
+        return "notes_txt"
+
+    def _export_limit(
+        self, export_format: str, args: dict[str, Any]
+    ) -> int | None | Any:
+        from anki.collection import DeckIdLimit
+
+        deck_id: int | None = None
+        if export_format != "colpkg":
+            if args.get("deck") or args.get("deckId"):
+                deck_id = self._deck_id(args)
+            else:
+                raise ValueError("deck or deckId is required for this export format")
+        if deck_id is None:
+            return None
+        return DeckIdLimit(deck_id=deck_id)
+
+    def _run_export(self, export_format: str, path: str, args: dict[str, Any]) -> int:
+        col = self._col_obj()
+        limit = self._export_limit(export_format, args)
+        if export_format == "apkg":
+            from anki.collection import ExportAnkiPackageOptions
+
+            return int(
+                col.export_anki_package(
+                    out_path=path,
+                    options=ExportAnkiPackageOptions(
+                        with_scheduling=bool(args.get("withScheduling", False)),
+                        with_deck_configs=bool(args.get("withDeckConfigs", False)),
+                        with_media=bool(args.get("includeMedia", True)),
+                        legacy=bool(args.get("legacy", False)),
+                    ),
+                    limit=limit,
+                )
+            )
+        elif export_format == "colpkg":
+            count = int(col.card_count())
+            try:
+                col.export_collection_package(
+                    out_path=path,
+                    include_media=bool(args.get("includeMedia", True)),
+                    legacy=bool(args.get("legacy", False)),
+                )
+            finally:
+                self._col = None
+            return count
+        elif export_format == "cards_txt":
+            return int(
+                col.export_card_csv(
+                    out_path=path,
+                    limit=limit,
+                    with_html=bool(args.get("includeHTML", True)),
+                )
+            )
+        elif export_format == "notes_txt":
+            return int(
+                col.export_note_csv(
+                    out_path=path,
+                    limit=limit,
+                    with_html=bool(args.get("includeHTML", True)),
+                    with_tags=bool(args.get("includeTags", True)),
+                    with_deck=bool(args.get("includeDeck", True)),
+                    with_notetype=bool(args.get("includeNotetype", True)),
+                    with_guid=bool(args.get("includeGuid", False)),
+                )
+            )
+        else:
+            raise ValueError(
+                "Unsupported export format. Use apkg, colpkg, cards_txt, or notes_txt"
+            )
+
+    def export_file(self, args: dict[str, Any]) -> dict[str, Any]:
+        path_raw = str(args.get("path", "")).strip()
+        if not path_raw:
+            raise ValueError("path is required")
+        path = os.path.abspath(os.path.expanduser(path_raw))
+        export_format = self._resolve_export_format(path, args)
+
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+
+        deck_id = None
+        if export_format != "colpkg":
+            if not (args.get("deck") or args.get("deckId")):
+                raise ValueError("deck or deckId is required for this export format")
+            deck_id = self._deck_id(args)
+        count = self._run_export(export_format, path, args)
+        return {
+            "path": path,
+            "format": export_format,
+            "deckId": deck_id,
+            "count": int(count),
+        }
+
+    def _deck_id(self, args: dict[str, Any]) -> int:
+        col = self._col_obj()
+        raw_deck_id = args.get("deckId")
+        if raw_deck_id is not None:
+            deck_id = int(raw_deck_id)
+            if deck_id <= 0:
+                raise ValueError("deckId must be positive")
+            return deck_id
+
+        deck_name = str(args.get("deck", "")).strip()
+        if not deck_name:
+            raise ValueError("deckId or deck is required")
+        deck = col.decks.by_name(deck_name)
+        if not deck:
+            raise ValueError(f"Deck not found: {deck_name}")
+        return int(deck["id"])
+
+    @staticmethod
+    def _require_filtered_deck(col: Any, deck_id: int) -> None:
+        if not col.decks.is_filtered(deck_id):
+            raise ValueError("Deck is not a filtered deck")
+
     def browser_search(self, args: dict[str, Any]) -> dict[str, Any]:
         col = self._col_obj()
         query = str(args.get("query", "")).strip() or ""
@@ -364,23 +1031,123 @@ class Bridge:
         card = col.get_card(card_id)
         note = card.note()
         fields = {name: note[name] for name in note.keys()}
+        card_type, cloze_index = self._study_card_type_info(card)
+        front = card.question()
+        back = card.answer()
+        typed_required, typed_prompt, typed_expected = self._study_typed_answer_info(
+            card_type,
+            cloze_index,
+            front,
+            back,
+        )
         question_audio = self._av_filenames(card.question_av_tags())
         answer_audio = self._av_filenames(card.answer_av_tags())
         return {
             "cardId": int(card.id),
             "noteId": int(note.id),
             "deck": col.decks.name(card.did),
+            "cardType": card_type,
+            "clozeIndex": cloze_index,
+            "typedAnswerRequired": typed_required,
+            "typedAnswerPrompt": typed_prompt,
+            "typedAnswerExpected": typed_expected,
             "flag": self._card_user_flag(card),
             "marked": self._card_marked(card),
+            "leech": self._card_leech(card),
             "fields": fields,
             "tags": list(note.tags),
-            "front": card.question(),
-            "back": card.answer(),
+            "front": front,
+            "back": back,
             "questionAudio": question_audio,
             "answerAudio": answer_audio,
             "replayQuestionAudioOnAnswer": bool(
                 card.replay_question_audio_on_answer_side()
             ),
+        }
+
+    @staticmethod
+    def _optional_tags(args: dict[str, Any]) -> list[str] | None:
+        raw_tags = args.get("tags")
+        if raw_tags is None:
+            return None
+        if not isinstance(raw_tags, list):
+            raise ValueError("tags must be a list of strings")
+        if not all(isinstance(tag, str) for tag in raw_tags):
+            raise ValueError("tags must be a list of strings")
+        return [tag.strip() for tag in raw_tags if tag.strip()]
+
+    def note_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        deck_id = self._deck_id(args)
+        fields = args.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("fields must be a non-empty object")
+
+        note_type_name = str(
+            args.get("noteType") or args.get("notetype") or args.get("model") or ""
+        ).strip()
+        if note_type_name:
+            model = col.models.by_name(note_type_name)
+            if not model:
+                raise ValueError(f"Note type not found: {note_type_name}")
+        else:
+            model = col.models.current()
+            if not model:
+                raise ValueError("No current note type available")
+
+        note = col.new_note(model)
+        available_fields = {str(name) for name in note.keys()}
+
+        normalized_fields: dict[str, str] = {}
+        for key, value in fields.items():
+            field_name = str(key).strip()
+            if not field_name:
+                raise ValueError("field names must be non-empty strings")
+            normalized_fields[field_name] = "" if value is None else str(value)
+
+        unknown_fields = [
+            field_name
+            for field_name in normalized_fields.keys()
+            if field_name not in available_fields
+        ]
+        if unknown_fields:
+            joined = ", ".join(sorted(unknown_fields))
+            raise ValueError(f"Unknown fields for note type: {joined}")
+
+        for key, value in normalized_fields.items():
+            note[key] = value
+
+        tags = self._optional_tags(args)
+        if tags is not None:
+            note.tags = tags
+
+        created = col.add_note(note, deck_id)
+        note_id = int(getattr(note, "id", 0) or 0)
+        card_ids: list[int] = []
+        try:
+            card_ids = [int(card.id) for card in note.cards()]
+        except Exception:
+            if note_id > 0:
+                try:
+                    card_ids = [int(cid) for cid in col.find_cards(f"nid:{note_id}")]
+                except Exception:
+                    card_ids = []
+
+        if isinstance(created, (int, float)):
+            cards_created = int(created)
+        else:
+            cards_created = int(getattr(created, "count", len(card_ids)))
+
+        model_name = ""
+        if isinstance(model, dict):
+            model_name = str(model.get("name") or "")
+
+        return {
+            "noteId": note_id,
+            "deckId": deck_id,
+            "noteType": model_name,
+            "cardIds": card_ids,
+            "cardsCreated": cards_created,
         }
 
     def note_update(self, args: dict[str, Any]) -> bool:
@@ -394,9 +1161,30 @@ class Bridge:
             note[str(key)] = str(value)
         tags = args.get("tags")
         if tags is not None:
+            if not isinstance(tags, list):
+                raise ValueError("tags must be a list of strings")
+            if not all(isinstance(tag, str) for tag in tags):
+                raise ValueError("tags must be a list of strings")
             note.tags = [str(tag) for tag in tags]
         col.update_note(note)
         return True
+
+    def media_import(self, args: dict[str, Any]) -> dict[str, Any]:
+        path_raw = str(args.get("path", "")).strip()
+        if not path_raw:
+            raise ValueError("path is required")
+        path = os.path.abspath(os.path.expanduser(path_raw))
+        if not os.path.isfile(path):
+            raise ValueError(f"Media file not found: {path}")
+
+        col = self._col_obj()
+        filename = str(col.media.add_file(path))
+        mime_type, _ = mimetypes.guess_type(filename)
+        return {
+            "filename": filename,
+            "path": path,
+            "mimeType": mime_type or "",
+        }
 
     def plugins_list(self) -> dict[str, Any]:
         collection_dir = Path(self.collection_path).parent
@@ -629,6 +1417,10 @@ class Bridge:
             return self.config_get()
         if api == "deck_set_current":
             return self.deck_set_current(args)
+        if api == "deck_create":
+            return self.deck_create(args)
+        if api == "filtered_deck_create":
+            return self.filtered_deck_create(args)
         if api == "deck_tree_flat":
             return self.deck_tree_flat()
         if api == "stats_report":
@@ -639,12 +1431,48 @@ class Bridge:
             return self.study_answer(args)
         if api == "study_undo":
             return self.study_undo()
+        if api == "cards_suspend":
+            return self.cards_suspend(args)
+        if api == "cards_unsuspend":
+            return self.cards_unsuspend(args)
+        if api == "cards_bury":
+            return self.cards_bury(args)
+        if api == "cards_unbury":
+            return self.cards_unbury(args)
+        if api == "cards_set_due_date":
+            return self.cards_set_due_date(args)
+        if api == "cards_reschedule":
+            return self.cards_reschedule(args)
+        if api == "cards_set_flag":
+            return self.cards_set_flag(args)
+        if api == "cards_forget":
+            return self.cards_forget(args)
+        if api == "filtered_deck_rebuild":
+            return self.filtered_deck_rebuild(args)
+        if api == "filtered_deck_empty":
+            return self.filtered_deck_empty(args)
+        if api == "filtered_deck_order_labels":
+            return self.filtered_deck_order_labels()
+        if api == "import_file":
+            return self.import_file(args)
+        if api == "import_csv_metadata":
+            return self.import_csv_metadata(args)
+        if api == "export_file":
+            return self.export_file(args)
         if api == "browser_search":
             return self.browser_search(args)
         if api == "browser_card":
             return self.browser_card(args)
+        if api == "note_create":
+            return self.note_create(args)
         if api == "note_update":
             return self.note_update(args)
+        if api == "media_import":
+            return self.media_import(args)
+        if api == "note_tags_add":
+            return self.note_tags_add(args)
+        if api == "note_tags_remove":
+            return self.note_tags_remove(args)
         if api == "plugins_list":
             return self.plugins_list()
         if api == "sync_login":
