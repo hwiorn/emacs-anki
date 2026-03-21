@@ -1150,6 +1150,72 @@ class Bridge:
             "cardsCreated": cards_created,
         }
 
+    def notes_create_batch(self, args: dict[str, Any]) -> dict[str, Any]:
+        notes = args.get("notes")
+        if not isinstance(notes, list) or not notes:
+            raise ValueError("notes must be a non-empty list")
+
+        continue_on_error = bool(args.get("continueOnError", False))
+        results: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+
+        for index, note_args in enumerate(notes):
+            if not isinstance(note_args, dict):
+                message = "note spec must be an object"
+                if continue_on_error:
+                    errors.append({"index": index, "error": message})
+                    continue
+                raise ValueError(f"notes[{index}] {message}")
+            try:
+                created = self.note_create(note_args)
+                results.append({"index": index, "result": created})
+            except Exception as exc:
+                if continue_on_error:
+                    errors.append({"index": index, "error": str(exc)})
+                    continue
+                raise
+
+        return {
+            "count": len(results),
+            "failed": len(errors),
+            "results": results,
+            "errors": errors,
+        }
+
+    def notes_update_batch(self, args: dict[str, Any]) -> dict[str, Any]:
+        notes = args.get("notes")
+        if not isinstance(notes, list) or not notes:
+            raise ValueError("notes must be a non-empty list")
+
+        continue_on_error = bool(args.get("continueOnError", False))
+        results: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+
+        for index, note_args in enumerate(notes):
+            if not isinstance(note_args, dict):
+                message = "note spec must be an object"
+                if continue_on_error:
+                    errors.append({"index": index, "error": message})
+                    continue
+                raise ValueError(f"notes[{index}] {message}")
+            try:
+                updated = self.note_update(note_args)
+                if updated:
+                    note_id = int(note_args.get("noteId"))
+                    results.append({"index": index, "noteId": note_id, "updated": True})
+            except Exception as exc:
+                if continue_on_error:
+                    errors.append({"index": index, "error": str(exc)})
+                    continue
+                raise
+
+        return {
+            "count": len(results),
+            "failed": len(errors),
+            "results": results,
+            "errors": errors,
+        }
+
     def note_update(self, args: dict[str, Any]) -> bool:
         col = self._col_obj()
         note_id = int(args.get("noteId"))
@@ -1465,6 +1531,10 @@ class Bridge:
             return self.browser_card(args)
         if api == "note_create":
             return self.note_create(args)
+        if api == "notes_create_batch":
+            return self.notes_create_batch(args)
+        if api == "notes_update_batch":
+            return self.notes_update_batch(args)
         if api == "note_update":
             return self.note_update(args)
         if api == "media_import":

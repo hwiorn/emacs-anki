@@ -804,6 +804,148 @@ class BridgeNoteCreateTests(unittest.TestCase):
         self.assertEqual(result["cardsCreated"], 2)
         self.assertEqual(captured["args"], payload)
 
+    def test_notes_create_batch_creates_all_notes(self):
+        bridge = self._bridge_with_collection()
+
+        result = bridge.notes_create_batch(
+            {
+                "notes": [
+                    {
+                        "deck": "Default",
+                        "noteType": "Basic",
+                        "fields": {"Front": "Q1", "Back": "A1"},
+                        "tags": ["org"],
+                    },
+                    {
+                        "deck": "ClozeOrder::c1c2-check",
+                        "noteType": "Cloze",
+                        "fields": {"Text": "{{c1::x}} {{c2::y}}"},
+                    },
+                ]
+            }
+        )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(len(result["results"]), 2)
+        self.assertEqual(result["results"][0]["index"], 0)
+        self.assertIn("result", result["results"][0])
+        self.assertEqual(result["errors"], [])
+
+    def test_notes_create_batch_continue_on_error_collects_failures(self):
+        bridge = self._bridge_with_collection()
+
+        result = bridge.notes_create_batch(
+            {
+                "continueOnError": True,
+                "notes": [
+                    {
+                        "deck": "Default",
+                        "noteType": "Basic",
+                        "fields": {"Front": "Q", "Back": "A"},
+                    },
+                    {
+                        "deck": "Default",
+                        "noteType": "Basic",
+                        "fields": {"Nope": "bad"},
+                    },
+                ],
+            }
+        )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(result["results"][0]["index"], 0)
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(result["errors"][0]["index"], 1)
+
+    def test_notes_create_batch_rejects_non_list_notes(self):
+        bridge = self._bridge_with_collection()
+        with self.assertRaisesRegex(ValueError, "notes must be a non-empty list"):
+            bridge.notes_create_batch({"notes": {"deck": "Default"}})
+
+    def test_dispatch_routes_notes_create_batch(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        captured = {}
+
+        def _fake_notes_create_batch(args):
+            captured["args"] = args
+            return {"count": 3, "failed": 0, "results": [], "errors": []}
+
+        bridge.notes_create_batch = _fake_notes_create_batch
+        payload = {"notes": [{"deck": "Default", "fields": {"Front": "Q"}}]}
+        result = bridge.dispatch("notes_create_batch", payload)
+
+        self.assertEqual(result["count"], 3)
+        self.assertEqual(captured["args"], payload)
+
+    def test_notes_update_batch_updates_all_notes(self):
+        bridge = Bridge.__new__(Bridge)
+        updated = []
+
+        def _fake_note_update(args):
+            updated.append(args)
+            return True
+
+        bridge.note_update = _fake_note_update
+
+        result = bridge.notes_update_batch(
+            {
+                "notes": [
+                    {"noteId": 11, "fields": {"Front": "A"}},
+                    {"noteId": 12, "fields": {"Front": "B"}, "tags": ["x"]},
+                ]
+            }
+        )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(result["results"][0]["index"], 0)
+        self.assertEqual(result["results"][0]["noteId"], 11)
+        self.assertEqual(len(updated), 2)
+
+    def test_notes_update_batch_continue_on_error_collects_failures(self):
+        bridge = Bridge.__new__(Bridge)
+
+        def _fake_note_update(args):
+            if int(args.get("noteId")) == 99:
+                raise ValueError("bad note")
+            return True
+
+        bridge.note_update = _fake_note_update
+
+        result = bridge.notes_update_batch(
+            {
+                "continueOnError": True,
+                "notes": [
+                    {"noteId": 1, "fields": {"Front": "A"}},
+                    {"noteId": 99, "fields": {"Front": "B"}},
+                ],
+            }
+        )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["errors"][0]["index"], 1)
+
+    def test_dispatch_routes_notes_update_batch(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        captured = {}
+
+        def _fake_notes_update_batch(args):
+            captured["args"] = args
+            return {"count": 2, "failed": 0, "results": [], "errors": []}
+
+        bridge.notes_update_batch = _fake_notes_update_batch
+        payload = {"notes": [{"noteId": 1, "fields": {"Front": "Q"}}]}
+        result = bridge.dispatch("notes_update_batch", payload)
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(captured["args"], payload)
+
 
 class BridgeSchedulerActionTests(unittest.TestCase):
     def test_cards_bury_as_note_uses_bury_notes(self):

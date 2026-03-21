@@ -13,6 +13,15 @@
 (require 'easymenu)
 (require 'button)
 (require 'dom)
+
+(declare-function org-back-to-heading "org" (&optional invisible-ok))
+(declare-function org-entry-get "org" (pom property &optional inherit literal-nil))
+(declare-function org-map-entries "org" (func &optional match scope &rest skip))
+(declare-function org-outline-level "org" ())
+(declare-function org-get-heading "org" (&optional no-tags no-todo no-priority no-comment))
+(declare-function org-end-of-meta-data "org" (&optional epom))
+(declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
+(declare-function org-entry-put "org" (pom property value))
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
   (when (and vendor-dir (file-directory-p vendor-dir))
@@ -223,9 +232,24 @@ Set to 0 to disable periodic sync."
   :type 'integer
   :group 'emacs-anki)
 
+(defcustom emacs-anki-auto-sync-quiet-seconds 10
+  "Minimum quiet seconds after local mutations before auto-sync can start."
+  :type 'integer
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-auto-sync-on-exit t
   "When non-nil, run a final sync on Emacs exit if local changes are pending."
   :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-default-deck "Default"
+  "Default deck name used when org subtree omits `ANKI_DECK`."
+  :type 'string
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-create-chunk-size 50
+  "Number of org-derived notes to create per batch RPC call."
+  :type 'integer
   :group 'emacs-anki)
 
 (defcustom emacs-anki-audio-player-command nil
@@ -356,6 +380,8 @@ back to vertical for that render."
 (defvar emacs-anki--sync-dirty nil)
 (defvar emacs-anki--startup-sync-done nil)
 (defvar emacs-anki--sync-auth-ready nil)
+(defvar emacs-anki--sync-last-dirty-at nil)
+(defvar emacs-anki--sync-last-dirty-reason nil)
 (defvar emacs-anki--stats-period nil)
 (defvar emacs-anki--mode-line-sync "")
 (defvar emacs-anki--sync-spinner-index 0)
@@ -368,6 +394,10 @@ back to vertical for that render."
 (defvar emacs-anki--render-use-fonts t)
 (defvar emacs-anki--study-last-autoplay-token nil)
 (defvar emacs-anki--bridge-script-mtime nil)
+(defvar emacs-anki--org-create-job nil)
+(defvar emacs-anki--org-create-timer nil)
+(defvar emacs-anki--org-sync-job nil)
+(defvar emacs-anki--org-sync-timer nil)
 
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
@@ -1577,8 +1607,10 @@ back to vertical for that render."
               (emacs-anki-refresh)
             (error nil)))))))
 
-(defun emacs-anki--mark-dirty ()
-  (setq emacs-anki--sync-dirty t))
+(defun emacs-anki--mark-dirty (&optional reason)
+  (setq emacs-anki--sync-dirty t
+        emacs-anki--sync-last-dirty-at (float-time)
+        emacs-anki--sync-last-dirty-reason reason))
 
 (defun emacs-anki--sync-render-final-state ()
   (with-current-buffer (emacs-anki--sync-buffer)
@@ -1638,11 +1670,17 @@ back to vertical for that render."
          (not (memq mode '(emacs-anki-study-mode emacs-anki-browser-mode emacs-anki-deck-mode))))))
 
 (defun emacs-anki--maybe-auto-sync ()
-  (when (and emacs-anki--sync-dirty
-             (not emacs-anki--sync-running)
-             (emacs-anki--process-live-p)
-             (emacs-anki--safe-for-auto-sync-p))
-    (emacs-anki-sync-start t)))
+  (let* ((now (float-time))
+         (quiet-ready
+          (or (null emacs-anki--sync-last-dirty-at)
+              (>= (- now emacs-anki--sync-last-dirty-at)
+                  (max 0 emacs-anki-auto-sync-quiet-seconds)))))
+    (when (and emacs-anki--sync-dirty
+               quiet-ready
+               (not emacs-anki--sync-running)
+               (emacs-anki--process-live-p)
+               (emacs-anki--safe-for-auto-sync-p))
+      (emacs-anki-sync-start t))))
 
 (defun emacs-anki--sync-on-exit ()
   (when (and emacs-anki-auto-sync-on-exit
@@ -1653,12 +1691,14 @@ back to vertical for that render."
         (let* ((creds (emacs-anki--sync-credentials t))
                (email (nth 0 creds))
                (password (nth 1 creds)))
-          (emacs-anki--rpc "sync_run"
-                           `((email . ,email)
-                             (password . ,password)
-                             (fullSyncMode . ,(symbol-name emacs-anki-sync-full-sync-policy)))
-                           emacs-anki-sync-timeout)
-          (setq emacs-anki--sync-dirty nil))
+           (emacs-anki--rpc "sync_run"
+                            `((email . ,email)
+                              (password . ,password)
+                              (fullSyncMode . ,(symbol-name emacs-anki-sync-full-sync-policy)))
+                            emacs-anki-sync-timeout)
+          (setq emacs-anki--sync-dirty nil
+                emacs-anki--sync-last-dirty-at nil
+                emacs-anki--sync-last-dirty-reason nil))
       (error
        (with-current-buffer (emacs-anki--sync-buffer)
          (let ((inhibit-read-only t))
@@ -1699,8 +1739,10 @@ back to vertical for that render."
                    (emacs-anki--sync-log "Full sync applied: %s (%s)"
                                         (if applied "yes" "no")
                                         (or mode-used "none"))))
-               (setq emacs-anki--sync-dirty nil)
-               (setq emacs-anki--sync-auth-ready t)
+                (setq emacs-anki--sync-dirty nil
+                      emacs-anki--sync-last-dirty-at nil
+                      emacs-anki--sync-last-dirty-reason nil)
+                (setq emacs-anki--sync-auth-ready t)
                (emacs-anki--cancel-sync-poll)
                (emacs-anki--sync-reset-state)
                (emacs-anki--post-sync-refresh)
@@ -2908,10 +2950,12 @@ This provides a deck-driven custom study workflow."
           (let ((emacs-anki--study-resize-guard t))
             (emacs-anki--study-render)))))))
 
-(defun emacs-anki--insert-centered-content (content)
+(defun emacs-anki--insert-centered-content (content &optional vertical-center)
   (let* ((line-count (emacs-anki--string-line-count content))
          (max-width (emacs-anki--string-max-line-width content))
-         (top-margin (max 0 (/ (- (emacs-anki--study-window-height) line-count) 2))))
+         (top-margin (if vertical-center
+                         (max 0 (/ (- (emacs-anki--study-window-height) line-count) 2))
+                       0)))
     (insert-char ?\n top-margin)
     (insert content)
     `(space . (:align-to (- center ,(/ max-width 2))))))
@@ -2993,9 +3037,10 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                          (content (if answer-only
                                       (emacs-anki--study-answer-panel-string back pane-width)
                                     (emacs-anki--study-grid-string effective-layout front back t))))
-                    (if (eq effective-layout 'fullscreen)
-                        (setq center-prefix (emacs-anki--insert-centered-content content))
-                      (insert content)))
+                    (setq center-prefix
+                          (emacs-anki--insert-centered-content
+                           content
+                           (eq effective-layout 'fullscreen))))
                   (insert "\n")
                   (when (emacs-anki--study-typed-required-p emacs-anki--study-card)
                     (insert (propertize "Typed input: " 'face 'emacs-anki-study-meta-label-face))
@@ -3017,9 +3062,10 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                      (emacs-anki--study-pane-width effective-layout
                                                   (emacs-anki--study-window-width)))))
               (let ((content (emacs-anki--study-grid-string effective-layout front nil nil)))
-                (if (eq effective-layout 'fullscreen)
-                    (setq center-prefix (emacs-anki--insert-centered-content content))
-                  (insert content)))
+                (setq center-prefix
+                      (emacs-anki--insert-centered-content
+                       content
+                       (eq effective-layout 'fullscreen))))
               (insert "\n")
               (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
                   (progn
@@ -4060,6 +4106,486 @@ When QUERY is non-nil, set the browser query before refreshing."
   (let ((text (string-trim (or raw ""))))
     (and (not (string-empty-p text))
          (split-string text "[ \t]+" t))))
+
+(defun emacs-anki--org-note-tags (raw)
+  (let ((text (string-trim (or raw ""))))
+    (and (not (string-empty-p text))
+         (split-string text "[, \t\n]+" t))))
+
+(defun emacs-anki--org-ensure-context ()
+  (require 'org)
+  (unless (derived-mode-p 'org-mode)
+    (user-error "This command requires org-mode buffer")))
+
+(defun emacs-anki--org-subtree-fields ()
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((base-level (org-outline-level))
+          fields)
+      (org-map-entries
+       (lambda ()
+         (when (= (org-outline-level) (1+ base-level))
+           (let* ((field (string-trim (org-get-heading t t t t)))
+                  (value
+                   (save-excursion
+                     (org-end-of-meta-data t)
+                     (let ((start (point))
+                           (end (save-excursion (org-end-of-subtree t t) (point))))
+                       (string-trim-right (buffer-substring-no-properties start end))))))
+             (when (and (not (string-empty-p field))
+                        (not (string-empty-p value)))
+               (push (cons field value) fields)))))
+       nil 'tree)
+      (nreverse fields))))
+
+(defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((deck (string-trim (or (org-entry-get (point) "ANKI_DECK" t)
+                                  emacs-anki-org-default-deck
+                                  "")))
+           (note-type (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
+           (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
+           (fields (emacs-anki--org-subtree-fields))
+           (spec nil))
+      (when (string-empty-p deck)
+        (if allow-empty
+            (setq fields nil)
+          (user-error "Missing ANKI_DECK property and default deck is empty")))
+      (when (null fields)
+        (unless allow-empty
+          (user-error "No Anki fields found in subtree (add child headings like Front/Back)")))
+      (when fields
+        (setq spec `((deck . ,deck)
+                     (fields . ,fields)))
+        (unless (string-empty-p note-type)
+          (setq spec (append spec `((noteType . ,note-type)))))
+        (when tags
+          (setq spec (append spec `((tags . ,tags))))))
+      spec)))
+
+(defun emacs-anki--org-collect-note-specs (&optional scope)
+  (emacs-anki--org-ensure-context)
+  (let (notes)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (pcase scope
+          ('subtree
+           (let ((spec (emacs-anki--org-subtree-note-spec nil)))
+             (when spec
+               (push spec notes))))
+          (_
+           (org-map-entries
+            (lambda ()
+              (let ((spec (condition-case _
+                              (emacs-anki--org-subtree-note-spec t)
+                            (error nil))))
+                (when spec
+                  (push spec notes))))
+            nil
+            nil)))))
+    (nreverse notes)))
+
+(defun emacs-anki--org-create-buffer ()
+  (get-buffer-create "*emacs-anki-org-create*"))
+
+(defun emacs-anki--org-create-log (format-string &rest args)
+  (with-current-buffer (emacs-anki--org-create-buffer)
+    (let ((inhibit-read-only t))
+      (goto-char (point-max))
+      (insert (apply #'format format-string args) "\n"))))
+
+(defun emacs-anki--org-create-cancel-timer ()
+  (when (timerp emacs-anki--org-create-timer)
+    (cancel-timer emacs-anki--org-create-timer))
+  (setq emacs-anki--org-create-timer nil))
+
+(defun emacs-anki--org-create-pop-chunk (notes chunk-size)
+  (let ((remaining notes)
+        (count 0)
+        chunk)
+    (while (and remaining (< count (max 1 chunk-size)))
+      (push (car remaining) chunk)
+      (setq remaining (cdr remaining)
+            count (1+ count)))
+    (cons (nreverse chunk) remaining)))
+
+(defun emacs-anki--org-create-finish ()
+  (let* ((job emacs-anki--org-create-job)
+         (created (or (plist-get job :created) 0))
+         (failed (or (plist-get job :failed) 0))
+         (elapsed (if (plist-get job :started-at)
+                      (- (float-time) (plist-get job :started-at))
+                    0.0)))
+    (emacs-anki--org-create-cancel-timer)
+    (setq emacs-anki--org-create-job nil)
+    (when (> created 0)
+      (emacs-anki--mark-dirty 'org-create))
+    (emacs-anki--org-create-log "Finished: created=%d failed=%d elapsed=%.2fs" created failed elapsed)
+    (with-current-buffer (emacs-anki--org-create-buffer)
+      (emacs-anki--finalize-special-buffer))
+    (display-buffer (emacs-anki--org-create-buffer))
+    (message "Org->Anki finished: %d created, %d failed" created failed)))
+
+(defun emacs-anki--org-create-schedule-next ()
+  (emacs-anki--org-create-cancel-timer)
+  (setq emacs-anki--org-create-timer
+        (run-at-time 0 nil #'emacs-anki--org-create-process-next)))
+
+(defun emacs-anki--org-create-process-next ()
+  (let* ((job emacs-anki--org-create-job)
+         (notes (plist-get job :notes)))
+    (if (null notes)
+        (emacs-anki--org-create-finish)
+      (let* ((split (emacs-anki--org-create-pop-chunk notes emacs-anki-org-create-chunk-size))
+             (chunk (car split))
+             (remaining (cdr split))
+             (created (or (plist-get job :created) 0))
+             (failed (or (plist-get job :failed) 0))
+             (errors (or (plist-get job :errors) nil)))
+        (condition-case err
+            (let* ((response (emacs-anki--rpc "notes_create_batch"
+                                              `((notes . ,chunk)
+                                                (continueOnError . t))
+                                              120))
+                   (count (or (alist-get 'count response nil nil #'equal) 0))
+                   (failed-count (or (alist-get 'failed response nil nil #'equal) 0))
+                   (batch-errors (or (alist-get 'errors response nil nil #'equal) nil)))
+              (setq created (+ created count)
+                    failed (+ failed failed-count)
+                    errors (append errors batch-errors))
+              (emacs-anki--org-create-log
+               "[%s] batch created=%d failed=%d remaining=%d"
+               (format-time-string "%T")
+               count
+               failed-count
+               (length remaining)))
+          (error
+           (setq failed (+ failed (length chunk))
+                 errors (append errors (list (list (cons 'error (error-message-string err))))))
+           (emacs-anki--org-create-log
+            "[%s] batch error: %s"
+            (format-time-string "%T")
+            (error-message-string err))))
+        (setq job (plist-put job :notes remaining))
+        (setq job (plist-put job :created created))
+        (setq job (plist-put job :failed failed))
+        (setq job (plist-put job :errors errors))
+        (setq emacs-anki--org-create-job job)
+        (if remaining
+            (emacs-anki--org-create-schedule-next)
+          (emacs-anki--org-create-finish))))))
+
+(defun emacs-anki--org-create-start (notes)
+  (when emacs-anki--org-create-job
+    (user-error "Org->Anki job already running"))
+  (unless (and (listp notes) notes)
+    (user-error "No notes to create"))
+  (setq emacs-anki--org-create-job
+        (list :notes notes
+              :created 0
+              :failed 0
+              :errors nil
+              :started-at (float-time)))
+  (with-current-buffer (emacs-anki--org-create-buffer)
+    (read-only-mode -1)
+    (erase-buffer)
+    (insert (format "Started org->anki async create at %s\n" (format-time-string "%F %T")))
+    (insert (format "Total notes: %d\n" (length notes)))
+    (insert (format "Chunk size : %d\n\n" (max 1 emacs-anki-org-create-chunk-size))))
+  (display-buffer (emacs-anki--org-create-buffer))
+  (emacs-anki--org-create-schedule-next)
+  (message "Started org->anki async create: %d notes" (length notes)))
+
+(defun emacs-anki-org-push-subtree (&optional async)
+  "Create one Anki note from current org subtree.
+With prefix ASYNC, queue it in async chunk worker."
+  (interactive "P")
+  (let ((spec (car (emacs-anki--org-collect-note-specs 'subtree))))
+    (if async
+        (emacs-anki--org-create-start (list spec))
+      (let ((result (emacs-anki--rpc "note_create" spec 60)))
+        (emacs-anki--mark-dirty 'org-create)
+        (message "Created note %s (%s cards)"
+                 (alist-get 'noteId result nil nil #'equal)
+                 (alist-get 'cardsCreated result nil nil #'equal))))))
+
+(defun emacs-anki-org-push-buffer (&optional async)
+  "Create Anki notes from all note-like headings in current org buffer.
+With prefix ASYNC, process notes in async chunk batches."
+  (interactive "P")
+  (let ((notes (emacs-anki--org-collect-note-specs 'file)))
+    (unless notes
+      (user-error "No Anki note subtrees found in this buffer"))
+    (if async
+        (emacs-anki--org-create-start notes)
+      (let* ((response (emacs-anki--rpc "notes_create_batch"
+                                        `((notes . ,notes)
+                                          (continueOnError . t))
+                                        120))
+             (count (or (alist-get 'count response nil nil #'equal) 0))
+             (failed (or (alist-get 'failed response nil nil #'equal) 0)))
+        (when (> count 0)
+          (emacs-anki--mark-dirty 'org-create))
+        (message "Org->Anki done: created %d, failed %d" count failed)))))
+
+(defun emacs-anki-org-push-buffer-async ()
+  "Async convenience wrapper for `emacs-anki-org-push-buffer'."
+  (interactive)
+  (emacs-anki-org-push-buffer t))
+
+(defun emacs-anki--org-entry-note-id (raw)
+  (let ((text (string-trim (or raw ""))))
+    (when (and (not (string-empty-p text))
+               (string-match-p "\\`[0-9]+\\'" text))
+      (string-to-number text))))
+
+(defun emacs-anki--org-subtree-entry (&optional allow-empty)
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((spec (emacs-anki--org-subtree-note-spec allow-empty)))
+      (when spec
+        (list :marker (point-marker)
+              :note-id (emacs-anki--org-entry-note-id (org-entry-get (point) "ANKI_NOTE_ID" t))
+              :spec spec)))))
+
+(defun emacs-anki--org-collect-entries (&optional scope)
+  (emacs-anki--org-ensure-context)
+  (let (entries)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (pcase scope
+          ('subtree
+           (let ((entry (emacs-anki--org-subtree-entry nil)))
+             (when entry
+               (push entry entries))))
+          (_
+           (org-map-entries
+            (lambda ()
+              (let ((entry (condition-case _
+                               (emacs-anki--org-subtree-entry t)
+                             (error nil))))
+                (when entry
+                  (push entry entries))))
+            nil
+            nil)))))
+    (nreverse entries)))
+
+(defun emacs-anki--org-sync-buffer ()
+  (get-buffer-create "*emacs-anki-org-sync*"))
+
+(defun emacs-anki--org-sync-log (format-string &rest args)
+  (with-current-buffer (emacs-anki--org-sync-buffer)
+    (let ((inhibit-read-only t))
+      (goto-char (point-max))
+      (insert (apply #'format format-string args) "\n"))))
+
+(defun emacs-anki--org-set-note-id-at-marker (marker note-id)
+  (when (and (markerp marker)
+             (marker-buffer marker)
+             (numberp note-id)
+             (> note-id 0))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (goto-char marker)
+        (org-back-to-heading t)
+        (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string note-id))))))
+
+(defun emacs-anki--org-sync-partition-entries (entries)
+  (let (create-entries update-entries)
+    (dolist (entry entries)
+      (if (plist-get entry :note-id)
+          (push entry update-entries)
+        (push entry create-entries)))
+    (list (nreverse create-entries) (nreverse update-entries))))
+
+(defun emacs-anki--org-sync-build-create-specs (entries)
+  (mapcar (lambda (entry) (plist-get entry :spec)) entries))
+
+(defun emacs-anki--org-sync-build-update-specs (entries)
+  (mapcar
+   (lambda (entry)
+     (let* ((spec (plist-get entry :spec))
+            (note-id (plist-get entry :note-id))
+            (fields (alist-get 'fields spec nil nil #'equal))
+            (tags (alist-get 'tags spec nil nil #'equal))
+            (payload `((noteId . ,note-id)
+                       (fields . ,fields))))
+       (when tags
+         (setq payload (append payload `((tags . ,tags)))))
+       payload))
+   entries))
+
+(defun emacs-anki--org-sync-apply-create-results (entries results)
+  (let ((fallback-index 0))
+    (dolist (item results)
+      (let* ((idx (alist-get 'index item nil nil #'equal))
+             (entry-index (if (numberp idx)
+                              idx
+                            (prog1 fallback-index
+                              (setq fallback-index (1+ fallback-index)))))
+             (entry (nth entry-index entries))
+             (payload (or (alist-get 'result item nil nil #'equal) item))
+             (note-id (alist-get 'noteId payload nil nil #'equal)))
+        (when entry
+          (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id))))))
+
+(defun emacs-anki--org-sync-run-entries (entries)
+  (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
+         (create-entries (nth 0 partitioned))
+         (update-entries (nth 1 partitioned))
+         (created 0)
+         (updated 0)
+         (failed 0)
+         (errors nil))
+    (when update-entries
+      (let* ((response (emacs-anki--rpc "notes_update_batch"
+                                        `((notes . ,(emacs-anki--org-sync-build-update-specs update-entries))
+                                          (continueOnError . t))
+                                        120)))
+        (setq updated (+ updated (or (alist-get 'count response nil nil #'equal) 0))
+              failed (+ failed (or (alist-get 'failed response nil nil #'equal) 0))
+              errors (append errors (or (alist-get 'errors response nil nil #'equal) nil)))))
+    (when create-entries
+      (let* ((response (emacs-anki--rpc "notes_create_batch"
+                                        `((notes . ,(emacs-anki--org-sync-build-create-specs create-entries))
+                                          (continueOnError . t))
+                                        120))
+             (results (or (alist-get 'results response nil nil #'equal) nil)))
+        (setq created (+ created (or (alist-get 'count response nil nil #'equal) 0))
+              failed (+ failed (or (alist-get 'failed response nil nil #'equal) 0))
+              errors (append errors (or (alist-get 'errors response nil nil #'equal) nil)))
+        (emacs-anki--org-sync-apply-create-results create-entries results)))
+    (list :created created :updated updated :failed failed :errors errors)))
+
+(defun emacs-anki--org-sync-cancel-timer ()
+  (when (timerp emacs-anki--org-sync-timer)
+    (cancel-timer emacs-anki--org-sync-timer))
+  (setq emacs-anki--org-sync-timer nil))
+
+(defun emacs-anki--org-sync-schedule-next ()
+  (emacs-anki--org-sync-cancel-timer)
+  (setq emacs-anki--org-sync-timer
+        (run-at-time 0 nil #'emacs-anki--org-sync-process-next)))
+
+(defun emacs-anki--org-sync-finish ()
+  (let* ((job emacs-anki--org-sync-job)
+         (created (or (plist-get job :created) 0))
+         (updated (or (plist-get job :updated) 0))
+         (failed (or (plist-get job :failed) 0))
+         (elapsed (if (plist-get job :started-at)
+                      (- (float-time) (plist-get job :started-at))
+                    0.0)))
+    (emacs-anki--org-sync-cancel-timer)
+    (setq emacs-anki--org-sync-job nil)
+    (when (> (+ created updated) 0)
+      (emacs-anki--mark-dirty 'org-sync))
+    (emacs-anki--org-sync-log
+     "Finished: created=%d updated=%d failed=%d elapsed=%.2fs"
+     created
+     updated
+     failed
+     elapsed)
+    (with-current-buffer (emacs-anki--org-sync-buffer)
+      (emacs-anki--finalize-special-buffer))
+    (display-buffer (emacs-anki--org-sync-buffer))
+    (message "Org sync finished: %d created, %d updated, %d failed" created updated failed)))
+
+(defun emacs-anki--org-sync-process-next ()
+  (let* ((job emacs-anki--org-sync-job)
+         (entries (plist-get job :entries)))
+    (if (null entries)
+        (emacs-anki--org-sync-finish)
+      (let* ((split (emacs-anki--org-create-pop-chunk entries emacs-anki-org-create-chunk-size))
+             (chunk (car split))
+             (remaining (cdr split))
+             (result (emacs-anki--org-sync-run-entries chunk)))
+        (setq job (plist-put job :entries remaining))
+        (setq job (plist-put job :created (+ (or (plist-get job :created) 0)
+                                             (or (plist-get result :created) 0))))
+        (setq job (plist-put job :updated (+ (or (plist-get job :updated) 0)
+                                             (or (plist-get result :updated) 0))))
+        (setq job (plist-put job :failed (+ (or (plist-get job :failed) 0)
+                                            (or (plist-get result :failed) 0))))
+        (setq job (plist-put job :errors (append (or (plist-get job :errors) nil)
+                                                 (or (plist-get result :errors) nil))))
+        (setq emacs-anki--org-sync-job job)
+        (emacs-anki--org-sync-log
+         "[%s] chunk created=%d updated=%d failed=%d remaining=%d"
+         (format-time-string "%T")
+         (or (plist-get result :created) 0)
+         (or (plist-get result :updated) 0)
+         (or (plist-get result :failed) 0)
+         (length remaining))
+        (if remaining
+            (emacs-anki--org-sync-schedule-next)
+          (emacs-anki--org-sync-finish))))))
+
+(defun emacs-anki--org-sync-start (entries)
+  (when emacs-anki--org-sync-job
+    (user-error "Org sync job already running"))
+  (when emacs-anki--org-create-job
+    (user-error "Org create job already running"))
+  (unless (and (listp entries) entries)
+    (user-error "No notes to sync"))
+  (setq emacs-anki--org-sync-job
+        (list :entries entries
+              :created 0
+              :updated 0
+              :failed 0
+              :errors nil
+              :started-at (float-time)))
+  (with-current-buffer (emacs-anki--org-sync-buffer)
+    (read-only-mode -1)
+    (erase-buffer)
+    (insert (format "Started org->anki async sync at %s\n" (format-time-string "%F %T")))
+    (insert (format "Total entries: %d\n" (length entries)))
+    (insert (format "Chunk size   : %d\n\n" (max 1 emacs-anki-org-create-chunk-size))))
+  (display-buffer (emacs-anki--org-sync-buffer))
+  (emacs-anki--org-sync-schedule-next)
+  (message "Started org sync async: %d entries" (length entries)))
+
+(defun emacs-anki-org-sync-subtree (&optional async)
+  "Sync current org subtree to Anki using ANKI_NOTE_ID upsert semantics.
+When ASYNC is non-nil, process asynchronously in chunk worker." 
+  (interactive "P")
+  (let ((entries (emacs-anki--org-collect-entries 'subtree)))
+    (unless entries
+      (user-error "Current subtree is not an Anki note subtree"))
+    (if async
+        (emacs-anki--org-sync-start entries)
+      (let* ((result (emacs-anki--org-sync-run-entries entries))
+             (created (or (plist-get result :created) 0))
+             (updated (or (plist-get result :updated) 0))
+             (failed (or (plist-get result :failed) 0)))
+        (when (> (+ created updated) 0)
+          (emacs-anki--mark-dirty 'org-sync))
+        (message "Org subtree sync: created %d, updated %d, failed %d" created updated failed)))))
+
+(defun emacs-anki-org-sync-buffer (&optional async)
+  "Sync all note-like org headings in current buffer to Anki.
+Entries with `ANKI_NOTE_ID` are updated; others are created.
+When ASYNC is non-nil, process in async chunk worker." 
+  (interactive "P")
+  (let ((entries (emacs-anki--org-collect-entries 'file)))
+    (unless entries
+      (user-error "No Anki note subtrees found in this buffer"))
+    (if async
+        (emacs-anki--org-sync-start entries)
+      (let* ((result (emacs-anki--org-sync-run-entries entries))
+             (created (or (plist-get result :created) 0))
+             (updated (or (plist-get result :updated) 0))
+             (failed (or (plist-get result :failed) 0)))
+        (when (> (+ created updated) 0)
+          (emacs-anki--mark-dirty 'org-sync))
+        (message "Org buffer sync: created %d, updated %d, failed %d" created updated failed)))))
+
+(defun emacs-anki-org-sync-buffer-async ()
+  "Async convenience wrapper for `emacs-anki-org-sync-buffer'."
+  (interactive)
+  (emacs-anki-org-sync-buffer t))
 
 (defun emacs-anki--read-tag-list (prompt)
   (or (emacs-anki--split-space-tags (read-string prompt))

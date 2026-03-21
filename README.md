@@ -39,6 +39,18 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Stats: `M-x emacs-anki-stats` (`shr` default, optional xwidget)
 - Sync: `M-x emacs-anki-sync`
 - Import: `M-x emacs-anki-import-file` (`.apkg/.colpkg` package import and CSV/text import)
+- Org -> Anki create:
+  - `M-x emacs-anki-org-push-subtree`: create one note from current subtree.
+  - `M-x emacs-anki-org-push-buffer`: create all note-like subtrees in buffer.
+  - Use `C-u` prefix for async chunked creation (`notes_create_batch`) to keep UI responsive on large imports.
+  - Upsert sync (`ANKI_NOTE_ID` aware):
+    - `M-x emacs-anki-org-sync-subtree`
+    - `M-x emacs-anki-org-sync-buffer`
+    - `M-x emacs-anki-org-sync-buffer-async`
+    - If subtree has `ANKI_NOTE_ID`, note is updated; otherwise note is created and `ANKI_NOTE_ID` is written back.
+  - Subtree contract:
+    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`
+    - Field headings: direct child headings named by Anki field (for example `Front`, `Back`, `Text`)
 - Export: `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
 - Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
 - CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)
@@ -76,6 +88,7 @@ UI notes:
   - `emacs-anki-auto-sync-on-startup`
   - `emacs-anki-auto-sync-interval`
   - `emacs-anki-auto-sync-idle-seconds`
+  - `emacs-anki-auto-sync-quiet-seconds` (debounce bursty local edits/reviews before triggering sync)
   - `emacs-anki-auto-sync-on-exit`
 - Dirty-state tracking is currently tied to review actions (answering/undo) to trigger periodic auto-sync when content changes.
 
