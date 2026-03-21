@@ -42,6 +42,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Org -> Anki create:
   - `M-x emacs-anki-org-push-subtree`: create one note from current subtree.
   - `M-x emacs-anki-org-push-buffer`: create all note-like subtrees in buffer.
+  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings` or `heading-body`).
   - Use `C-u` prefix for async chunked creation (`notes_create_batch`) to keep UI responsive on large imports.
   - Upsert sync (`ANKI_NOTE_ID` aware):
     - `M-x emacs-anki-org-sync-subtree`
@@ -49,8 +50,15 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `M-x emacs-anki-org-sync-buffer-async`
     - If subtree has `ANKI_NOTE_ID`, note is updated; otherwise note is created and `ANKI_NOTE_ID` is written back.
   - Subtree contract:
-    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`
-    - Field headings: direct child headings named by Anki field (for example `Front`, `Back`, `Text`)
+    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
+    - Style resolution: subtree `ANKI_STYLE` -> `emacs-anki-org-note-style`
+    - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
+    - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
+    - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
+    - Local media links in exported HTML are imported via bridge media API and rewritten to Anki tokens (`<img src="...">`, `[sound:...]`)
+    - Cloze authoring:
+      - Native mode (`emacs-anki-org-cloze-syntax-style=native`): write `{{c1::...}}` directly
+      - Emphasis mode (`...=emphasis`): configured emphasis markers (default `*text*`) are converted to incremental cloze in Cloze `Text` field
 - Export: `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
 - Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
 - CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)

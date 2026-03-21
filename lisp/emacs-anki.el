@@ -22,6 +22,7 @@
 (declare-function org-end-of-meta-data "org" (&optional epom))
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
 (declare-function org-entry-put "org" (pom property value))
+(declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
   (when (and vendor-dir (file-directory-p vendor-dir))
@@ -247,6 +248,35 @@ Set to 0 to disable periodic sync."
   :type 'string
   :group 'emacs-anki)
 
+(defcustom emacs-anki-org-note-style 'field-headings
+  "Default org note style for org->anki conversion.
+`field-headings' follows anki-editor style (child headings are fields).
+`heading-body' follows anki-helper style (heading as Front, body as Back)."
+  :type '(choice (const :tag "Field headings (anki-editor)" field-headings)
+                 (const :tag "Heading + body (anki-helper)" heading-body))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-export-note-fields-on-push t
+  "When non-nil, org note fields are exported to HTML before push/sync.
+Set to nil to send raw org text to Anki fields."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-cloze-syntax-style 'native
+  "Cloze authoring mode for org->anki conversion.
+`native' keeps literal Anki cloze markers `{{cN::...}}'.
+`emphasis' converts configured org emphasis markers into incremental clozes
+for Cloze notes while exporting field text."
+  :type '(choice (const :tag "Native {{cN::...}} markers" native)
+                 (const :tag "Convert org emphasis to cloze" emphasis))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-cloze-emphasis-markers '(?*)
+  "Org emphasis delimiter chars converted to clozes when enabled.
+For example `(?*)' treats `*word*' as `{{c1::word}}' in Cloze notes."
+  :type '(repeat character)
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-org-create-chunk-size 50
   "Number of org-derived notes to create per batch RPC call."
   :type 'integer
@@ -398,6 +428,7 @@ back to vertical for that render."
 (defvar emacs-anki--org-create-timer nil)
 (defvar emacs-anki--org-sync-job nil)
 (defvar emacs-anki--org-sync-timer nil)
+(defvar emacs-anki--org-media-cache nil)
 
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
@@ -4112,12 +4143,34 @@ When QUERY is non-nil, set the browser query before refreshing."
     (and (not (string-empty-p text))
          (split-string text "[, \t\n]+" t))))
 
-(defun emacs-anki--org-ensure-context ()
-  (require 'org)
-  (unless (derived-mode-p 'org-mode)
-    (user-error "This command requires org-mode buffer")))
+(defun emacs-anki--org-style-from-entry ()
+  (let ((raw (string-trim (or (org-entry-get (point) "ANKI_STYLE" t) ""))))
+    (pcase (downcase raw)
+      ((or "" "default") emacs-anki-org-note-style)
+      ((or "field-headings" "fields" "anki-editor") 'field-headings)
+      ((or "heading-body" "title-body" "anki-helper") 'heading-body)
+      (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
-(defun emacs-anki--org-subtree-fields ()
+(defun emacs-anki--org-field-format-enabled-p ()
+  (let* ((raw (org-entry-get (point) "ANKI_FORMAT" t))
+         (value (and raw (downcase (string-trim raw)))))
+    (if (null value)
+        emacs-anki-org-export-note-fields-on-push
+      (not (member value '("nil" "false" "0" "no"))))))
+
+(defun emacs-anki--org-note-type-cloze-p (note-type)
+  (and (stringp note-type)
+       (string-match-p "\\`cloze\\b" (downcase note-type))))
+
+(defun emacs-anki--org-subtree-body-raw ()
+  (save-excursion
+    (org-back-to-heading t)
+    (org-end-of-meta-data t)
+    (let ((start (point))
+          (end (save-excursion (org-end-of-subtree t t) (point))))
+      (string-trim-right (buffer-substring-no-properties start end)))))
+
+(defun emacs-anki--org-subtree-fields-field-headings ()
   (save-excursion
     (org-back-to-heading t)
     (let ((base-level (org-outline-level))
@@ -4132,21 +4185,174 @@ When QUERY is non-nil, set the browser query before refreshing."
                      (let ((start (point))
                            (end (save-excursion (org-end-of-subtree t t) (point))))
                        (string-trim-right (buffer-substring-no-properties start end))))))
-             (when (and (not (string-empty-p field))
-                        (not (string-empty-p value)))
+             (when (not (string-empty-p field))
                (push (cons field value) fields)))))
        nil 'tree)
       (nreverse fields))))
+
+(defun emacs-anki--org-subtree-fields-heading-body (note-type)
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((heading (string-trim (org-get-heading t t t t)))
+           (body (emacs-anki--org-subtree-body-raw))
+           fields)
+      (if (emacs-anki--org-note-type-cloze-p note-type)
+          (progn
+            (push (cons "Text" body) fields)
+            (unless (string-empty-p heading)
+              (push (cons "Back Extra" heading) fields)))
+        (push (cons "Front" heading) fields)
+        (push (cons "Back" body) fields))
+      (nreverse fields))))
+
+(defun emacs-anki--org-media-cache-ensure ()
+  (unless (hash-table-p emacs-anki--org-media-cache)
+    (setq emacs-anki--org-media-cache (make-hash-table :test 'equal)))
+  emacs-anki--org-media-cache)
+
+(defun emacs-anki--org-file-extension (path)
+  (downcase (or (file-name-extension (or path "")) "")))
+
+(defun emacs-anki--org-image-extension-p (path)
+  (member (emacs-anki--org-file-extension path)
+          '("png" "jpg" "jpeg" "gif" "webp" "svg" "bmp")))
+
+(defun emacs-anki--org-audio-extension-p (path)
+  (member (emacs-anki--org-file-extension path)
+          '("mp3" "wav" "ogg" "m4a" "flac" "aac" "opus" "oga")))
+
+(defun emacs-anki--org-remote-link-p (target)
+  (string-match-p "\\`\\(?:https?\\|data\\|mailto\\):" (or target "")))
+
+(defun emacs-anki--org-resolve-media-path (target source-dir)
+  (let ((value (string-trim (or target ""))))
+    (cond
+     ((or (string-empty-p value)
+          (emacs-anki--org-remote-link-p value)
+          (string-prefix-p "#" value))
+      nil)
+     ((string-prefix-p "file://" value)
+      (url-unhex-string (substring value (length "file://"))))
+     ((string-prefix-p "file:" value)
+      (expand-file-name (substring value (length "file:")) source-dir))
+     ((file-name-absolute-p value) value)
+     (t (expand-file-name value source-dir)))))
+
+(defun emacs-anki--org-import-media-target (target source-dir)
+  (let* ((path (emacs-anki--org-resolve-media-path target source-dir))
+         (cache (emacs-anki--org-media-cache-ensure)))
+    (when (and path (file-exists-p path))
+      (or (gethash path cache)
+          (let* ((result (emacs-anki--rpc "media_import" `((path . ,path)) 30))
+                 (filename (alist-get 'filename result nil nil #'equal)))
+            (puthash path filename cache)
+            filename)))))
+
+(defun emacs-anki--org-rewrite-html-media (html source-dir)
+  (let ((value (or html ""))
+        (start 0))
+    (while (string-match "<img\\([^>]*\\)\\bsrc=[\"']\\([^\"']+\\)[\"']\\([^>]*\\)>" value start)
+      (let* ((before (match-string 1 value))
+             (src (match-string 2 value))
+             (after (match-string 3 value))
+             (filename (emacs-anki--org-import-media-target src source-dir)))
+        (if filename
+            (let ((replacement (format "<img%s src=\"%s\"%s>" before filename after)))
+              (setq value (replace-match replacement t t value)
+                    start (+ (match-beginning 0) (length replacement))))
+          (setq start (match-end 0)))))
+    (setq start 0)
+    (while (string-match "<a\\b[^>]*href=[\"']\\([^\"']+\\)[\"'][^>]*>\\([^<]*\\)</a>" value start)
+      (let* ((href (match-string 1 value))
+             (filename (emacs-anki--org-import-media-target href source-dir)))
+        (if (and filename (emacs-anki--org-audio-extension-p filename))
+            (let ((replacement (format "[sound:%s]" filename)))
+              (setq value (replace-match replacement t t value)
+                    start (+ (match-beginning 0) (length replacement))))
+          (setq start (match-end 0)))))
+    value))
+
+(defun emacs-anki--org-export-string-html (text)
+  (require 'ox)
+  (require 'ox-html)
+  (org-export-string-as
+   (or text "")
+   'html
+   t
+   '(:with-toc nil
+     :with-tags nil
+     :with-priority nil
+     :section-numbers nil
+     :html-preamble nil
+     :html-postamble nil)))
+
+(defun emacs-anki--org-cloze-transform-emphasis (text &optional start-index)
+  (if (or (null emacs-anki-org-cloze-emphasis-markers)
+          (null text)
+          (string-empty-p text))
+      (cons text (or start-index 0))
+    (let ((value text)
+          (counter (or start-index 0)))
+      (dolist (marker emacs-anki-org-cloze-emphasis-markers)
+        (let* ((delim (regexp-quote (char-to-string marker)))
+               (pattern (format "%s\\([^%s]+\\)%s" delim delim delim))
+               (start 0))
+          (while (string-match pattern value start)
+            (let ((content (string-trim (or (match-string 1 value) ""))))
+              (if (string-empty-p content)
+                  (setq start (match-end 0))
+                (setq counter (1+ counter))
+                (let ((replacement (format "{{c%d::%s}}" counter content)))
+                  (setq value (replace-match replacement t t value)
+                        start (+ (match-beginning 0) (length replacement)))))))))
+      (cons value counter))))
+
+(defun emacs-anki--org-normalize-fields (fields note-type source-dir export-html style)
+  (let ((cloze-counter 0)
+        normalized)
+    (dolist (field fields)
+      (let* ((name (car field))
+             (value (or (cdr field) ""))
+             (value
+              (if (and (emacs-anki--org-note-type-cloze-p note-type)
+                       (eq emacs-anki-org-cloze-syntax-style 'emphasis)
+                       (or (equal name "Text")
+                           (and (eq style 'field-headings) (equal name "Front"))))
+                  (pcase-let ((`(,converted . ,next-counter)
+                               (emacs-anki--org-cloze-transform-emphasis value cloze-counter)))
+                    (setq cloze-counter next-counter)
+                    converted)
+                value))
+             (value
+              (if export-html
+                  (emacs-anki--org-rewrite-html-media
+                   (emacs-anki--org-export-string-html value)
+                   source-dir)
+                value)))
+        (push (cons name value) normalized)))
+    (nreverse normalized)))
+
+(defun emacs-anki--org-ensure-context ()
+  (require 'org)
+  (unless (derived-mode-p 'org-mode)
+    (user-error "This command requires org-mode buffer")))
 
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
   (save-excursion
     (org-back-to-heading t)
     (let* ((deck (string-trim (or (org-entry-get (point) "ANKI_DECK" t)
-                                  emacs-anki-org-default-deck
-                                  "")))
+                                   emacs-anki-org-default-deck
+                                   "")))
            (note-type (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
            (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
-           (fields (emacs-anki--org-subtree-fields))
+           (style (emacs-anki--org-style-from-entry))
+           (export-html (emacs-anki--org-field-format-enabled-p))
+           (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
+           (fields
+            (pcase style
+              ('field-headings (emacs-anki--org-subtree-fields-field-headings))
+              ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
+              (_ (user-error "Unsupported org note style: %s" style))))
            (spec nil))
       (when (string-empty-p deck)
         (if allow-empty
@@ -4154,10 +4360,15 @@ When QUERY is non-nil, set the browser query before refreshing."
           (user-error "Missing ANKI_DECK property and default deck is empty")))
       (when (null fields)
         (unless allow-empty
-          (user-error "No Anki fields found in subtree (add child headings like Front/Back)")))
+          (if (eq style 'heading-body)
+              (user-error "No Anki content found in subtree for heading-body style")
+            (user-error "No Anki fields found in subtree (add child headings like Front/Back)"))))
+      (when fields
+        (setq fields (emacs-anki--org-normalize-fields fields note-type source-dir export-html style)))
       (when fields
         (setq spec `((deck . ,deck)
-                     (fields . ,fields)))
+                     (fields . ,fields)
+                     (style . ,(symbol-name style))))
         (unless (string-empty-p note-type)
           (setq spec (append spec `((noteType . ,note-type)))))
         (when tags
@@ -4220,6 +4431,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                     0.0)))
     (emacs-anki--org-create-cancel-timer)
     (setq emacs-anki--org-create-job nil)
+    (setq emacs-anki--org-media-cache nil)
     (when (> created 0)
       (emacs-anki--mark-dirty 'org-create))
     (emacs-anki--org-create-log "Finished: created=%d failed=%d elapsed=%.2fs" created failed elapsed)
@@ -4288,6 +4500,7 @@ When QUERY is non-nil, set the browser query before refreshing."
               :failed 0
               :errors nil
               :started-at (float-time)))
+  (setq emacs-anki--org-media-cache (make-hash-table :test 'equal))
   (with-current-buffer (emacs-anki--org-create-buffer)
     (read-only-mode -1)
     (erase-buffer)
@@ -4302,7 +4515,8 @@ When QUERY is non-nil, set the browser query before refreshing."
   "Create one Anki note from current org subtree.
 With prefix ASYNC, queue it in async chunk worker."
   (interactive "P")
-  (let ((spec (car (emacs-anki--org-collect-note-specs 'subtree))))
+  (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
+        (spec (car (emacs-anki--org-collect-note-specs 'subtree))))
     (if async
         (emacs-anki--org-create-start (list spec))
       (let ((result (emacs-anki--rpc "note_create" spec 60)))
@@ -4315,7 +4529,8 @@ With prefix ASYNC, queue it in async chunk worker."
   "Create Anki notes from all note-like headings in current org buffer.
 With prefix ASYNC, process notes in async chunk batches."
   (interactive "P")
-  (let ((notes (emacs-anki--org-collect-note-specs 'file)))
+  (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
+        (notes (emacs-anki--org-collect-note-specs 'file)))
     (unless notes
       (user-error "No Anki note subtrees found in this buffer"))
     (if async
@@ -4334,6 +4549,28 @@ With prefix ASYNC, process notes in async chunk batches."
   "Async convenience wrapper for `emacs-anki-org-push-buffer'."
   (interactive)
   (emacs-anki-org-push-buffer t))
+
+(defun emacs-anki-org-set-style (style)
+  "Set `ANKI_STYLE` property on current org subtree.
+STYLE must be one of `field-headings` or `heading-body`."
+  (interactive
+   (list
+    (intern
+     (completing-read
+      "Org note style: "
+      '("field-headings" "heading-body")
+      nil t nil nil (symbol-name emacs-anki-org-note-style)))))
+  (emacs-anki--org-ensure-context)
+  (save-excursion
+    (org-back-to-heading t)
+    (org-entry-put
+     (point)
+     "ANKI_STYLE"
+     (pcase style
+       ('field-headings "field-headings")
+       ('heading-body "heading-body")
+       (_ (user-error "Unsupported style: %s" style)))))
+  (message "Set ANKI_STYLE=%s" (symbol-name style)))
 
 (defun emacs-anki--org-entry-note-id (raw)
   (let ((text (string-trim (or raw ""))))
@@ -4480,6 +4717,7 @@ With prefix ASYNC, process notes in async chunk batches."
                     0.0)))
     (emacs-anki--org-sync-cancel-timer)
     (setq emacs-anki--org-sync-job nil)
+    (setq emacs-anki--org-media-cache nil)
     (when (> (+ created updated) 0)
       (emacs-anki--mark-dirty 'org-sync))
     (emacs-anki--org-sync-log
@@ -4537,6 +4775,7 @@ With prefix ASYNC, process notes in async chunk batches."
               :failed 0
               :errors nil
               :started-at (float-time)))
+  (setq emacs-anki--org-media-cache (make-hash-table :test 'equal))
   (with-current-buffer (emacs-anki--org-sync-buffer)
     (read-only-mode -1)
     (erase-buffer)
@@ -4551,7 +4790,8 @@ With prefix ASYNC, process notes in async chunk batches."
   "Sync current org subtree to Anki using ANKI_NOTE_ID upsert semantics.
 When ASYNC is non-nil, process asynchronously in chunk worker." 
   (interactive "P")
-  (let ((entries (emacs-anki--org-collect-entries 'subtree)))
+  (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
+        (entries (emacs-anki--org-collect-entries 'subtree)))
     (unless entries
       (user-error "Current subtree is not an Anki note subtree"))
     (if async
@@ -4569,7 +4809,8 @@ When ASYNC is non-nil, process asynchronously in chunk worker."
 Entries with `ANKI_NOTE_ID` are updated; others are created.
 When ASYNC is non-nil, process in async chunk worker." 
   (interactive "P")
-  (let ((entries (emacs-anki--org-collect-entries 'file)))
+  (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
+        (entries (emacs-anki--org-collect-entries 'file)))
     (unless entries
       (user-error "No Anki note subtrees found in this buffer"))
     (if async
