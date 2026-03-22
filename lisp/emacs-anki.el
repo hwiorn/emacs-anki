@@ -23,6 +23,7 @@
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
 (declare-function org-entry-put "org" (pom property value))
 (declare-function org-attach-expand "org-attach" (file))
+(declare-function org-agenda-files "org-agenda" (&optional unrestricted archive))
 (declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
@@ -318,6 +319,18 @@ Supported delimiters are `>>', `<<', `<>', `>>>', `<<<', `<><',
                  (const :tag "Hierarchical path tags" path))
   :group 'emacs-anki)
 
+(defcustom emacs-anki-org-note-search-paths nil
+  "Optional file/dir paths used when locating Org notes from cards.
+When nil, emacs-anki uses `org-agenda-files' if available.
+Each directory entry is searched recursively for `*.org' files."
+  :type '(repeat (choice file directory))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-note-search-batch-size 8
+  "How many org files to scan per async batch when locating notes."
+  :type 'integer
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-org-create-chunk-size 50
   "Number of org-derived notes to create per batch RPC call."
   :type 'integer
@@ -471,6 +484,8 @@ back to vertical for that render."
 (defvar emacs-anki--org-sync-timer nil)
 (defvar emacs-anki--org-media-cache nil)
 (defvar emacs-anki--org-htmlize-available nil)
+(defvar emacs-anki--org-open-note-job nil)
+(defvar emacs-anki--org-open-note-timer nil)
 
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
@@ -491,10 +506,10 @@ back to vertical for that render."
   "[RET] study [P] custom-study [B] browse [R/E/O] filtered [d] decks [b] browser [s] stats [y] sync [i/x] io [I/X] io+ [?] menu")
 
 (defconst emacs-anki--menu-hint-study
-  "[SPC] reveal [t] type [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [m/z] mark/leech [j/J] tags [f] flag [L] layout [P] custom [R/e] filtered [K] resched [u] undo [d/b/s/y] move [i/x] io [I/X] io+ [?] menu")
+  "[SPC] reveal [t] type [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [m/z] mark/leech [j/J] tags [f] flag [o] org [L] layout [P] custom [R/e] filtered [K] resched [u] undo [d/b/s/y] move [i/x] io [I/X] io+ [?] menu")
 
 (defconst emacs-anki--menu-hint-browser
-  "[/] search [Q] cards [RET] open [g] refresh [P] study [m/z] mark/leech [t/T] tags [f] flag [S/U/B/M/N/F] sched [K] resched [D] due [d/r/s/y] move [i/x] io [I/X] io+ [?] menu")
+  "[/] search [Q] cards [RET] open [o] org [g] refresh [P] study [m/z] mark/leech [t/T] tags [f] flag [S/U/B/M/N/F] sched [K] resched [D] due [d/r/s/y] move [i/x] io [I/X] io+ [?] menu")
 
 (defconst emacs-anki--flag-choice-alist
   '(("0 None" . 0)
@@ -3461,6 +3476,7 @@ Note: Anki can also manage this tag automatically from lapse logic."
     (define-key map (kbd "j") #'emacs-anki-study-tags-add)
     (define-key map (kbd "J") #'emacs-anki-study-tags-remove)
     (define-key map (kbd "f") #'emacs-anki-study-set-flag)
+    (define-key map (kbd "o") #'emacs-anki-open-org-note)
     (define-key map (kbd "K") #'emacs-anki-study-reschedule-card)
     (define-key map (kbd "D") #'emacs-anki-study-set-due-date)
     (define-key map (kbd "P") #'emacs-anki-study-custom-study)
@@ -3603,6 +3619,116 @@ When DECK is non-nil, study that deck."
   (emacs-anki--card-tag-action "note_tags_remove" tags)
   (message "Removed tags: %s" (string-join tags ", ")))
 
+(defun emacs-anki--card-context-note-id ()
+  (or (alist-get 'noteId emacs-anki--card-current nil nil #'equal)
+      (alist-get 'noteId emacs-anki--study-card nil nil #'equal)
+      (when (derived-mode-p 'emacs-anki-browser-mode)
+        (let ((card-id (emacs-anki-browser-card-at-point)))
+          (when card-id
+            (alist-get 'noteId (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20) nil nil #'equal))))))
+
+(defun emacs-anki--org-note-search-files ()
+  (let* ((roots
+          (or emacs-anki-org-note-search-paths
+              (and (fboundp 'org-agenda-files)
+                   (ignore-errors (org-agenda-files t)))))
+         files)
+    (dolist (root roots)
+      (let ((path (expand-file-name root)))
+        (cond
+         ((and (file-regular-p path) (string-match-p "\\.org\\'" path))
+          (push path files))
+         ((file-directory-p path)
+          (setq files (append (directory-files-recursively path "\\.org\\'") files))))))
+    (delete-dups (nreverse files))))
+
+(defun emacs-anki--org-note-id-line-in-file (file note-id)
+  (when (and (stringp file) (file-readable-p file))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (goto-char (point-min))
+      (when (re-search-forward
+             (format "^\\s-*\\(?:#\\+\\|:\\)\\(?:ANKI_NOTE_ID\\|ATTR_ID\\):\\s-*\"?%d\"?\\b" note-id)
+             nil t)
+        (line-number-at-pos)))))
+
+(defun emacs-anki--org-open-note-cancel-timer ()
+  (when (timerp emacs-anki--org-open-note-timer)
+    (cancel-timer emacs-anki--org-open-note-timer))
+  (setq emacs-anki--org-open-note-timer nil))
+
+(defun emacs-anki--org-open-note-finish ()
+  (let* ((job emacs-anki--org-open-note-job)
+         (found (plist-get job :found))
+         (note-id (plist-get job :note-id))
+         (scanned (plist-get job :scanned)))
+    (emacs-anki--org-open-note-cancel-timer)
+    (setq emacs-anki--org-open-note-job nil)
+    (if (and found (consp found))
+        (let ((file (car found))
+              (line (cdr found)))
+          (find-file file)
+          (goto-char (point-min))
+          (forward-line (max 0 (1- (or line 1))))
+          (when (derived-mode-p 'org-mode)
+            (ignore-errors (org-back-to-heading t)))
+          (message "Opened note %s in %s" note-id (abbreviate-file-name file)))
+      (message "No org note found for ANKI_NOTE_ID=%s (scanned %d files)" note-id scanned))))
+
+(defun emacs-anki--org-open-note-schedule-next ()
+  (emacs-anki--org-open-note-cancel-timer)
+  (setq emacs-anki--org-open-note-timer
+        (run-at-time 0 nil #'emacs-anki--org-open-note-process-next)))
+
+(defun emacs-anki--org-open-note-process-next ()
+  (let* ((job emacs-anki--org-open-note-job)
+         (pending (plist-get job :pending-files))
+         (note-id (plist-get job :note-id))
+         (scanned (or (plist-get job :scanned) 0))
+         (batch (max 1 emacs-anki-org-note-search-batch-size))
+         found)
+    (if (or (null job) (null pending))
+        (emacs-anki--org-open-note-finish)
+      (dotimes (_ batch)
+        (when (and pending (not found))
+          (let* ((file (car pending))
+                 (line (emacs-anki--org-note-id-line-in-file file note-id)))
+            (setq pending (cdr pending)
+                  scanned (1+ scanned))
+            (when line
+              (setq found (cons file line))))))
+      (setq emacs-anki--org-open-note-job
+            (plist-put job :pending-files pending))
+      (setq emacs-anki--org-open-note-job
+            (plist-put emacs-anki--org-open-note-job :scanned scanned))
+      (if found
+          (progn
+            (setq emacs-anki--org-open-note-job
+                  (plist-put emacs-anki--org-open-note-job :found found))
+            (emacs-anki--org-open-note-finish))
+        (if pending
+            (emacs-anki--org-open-note-schedule-next)
+          (emacs-anki--org-open-note-finish))))))
+
+(defun emacs-anki-open-org-note ()
+  "Open Org subtree corresponding to the current card's note ID.
+Search runs asynchronously over known org files."
+  (interactive)
+  (let* ((note-id (emacs-anki--card-context-note-id))
+         (files (emacs-anki--org-note-search-files)))
+    (unless (and (numberp note-id) (> note-id 0))
+      (user-error "No noteId available in current context"))
+    (unless files
+      (user-error "No org files to search; set `emacs-anki-org-note-search-paths' or `org-agenda-files'"))
+    (emacs-anki--org-open-note-cancel-timer)
+    (setq emacs-anki--org-open-note-job
+          (list :note-id note-id
+                :pending-files files
+                :scanned 0
+                :found nil))
+    (message "Searching org files for ANKI_NOTE_ID=%s..." note-id)
+    (emacs-anki--org-open-note-schedule-next)))
+
 (defvar emacs-anki-card-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
@@ -3616,6 +3742,7 @@ When DECK is non-nil, study that deck."
     (define-key map (kbd "t") #'emacs-anki-card-tags-add)
     (define-key map (kbd "T") #'emacs-anki-card-tags-remove)
     (define-key map (kbd "f") #'emacs-anki-card-set-flag)
+    (define-key map (kbd "o") #'emacs-anki-open-org-note)
     (define-key map (kbd "K") #'emacs-anki-card-reschedule)
     (define-key map (kbd "D") #'emacs-anki-card-set-due-date)
     (emacs-anki--add-common-nav-bindings map)
@@ -4079,6 +4206,7 @@ Note: Anki can also manage this tag automatically from lapse logic."
     (define-key map (kbd "t") #'emacs-anki-browser-tags-add)
     (define-key map (kbd "T") #'emacs-anki-browser-tags-remove)
     (define-key map (kbd "f") #'emacs-anki-browser-set-flag)
+    (define-key map (kbd "o") #'emacs-anki-open-org-note)
     (define-key map (kbd "K") #'emacs-anki-browser-reschedule-card)
     (define-key map (kbd "D") #'emacs-anki-browser-set-due-date)
     (emacs-anki--add-common-nav-bindings map)

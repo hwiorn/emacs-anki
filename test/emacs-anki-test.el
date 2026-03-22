@@ -871,9 +871,11 @@
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "z")) #'emacs-anki-study-toggle-leech))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "j")) #'emacs-anki-study-tags-add))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "J")) #'emacs-anki-study-tags-remove))
+  (should (eq (lookup-key emacs-anki-study-mode-map (kbd "o")) #'emacs-anki-open-org-note))
   (should (eq (lookup-key emacs-anki-deck-mode-map (kbd "RET")) #'emacs-anki-decks-start-study))
   (should (eq (lookup-key emacs-anki-study-mode-map (kbd "L")) #'emacs-anki-study-layout-menu))
   (should (eq (lookup-key emacs-anki-browser-mode-map (kbd "m")) #'emacs-anki-browser-toggle-marked))
+  (should (eq (lookup-key emacs-anki-browser-mode-map (kbd "o")) #'emacs-anki-open-org-note))
   (should (eq (lookup-key emacs-anki-browser-mode-map (kbd "z")) #'emacs-anki-browser-toggle-leech))
   (should (eq (lookup-key emacs-anki-browser-mode-map [down-mouse-3]) #'emacs-anki-popup-menu))
   (should (eq (lookup-key emacs-anki-plugins-mode-map (kbd "d")) #'emacs-anki-decks))
@@ -1135,6 +1137,33 @@
 (ert-deftest emacs-anki-org-note-tags-normalizes-hierarchy-delimiter ()
   (should (equal (emacs-anki--org-note-tags "foo bar:baz qux::zip")
                  '("foo" "bar::baz" "qux::zip"))))
+
+(ert-deftest emacs-anki-org-note-id-line-in-file-finds-property-line ()
+  (let ((temp-file (make-temp-file "emacs-anki-org-note" nil ".org")))
+    (unwind-protect
+        (progn
+          (with-temp-file temp-file
+            (insert "* Card\n")
+            (insert ":PROPERTIES:\n:ANKI_NOTE_ID: 321\n:END:\n")
+            (insert "#+ATTR_ID: \"654\"\n"))
+          (should (= (emacs-anki--org-note-id-line-in-file temp-file 321) 3))
+          (should (= (emacs-anki--org-note-id-line-in-file temp-file 654) 5))
+          (should-not (emacs-anki--org-note-id-line-in-file temp-file 999)))
+      (delete-file temp-file))))
+
+(ert-deftest emacs-anki-open-org-note-starts-async-job-with-current-card-note-id ()
+  (let ((emacs-anki--card-current '((noteId . 777)))
+        (emacs-anki-org-note-search-paths '("/tmp/example.org"))
+        job)
+    (cl-letf (((symbol-function 'emacs-anki--org-note-search-files)
+               (lambda () '("/tmp/example.org" "/tmp/other.org")))
+              ((symbol-function 'emacs-anki--org-open-note-schedule-next)
+               (lambda ()
+                 (setq job emacs-anki--org-open-note-job))))
+      (emacs-anki-open-org-note)
+      (should (= (plist-get job :note-id) 777))
+      (should (= (length (plist-get job :pending-files)) 2))
+      (should-not (plist-get job :found)))))
 
 (ert-deftest emacs-anki-org-subtree-note-spec-adds-full-deck-tag-when-enabled ()
   (let ((emacs-anki-org-export-note-fields-on-push nil))
@@ -1753,6 +1782,7 @@
 
 (ert-deftest emacs-anki-card-mode-has-edit-keybinding ()
   (should (eq (lookup-key emacs-anki-card-mode-map (kbd "e")) #'emacs-anki-card-edit))
+  (should (eq (lookup-key emacs-anki-card-mode-map (kbd "o")) #'emacs-anki-open-org-note))
   (should (eq (lookup-key emacs-anki-card-edit-mode-map (kbd "C-c C-c")) #'emacs-anki-card-edit-save)))
 
 (ert-deftest emacs-anki-card-edit-session-overview-shows-explicit-actions ()
