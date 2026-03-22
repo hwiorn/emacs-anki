@@ -56,6 +56,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
     - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
+    - If `htmlize` is outside current load-path (common in `-Q`/vanilla sessions), emacs-anki probes common ELPA/straight roots plus `emacs-anki-org-htmlize-search-paths`
     - Local media links in exported HTML are imported via bridge media API and rewritten to Anki tokens (`<img src="...">`, `[sound:...]`)
     - Org attachment links are supported in media rewrite (`attachment:foo.png`, `attachment:voice.mp3`)
     - Cloze authoring:

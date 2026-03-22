@@ -279,6 +279,13 @@ Set to nil to disable htmlize-based source fontification."
                  (const :tag "Inline CSS" inline-css))
   :group 'emacs-anki)
 
+(defcustom emacs-anki-org-htmlize-search-paths nil
+  "Extra directories searched when loading `htmlize' in isolated sessions.
+Each entry may be a package directory containing `htmlize.el' directly,
+or a parent directory containing straight/elpa layout subdirectories."
+  :type '(repeat directory)
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-org-cloze-syntax-style 'native
   "Cloze authoring mode for org->anki conversion.
 `native' keeps literal Anki cloze markers `{{cN::...}}'.
@@ -446,6 +453,7 @@ back to vertical for that render."
 (defvar emacs-anki--org-sync-job nil)
 (defvar emacs-anki--org-sync-timer nil)
 (defvar emacs-anki--org-media-cache nil)
+(defvar emacs-anki--org-htmlize-available nil)
 
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
@@ -4303,13 +4311,63 @@ When QUERY is non-nil, set the browser query before refreshing."
           (setq start (match-end 0)))))
     value))
 
+(defun emacs-anki--org-htmlize-candidate-files ()
+  (let* ((straight-roots
+          '(
+            "~/.config/emacs/.local/straight"
+            "~/.config/doom/.local/straight"
+            "~/.emacs.d/.local/straight"))
+         (elpa-roots
+          '(
+            "~/.config/emacs/elpa"
+            "~/.emacs.d/elpa"))
+         (roots
+          (delete-dups
+           (append (mapcar #'expand-file-name emacs-anki-org-htmlize-search-paths)
+                   (mapcar #'expand-file-name straight-roots)
+                   (mapcar #'expand-file-name elpa-roots))))
+         files)
+    (dolist (root roots)
+      (when (file-directory-p root)
+        (let ((direct (expand-file-name "htmlize.el" root))
+              (nested (expand-file-name "htmlize/htmlize.el" root))
+              (repo (expand-file-name "repos/htmlize/htmlize.el" root)))
+          (when (file-exists-p direct)
+            (push direct files))
+          (when (file-exists-p nested)
+            (push nested files))
+          (when (file-exists-p repo)
+            (push repo files)))
+        (dolist (build (directory-files root t "\\`build-[^./]+\\'" t))
+          (let ((build-file (expand-file-name "htmlize/htmlize.el" build)))
+            (when (file-exists-p build-file)
+              (push build-file files))))
+        (dolist (pkg (directory-files root t "\\`htmlize-[0-9].*\\'" t))
+          (let ((pkg-file (expand-file-name "htmlize.el" pkg)))
+            (when (file-exists-p pkg-file)
+              (push pkg-file files))))))
+    (delete-dups (nreverse files))))
+
+(defun emacs-anki--ensure-htmlize ()
+  (or emacs-anki--org-htmlize-available
+      (setq emacs-anki--org-htmlize-available
+            (or (require 'htmlize nil t)
+                (catch 'loaded
+                  (dolist (file (emacs-anki--org-htmlize-candidate-files))
+                    (let ((dir (file-name-directory file)))
+                      (when (and dir (file-directory-p dir))
+                        (add-to-list 'load-path dir)
+                        (when (require 'htmlize nil t)
+                          (throw 'loaded t)))))
+                  nil)))))
+
 (defun emacs-anki--org-export-string-html (text)
   (require 'ox)
   (require 'ox-html)
   (let ((org-html-htmlize-output-type
          (if (and emacs-anki-org-fontify-src-blocks
                   emacs-anki-org-src-htmlize-output-type
-                  (require 'htmlize nil t))
+                  (emacs-anki--ensure-htmlize))
              emacs-anki-org-src-htmlize-output-type
            nil)))
     (org-export-string-as
