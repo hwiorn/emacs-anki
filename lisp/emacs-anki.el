@@ -169,6 +169,11 @@ This keeps script-driven card templates usable when SHR cannot reproduce them."
   :type 'number
   :group 'emacs-anki)
 
+(defcustom emacs-anki-export-poll-interval 0.5
+  "Seconds between export job polling calls."
+  :type 'number
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-sync-timeout 120
   "Seconds to wait for blocking sync RPC calls."
   :type 'integer
@@ -272,6 +277,24 @@ Set to 0 to disable periodic sync."
 (defcustom emacs-anki-org-import-chunk-size 15
   "How many notes to import per async batch from Anki to Org."
   :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-import-upsert-existing t
+  "When non-nil, Anki->Org import updates existing subtrees by `ANKI_NOTE_ID`.
+When nil, import always appends new subtrees at point."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-import-download-media t
+  "When non-nil, import copies referenced Anki media files near the Org buffer.
+Copied media is referenced as `[[file:...]]` in imported fields."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-sync-update-changed-only t
+  "When non-nil, Org->Anki sync updates only entries whose content hash changed.
+Entries with matching `ANKI_CONTENT_HASH` are skipped."
+  :type 'boolean
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-export-note-fields-on-push t
@@ -462,10 +485,13 @@ back to vertical for that render."
 (defvar emacs-anki--browser-total 0)
 (defvar emacs-anki--sync-job-id nil)
 (defvar emacs-anki--sync-poll-timer nil)
+(defvar emacs-anki--export-job-id nil)
+(defvar emacs-anki--export-poll-timer nil)
 (defvar emacs-anki--auto-sync-timer nil)
 (defvar emacs-anki--startup-sync-timer nil)
 (defvar emacs-anki--auto-sync-hooks-installed nil)
 (defvar emacs-anki--sync-running nil)
+(defvar emacs-anki--export-running nil)
 (defvar emacs-anki--sync-dirty nil)
 (defvar emacs-anki--startup-sync-done nil)
 (defvar emacs-anki--sync-auth-ready nil)
@@ -493,6 +519,8 @@ back to vertical for that render."
 (defvar emacs-anki--org-open-note-timer nil)
 (defvar emacs-anki--org-import-job nil)
 (defvar emacs-anki--org-import-timer nil)
+
+(defconst emacs-anki--org-content-hash-property "ANKI_CONTENT_HASH")
 
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
@@ -1662,6 +1690,42 @@ back to vertical for that render."
         emacs-anki--sync-running nil
         emacs-anki--sync-spinner-index 0)
   (emacs-anki--set-mode-line-sync ""))
+
+(defun emacs-anki--cancel-export-poll ()
+  (when (timerp emacs-anki--export-poll-timer)
+    (cancel-timer emacs-anki--export-poll-timer))
+  (setq emacs-anki--export-poll-timer nil))
+
+(defun emacs-anki--export-reset-state ()
+  (setq emacs-anki--export-poll-timer nil
+        emacs-anki--export-job-id nil
+        emacs-anki--export-running nil))
+
+(defun emacs-anki--export-poll ()
+  (when emacs-anki--export-job-id
+    (condition-case err
+        (let* ((status (emacs-anki--rpc "export_poll"
+                                        `((jobId . ,emacs-anki--export-job-id))
+                                        20))
+               (state (alist-get 'state status nil nil #'equal)))
+          (pcase state
+            ((or "queued" "running") nil)
+            ("completed"
+             (let* ((result (alist-get 'result status nil nil #'equal))
+                    (count (or (alist-get 'count result nil nil #'equal) 0))
+                    (path (alist-get 'path result nil nil #'equal)))
+               (emacs-anki--cancel-export-poll)
+               (emacs-anki--export-reset-state)
+               (message "Exported %s items to %s" count path)))
+            ("failed"
+             (emacs-anki--cancel-export-poll)
+             (emacs-anki--export-reset-state)
+             (message "Export failed: %s" (or (alist-get 'error status nil nil #'equal)
+                                               "unknown error")))))
+      (error
+       (emacs-anki--cancel-export-poll)
+       (emacs-anki--export-reset-state)
+       (message "[export-poll-error] %s" (error-message-string err))))))
 
 (defun emacs-anki--cancel-periodic-auto-sync-timer ()
   (when (timerp emacs-anki--auto-sync-timer)
@@ -3809,10 +3873,146 @@ Search runs asynchronously over known org files."
             (error (string-trim text))))
       (string-trim text))))
 
-(defun emacs-anki--org-import-normalize-fields (fields)
+(defun emacs-anki--html-unescape-basic (value)
+  (let ((text (or value "")))
+    (setq text (replace-regexp-in-string "&lt;" "<" text t t))
+    (setq text (replace-regexp-in-string "&gt;" ">" text t t))
+    (setq text (replace-regexp-in-string "&quot;" "\"" text t t))
+    (setq text (replace-regexp-in-string "&#39;" "'" text t t))
+    (setq text (replace-regexp-in-string "&amp;" "&" text t t))
+    text))
+
+(defun emacs-anki--org-content-hash (obj)
+  (secure-hash 'sha1 (encode-coding-string (prin1-to-string obj) 'utf-8)))
+
+(defun emacs-anki--org-spec-content-hash (spec)
+  (let* ((deck (or (alist-get 'deck spec nil nil #'equal) ""))
+         (note-type (or (alist-get 'noteType spec nil nil #'equal) ""))
+         (style (or (alist-get 'style spec nil nil #'equal) ""))
+         (fields (copy-tree (or (alist-get 'fields spec nil nil #'equal) nil)))
+         (tags (sort (copy-sequence (or (alist-get 'tags spec nil nil #'equal) nil)) #'string<)))
+    (emacs-anki--org-content-hash
+     `((deck . ,deck)
+       (noteType . ,note-type)
+       (style . ,style)
+       (tags . ,tags)
+       (fields . ,fields)))))
+
+(defun emacs-anki--org-entry-content-hash (&optional point)
+  (let ((raw (org-entry-get (or point (point)) emacs-anki--org-content-hash-property t)))
+    (let ((value (string-trim (or raw ""))))
+      (unless (string-empty-p value)
+        value))))
+
+(defun emacs-anki--org-set-content-hash-at-marker (marker content-hash)
+  (when (and (markerp marker)
+             (marker-buffer marker)
+             (stringp content-hash)
+             (not (string-empty-p content-hash)))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (goto-char marker)
+        (org-back-to-heading t)
+        (org-entry-put (point) emacs-anki--org-content-hash-property content-hash)))))
+
+(defun emacs-anki--org-import-media-filename (target)
+  (let* ((raw (string-trim (or target "")))
+         (value (car (split-string raw "[?#]" t))))
+    (unless (or (string-empty-p (or value ""))
+                (emacs-anki--org-remote-link-p value)
+                (string-prefix-p "_anki/" value)
+                (string-prefix-p "data:" value))
+      (file-name-nondirectory value))))
+
+(defun emacs-anki--org-import-media-target-dir (marker)
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (file-name-directory (or (buffer-file-name) default-directory)))))
+
+(defun emacs-anki--org-import-copy-media (filename target-dir)
+  (when (and emacs-anki-org-import-download-media
+             (stringp filename)
+             (not (string-empty-p filename))
+             (stringp target-dir)
+             (not (string-empty-p target-dir)))
+    (condition-case nil
+        (emacs-anki--rpc "media_export"
+                         `((filename . ,filename)
+                           (outputDir . ,target-dir)
+                           (overwrite . nil))
+                         30)
+      (error nil))))
+
+(defun emacs-anki--org-import-html-to-org (value &optional media-target-dir)
+  (let ((text (or value ""))
+        (start 0)
+        code-blocks)
+    (while (string-match
+            "<pre[^>]*>\\s-*<code\\([^>]*\\)>\\(\\(?:.\\|\n\\)*?\\)</code>\\s-*</pre>"
+            text
+            start)
+      (let* ((attrs (or (match-string 1 text) ""))
+             (raw-code (or (match-string 2 text) ""))
+             (lang (if (string-match "class=[\"'][^\"']*\\(?:language-\\|lang-\\)\\([[:alnum:]_+-]+\\)" attrs)
+                       (match-string 1 attrs)
+                     ""))
+             (token (format "__EMACS_ANKI_SRC_BLOCK_%d__" (length code-blocks)))
+             (code (string-trim-right (emacs-anki--html-unescape-basic raw-code)))
+             (replacement (if (string-empty-p lang)
+                              (format "#+begin_example\n%s\n#+end_example" code)
+                            (format "#+begin_src %s\n%s\n#+end_src" lang code))))
+        (push (cons token replacement) code-blocks)
+        (setq text (replace-match token t t text)
+              start (+ (match-beginning 0) (length token)))))
+    (setq start 0)
+    (while (string-match "\\[sound:\\([^]]+\\)\\]" text start)
+      (let* ((filename (emacs-anki--org-import-media-filename (match-string 1 text)))
+             (replacement (if filename
+                              (progn
+                                (emacs-anki--org-import-copy-media filename media-target-dir)
+                                (format "[[file:%s]]" filename))
+                            (match-string 0 text))))
+        (setq text (replace-match replacement t t text)
+              start (+ (match-beginning 0) (length replacement)))))
+    (setq start 0)
+    (while (string-match "<img\\([^>]*\\)\\bsrc=[\"']\\([^\"']+\\)[\"'][^>]*>" text start)
+      (let* ((src (match-string 2 text))
+             (filename (emacs-anki--org-import-media-filename src))
+             (replacement (if filename
+                              (progn
+                                (emacs-anki--org-import-copy-media filename media-target-dir)
+                                (format "[[file:%s]]" filename))
+                            (or src ""))))
+        (setq text (replace-match replacement t t text)
+              start (+ (match-beginning 0) (length replacement)))))
+    (setq start 0)
+    (while (string-match "<a\\b[^>]*href=[\"']\\([^\"']+\\)[\"'][^>]*>\\([^<]*\\)</a>" text start)
+      (let* ((href (match-string 1 text))
+             (label (string-trim (or (match-string 2 text) "")))
+             (filename (emacs-anki--org-import-media-filename href))
+             (replacement
+              (cond
+               (filename
+                (emacs-anki--org-import-copy-media filename media-target-dir)
+                (format "[[file:%s]]" filename))
+               ((emacs-anki--org-remote-link-p href)
+                (if (string-empty-p label)
+                    href
+                  (format "[[%s][%s]]" href label)))
+               (t (or label href "")))))
+        (setq text (replace-match replacement t t text)
+              start (+ (match-beginning 0) (length replacement)))))
+    (setq text (replace-regexp-in-string "<br\\s-*/?>" "\n" text t t))
+    (when (string-match-p "<[[:alpha:]][^>]*>" text)
+      (setq text (emacs-anki--html-to-plain-text text)))
+    (dolist (pair code-blocks)
+      (setq text (replace-regexp-in-string (regexp-quote (car pair)) (cdr pair) text t t)))
+    (string-trim-right text)))
+
+(defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
             (cons (car pair)
-                  (emacs-anki--html-to-plain-text (cdr pair))))
+                  (emacs-anki--org-import-html-to-org (cdr pair) media-target-dir)))
           fields))
 
 (defun emacs-anki--org-import-heading (fields note-id)
@@ -3827,7 +4027,7 @@ Search runs asynchronously over known org files."
         (mapconcat (lambda (line) (concat "- " line)) lines "\n")
       "")))
 
-(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style)
+(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style content-hash)
   (string-join
    (delq nil
          (list ":PROPERTIES:"
@@ -3835,8 +4035,10 @@ Search runs asynchronously over known org files."
                (when (and note-type (not (string-empty-p note-type)))
                  (format ":ANKI_NOTE_TYPE: %s" note-type))
                (format ":ANKI_NOTE_ID: %d" note-id)
+               (when (and (stringp content-hash) (not (string-empty-p content-hash)))
+                 (format ":%s: %s" emacs-anki--org-content-hash-property content-hash))
                (when tags
-                 (format ":ANKI_TAGS: %s" (string-join tags " ")))
+                  (format ":ANKI_TAGS: %s" (string-join tags " ")))
                (format ":ANKI_STYLE: %s"
                        (pcase style
                          ('field-headings "field-headings")
@@ -3844,13 +4046,26 @@ Search runs asynchronously over known org files."
                ":END:"))
    "\n"))
 
-(defun emacs-anki--org-import-render-note (card style)
+(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level content-hash)
   (let* ((note-id (or (alist-get 'noteId card nil nil #'equal) 0))
          (deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
          (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
          (fields (emacs-anki--org-import-normalize-fields
-                  (alist-get 'fields card nil nil #'equal)))
+                  (alist-get 'fields card nil nil #'equal)
+                  media-target-dir))
+         (spec `((deck . ,(or deck emacs-anki-org-default-deck))
+                 (fields . ,fields)
+                 (style . ,(symbol-name (if (eq style 'field-headings) 'field-headings 'heading-body)))))
+         (spec (if (and note-type (not (string-empty-p note-type)))
+                   (append spec `((noteType . ,note-type)))
+                 spec))
+         (spec (if tags
+                   (append spec `((tags . ,tags)))
+                 spec))
+         (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
+         (level (max 1 (or heading-level 1)))
+         (heading-prefix (make-string level ?*))
          (heading (emacs-anki--org-import-heading fields note-id))
          (body
           (pcase style
@@ -3871,11 +4086,67 @@ Search runs asynchronously over known org files."
              (or (alist-get "Back" fields nil nil #'equal)
                  (alist-get "Text" fields nil nil #'equal)
                  "")))))
-    (concat "* " heading "\n"
-            (emacs-anki--org-import-note-properties deck note-type note-id tags style)
+    (concat heading-prefix " " heading "\n"
+            (emacs-anki--org-import-note-properties deck note-type note-id tags style content-hash)
             "\n"
             (or body "")
             "\n\n")))
+
+(defun emacs-anki--org-import-note-hash (card style &optional media-target-dir)
+  (let* ((deck (alist-get 'deck card nil nil #'equal))
+         (note-type (alist-get 'noteType card nil nil #'equal))
+         (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
+         (fields (emacs-anki--org-import-normalize-fields
+                  (alist-get 'fields card nil nil #'equal)
+                  media-target-dir))
+         (spec `((deck . ,(or deck emacs-anki-org-default-deck))
+                 (fields . ,fields)
+                 (style . ,(symbol-name (if (eq style 'field-headings) 'field-headings 'heading-body)))))
+         (spec (if (and note-type (not (string-empty-p note-type)))
+                   (append spec `((noteType . ,note-type)))
+                 spec))
+         (spec (if tags
+                   (append spec `((tags . ,tags)))
+                 spec)))
+    (emacs-anki--org-spec-content-hash spec)))
+
+(defun emacs-anki--org-import-build-note-index (&optional buffer)
+  (let ((index (make-hash-table :test 'eql)))
+    (with-current-buffer (or buffer (current-buffer))
+      (save-excursion
+        (save-restriction
+          (widen)
+          (org-map-entries
+           (lambda ()
+             (let ((note-id (emacs-anki--org-entry-note-id
+                             (org-entry-get (point) "ANKI_NOTE_ID" t))))
+               (when (and (numberp note-id) (> note-id 0) (not (gethash note-id index)))
+                 (puthash note-id (point-marker) index))))
+           nil nil))))
+    index))
+
+(defun emacs-anki--org-replace-subtree-at-marker (marker text)
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (goto-char marker)
+        (org-back-to-heading t)
+        (let ((start (point))
+              (end (save-excursion (org-end-of-subtree t t) (point))))
+          (delete-region start end)
+          (goto-char start)
+          (insert text)
+          (set-marker marker start)
+          marker)))))
+
+(defun emacs-anki--org-outline-level-at-marker (marker)
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (goto-char marker)
+        (if (ignore-errors (org-back-to-heading t) t)
+            (org-outline-level)
+          1)))))
 
 (defun emacs-anki--org-import-cancel-timer ()
   (when (timerp emacs-anki--org-import-timer)
@@ -3890,10 +4161,13 @@ Search runs asynchronously over known org files."
 (defun emacs-anki--org-import-finish ()
   (let* ((job emacs-anki--org-import-job)
          (imported (or (plist-get job :imported) 0))
+         (updated (or (plist-get job :updated) 0))
+         (skipped (or (plist-get job :skipped) 0))
          (failed (or (plist-get job :failed) 0)))
     (emacs-anki--org-import-cancel-timer)
     (setq emacs-anki--org-import-job nil)
-    (message "Org import done: imported %d, failed %d" imported failed)))
+    (message "Org import done: imported %d, updated %d, skipped %d, failed %d"
+             imported updated skipped failed)))
 
 (defun emacs-anki--org-import-process-next ()
   (let* ((job emacs-anki--org-import-job)
@@ -3902,6 +4176,9 @@ Search runs asynchronously over known org files."
          (marker (plist-get job :target-marker))
          (batch (max 1 emacs-anki-org-import-chunk-size))
          (imported (or (plist-get job :imported) 0))
+         (updated (or (plist-get job :updated) 0))
+         (skipped (or (plist-get job :skipped) 0))
+         (existing-index (or (plist-get job :existing-note-index) (make-hash-table :test 'eql)))
          (failed (or (plist-get job :failed) 0)))
     (if (or (null job) (null pending) (not (markerp marker)) (null (marker-buffer marker)))
         (emacs-anki--org-import-finish)
@@ -3911,17 +4188,42 @@ Search runs asynchronously over known org files."
             (setq pending (cdr pending))
             (condition-case _
                 (let* ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
-                       (text (emacs-anki--org-import-render-note card style)))
-                  (with-current-buffer (marker-buffer marker)
-                    (save-excursion
-                      (goto-char marker)
-                      (insert text)
-                      (set-marker marker (point))))
-                  (setq imported (1+ imported)))
+                       (note-id (or (alist-get 'noteId card nil nil #'equal) 0))
+                       (target-dir (emacs-anki--org-import-media-target-dir marker))
+                       (note-hash (emacs-anki--org-import-note-hash card style target-dir))
+                       (existing-marker
+                        (and emacs-anki-org-import-upsert-existing
+                             (numberp note-id)
+                             (> note-id 0)
+                             (gethash note-id existing-index)))
+                       (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
+                       (text (emacs-anki--org-import-render-note card style target-dir heading-level note-hash)))
+                  (if (and existing-marker
+                           (equal (emacs-anki--org-entry-content-hash existing-marker) note-hash))
+                      (setq skipped (1+ skipped))
+                    (if existing-marker
+                        (progn
+                          (emacs-anki--org-replace-subtree-at-marker existing-marker text)
+                          (setq updated (1+ updated)))
+                      (with-current-buffer (marker-buffer marker)
+                        (save-excursion
+                          (goto-char marker)
+                          (let ((insert-start (point)))
+                            (insert text)
+                            (set-marker marker (point))
+                            (when (and (numberp note-id) (> note-id 0))
+                              (save-excursion
+                                (goto-char insert-start)
+                                (org-back-to-heading t)
+                                (puthash note-id (point-marker) existing-index))))))
+                      (setq imported (1+ imported)))))
               (error
                (setq failed (1+ failed)))))))
       (setq emacs-anki--org-import-job (plist-put job :pending-card-ids pending))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :imported imported))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :updated updated))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :skipped skipped))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :existing-note-index existing-index))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :failed failed))
       (if pending
           (emacs-anki--org-import-schedule-next)
@@ -3961,16 +4263,20 @@ LIMIT controls max cards fetched from Anki browser search."
     (user-error "Query is required"))
   (let ((card-ids (emacs-anki--org-import-note-card-ids query limit)))
     (unless card-ids
-      (user-error "No notes found for query: %s" query))
+     (user-error "No notes found for query: %s" query))
     (emacs-anki--org-import-cancel-timer)
+    (let ((index (emacs-anki--org-import-build-note-index (current-buffer))))
     (setq emacs-anki--org-import-job
           (list :pending-card-ids card-ids
                 :style style
                 :target-marker (copy-marker (point) t)
                 :imported 0
+                :updated 0
+                :skipped 0
+                :existing-note-index index
                 :failed 0))
-    (message "Importing %d notes to org (%s)..." (length card-ids) style)
-    (emacs-anki--org-import-schedule-next)))
+      (message "Importing %d notes to org (%s)..." (length card-ids) style)
+      (emacs-anki--org-import-schedule-next))))
 
 (defvar emacs-anki-card-mode-map
   (let ((map (make-sparse-keymap)))
@@ -5224,6 +5530,8 @@ STYLE must be one of `field-headings` or `heading-body`."
       (when spec
         (list :marker (point-marker)
               :note-id (emacs-anki--org-entry-note-id (org-entry-get (point) "ANKI_NOTE_ID" t))
+              :content-hash-current (emacs-anki--org-entry-content-hash (point))
+              :content-hash-computed (emacs-anki--org-spec-content-hash spec)
               :spec spec)))))
 
 (defun emacs-anki--org-collect-entries (&optional scope)
@@ -5294,6 +5602,31 @@ STYLE must be one of `field-headings` or `heading-body`."
        payload))
    entries))
 
+(defun emacs-anki--org-sync-select-update-entries (entries)
+  (if (not emacs-anki-org-sync-update-changed-only)
+      entries
+    (seq-filter
+     (lambda (entry)
+       (let ((current-hash (plist-get entry :content-hash-current))
+             (computed-hash (plist-get entry :content-hash-computed)))
+         (or (null current-hash)
+             (null computed-hash)
+             (not (string= current-hash computed-hash)))))
+     entries)))
+
+(defun emacs-anki--org-sync-apply-update-results (entries results)
+  (let ((fallback-index 0))
+    (dolist (item results)
+      (let* ((idx (alist-get 'index item nil nil #'equal))
+             (entry-index (if (numberp idx)
+                              idx
+                            (prog1 fallback-index
+                              (setq fallback-index (1+ fallback-index)))))
+             (entry (nth entry-index entries))
+             (content-hash (and entry (plist-get entry :content-hash-computed))))
+        (when (and entry content-hash)
+          (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash))))))
+
 (defun emacs-anki--org-sync-apply-create-results (entries results)
   (let ((fallback-index 0))
     (dolist (item results)
@@ -5304,26 +5637,33 @@ STYLE must be one of `field-headings` or `heading-body`."
                               (setq fallback-index (1+ fallback-index)))))
              (entry (nth entry-index entries))
              (payload (or (alist-get 'result item nil nil #'equal) item))
-             (note-id (alist-get 'noteId payload nil nil #'equal)))
+             (note-id (alist-get 'noteId payload nil nil #'equal))
+             (content-hash (and entry (plist-get entry :content-hash-computed))))
         (when entry
-          (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id))))))
+          (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id)
+          (when content-hash
+            (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash)))))))
 
 (defun emacs-anki--org-sync-run-entries (entries)
   (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
          (create-entries (nth 0 partitioned))
-         (update-entries (nth 1 partitioned))
+         (update-candidates (nth 1 partitioned))
+         (update-entries (emacs-anki--org-sync-select-update-entries update-candidates))
          (created 0)
          (updated 0)
+         (skipped (max 0 (- (length update-candidates) (length update-entries))))
          (failed 0)
          (errors nil))
     (when update-entries
       (let* ((response (emacs-anki--rpc "notes_update_batch"
                                         `((notes . ,(emacs-anki--org-sync-build-update-specs update-entries))
                                           (continueOnError . t))
-                                        120)))
+                                        120))
+             (results (or (alist-get 'results response nil nil #'equal) nil)))
         (setq updated (+ updated (or (alist-get 'count response nil nil #'equal) 0))
               failed (+ failed (or (alist-get 'failed response nil nil #'equal) 0))
-              errors (append errors (or (alist-get 'errors response nil nil #'equal) nil)))))
+              errors (append errors (or (alist-get 'errors response nil nil #'equal) nil)))
+        (emacs-anki--org-sync-apply-update-results update-entries results)))
     (when create-entries
       (let* ((response (emacs-anki--rpc "notes_create_batch"
                                         `((notes . ,(emacs-anki--org-sync-build-create-specs create-entries))
@@ -5334,7 +5674,7 @@ STYLE must be one of `field-headings` or `heading-body`."
               failed (+ failed (or (alist-get 'failed response nil nil #'equal) 0))
               errors (append errors (or (alist-get 'errors response nil nil #'equal) nil)))
         (emacs-anki--org-sync-apply-create-results create-entries results)))
-    (list :created created :updated updated :failed failed :errors errors)))
+    (list :created created :updated updated :skipped skipped :failed failed :errors errors)))
 
 (defun emacs-anki--org-sync-cancel-timer ()
   (when (timerp emacs-anki--org-sync-timer)
@@ -5350,6 +5690,7 @@ STYLE must be one of `field-headings` or `heading-body`."
   (let* ((job emacs-anki--org-sync-job)
          (created (or (plist-get job :created) 0))
          (updated (or (plist-get job :updated) 0))
+         (skipped (or (plist-get job :skipped) 0))
          (failed (or (plist-get job :failed) 0))
          (elapsed (if (plist-get job :started-at)
                       (- (float-time) (plist-get job :started-at))
@@ -5360,15 +5701,17 @@ STYLE must be one of `field-headings` or `heading-body`."
     (when (> (+ created updated) 0)
       (emacs-anki--mark-dirty 'org-sync))
     (emacs-anki--org-sync-log
-     "Finished: created=%d updated=%d failed=%d elapsed=%.2fs"
+     "Finished: created=%d updated=%d skipped=%d failed=%d elapsed=%.2fs"
      created
      updated
+     skipped
      failed
      elapsed)
     (with-current-buffer (emacs-anki--org-sync-buffer)
       (emacs-anki--finalize-special-buffer))
     (display-buffer (emacs-anki--org-sync-buffer))
-    (message "Org sync finished: %d created, %d updated, %d failed" created updated failed)))
+    (message "Org sync finished: %d created, %d updated, %d skipped, %d failed"
+             created updated skipped failed)))
 
 (defun emacs-anki--org-sync-process-next ()
   (let* ((job emacs-anki--org-sync-job)
@@ -5384,16 +5727,19 @@ STYLE must be one of `field-headings` or `heading-body`."
                                              (or (plist-get result :created) 0))))
         (setq job (plist-put job :updated (+ (or (plist-get job :updated) 0)
                                              (or (plist-get result :updated) 0))))
+        (setq job (plist-put job :skipped (+ (or (plist-get job :skipped) 0)
+                                             (or (plist-get result :skipped) 0))))
         (setq job (plist-put job :failed (+ (or (plist-get job :failed) 0)
-                                            (or (plist-get result :failed) 0))))
+                                             (or (plist-get result :failed) 0))))
         (setq job (plist-put job :errors (append (or (plist-get job :errors) nil)
                                                  (or (plist-get result :errors) nil))))
         (setq emacs-anki--org-sync-job job)
         (emacs-anki--org-sync-log
-         "[%s] chunk created=%d updated=%d failed=%d remaining=%d"
+         "[%s] chunk created=%d updated=%d skipped=%d failed=%d remaining=%d"
          (format-time-string "%T")
          (or (plist-get result :created) 0)
          (or (plist-get result :updated) 0)
+         (or (plist-get result :skipped) 0)
          (or (plist-get result :failed) 0)
          (length remaining))
         (if remaining
@@ -5411,6 +5757,7 @@ STYLE must be one of `field-headings` or `heading-body`."
         (list :entries entries
               :created 0
               :updated 0
+              :skipped 0
               :failed 0
               :errors nil
               :started-at (float-time)))
@@ -5438,10 +5785,12 @@ When ASYNC is non-nil, process asynchronously in chunk worker."
       (let* ((result (emacs-anki--org-sync-run-entries entries))
              (created (or (plist-get result :created) 0))
              (updated (or (plist-get result :updated) 0))
+             (skipped (or (plist-get result :skipped) 0))
              (failed (or (plist-get result :failed) 0)))
         (when (> (+ created updated) 0)
           (emacs-anki--mark-dirty 'org-sync))
-        (message "Org subtree sync: created %d, updated %d, failed %d" created updated failed)))))
+        (message "Org subtree sync: created %d, updated %d, skipped %d, failed %d"
+                 created updated skipped failed)))))
 
 (defun emacs-anki-org-sync-buffer (&optional async)
   "Sync all note-like org headings in current buffer to Anki.
@@ -5457,10 +5806,12 @@ When ASYNC is non-nil, process in async chunk worker."
       (let* ((result (emacs-anki--org-sync-run-entries entries))
              (created (or (plist-get result :created) 0))
              (updated (or (plist-get result :updated) 0))
+             (skipped (or (plist-get result :skipped) 0))
              (failed (or (plist-get result :failed) 0)))
         (when (> (+ created updated) 0)
           (emacs-anki--mark-dirty 'org-sync))
-        (message "Org buffer sync: created %d, updated %d, failed %d" created updated failed)))))
+        (message "Org buffer sync: created %d, updated %d, skipped %d, failed %d"
+                 created updated skipped failed)))))
 
 (defun emacs-anki-org-sync-buffer-async ()
   "Async convenience wrapper for `emacs-anki-org-sync-buffer'."
@@ -5678,11 +6029,22 @@ DELIMITER should be one of TAB, PIPE, SEMICOLON, COLON, COMMA, SPACE, or auto."
     args))
 
 (defun emacs-anki--run-export (args)
-  (let* ((result (emacs-anki--rpc "export_file" args 120))
-         (count (or (alist-get 'count result nil nil #'equal) 0))
-         (path (or (alist-get 'path result nil nil #'equal)
-                   (alist-get 'path args nil nil #'equal))))
-    (message "Exported %s items to %s" count path)))
+  (when emacs-anki--export-running
+    (user-error "Export already running"))
+  (let* ((response (emacs-anki--rpc "export_start" args 20))
+         (job-id (alist-get 'jobId response nil nil #'equal))
+         (already-running (alist-get 'alreadyRunning response nil nil #'equal)))
+    (unless (and (stringp job-id) (not (string-empty-p job-id)))
+      (user-error "Failed to start export job"))
+    (setq emacs-anki--export-job-id job-id
+          emacs-anki--export-running t)
+    (emacs-anki--cancel-export-poll)
+    (setq emacs-anki--export-poll-timer
+          (run-at-time 0 emacs-anki-export-poll-interval #'emacs-anki--export-poll))
+    (if already-running
+        (message "Export already queued/running (job: %s)" job-id)
+      (message "Started export job: %s" job-id))
+    job-id))
 
 (defun emacs-anki-export-file (format path)
   "Export collection or deck to PATH using FORMAT.

@@ -7,6 +7,7 @@ import json
 import io
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -100,6 +101,8 @@ class Bridge:
         self._sync_auth = None
         self._sync_jobs: dict[str, dict[str, Any]] = {}
         self._sync_lock = threading.Lock()
+        self._export_jobs: dict[str, dict[str, Any]] = {}
+        self._export_lock = threading.Lock()
         self._study_started_at: dict[int, float] = {}
 
     @staticmethod
@@ -202,11 +205,20 @@ class Bridge:
             return False
 
     def _has_running_sync(self) -> bool:
-        with self._sync_lock:
-            return any(
-                job["state"] in {"queued", "running"}
-                for job in self._sync_jobs.values()
-            )
+        lock = getattr(self, "_sync_lock", None)
+        jobs = getattr(self, "_sync_jobs", None)
+        if lock is None or jobs is None:
+            return False
+        with lock:
+            return any(job["state"] in {"queued", "running"} for job in jobs.values())
+
+    def _has_running_export(self) -> bool:
+        lock = getattr(self, "_export_lock", None)
+        jobs = getattr(self, "_export_jobs", None)
+        if lock is None or jobs is None:
+            return False
+        with lock:
+            return any(job["state"] in {"queued", "running"} for job in jobs.values())
 
     def _study_card_type_info(self, card: Any) -> tuple[str, int | None]:
         try:
@@ -978,6 +990,77 @@ class Bridge:
             "count": int(count),
         }
 
+    def _export_worker(self, job_id: str, args: dict[str, Any]) -> None:
+        with self._export_lock:
+            job = self._export_jobs[job_id]
+            job["state"] = "running"
+            job["startedAt"] = time.time()
+
+        try:
+            result = self.export_file(args)
+            with self._export_lock:
+                job = self._export_jobs[job_id]
+                job["state"] = "completed"
+                job["finishedAt"] = time.time()
+                job["result"] = result
+                job["error"] = None
+        except Exception:
+            with self._export_lock:
+                job = self._export_jobs[job_id]
+                job["state"] = "failed"
+                job["finishedAt"] = time.time()
+                job["result"] = None
+                job["error"] = traceback.format_exc()
+
+    def export_start(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._has_running_sync():
+            raise RuntimeError("Sync in progress; retry after it completes")
+
+        with self._export_lock:
+            for existing_id, existing in self._export_jobs.items():
+                if existing["state"] in {"queued", "running"}:
+                    return {
+                        "jobId": existing_id,
+                        "state": existing["state"],
+                        "alreadyRunning": True,
+                    }
+
+            job_id = str(uuid.uuid4())
+            self._export_jobs[job_id] = {
+                "state": "queued",
+                "createdAt": time.time(),
+                "startedAt": None,
+                "finishedAt": None,
+                "result": None,
+                "error": None,
+            }
+
+        worker = threading.Thread(
+            target=self._export_worker,
+            args=(job_id, dict(args)),
+            daemon=True,
+        )
+        worker.start()
+        return {"jobId": job_id, "state": "queued", "alreadyRunning": False}
+
+    def export_poll(self, args: dict[str, Any]) -> dict[str, Any]:
+        job_id = str(args.get("jobId", "")).strip()
+        if not job_id:
+            raise ValueError("jobId is required")
+        with self._export_lock:
+            job = self._export_jobs.get(job_id)
+            if job is None:
+                raise ValueError(f"Unknown export job: {job_id}")
+            return {
+                "jobId": job_id,
+                "state": job["state"],
+                "createdAt": job["createdAt"],
+                "startedAt": job["startedAt"],
+                "finishedAt": job["finishedAt"],
+                "result": job["result"],
+                "error": job["error"],
+            }
+
     def _deck_id(self, args: dict[str, Any]) -> int:
         col = self._col_obj()
         raw_deck_id = args.get("deckId")
@@ -1252,6 +1335,42 @@ class Bridge:
             "mimeType": mime_type or "",
         }
 
+    def media_export(self, args: dict[str, Any]) -> dict[str, Any]:
+        filename = str(args.get("filename", "")).strip()
+        if not filename:
+            raise ValueError("filename is required")
+        if os.path.basename(filename) != filename:
+            raise ValueError("filename must not include path separators")
+
+        output_dir_raw = str(args.get("outputDir", "")).strip()
+        if not output_dir_raw:
+            raise ValueError("outputDir is required")
+        output_dir = os.path.abspath(os.path.expanduser(output_dir_raw))
+        os.makedirs(output_dir, exist_ok=True)
+
+        overwrite = bool(args.get("overwrite", False))
+        col = self._col_obj()
+        media_dir = Path(str(col.media.dir()))
+        source = media_dir / filename
+        if not source.exists() or not source.is_file():
+            raise ValueError(f"Media not found in collection: {filename}")
+
+        destination = Path(output_dir) / filename
+        copied = True
+        if destination.exists() and not overwrite:
+            copied = False
+        else:
+            shutil.copy2(source, destination)
+
+        mime_type, _ = mimetypes.guess_type(str(destination))
+        return {
+            "filename": filename,
+            "source": str(source),
+            "path": str(destination),
+            "copied": copied,
+            "mimeType": mime_type or "",
+        }
+
     def plugins_list(self) -> dict[str, Any]:
         collection_dir = Path(self.collection_path).parent
         addons_root = collection_dir / "addons21"
@@ -1410,6 +1529,9 @@ class Bridge:
                 job["error"] = traceback.format_exc()
 
     def sync_start(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._has_running_export():
+            raise RuntimeError("Export in progress; retry after it completes")
+
         email = str(args.get("email", ""))
         password = str(args.get("password", ""))
         endpoint = args.get("endpoint")
@@ -1468,11 +1590,14 @@ class Bridge:
         return self._sync_operation(email, password, endpoint, full_sync_mode)
 
     def dispatch(self, api: str, args: dict[str, Any]) -> Any:
-        if (
-            api not in {"bridge_ping", "sync_poll", "sync_start"}
-            and self._has_running_sync()
-        ):
-            raise RuntimeError("Sync in progress; retry after it completes")
+        if api not in {
+            "bridge_ping",
+            "sync_poll",
+            "sync_start",
+            "export_poll",
+            "export_start",
+        } and (self._has_running_sync() or self._has_running_export()):
+            raise RuntimeError("Background job in progress; retry after it completes")
         if api == "bridge_ping":
             return {
                 "status": "ok",
@@ -1525,6 +1650,10 @@ class Bridge:
             return self.import_csv_metadata(args)
         if api == "export_file":
             return self.export_file(args)
+        if api == "export_start":
+            return self.export_start(args)
+        if api == "export_poll":
+            return self.export_poll(args)
         if api == "browser_search":
             return self.browser_search(args)
         if api == "browser_card":
@@ -1539,6 +1668,8 @@ class Bridge:
             return self.note_update(args)
         if api == "media_import":
             return self.media_import(args)
+        if api == "media_export":
+            return self.media_export(args)
         if api == "note_tags_add":
             return self.note_tags_add(args)
         if api == "note_tags_remove":

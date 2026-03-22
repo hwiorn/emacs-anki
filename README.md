@@ -49,11 +49,14 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `M-x emacs-anki-org-sync-buffer`
     - `M-x emacs-anki-org-sync-buffer-async`
     - If subtree has `ANKI_NOTE_ID`, note is updated; otherwise note is created and `ANKI_NOTE_ID` is written back.
+    - Changed-only sync: when `ANKI_CONTENT_HASH` matches current normalized content, update is skipped (`emacs-anki-org-sync-update-changed-only`)
   - Anki -> Org import (style selectable, async):
     - `M-x emacs-anki-org-import-notes-async`
     - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote`) + max cards
     - Default style: `emacs-anki-org-import-note-style`
-    - Inserts at point and imports unique notes by `noteId` (dedupes multiple cards from same note)
+    - Imports unique notes by `noteId` (dedupes multiple cards from same note)
+    - Re-import upsert: existing `ANKI_NOTE_ID` subtree is updated in place, unchanged notes are skipped via `ANKI_CONTENT_HASH` (`emacs-anki-org-import-upsert-existing`)
+    - HTML-aware import: keeps code blocks as Org src/example blocks, rewrites media to `[[file:...]]`, and optionally copies media from Anki collection (`emacs-anki-org-import-download-media`)
   - Subtree contract:
     - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
     - Tag parsing: `ANKI_TAGS` accepts space/comma/newline separated tags; `:` and `::` are normalized to Anki hierarchy delimiter `::`
@@ -77,7 +80,8 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
       - Single-line: `>>`, `<<`, `<>`, `==`
       - Multi-line: `>>>`, `<<<`, `<><`
       - List/multiple-choice markers preserved for import-like authoring: `>>1.`, `<<1.`, `<>1.`, `>>A)`
-- Export: `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
+- Export (async): `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
+- Export (advanced, async): `M-x emacs-anki-export-file-advanced`
 - Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
 - CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)
 - Advanced export: `M-x emacs-anki-export-file-advanced` (format-specific media/scheduling/legacy and text-column toggles)

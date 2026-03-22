@@ -1,6 +1,7 @@
 import unittest
 import tempfile
 import os
+import threading
 
 from scripts.emacs_anki_bridge import Bridge
 
@@ -561,6 +562,108 @@ class BridgeBrowserCardTests(unittest.TestCase):
         self.assertEqual(count, 22)
         self.assertIsNone(bridge._col)
 
+    def test_export_start_returns_existing_running_job(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._sync_jobs = {}
+        bridge._sync_lock = threading.Lock()
+        bridge._export_jobs = {
+            "job-1": {
+                "state": "running",
+                "createdAt": 1.0,
+                "startedAt": 2.0,
+                "finishedAt": None,
+                "result": None,
+                "error": None,
+            }
+        }
+        bridge._export_lock = threading.Lock()
+
+        result = bridge.export_start({"path": "/tmp/out.apkg", "format": "apkg"})
+
+        self.assertEqual(result["jobId"], "job-1")
+        self.assertTrue(result["alreadyRunning"])
+        self.assertEqual(result["state"], "running")
+
+    def test_export_start_rejects_when_sync_running(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._sync_jobs = {
+            "sync-1": {
+                "state": "running",
+                "createdAt": 1.0,
+                "startedAt": 2.0,
+                "finishedAt": None,
+                "result": None,
+                "error": None,
+            }
+        }
+        bridge._sync_lock = threading.Lock()
+        bridge._export_jobs = {}
+        bridge._export_lock = threading.Lock()
+
+        with self.assertRaisesRegex(RuntimeError, "Sync in progress"):
+            bridge.export_start({"path": "/tmp/out.apkg", "format": "apkg"})
+
+    def test_export_worker_marks_job_completed(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._export_jobs = {
+            "job-1": {
+                "state": "queued",
+                "createdAt": 1.0,
+                "startedAt": None,
+                "finishedAt": None,
+                "result": None,
+                "error": None,
+            }
+        }
+        bridge._export_lock = threading.Lock()
+        bridge.export_file = lambda _args: {"count": 3, "path": "/tmp/out.apkg"}
+
+        bridge._export_worker("job-1", {"path": "/tmp/out.apkg", "format": "apkg"})
+
+        job = bridge._export_jobs["job-1"]
+        self.assertEqual(job["state"], "completed")
+        self.assertEqual(job["result"]["count"], 3)
+        self.assertIsNone(job["error"])
+
+    def test_export_poll_returns_job_status(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._export_jobs = {
+            "job-2": {
+                "state": "completed",
+                "createdAt": 1.0,
+                "startedAt": 2.0,
+                "finishedAt": 3.0,
+                "result": {"count": 5},
+                "error": None,
+            }
+        }
+        bridge._export_lock = threading.Lock()
+
+        status = bridge.export_poll({"jobId": "job-2"})
+
+        self.assertEqual(status["jobId"], "job-2")
+        self.assertEqual(status["state"], "completed")
+        self.assertEqual(status["result"]["count"], 5)
+
+    def test_dispatch_routes_export_start_and_poll(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge._has_running_export = lambda: False
+        bridge.export_start = lambda args: {
+            "jobId": "exp-1",
+            "state": "queued",
+            "args": args,
+        }
+        bridge.export_poll = lambda args: {"jobId": args["jobId"], "state": "completed"}
+
+        started = bridge.dispatch(
+            "export_start", {"path": "/tmp/out.apkg", "format": "apkg"}
+        )
+        polled = bridge.dispatch("export_poll", {"jobId": "exp-1"})
+
+        self.assertEqual(started["jobId"], "exp-1")
+        self.assertEqual(polled["state"], "completed")
+
 
 class BridgeMediaImportTests(unittest.TestCase):
     def test_media_import_returns_canonical_filename(self):
@@ -616,6 +719,58 @@ class BridgeMediaImportTests(unittest.TestCase):
             result = bridge.media_import({"path": tmp.name})
 
         self.assertEqual(result["filename"], "image (1).png")
+
+
+class BridgeMediaExportTests(unittest.TestCase):
+    def test_media_export_copies_collection_media_to_target_dir(self):
+        with (
+            tempfile.TemporaryDirectory() as media_dir,
+            tempfile.TemporaryDirectory() as out_dir,
+        ):
+            source = os.path.join(media_dir, "voice.mp3")
+            with open(source, "w", encoding="utf-8") as handle:
+                handle.write("mp3")
+
+            class _FakeMedia:
+                def dir(self):
+                    return media_dir
+
+            class _FakeCol:
+                def __init__(self):
+                    self.media = _FakeMedia()
+
+            bridge = Bridge.__new__(Bridge)
+            bridge._col = _FakeCol()
+            bridge._col_obj = lambda: bridge._col
+
+            result = bridge.media_export(
+                {"filename": "voice.mp3", "outputDir": out_dir}
+            )
+
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, "voice.mp3")))
+            self.assertEqual(result["filename"], "voice.mp3")
+            self.assertTrue(result["copied"])
+
+    def test_media_export_rejects_path_traversal_filename(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "must not include path separators"):
+            bridge.media_export({"filename": "../bad.mp3", "outputDir": "/tmp"})
+
+    def test_dispatch_routes_media_export(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge._has_running_export = lambda: False
+        bridge.media_export = lambda args: {
+            "filename": args["filename"],
+            "path": os.path.join(args["outputDir"], args["filename"]),
+            "copied": True,
+        }
+
+        result = bridge.dispatch(
+            "media_export", {"filename": "a.mp3", "outputDir": "/tmp"}
+        )
+
+        self.assertEqual(result["filename"], "a.mp3")
 
 
 class BridgeNoteUpdateTests(unittest.TestCase):
