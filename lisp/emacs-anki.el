@@ -259,6 +259,21 @@ Set to 0 to disable periodic sync."
                  (const :tag "Heading + body (anki-helper)" heading-body))
   :group 'emacs-anki)
 
+(defcustom emacs-anki-org-import-note-style 'field-headings
+  "Default style for anki->org import conversion.
+`field-headings' emits child headings per field (anki-editor style).
+`heading-body' maps heading to Front and body to Back/Text (anki-helper style).
+`remnote' maps heading to prompt and body to bullet-style answers."
+  :type '(choice (const :tag "Field headings (anki-editor)" field-headings)
+                 (const :tag "Heading + body (anki-helper)" heading-body)
+                 (const :tag "RemNote-like heading + bullets" remnote))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-import-chunk-size 15
+  "How many notes to import per async batch from Anki to Org."
+  :type 'integer
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-org-export-note-fields-on-push t
   "When non-nil, org note fields are exported to HTML before push/sync.
 Set to nil to send raw org text to Anki fields."
@@ -476,6 +491,8 @@ back to vertical for that render."
 (defvar emacs-anki--org-htmlize-available nil)
 (defvar emacs-anki--org-open-note-job nil)
 (defvar emacs-anki--org-open-note-timer nil)
+(defvar emacs-anki--org-import-job nil)
+(defvar emacs-anki--org-import-timer nil)
 
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
@@ -3769,6 +3786,191 @@ Search runs asynchronously over known org files."
                 :found nil))
     (message "Searching org files for ANKI_NOTE_ID=%s..." note-id)
     (emacs-anki--org-open-note-schedule-next)))
+
+(defun emacs-anki--org-import-style-from-choice (choice)
+  (pcase choice
+    ((or "field-headings" "anki-editor") 'field-headings)
+    ((or "heading-body" "anki-helper") 'heading-body)
+    ((or "remnote" "remnote-like") 'remnote)
+    (_ emacs-anki-org-import-note-style)))
+
+(defun emacs-anki--html-to-plain-text (value)
+  (let ((text (or value "")))
+    (if (and (string-match-p "<[[:alpha:]][^>]*>" text)
+             (fboundp 'libxml-parse-html-region))
+        (with-temp-buffer
+          (insert text)
+          (goto-char (point-min))
+          (condition-case _
+              (let ((dom (libxml-parse-html-region (point-min) (point-max))))
+                (erase-buffer)
+                (shr-insert-document dom)
+                (string-trim (buffer-string)))
+            (error (string-trim text))))
+      (string-trim text))))
+
+(defun emacs-anki--org-import-normalize-fields (fields)
+  (mapcar (lambda (pair)
+            (cons (car pair)
+                  (emacs-anki--html-to-plain-text (cdr pair))))
+          fields))
+
+(defun emacs-anki--org-import-heading (fields note-id)
+  (or (string-trim (or (alist-get "Front" fields nil nil #'equal) ""))
+      (string-trim (or (alist-get "Text" fields nil nil #'equal) ""))
+      (format "Imported note %d" note-id)))
+
+(defun emacs-anki--org-import-remnote-body (answer)
+  (let* ((raw (replace-regexp-in-string "<br\\s-*/?>" "\n" (or answer "") t t))
+         (lines (split-string raw "\n+" t "[ \t]+")))
+    (if lines
+        (mapconcat (lambda (line) (concat "- " line)) lines "\n")
+      "")))
+
+(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style)
+  (string-join
+   (delq nil
+         (list ":PROPERTIES:"
+               (format ":ANKI_DECK: %s" (or deck emacs-anki-org-default-deck))
+               (when (and note-type (not (string-empty-p note-type)))
+                 (format ":ANKI_NOTE_TYPE: %s" note-type))
+               (format ":ANKI_NOTE_ID: %d" note-id)
+               (when tags
+                 (format ":ANKI_TAGS: %s" (string-join tags " ")))
+               (format ":ANKI_STYLE: %s"
+                       (pcase style
+                         ('field-headings "field-headings")
+                         (_ "heading-body")))
+               ":END:"))
+   "\n"))
+
+(defun emacs-anki--org-import-render-note (card style)
+  (let* ((note-id (or (alist-get 'noteId card nil nil #'equal) 0))
+         (deck (alist-get 'deck card nil nil #'equal))
+         (note-type (alist-get 'noteType card nil nil #'equal))
+         (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
+         (fields (emacs-anki--org-import-normalize-fields
+                  (alist-get 'fields card nil nil #'equal)))
+         (heading (emacs-anki--org-import-heading fields note-id))
+         (body
+          (pcase style
+            ('field-headings
+             (mapconcat
+              (lambda (pair)
+                (format "** %s\n%s"
+                        (car pair)
+                        (or (cdr pair) "")))
+              fields
+              "\n"))
+            ('remnote
+             (emacs-anki--org-import-remnote-body
+              (or (alist-get "Back" fields nil nil #'equal)
+                  (alist-get "Text" fields nil nil #'equal)
+                  "")))
+            (_
+             (or (alist-get "Back" fields nil nil #'equal)
+                 (alist-get "Text" fields nil nil #'equal)
+                 "")))))
+    (concat "* " heading "\n"
+            (emacs-anki--org-import-note-properties deck note-type note-id tags style)
+            "\n"
+            (or body "")
+            "\n\n")))
+
+(defun emacs-anki--org-import-cancel-timer ()
+  (when (timerp emacs-anki--org-import-timer)
+    (cancel-timer emacs-anki--org-import-timer))
+  (setq emacs-anki--org-import-timer nil))
+
+(defun emacs-anki--org-import-schedule-next ()
+  (emacs-anki--org-import-cancel-timer)
+  (setq emacs-anki--org-import-timer
+        (run-at-time 0 nil #'emacs-anki--org-import-process-next)))
+
+(defun emacs-anki--org-import-finish ()
+  (let* ((job emacs-anki--org-import-job)
+         (imported (or (plist-get job :imported) 0))
+         (failed (or (plist-get job :failed) 0)))
+    (emacs-anki--org-import-cancel-timer)
+    (setq emacs-anki--org-import-job nil)
+    (message "Org import done: imported %d, failed %d" imported failed)))
+
+(defun emacs-anki--org-import-process-next ()
+  (let* ((job emacs-anki--org-import-job)
+         (pending (plist-get job :pending-card-ids))
+         (style (plist-get job :style))
+         (marker (plist-get job :target-marker))
+         (batch (max 1 emacs-anki-org-import-chunk-size))
+         (imported (or (plist-get job :imported) 0))
+         (failed (or (plist-get job :failed) 0)))
+    (if (or (null job) (null pending) (not (markerp marker)) (null (marker-buffer marker)))
+        (emacs-anki--org-import-finish)
+      (dotimes (_ batch)
+        (when pending
+          (let ((card-id (car pending)))
+            (setq pending (cdr pending))
+            (condition-case _
+                (let* ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
+                       (text (emacs-anki--org-import-render-note card style)))
+                  (with-current-buffer (marker-buffer marker)
+                    (save-excursion
+                      (goto-char marker)
+                      (insert text)
+                      (set-marker marker (point))))
+                  (setq imported (1+ imported)))
+              (error
+               (setq failed (1+ failed)))))))
+      (setq emacs-anki--org-import-job (plist-put job :pending-card-ids pending))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :imported imported))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :failed failed))
+      (if pending
+          (emacs-anki--org-import-schedule-next)
+        (emacs-anki--org-import-finish)))))
+
+(defun emacs-anki--org-import-note-card-ids (query limit)
+  (let* ((result (emacs-anki--rpc "browser_search"
+                                  `((query . ,query)
+                                    (limit . ,limit))
+                                  20))
+         (rows (alist-get 'rows result nil nil #'equal))
+         (seen (make-hash-table :test 'equal))
+         card-ids)
+    (dolist (row rows)
+      (let ((note-id (alist-get 'noteId row nil nil #'equal))
+            (card-id (alist-get 'cardId row nil nil #'equal)))
+        (when (and note-id card-id (not (gethash note-id seen)))
+          (puthash note-id t seen)
+          (push card-id card-ids))))
+    (nreverse card-ids)))
+
+(defun emacs-anki-org-import-notes-async (query style limit)
+  "Import notes from Anki search QUERY into current org buffer asynchronously.
+STYLE selects subtree layout: field-headings, heading-body, or remnote.
+LIMIT controls max cards fetched from Anki browser search." 
+  (interactive
+   (let* ((query (string-trim (read-string "Anki search query: ")))
+          (style-choice (completing-read "Import style: "
+                                         '("field-headings" "heading-body" "remnote")
+                                         nil t nil nil
+                                         (symbol-name emacs-anki-org-import-note-style)))
+          (limit (read-number "Max cards to scan: " 500)))
+     (list query (emacs-anki--org-import-style-from-choice style-choice) limit)))
+  (unless (derived-mode-p 'org-mode)
+    (user-error "Org import command must run in org-mode buffer"))
+  (when (string-empty-p query)
+    (user-error "Query is required"))
+  (let ((card-ids (emacs-anki--org-import-note-card-ids query limit)))
+    (unless card-ids
+      (user-error "No notes found for query: %s" query))
+    (emacs-anki--org-import-cancel-timer)
+    (setq emacs-anki--org-import-job
+          (list :pending-card-ids card-ids
+                :style style
+                :target-marker (copy-marker (point) t)
+                :imported 0
+                :failed 0))
+    (message "Importing %d notes to org (%s)..." (length card-ids) style)
+    (emacs-anki--org-import-schedule-next)))
 
 (defvar emacs-anki-card-mode-map
   (let ((map (make-sparse-keymap)))

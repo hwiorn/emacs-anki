@@ -49,6 +49,11 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `M-x emacs-anki-org-sync-buffer`
     - `M-x emacs-anki-org-sync-buffer-async`
     - If subtree has `ANKI_NOTE_ID`, note is updated; otherwise note is created and `ANKI_NOTE_ID` is written back.
+  - Anki -> Org import (style selectable, async):
+    - `M-x emacs-anki-org-import-notes-async`
+    - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote`) + max cards
+    - Default style: `emacs-anki-org-import-note-style`
+    - Inserts at point and imports unique notes by `noteId` (dedupes multiple cards from same note)
   - Subtree contract:
     - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
     - Tag parsing: `ANKI_TAGS` accepts space/comma/newline separated tags; `:` and `::` are normalized to Anki hierarchy delimiter `::`
