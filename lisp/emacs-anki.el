@@ -301,6 +301,23 @@ For example `(?*)' treats `*word*' as `{{c1::word}}' in Cloze notes."
   :type '(repeat character)
   :group 'emacs-anki)
 
+(defcustom emacs-anki-org-enable-inline-card-syntax t
+  "When non-nil, parse inline RemNote-like card delimiters in Front text.
+Supported delimiters are `>>', `<<', `<>', `>>>', `<<<', `<><',
+`>>1.', `<<1.', `<>1.', and `>>A)'."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-tags-from-deck-default 'none
+  "Default policy for deriving tags from `ANKI_DECK'.
+`none' disables deck-derived tags.
+`full' adds one tag equal to the full deck path.
+`path' adds cumulative hierarchical tags from deck segments."
+  :type '(choice (const :tag "Disabled" none)
+                 (const :tag "Full deck tag" full)
+                 (const :tag "Hierarchical path tags" path))
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-org-create-chunk-size 50
   "Number of org-derived notes to create per batch RPC call."
   :type 'integer
@@ -4163,10 +4180,64 @@ When QUERY is non-nil, set the browser query before refreshing."
     (and (not (string-empty-p text))
          (split-string text "[ \t]+" t))))
 
+(defun emacs-anki--normalize-tag-delimiter (tag)
+  (let ((value (string-trim (or tag ""))))
+    (when (not (string-empty-p value))
+      (setq value (replace-regexp-in-string "\\(?:[:]+\\)" "::" value))
+      (setq value (replace-regexp-in-string "\\`::+" "" value))
+      (setq value (replace-regexp-in-string "::+\\'" "" value))
+      (when (not (string-empty-p value))
+        value))))
+
+(defun emacs-anki--normalize-tags (tags)
+  (let ((seen (make-hash-table :test 'equal))
+        normalized)
+    (dolist (tag tags)
+      (let ((value (emacs-anki--normalize-tag-delimiter tag)))
+        (when (and value (not (gethash value seen)))
+          (puthash value t seen)
+          (push value normalized))))
+    (nreverse normalized)))
+
 (defun emacs-anki--org-note-tags (raw)
   (let ((text (string-trim (or raw ""))))
-    (and (not (string-empty-p text))
-         (split-string text "[, \t\n]+" t))))
+    (let ((tags (and (not (string-empty-p text))
+                     (split-string text "[, \t\n]+" t))))
+      (when tags
+        (emacs-anki--normalize-tags tags)))))
+
+(defun emacs-anki--org-tags-from-deck-mode ()
+  (let* ((raw (string-trim (or (org-entry-get (point) "ANKI_TAGS_FROM_DECK" t) "")))
+         (value (downcase raw)))
+    (pcase value
+      ((or "" "default") emacs-anki-org-tags-from-deck-default)
+      ((or "none" "off" "false" "0" "no" "nil") 'none)
+      ((or "full" "on" "true" "1" "yes") 'full)
+      ((or "path" "tree" "subtree" "hierarchy") 'path)
+      (_ (user-error "Unknown ANKI_TAGS_FROM_DECK: %s" raw)))))
+
+(defun emacs-anki--org-deck-tags (deck mode)
+  (let* ((parts (split-string (string-trim (or deck "")) "::" t))
+         tags)
+    (pcase mode
+      ('none nil)
+      ('full
+       (when parts
+         (setq tags (list (string-join parts "::")))))
+      ('path
+       (let ((acc nil))
+         (dolist (part parts)
+           (setq acc (append acc (list part)))
+           (push (string-join acc "::") tags))
+         (setq tags (nreverse tags))))
+      (_ nil))
+    (when tags
+      (emacs-anki--normalize-tags tags))))
+
+(defun emacs-anki--merge-note-tags (tags deck-tags)
+  (let ((combined (append tags deck-tags)))
+    (when combined
+      (emacs-anki--normalize-tags combined))))
 
 (defun emacs-anki--org-style-from-entry ()
   (let ((raw (string-trim (or (org-entry-get (point) "ANKI_STYLE" t) ""))))
@@ -4381,6 +4452,133 @@ When QUERY is non-nil, set the browser query before refreshing."
        :html-preamble nil
        :html-postamble nil))))
 
+(defun emacs-anki--org-cloze-next-index (used)
+  (let ((index 1))
+    (while (gethash index used)
+      (setq index (1+ index)))
+    (puthash index t used)
+    index))
+
+(defun emacs-anki--org-cloze-collect-explicit-indices (text)
+  (let ((used (make-hash-table :test 'eql))
+        (start 0))
+    (while (and text
+                (string-match "{{\\([^{}]+\\)}}" text start))
+      (let* ((end (match-end 0))
+             (token (string-trim (or (match-string 1 text) "")))
+             (idx
+              (cond
+               ((string-match "\\`c\\([0-9]+\\)::" token)
+                (string-to-number (match-string 1 token)))
+               ((string-match "\\`\\([0-9]+\\)::" token)
+                (string-to-number (match-string 1 token)))
+               (t nil))))
+        (when (and idx (> idx 0))
+          (puthash idx t used))
+        (setq start end)))
+    used))
+
+(defun emacs-anki--org-cloze-normalize-token (token used)
+  (cond
+   ((or (null token) (string-empty-p token)) nil)
+   ((string-match "\\`c\\([0-9]+\\)::\\(.+\\)\\'" token)
+    (let ((index (string-to-number (match-string 1 token)))
+          (content (match-string 2 token)))
+      (puthash index t used)
+      (format "{{c%d::%s}}" index content)))
+   ((string-match "\\`\\([0-9]+\\)::\\(.+\\)\\'" token)
+    (let ((index (string-to-number (match-string 1 token)))
+          (content (match-string 2 token)))
+      (puthash index t used)
+      (format "{{c%d::%s}}" index content)))
+   ((string-match "::" token)
+    (let* ((separator (match-beginning 0))
+           (term (string-trim (substring token 0 separator)))
+           (hint (string-trim (substring token (+ separator 2))))
+           (index (emacs-anki--org-cloze-next-index used)))
+      (if (or (string-empty-p term) (string-empty-p hint))
+          nil
+        (format "{{c%d::%s::%s}}" index term hint))))
+   (t
+    (let ((content (string-trim token)))
+      (if (string-empty-p content)
+          nil
+        (let ((index (emacs-anki--org-cloze-next-index used)))
+          (format "{{c%d::%s}}" index content)))))))
+
+(defun emacs-anki--org-cloze-normalize-text (text)
+  (if (or (null text) (string-empty-p text))
+      (cons text 0)
+    (let ((value text)
+          (used (emacs-anki--org-cloze-collect-explicit-indices text))
+          (start 0)
+          (pieces nil)
+          (max-index 0))
+      (while (string-match "{{\\([^{}]+\\)}}" value start)
+        (let* ((beg (match-beginning 0))
+               (end (match-end 0))
+               (token (string-trim (or (match-string 1 value) "")))
+               (replacement (emacs-anki--org-cloze-normalize-token token used)))
+          (push (substring value start beg) pieces)
+          (push (or replacement (match-string 0 value)) pieces)
+          (setq start end)))
+      (push (substring value start) pieces)
+      (setq value (apply #'concat (nreverse pieces)))
+      (maphash (lambda (k _v)
+                 (setq max-index (max max-index k)))
+               used)
+      (cons value max-index))))
+
+(defun emacs-anki--org-cloze-target-field-p (name style)
+  (or (equal name "Text")
+      (and (eq style 'field-headings) (equal name "Front"))))
+
+(defun emacs-anki--org-field-merge-primary-with-body (primary body)
+  (let ((left (string-trim (or primary "")))
+        (right (string-trim (or body ""))))
+    (cond
+     ((and (string-empty-p left) (string-empty-p right)) "")
+     ((string-empty-p left) right)
+     ((string-empty-p right) left)
+     (t (concat left "\n" right)))))
+
+(defun emacs-anki--org-inline-card-delimiter-match (value)
+  (when value
+    (let* ((tokens '("<<1." "<>1." ">>1." ">>A)" "<<<" "<><" ">>>" "==" "<<" "<>" "><" ">>"))
+           (pattern (concat "\\`\\(.*?\\)\\s-*\\(" (regexp-opt tokens) "\\)\\s-*\\(.*\\)\\'")))
+      (when (string-match pattern value)
+        (list (string-trim (match-string 1 value))
+              (match-string 2 value)
+              (string-trim (match-string 3 value)))))))
+
+(defun emacs-anki--org-apply-inline-card-syntax (fields note-type)
+  (if (or (not emacs-anki-org-enable-inline-card-syntax)
+          (emacs-anki--org-note-type-cloze-p note-type))
+      fields
+    (let* ((front (alist-get "Front" fields nil nil #'equal))
+           (back (alist-get "Back" fields nil nil #'equal))
+           (match (emacs-anki--org-inline-card-delimiter-match front)))
+      (if (null match)
+          fields
+        (pcase-let* ((`(,lhs ,token ,rhs) match)
+                     (reverse-token (member token '("<<" "<<<" "<<1.")))
+                     (forward-text (emacs-anki--org-field-merge-primary-with-body rhs back))
+                     (reverse-text (emacs-anki--org-field-merge-primary-with-body lhs ""))
+                     (new-front (if reverse-token
+                                    (if (string-empty-p forward-text) rhs forward-text)
+                                  lhs))
+                     (new-back (if reverse-token
+                                   reverse-text
+                                 (if (string-empty-p forward-text)
+                                     back
+                                   forward-text))))
+          (mapcar (lambda (field)
+                    (pcase (car field)
+                      ("Front" (cons "Front" (or new-front "")))
+                      ("Back" (cons "Back" (or new-back "")))
+                      (_ field)))
+                  fields))))))
+
 (defun emacs-anki--org-cloze-transform-emphasis (text &optional start-index)
   (if (or (null emacs-anki-org-cloze-emphasis-markers)
           (null text)
@@ -4404,18 +4602,26 @@ When QUERY is non-nil, set the browser query before refreshing."
 
 (defun emacs-anki--org-normalize-fields (fields note-type source-dir export-html style)
   (let ((cloze-counter 0)
+        (fields (emacs-anki--org-apply-inline-card-syntax fields note-type))
         normalized)
     (dolist (field fields)
       (let* ((name (car field))
              (value (or (cdr field) ""))
              (value
               (if (and (emacs-anki--org-note-type-cloze-p note-type)
-                       (eq emacs-anki-org-cloze-syntax-style 'emphasis)
-                       (or (equal name "Text")
-                           (and (eq style 'field-headings) (equal name "Front"))))
+                       (emacs-anki--org-cloze-target-field-p name style))
                   (pcase-let ((`(,converted . ,next-counter)
-                               (emacs-anki--org-cloze-transform-emphasis value cloze-counter)))
-                    (setq cloze-counter next-counter)
+                               (emacs-anki--org-cloze-normalize-text value)))
+                    (setq cloze-counter (max cloze-counter next-counter))
+                    converted)
+                value))
+             (value
+              (if (and (emacs-anki--org-note-type-cloze-p note-type)
+                       (eq emacs-anki-org-cloze-syntax-style 'emphasis)
+                       (emacs-anki--org-cloze-target-field-p name style))
+                   (pcase-let ((`(,converted . ,next-counter)
+                                (emacs-anki--org-cloze-transform-emphasis value cloze-counter)))
+                     (setq cloze-counter next-counter)
                     converted)
                 value))
              (value
@@ -4440,6 +4646,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                                    "")))
            (note-type (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
            (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
+           (tags-from-deck-mode (emacs-anki--org-tags-from-deck-mode))
+           (deck-tags (emacs-anki--org-deck-tags deck tags-from-deck-mode))
+           (tags (emacs-anki--merge-note-tags tags deck-tags))
            (style (emacs-anki--org-style-from-entry))
            (export-html (emacs-anki--org-field-format-enabled-p))
            (source-dir (file-name-directory (or (buffer-file-name) default-directory)))

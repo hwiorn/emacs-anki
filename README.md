@@ -50,7 +50,12 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `M-x emacs-anki-org-sync-buffer-async`
     - If subtree has `ANKI_NOTE_ID`, note is updated; otherwise note is created and `ANKI_NOTE_ID` is written back.
   - Subtree contract:
-    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
+    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_TAGS_FROM_DECK`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
+    - Tag parsing: `ANKI_TAGS` accepts space/comma/newline separated tags; `:` and `::` are normalized to Anki hierarchy delimiter `::`
+    - Deck-linked tags (`ANKI_TAGS_FROM_DECK`):
+      - `none` (default): do not derive tags from deck
+      - `full`: add one tag equal to full deck path (e.g. `Lang::Japanese::N5`)
+      - `path`: add hierarchical path tags (`Lang`, `Lang::Japanese`, `Lang::Japanese::N5`)
     - Style resolution: subtree `ANKI_STYLE` -> `emacs-anki-org-note-style`
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
@@ -61,8 +66,13 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Org attachment links are supported in media rewrite (`attachment:foo.png`, `attachment:voice.mp3`)
     - Cloze authoring:
       - Native mode (`emacs-anki-org-cloze-syntax-style=native`): write `{{c1::...}}` directly
+      - Native shorthand is also accepted and normalized: `{{term}}`, `{{term::hint}}`, `{{1::term::hint}}`, `{{c1::term::hint}}`
       - Emphasis mode (`...=emphasis`): configured emphasis markers (default `*text*`) are converted to incremental cloze in Cloze `Text` field
       - Cloze hints are preserved/supported: use native `{{c1::text::hint}}` or emphasis form `*text::hint*`
+    - Inline Basic-card delimiters in `Front` text are supported when `emacs-anki-org-enable-inline-card-syntax` is non-nil:
+      - Single-line: `>>`, `<<`, `<>`, `==`
+      - Multi-line: `>>>`, `<<<`, `<><`
+      - List/multiple-choice markers preserved for import-like authoring: `>>1.`, `<<1.`, `<>1.`, `>>A)`
 - Export: `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
 - Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
 - CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)
