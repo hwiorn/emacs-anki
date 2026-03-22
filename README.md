@@ -55,10 +55,13 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
+    - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
     - Local media links in exported HTML are imported via bridge media API and rewritten to Anki tokens (`<img src="...">`, `[sound:...]`)
+    - Org attachment links are supported in media rewrite (`attachment:foo.png`, `attachment:voice.mp3`)
     - Cloze authoring:
       - Native mode (`emacs-anki-org-cloze-syntax-style=native`): write `{{c1::...}}` directly
       - Emphasis mode (`...=emphasis`): configured emphasis markers (default `*text*`) are converted to incremental cloze in Cloze `Text` field
+      - Cloze hints are preserved/supported: use native `{{c1::text::hint}}` or emphasis form `*text::hint*`
 - Export: `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
 - Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
 - CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)

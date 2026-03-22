@@ -1187,6 +1187,42 @@
           (should (= (length calls) 2)))
       (delete-directory temp-dir t))))
 
+(ert-deftest emacs-anki-org-rewrite-html-media-imports-org-attachment-links ()
+  (let ((temp-dir (make-temp-file "emacs-anki-org-attach" t)))
+    (unwind-protect
+        (let* ((img-path (expand-file-name "attach-image.png" temp-dir))
+               (audio-path (expand-file-name "attach-audio.mp3" temp-dir))
+               (html "<p><img src=\"attachment:attach-image.png\"></p><p><a href=\"attachment:attach-audio.mp3\">audio</a></p>")
+               (calls nil)
+               output)
+          (with-temp-file img-path (insert "png"))
+          (with-temp-file audio-path (insert "mp3"))
+          (cl-letf (((symbol-function 'org-attach-expand)
+                     (lambda (name)
+                       (expand-file-name name temp-dir)))
+                    ((symbol-function 'emacs-anki--rpc)
+                     (lambda (api args &optional _timeout)
+                       (push (list api args) calls)
+                       (pcase api
+                         ("media_import"
+                          (let* ((path (alist-get 'path args nil nil #'equal))
+                                 (name (file-name-nondirectory path)))
+                            `((filename . ,name))))
+                         (_ (error "Unexpected API %s" api))))))
+            (setq output (emacs-anki--org-rewrite-html-media html temp-dir)))
+          (should (string-match-p "<img[^>]*src=\"attach-image.png\"" output))
+          (should (string-match-p "\\[sound:attach-audio.mp3\\]" output))
+          (should (= (length calls) 2)))
+      (delete-directory temp-dir t))))
+
+(ert-deftest emacs-anki-org-export-string-html-disables-fontify-when-configured ()
+  (let ((emacs-anki-org-fontify-src-blocks nil)
+        (emacs-anki-org-src-htmlize-output-type 'inline-css)
+        (html (emacs-anki--org-export-string-html
+               "#+begin_src emacs-lisp\n(message \"hi\")\n#+end_src")))
+    (should (string-match-p "<pre class=\"src" html))
+    (should-not (string-match-p "font-lock-" html))))
+
 (ert-deftest emacs-anki-org-normalize-fields-converts-emphasis-to-cloze-when-enabled ()
   (let ((emacs-anki-org-export-note-fields-on-push nil)
         (emacs-anki-org-cloze-syntax-style 'emphasis)
@@ -1195,6 +1231,15 @@
            (normalized (emacs-anki--org-normalize-fields fields "Cloze" default-directory nil 'field-headings)))
       (should (equal (alist-get "Text" normalized nil nil #'equal)
                      "{{c1::Canberra}} was founded in {{c2::1913}}.")))))
+
+(ert-deftest emacs-anki-org-normalize-fields-converts-emphasis-hint-to-cloze-hint ()
+  (let ((emacs-anki-org-export-note-fields-on-push nil)
+        (emacs-anki-org-cloze-syntax-style 'emphasis)
+        (emacs-anki-org-cloze-emphasis-markers '(?*)))
+    (let* ((fields '(("Text" . "*Paris::capital hint* is in France.")))
+           (normalized (emacs-anki--org-normalize-fields fields "Cloze" default-directory nil 'field-headings)))
+      (should (equal (alist-get "Text" normalized nil nil #'equal)
+                     "{{c1::Paris::capital hint}} is in France.")))))
 
 (ert-deftest emacs-anki-org-push-buffer-sync-uses-notes-create-batch ()
   (with-temp-buffer

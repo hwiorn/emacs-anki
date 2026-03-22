@@ -22,7 +22,9 @@
 (declare-function org-end-of-meta-data "org" (&optional epom))
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
 (declare-function org-entry-put "org" (pom property value))
+(declare-function org-attach-expand "org-attach" (file))
 (declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
+(defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
   (when (and vendor-dir (file-directory-p vendor-dir))
@@ -260,6 +262,21 @@ Set to 0 to disable periodic sync."
   "When non-nil, org note fields are exported to HTML before push/sync.
 Set to nil to send raw org text to Anki fields."
   :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-fontify-src-blocks t
+  "When non-nil, export BEGIN_SRC blocks with htmlize when available.
+If htmlize is unavailable, source blocks are exported as plain text HTML."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-src-htmlize-output-type 'inline-css
+  "Value for `org-html-htmlize-output-type' during org field export.
+Use `inline-css' for self-contained colorized code in Anki HTML fields.
+Set to nil to disable htmlize-based source fontification."
+  :type '(choice (const :tag "No htmlize fontification" nil)
+                 (const :tag "Class-based CSS" css)
+                 (const :tag "Inline CSS" inline-css))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-cloze-syntax-style 'native
@@ -4224,6 +4241,18 @@ When QUERY is non-nil, set the browser query before refreshing."
 (defun emacs-anki--org-remote-link-p (target)
   (string-match-p "\\`\\(?:https?\\|data\\|mailto\\):" (or target "")))
 
+(defun emacs-anki--org-attachment-link-p (target)
+  (string-prefix-p "attachment:" (or target "")))
+
+(defun emacs-anki--org-resolve-attachment-path (target)
+  (let ((name (string-trim (substring (or target "") (length "attachment:")))))
+    (when (and (not (string-empty-p name))
+               (require 'org-attach nil t)
+               (fboundp 'org-attach-expand))
+      (condition-case nil
+          (org-attach-expand name)
+        (error nil)))))
+
 (defun emacs-anki--org-resolve-media-path (target source-dir)
   (let ((value (string-trim (or target ""))))
     (cond
@@ -4231,6 +4260,8 @@ When QUERY is non-nil, set the browser query before refreshing."
           (emacs-anki--org-remote-link-p value)
           (string-prefix-p "#" value))
       nil)
+     ((emacs-anki--org-attachment-link-p value)
+      (emacs-anki--org-resolve-attachment-path value))
      ((string-prefix-p "file://" value)
       (url-unhex-string (substring value (length "file://"))))
      ((string-prefix-p "file:" value)
@@ -4275,16 +4306,22 @@ When QUERY is non-nil, set the browser query before refreshing."
 (defun emacs-anki--org-export-string-html (text)
   (require 'ox)
   (require 'ox-html)
-  (org-export-string-as
-   (or text "")
-   'html
-   t
-   '(:with-toc nil
-     :with-tags nil
-     :with-priority nil
-     :section-numbers nil
-     :html-preamble nil
-     :html-postamble nil)))
+  (let ((org-html-htmlize-output-type
+         (if (and emacs-anki-org-fontify-src-blocks
+                  emacs-anki-org-src-htmlize-output-type
+                  (require 'htmlize nil t))
+             emacs-anki-org-src-htmlize-output-type
+           nil)))
+    (org-export-string-as
+     (or text "")
+     'html
+     t
+     '(:with-toc nil
+       :with-tags nil
+       :with-priority nil
+       :section-numbers nil
+       :html-preamble nil
+       :html-postamble nil))))
 
 (defun emacs-anki--org-cloze-transform-emphasis (text &optional start-index)
   (if (or (null emacs-anki-org-cloze-emphasis-markers)
