@@ -309,16 +309,6 @@ Supported delimiters are `>>', `<<', `<>', `>>>', `<<<', `<><',
   :type 'boolean
   :group 'emacs-anki)
 
-(defcustom emacs-anki-org-tags-from-deck-default 'none
-  "Default policy for deriving tags from `ANKI_DECK'.
-`none' disables deck-derived tags.
-`full' adds one tag equal to the full deck path.
-`path' adds cumulative hierarchical tags from deck segments."
-  :type '(choice (const :tag "Disabled" none)
-                 (const :tag "Full deck tag" full)
-                 (const :tag "Hierarchical path tags" path))
-  :group 'emacs-anki)
-
 (defcustom emacs-anki-org-note-search-paths nil
   "Optional file/dir paths used when locating Org notes from cards.
 When nil, emacs-anki uses `org-agenda-files' if available.
@@ -3627,12 +3617,13 @@ When DECK is non-nil, study that deck."
           (when card-id
             (alist-get 'noteId (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20) nil nil #'equal))))))
 
-(defun emacs-anki--org-note-search-files ()
-  (let* ((roots
-          (or emacs-anki-org-note-search-paths
-              (and (fboundp 'org-agenda-files)
-                   (ignore-errors (org-agenda-files t)))))
-         files)
+(defun emacs-anki--org-note-search-roots ()
+  (or emacs-anki-org-note-search-paths
+      (and (fboundp 'org-agenda-files)
+           (ignore-errors (org-agenda-files t)))))
+
+(defun emacs-anki--org-note-search-files (roots)
+  (let (files)
     (dolist (root roots)
       (let ((path (expand-file-name root)))
         (cond
@@ -3641,6 +3632,39 @@ When DECK is non-nil, study that deck."
          ((file-directory-p path)
           (setq files (append (directory-files-recursively path "\\.org\\'") files))))))
     (delete-dups (nreverse files))))
+
+(defun emacs-anki--org-note-search-pattern (note-id)
+  (format "^[[:space:]]*\\(?:#\\+\\|:\\)\\(?:ANKI_NOTE_ID\\|ATTR_ID\\):[[:space:]]*\"?%d\"?\\b" note-id))
+
+(defun emacs-anki--org-first-match-from-output (text)
+  (when (and (stringp text)
+             (string-match "^\\(.+?\\):\\([0-9]+\\):" text))
+    (cons (match-string 1 text)
+          (string-to-number (match-string 2 text)))))
+
+(defun emacs-anki--org-note-search-ripgrep (note-id roots)
+  (when (executable-find "rg")
+    (let* ((pattern (emacs-anki--org-note-search-pattern note-id))
+           (args (append '("--no-messages" "--line-number" "--max-count" "1" "--glob" "*.org" "-e")
+                         (list pattern)
+                         roots)))
+      (with-temp-buffer
+        (when (zerop (apply #'process-file "rg" nil t nil args))
+          (emacs-anki--org-first-match-from-output (buffer-string)))))))
+
+(defun emacs-anki--org-note-search-grep (note-id roots)
+  (when (executable-find "grep")
+    (let* ((pattern (emacs-anki--org-note-search-pattern note-id))
+           (args (append '("-R" "-n" "-m" "1" "-E" "--include=*.org")
+                         (list pattern)
+                         roots)))
+      (with-temp-buffer
+        (when (zerop (apply #'process-file "grep" nil t nil args))
+          (emacs-anki--org-first-match-from-output (buffer-string)))))))
+
+(defun emacs-anki--org-note-search-external (note-id roots)
+  (or (emacs-anki--org-note-search-ripgrep note-id roots)
+      (emacs-anki--org-note-search-grep note-id roots)))
 
 (defun emacs-anki--org-note-id-line-in-file (file note-id)
   (when (and (stringp file) (file-readable-p file))
@@ -3682,6 +3706,8 @@ When DECK is non-nil, study that deck."
 
 (defun emacs-anki--org-open-note-process-next ()
   (let* ((job emacs-anki--org-open-note-job)
+         (phase (plist-get job :phase))
+         (roots (plist-get job :roots))
          (pending (plist-get job :pending-files))
          (note-id (plist-get job :note-id))
          (scanned (or (plist-get job :scanned) 0))
@@ -3689,33 +3715,46 @@ When DECK is non-nil, study that deck."
          found)
     (if (or (null job) (null pending))
         (emacs-anki--org-open-note-finish)
-      (dotimes (_ batch)
-        (when (and pending (not found))
-          (let* ((file (car pending))
-                 (line (emacs-anki--org-note-id-line-in-file file note-id)))
-            (setq pending (cdr pending)
-                  scanned (1+ scanned))
-            (when line
-              (setq found (cons file line))))))
-      (setq emacs-anki--org-open-note-job
-            (plist-put job :pending-files pending))
-      (setq emacs-anki--org-open-note-job
-            (plist-put emacs-anki--org-open-note-job :scanned scanned))
-      (if found
-          (progn
-            (setq emacs-anki--org-open-note-job
-                  (plist-put emacs-anki--org-open-note-job :found found))
-            (emacs-anki--org-open-note-finish))
-        (if pending
-            (emacs-anki--org-open-note-schedule-next)
-          (emacs-anki--org-open-note-finish))))))
+      (pcase phase
+        ('external
+         (setq found (emacs-anki--org-note-search-external note-id roots))
+         (if found
+             (progn
+               (setq emacs-anki--org-open-note-job
+                     (plist-put job :found found))
+               (emacs-anki--org-open-note-finish))
+           (setq emacs-anki--org-open-note-job
+                 (plist-put job :phase 'fallback))
+           (emacs-anki--org-open-note-schedule-next)))
+        (_
+         (dotimes (_ batch)
+           (when (and pending (not found))
+             (let* ((file (car pending))
+                    (line (emacs-anki--org-note-id-line-in-file file note-id)))
+               (setq pending (cdr pending)
+                     scanned (1+ scanned))
+               (when line
+                 (setq found (cons file line))))))
+         (setq emacs-anki--org-open-note-job
+               (plist-put job :pending-files pending))
+         (setq emacs-anki--org-open-note-job
+               (plist-put emacs-anki--org-open-note-job :scanned scanned))
+         (if found
+             (progn
+               (setq emacs-anki--org-open-note-job
+                     (plist-put emacs-anki--org-open-note-job :found found))
+               (emacs-anki--org-open-note-finish))
+           (if pending
+               (emacs-anki--org-open-note-schedule-next)
+             (emacs-anki--org-open-note-finish))))))))
 
 (defun emacs-anki-open-org-note ()
   "Open Org subtree corresponding to the current card's note ID.
 Search runs asynchronously over known org files."
   (interactive)
   (let* ((note-id (emacs-anki--card-context-note-id))
-         (files (emacs-anki--org-note-search-files)))
+         (roots (emacs-anki--org-note-search-roots))
+         (files (emacs-anki--org-note-search-files roots)))
     (unless (and (numberp note-id) (> note-id 0))
       (user-error "No noteId available in current context"))
     (unless files
@@ -3723,6 +3762,8 @@ Search runs asynchronously over known org files."
     (emacs-anki--org-open-note-cancel-timer)
     (setq emacs-anki--org-open-note-job
           (list :note-id note-id
+                :roots roots
+                :phase 'external
                 :pending-files files
                 :scanned 0
                 :found nil))
@@ -4334,39 +4375,6 @@ When QUERY is non-nil, set the browser query before refreshing."
       (when tags
         (emacs-anki--normalize-tags tags)))))
 
-(defun emacs-anki--org-tags-from-deck-mode ()
-  (let* ((raw (string-trim (or (org-entry-get (point) "ANKI_TAGS_FROM_DECK" t) "")))
-         (value (downcase raw)))
-    (pcase value
-      ((or "" "default") emacs-anki-org-tags-from-deck-default)
-      ((or "none" "off" "false" "0" "no" "nil") 'none)
-      ((or "full" "on" "true" "1" "yes") 'full)
-      ((or "path" "tree" "subtree" "hierarchy") 'path)
-      (_ (user-error "Unknown ANKI_TAGS_FROM_DECK: %s" raw)))))
-
-(defun emacs-anki--org-deck-tags (deck mode)
-  (let* ((parts (split-string (string-trim (or deck "")) "::" t))
-         tags)
-    (pcase mode
-      ('none nil)
-      ('full
-       (when parts
-         (setq tags (list (string-join parts "::")))))
-      ('path
-       (let ((acc nil))
-         (dolist (part parts)
-           (setq acc (append acc (list part)))
-           (push (string-join acc "::") tags))
-         (setq tags (nreverse tags))))
-      (_ nil))
-    (when tags
-      (emacs-anki--normalize-tags tags))))
-
-(defun emacs-anki--merge-note-tags (tags deck-tags)
-  (let ((combined (append tags deck-tags)))
-    (when combined
-      (emacs-anki--normalize-tags combined))))
-
 (defun emacs-anki--org-style-from-entry ()
   (let ((raw (string-trim (or (org-entry-get (point) "ANKI_STYLE" t) ""))))
     (pcase (downcase raw)
@@ -4774,9 +4782,6 @@ When QUERY is non-nil, set the browser query before refreshing."
                                    "")))
            (note-type (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
            (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
-           (tags-from-deck-mode (emacs-anki--org-tags-from-deck-mode))
-           (deck-tags (emacs-anki--org-deck-tags deck tags-from-deck-mode))
-           (tags (emacs-anki--merge-note-tags tags deck-tags))
            (style (emacs-anki--org-style-from-entry))
            (export-html (emacs-anki--org-field-format-enabled-p))
            (source-dir (file-name-directory (or (buffer-file-name) default-directory)))

@@ -50,14 +50,11 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `M-x emacs-anki-org-sync-buffer-async`
     - If subtree has `ANKI_NOTE_ID`, note is updated; otherwise note is created and `ANKI_NOTE_ID` is written back.
   - Subtree contract:
-    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_TAGS_FROM_DECK`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
+    - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
     - Tag parsing: `ANKI_TAGS` accepts space/comma/newline separated tags; `:` and `::` are normalized to Anki hierarchy delimiter `::`
-    - Deck-linked tags (`ANKI_TAGS_FROM_DECK`):
-      - `none` (default): do not derive tags from deck
-      - `full`: add one tag equal to full deck path (e.g. `Lang::Japanese::N5`)
-      - `path`: add hierarchical path tags (`Lang`, `Lang::Japanese`, `Lang::Japanese::N5`)
     - Card -> Org jump: press `o` in card/study/browser to asynchronously locate `ANKI_NOTE_ID`/`ATTR_ID` in org files and open the matching subtree
       - Search roots: `emacs-anki-org-note-search-paths` (when nil, uses `org-agenda-files`)
+      - Search order: `ripgrep` -> `grep` -> direct file scan fallback
     - Style resolution: subtree `ANKI_STYLE` -> `emacs-anki-org-note-style`
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
