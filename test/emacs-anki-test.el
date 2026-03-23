@@ -432,6 +432,42 @@
   (should (emacs-anki--study-typed-required-p
            '((front . "<script>document.getElementById('typeans')</script>")))))
 
+(ert-deftest emacs-anki-study-question-html-renders-simple-overlapper-in-elisp ()
+  (let* ((emacs-anki--study-card '((cardType . "cloze")
+                                   (clozeIndex . 2)
+                                   (noteType . "Cloze Overlapper")))
+         (front (concat
+                 "<div id='cloze-original' hidden=''>{{c1::A}} {{c2::B::B?}} {{c3::C::C?}}</div>"
+                 "<div id='cloze-anki-rendered' hidden=''><span class='cloze'>[...]</span></div>"
+                 "<div id='cloze-overlapping-config' hidden=''>1 0 true false false 1 0</div>"
+                 "<div id='cloze-js-rendered'></div>"
+                 "<script>render()</script>"))
+         (rendered (emacs-anki--study-question-html front)))
+    (should (string-match-p (regexp-quote "A") rendered))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">[B?]</span>") rendered))
+    (should (string-match-p (regexp-quote "[...]") rendered))
+    (should-not (string-match-p "cloze-original" rendered))
+    (should-not (string-match-p "<script" rendered))))
+
+(ert-deftest emacs-anki-study-answer-html-renders-simple-overlapper-back-in-elisp ()
+  (let* ((emacs-anki--study-card '((cardType . "cloze")
+                                   (clozeIndex . 2)
+                                   (noteType . "Cloze Overlapper")))
+         (back (concat
+                "<div id='cloze-is-back' hidden=''>{{cloze:Text}}</div>"
+                "<div id='cloze-original' hidden=''>{{c1::A}} {{c2::B::B?}} {{c3::C}}</div>"
+                "<div id='cloze-anki-rendered' hidden=''><span class='cloze'>[...]</span></div>"
+                "<div id='cloze-overlapping-config' hidden=''>1 0 true false false 1 1</div>"
+                "<div id='cloze-js-rendered'></div>"
+                "<script>render()</script>"
+                "<div class='extra'>BackExtra</div>"))
+         (rendered (emacs-anki--study-answer-html back)))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">B</span>") rendered))
+    (should (string-match-p (regexp-quote "(C)") rendered))
+    (should (string-match-p (regexp-quote "BackExtra") rendered))
+    (should-not (string-match-p "cloze-original" rendered))
+    (should-not (string-match-p "<script" rendered))))
+
 (ert-deftest emacs-anki-study-typed-expected-falls-back-to-back-cloze-span ()
   (let ((card '((cardType . "cloze")
                 (clozeIndex . 2)

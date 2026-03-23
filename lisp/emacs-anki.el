@@ -2576,6 +2576,180 @@ This provides a deck-driven custom study workflow."
         (setq start (length value))))
     value))
 
+(defun emacs-anki--extract-element-inner-html-by-id (html element-id)
+  (let ((raw (or html ""))
+        (pattern
+         (format
+          "<\\([[:alpha:]][-[:alnum:]]*\\)\\b[^>]*\\bid=[\"']%s[\"'][^>]*>\\(\\(?:.\\|\n\\)*?\\)</\\1>"
+          (regexp-quote element-id))))
+    (when (string-match pattern raw)
+      (or (match-string 2 raw) ""))))
+
+(defun emacs-anki--simple-overlapper-template-p (html)
+  (let ((raw (or html "")))
+    (and (string-match-p "id=[\"']cloze-original[\"']" raw)
+         (string-match-p "id=[\"']cloze-overlapping-config[\"']" raw))))
+
+(defun emacs-anki--simple-overlapper-parse-config-flag (raw default)
+  (if (or (null raw) (string-empty-p raw))
+      default
+    (member (downcase (string-trim raw)) '("1" "true" "yes" "y" "on"))))
+
+(defun emacs-anki--simple-overlapper-parse-config (raw)
+  (let* ((parts (split-string (or raw "") "[,[:space:]|.]+" t))
+         (first (nth 0 parts))
+         (second (nth 1 parts))
+         (third (nth 2 parts))
+         (fourth (nth 3 parts))
+         (fifth (nth 4 parts))
+         (sixth (nth 5 parts))
+         (seventh (nth 6 parts))
+         (leading (if (equal first "0") 0 (or (and first (string-to-number first)) 1)))
+         (following (or (and second (string-to-number second)) 0))
+         (num-hidden (if (or (null third)
+                            (string-empty-p third)
+                            (string= (downcase third) "true"))
+                        9999999
+                      (or (string-to-number third) 0)))
+         (reveal-all (emacs-anki--simple-overlapper-parse-config-flag fourth nil))
+         (reveal-all-placeholders (emacs-anki--simple-overlapper-parse-config-flag fifth nil))
+         (clozes-per-card (max 1 (or (and sixth (string-to-number sixth)) 1)))
+         (show-next (if (or (null seventh) (string-empty-p seventh))
+                        0
+                      (or (string-to-number seventh) 0))))
+    (list :leading leading
+          :following following
+          :num-hidden num-hidden
+          :reveal-all reveal-all
+          :reveal-all-placeholders reveal-all-placeholders
+          :clozes-per-card clozes-per-card
+          :show-next show-next)))
+
+(defun emacs-anki--simple-overlapper-collect-tokens (original)
+  (let ((start 0)
+        (pattern "{{c\\([0-9]+\\)::\\(\\(?:.\\|\n\\)*?\\)\\(?:::\\(\\(?:.\\|\n\\)*?\\)\\)?}}")
+        tokens)
+    (while (string-match pattern (or original "") start)
+      (let* ((full (match-string 0 original))
+             (index (string-to-number (or (match-string 1 original) "0")))
+             (content (or (match-string 2 original) ""))
+             (placeholder (or (match-string 3 original) "..."))
+             (token
+              (list :start (match-beginning 0)
+                    :end (match-end 0)
+                    :full full
+                    :index index
+                    :content content
+                    :placeholder placeholder
+                    :ask-all (string= content "ask-all"))))
+        (push token tokens)
+        (setq start (match-end 0))))
+    (nreverse tokens)))
+
+(defun emacs-anki--simple-overlapper-render-original (original config current-cloze is-back)
+  (let* ((tokens (emacs-anki--simple-overlapper-collect-tokens original))
+         (leading (or (plist-get config :leading) 1))
+         (following (or (plist-get config :following) 0))
+         (num-hidden (or (plist-get config :num-hidden) 9999999))
+         (reveal-all (plist-get config :reveal-all))
+         (reveal-all-placeholders (plist-get config :reveal-all-placeholders))
+         (clozes-per-card (max 1 (or (plist-get config :clozes-per-card) 1)))
+         (show-next (max 0 (or (plist-get config :show-next) 0)))
+         (current (max 1 (or current-cloze 1)))
+         (current-ask-all
+          (cl-some (lambda (tok)
+                     (and (= (plist-get tok :index) current)
+                          (plist-get tok :ask-all)))
+                   tokens))
+         (cursor 0)
+         chunks)
+    (dolist (tok tokens)
+      (let* ((start (plist-get tok :start))
+             (end (plist-get tok :end))
+             (idx (plist-get tok :index))
+             (ask-all (plist-get tok :ask-all))
+             (content (or (plist-get tok :content) ""))
+             (placeholder (or (plist-get tok :placeholder) "..."))
+             (mark-blue nil)
+             replacement)
+        (push (substring original cursor start) chunks)
+        (cond
+         (ask-all
+          (setq replacement ""))
+         ((or (and (>= idx current)
+                   (< idx (+ current clozes-per-card)))
+              current-ask-all)
+          (setq mark-blue t)
+          (setq replacement (if is-back
+                                content
+                              (format "[%s]" placeholder))))
+         ((and (>= idx (- current leading))
+               (<= idx (+ current following (1- clozes-per-card))))
+          (setq replacement content))
+         ((and is-back
+               (> show-next 0)
+               (>= idx (+ current clozes-per-card))
+               (< idx (+ current clozes-per-card show-next)))
+          (setq replacement (format "(%s)" content)))
+         ((and (>= idx (- current num-hidden leading))
+               (<= idx (+ current num-hidden clozes-per-card following -1)))
+          (setq replacement
+                (if (and is-back reveal-all)
+                    content
+                  (format "[%s]"
+                          (if reveal-all-placeholders
+                              placeholder
+                            "...")))))
+         (t
+          (setq replacement "")))
+        (when (and mark-blue (not (string-empty-p replacement)))
+          (setq replacement (format "<span class=\"cloze\">%s</span>" replacement)))
+        (push replacement chunks)
+        (setq cursor end)))
+    (push (substring original cursor) chunks)
+    (string-trim (apply #'concat (nreverse chunks)))))
+
+(defun emacs-anki--simple-overlapper-extra-from-back (html)
+  (let ((value (or html "")))
+    (setq value (replace-regexp-in-string "<script\\b[^>]*>\\(?:.\\|\n\\)*?</script>" "" value t t))
+    (setq value (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" value t t))
+    (dolist (element-id '("cloze-is-back"
+                          "cloze-original"
+                          "cloze-anki-rendered"
+                          "cloze-overlapping-config"
+                          "cloze-js-rendered"))
+      (setq value (emacs-anki--strip-html-elements-by-id value element-id)))
+    (string-trim value)))
+
+(defun emacs-anki--study-render-simple-overlapper-html (html &optional card is-back)
+  (let* ((raw (or html ""))
+         (target (or card emacs-anki--study-card))
+         (original (emacs-anki--extract-element-inner-html-by-id raw "cloze-original"))
+         (config-raw (emacs-anki--extract-element-inner-html-by-id raw "cloze-overlapping-config")))
+    (if (or (null original) (null config-raw))
+        raw
+      (let* ((config (emacs-anki--simple-overlapper-parse-config config-raw))
+             (current-cloze (emacs-anki--study-cloze-index target))
+             (rendered (emacs-anki--simple-overlapper-render-original
+                        original
+                        config
+                        current-cloze
+                        is-back))
+             (extra (and is-back (emacs-anki--simple-overlapper-extra-from-back raw))))
+        (if (and extra (not (string-empty-p extra)))
+            (concat rendered "\n" extra)
+          rendered)))))
+
+(defun emacs-anki--study-render-known-template-html (html &optional side card)
+  (let ((raw (or html "")))
+    (cond
+     ((emacs-anki--simple-overlapper-template-p raw)
+      (emacs-anki--study-render-simple-overlapper-html
+       raw
+       (or card emacs-anki--study-card)
+       (eq side 'a)))
+     (t raw))))
+
 (defun emacs-anki--sanitize-simple-cloze-overlapper-html (html)
   (let ((value (or html "")))
     (when (or (string-match-p "id=[\"']cloze-original[\"']" value)
@@ -2908,20 +3082,28 @@ This provides a deck-driven custom study workflow."
     (emacs-anki--study-cloze-card-p target)))
 
 (defun emacs-anki--study-question-html (front)
-  (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
-      (emacs-anki--strip-type-answer-markers front)
-    (or front "")))
+  (let ((value (emacs-anki--study-render-known-template-html
+                (or front "")
+                'q
+                emacs-anki--study-card)))
+    (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
+        (emacs-anki--strip-type-answer-markers value)
+      value)))
 
 (defun emacs-anki--study-answer-html (back)
-  (cond
-   ((and (emacs-anki--study-cloze-card-p emacs-anki--study-card)
-         (emacs-anki--study-typed-required-p emacs-anki--study-card))
-    (emacs-anki--remove-hidden-html-blocks
-     (or (emacs-anki--extract-back-content-div-html back)
-         (or back ""))))
-   ((emacs-anki--study-cloze-card-p emacs-anki--study-card)
-    (or back ""))
-   (t (emacs-anki--extract-answer-side-html back))))
+  (let ((value (emacs-anki--study-render-known-template-html
+                (or back "")
+                'a
+                emacs-anki--study-card)))
+    (cond
+     ((and (emacs-anki--study-cloze-card-p emacs-anki--study-card)
+           (emacs-anki--study-typed-required-p emacs-anki--study-card))
+      (emacs-anki--remove-hidden-html-blocks
+       (or (emacs-anki--extract-back-content-div-html value)
+           value)))
+     ((emacs-anki--study-cloze-card-p emacs-anki--study-card)
+      value)
+     (t (emacs-anki--extract-answer-side-html value)))))
 
 (defun emacs-anki--study-cloze-card-p (&optional card)
   (let* ((target (or card emacs-anki--study-card))
