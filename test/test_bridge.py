@@ -474,7 +474,7 @@ class BridgeBrowserCardTests(unittest.TestCase):
 
             @staticmethod
             def note_type():
-                return {"type": 1}
+                return {"type": 1, "name": "Cloze Overlapper"}
 
             def note(self):
                 return self._note
@@ -520,9 +520,85 @@ class BridgeBrowserCardTests(unittest.TestCase):
 
         self.assertEqual(result["cardType"], "cloze")
         self.assertEqual(result["clozeIndex"], 2)
+        self.assertEqual(result["noteType"], "Cloze Overlapper")
         self.assertTrue(result["marked"])
         self.assertTrue(result["leech"])
         self.assertIn("typedAnswerRequired", result)
+
+    def test_queued_summary_includes_note_type_name(self):
+        class _FakeQueuedEntry:
+            class card:
+                id = 101
+
+        class _FakeQueued:
+            cards = [_FakeQueuedEntry()]
+            new_count = 1
+            learning_count = 2
+            review_count = 3
+
+        class _FakeCard:
+            def __init__(self):
+                self.id = 101
+                self.nid = 202
+                self.did = 303
+                self.ord = 0
+                self.timer_started = None
+
+            def start_timer(self):
+                self.timer_started = 123.0
+
+            @staticmethod
+            def note_type():
+                return {"type": 1, "name": "Cloze Overlapper"}
+
+            @staticmethod
+            def question():
+                return "<div>{{c1::word}}</div>"
+
+            @staticmethod
+            def answer():
+                return "<div>{{c1::word}}</div>"
+
+            @staticmethod
+            def question_av_tags():
+                return []
+
+            @staticmethod
+            def answer_av_tags():
+                return []
+
+            @staticmethod
+            def replay_question_audio_on_answer_side():
+                return False
+
+        class _FakeSched:
+            @staticmethod
+            def get_queued_cards(fetch_limit=1):
+                return _FakeQueued()
+
+        class _FakeCol:
+            def __init__(self):
+                self.sched = _FakeSched()
+
+            @staticmethod
+            def get_card(_cid):
+                return _FakeCard()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col = _FakeCol()
+        bridge._col_obj = lambda: bridge._col
+        bridge._study_started_at = {}
+        bridge._card_answer_options = lambda _card: []
+        bridge._study_card_type_info = lambda _card: ("cloze", 1)
+        bridge._study_typed_answer_info = lambda *_args: (False, "", "")
+        bridge._av_filenames = lambda _tags: []
+        bridge._card_user_flag = lambda _card: 0
+        bridge._card_marked = lambda _card: False
+        bridge._card_leech = lambda _card: False
+
+        result = bridge._queued_summary()
+
+        self.assertEqual(result["noteType"], "Cloze Overlapper")
 
     def test_export_requires_deck_for_deck_formats(self):
         bridge = Bridge.__new__(Bridge)

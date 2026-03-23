@@ -359,7 +359,8 @@
     (should-not (string-match-p "I\\nhave\\na\\nlot\\nof\\nwork\\nin\\nMarch\\." panel))))
 
 (ert-deftest emacs-anki-study-answer-panel-cloze-keeps-full-back-html ()
-  (let ((emacs-anki--study-card '((front . "<span class=\"cloze\">[...]</span>")))
+  (let ((emacs-anki--study-card '((cardType . "cloze")
+                                  (front . "<span class=\"cloze\">[...]</span>")))
         captured)
     (cl-letf (((symbol-function 'emacs-anki--insert-html-section-with-media)
                (lambda (html &rest _)
@@ -409,6 +410,16 @@
                                                   (back . "<span class=\"cloze\">x</span>"))))
   (should (emacs-anki--study-cloze-card-p '((cardType . "cloze")
                                              (front . "Q")))))
+
+(ert-deftest emacs-anki-study-cloze-detection-fallback-requires-real-cloze-signals ()
+  (should (emacs-anki--study-cloze-card-p
+           '((cardType . "")
+             (front . "{{c2::term}}")
+             (back . "A"))))
+  (should-not (emacs-anki--study-cloze-card-p
+               '((cardType . "")
+                 (front . "<span class=\"cloze\">styled</span>")
+                 (back . "A")))))
 
 (ert-deftest emacs-anki-study-typed-required-prefers-explicit-metadata ()
   (should (emacs-anki--study-typed-required-p '((typedAnswerRequired . t)
@@ -1183,6 +1194,9 @@
   (should (equal (emacs-anki--org-note-tags "foo bar:baz qux::zip")
                  '("foo" "bar::baz" "qux::zip"))))
 
+(ert-deftest emacs-anki-org-import-style-choice-supports-cloze-list ()
+  (should (eq (emacs-anki--org-import-style-from-choice "cloze-list") 'cloze-list)))
+
 (ert-deftest emacs-anki-org-note-id-line-in-file-finds-property-line ()
   (let ((temp-file (make-temp-file "emacs-anki-org-note" nil ".org")))
     (unwind-protect
@@ -1367,6 +1381,68 @@
                        "{{c1::Canberra}} was founded in {{c2::1913}}."))
         (should (equal (alist-get "Back Extra" fields nil nil #'equal)
                        "Extra hint"))))))
+
+(ert-deftest emacs-anki-org-subtree-note-spec-cloze-list-uses-list-items-and-overlap-context ()
+  (let ((emacs-anki-org-export-note-fields-on-push nil)
+        (emacs-anki-org-cloze-list-source 'auto)
+        (emacs-anki-org-cloze-list-context-size 1))
+    (with-temp-buffer
+      (insert "* Solar order\n")
+      (insert ":PROPERTIES:\n:ANKI_STYLE: cloze-list\n:ANKI_NOTE_TYPE: Cloze\n:ANKI_DECK: Space\n:END:\n")
+      (insert "- Mercury\n- Venus\n- Earth\n")
+      (org-mode)
+      (goto-char (point-min))
+      (let* ((spec (emacs-anki--org-subtree-note-spec nil))
+             (fields (alist-get 'fields spec nil nil #'equal))
+             (text (alist-get "Text" fields nil nil #'equal)))
+        (should (equal (alist-get 'deck spec nil nil #'equal) "Space"))
+        (should (equal (alist-get 'style spec nil nil #'equal) "cloze-list"))
+        (should (equal (alist-get 'noteType spec nil nil #'equal) "Cloze"))
+        (should (string-match-p (regexp-quote "- {{c1::Mercury}}") text))
+        (should (string-match-p (regexp-quote "- Mercury / {{c2::Venus}}") text))
+        (should (string-match-p (regexp-quote "- Venus / {{c3::Earth}}") text))
+        (should (equal (alist-get "Back Extra" fields nil nil #'equal) "Solar order"))))))
+
+(ert-deftest emacs-anki-org-subtree-note-spec-cloze-list-punctuation-mode-splits-sentences ()
+  (let ((emacs-anki-org-export-note-fields-on-push nil)
+        (emacs-anki-org-cloze-list-source 'paragraph)
+        (emacs-anki-org-cloze-list-line-end 'punctuation)
+        (emacs-anki-org-cloze-list-context-size 0))
+    (with-temp-buffer
+      (insert "* Capitals\n")
+      (insert ":PROPERTIES:\n:ANKI_STYLE: cloze-list\n:ANKI_NOTE_TYPE: Cloze\n:ANKI_DECK: Geo\n:END:\n")
+      (insert "Paris is in France. Berlin is in Germany! Seoul is in Korea?\n")
+      (org-mode)
+      (goto-char (point-min))
+      (let* ((spec (emacs-anki--org-subtree-note-spec nil))
+             (fields (alist-get 'fields spec nil nil #'equal))
+             (text (alist-get "Text" fields nil nil #'equal)))
+        (should (string-match-p (regexp-quote "{{c1::Paris is in France.}}") text))
+        (should (string-match-p (regexp-quote "{{c2::Berlin is in Germany!}}") text))
+        (should (string-match-p (regexp-quote "{{c3::Seoul is in Korea?}}") text))))))
+
+(ert-deftest emacs-anki-org-subtree-note-spec-cloze-list-requires-cloze-note-type ()
+  (let ((emacs-anki-org-export-note-fields-on-push nil))
+    (with-temp-buffer
+      (insert "* Bad\n")
+      (insert ":PROPERTIES:\n:ANKI_STYLE: cloze-list\n:ANKI_NOTE_TYPE: Basic\n:ANKI_DECK: D\n:END:\n")
+      (insert "- One\n- Two\n")
+      (org-mode)
+      (goto-char (point-min))
+      (should-error (emacs-anki--org-subtree-note-spec nil)))))
+
+(ert-deftest emacs-anki-org-import-render-note-cloze-list-style-renders-bullets ()
+  (let* ((card '((noteId . 314)
+                 (deck . "Deck")
+                 (noteType . "Cloze")
+                 (fields . (("Text" . "- {{c1::Mercury}}\n- Mercury / {{c2::Venus}}")
+                            ("Back Extra" . "Planets")))))
+         (text (emacs-anki--org-import-render-note card 'cloze-list)))
+    (should (string-match-p "\\* Mercury" text))
+    (should (string-match-p ":ANKI_STYLE: cloze-list" text))
+    (should (string-match-p "- Mercury" text))
+    (should (string-match-p "- Venus" text))
+    (should-not (string-match-p "- - " text))))
 
 (ert-deftest emacs-anki-org-normalize-fields-inline-forward-delimiter-splits-front-back ()
   (let ((emacs-anki-org-export-note-fields-on-push nil))
@@ -2540,6 +2616,25 @@
     (should-not (string-match-p "qwerty" result))
     (should-not (string-match-p "<script" result))
     (should (string-match-p "Question" result))))
+
+(ert-deftest emacs-anki-sanitize-script-template-html-supports-simple-cloze-overlapper-template ()
+  (let* ((html (concat
+                "<div id='cloze-original' hidden=''>{{c1::alpha}} {{c2::beta}}</div>"
+                "<div id='cloze-anki-rendered' hidden=''><span class='cloze'>[...]</span> beta</div>"
+                "<div id='cloze-overlapping-config' hidden=''>1,0</div>"
+                "<div id='cloze-js-rendered'></div>"
+                "<button id='btn-reveal'>Reveal all</button>"
+                "<div class='hidden'><div id='original'>full text</div></div>"
+                "<script>render()</script>"))
+         (result (emacs-anki--sanitize-script-template-html html)))
+    (should-not (string-match-p "cloze-original" result))
+    (should-not (string-match-p "cloze-overlapping-config" result))
+    (should-not (string-match-p "cloze-js-rendered" result))
+    (should-not (string-match-p "btn-reveal" result))
+    (should-not (string-match-p "<script" result))
+    (should-not (string-match-p "class='hidden'" result))
+    (should (string-match-p "cloze-anki-rendered" result))
+    (should (string-match-p "<span class='cloze'>" result))))
 
 (ert-deftest emacs-anki-study-render-script-template-shows-simplified-fallback-note ()
   (let ((emacs-anki--study-deck "Memrise cards [template]")

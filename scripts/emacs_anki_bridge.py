@@ -236,6 +236,17 @@ class Bridge:
         return ("cloze", max(1, ord_value + 1))
 
     @staticmethod
+    def _card_note_type_name(card: Any) -> str:
+        try:
+            note_type = card.note_type()
+            if isinstance(note_type, dict):
+                name = note_type.get("name", "")
+                return str(name).strip()
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
     def _strip_html_text(value: str) -> str:
         text = re.sub(r"<[^>]+>", "", value or "")
         text = html.unescape(text)
@@ -498,6 +509,7 @@ class Bridge:
         self._study_started_at[int(card.id)] = float(card.timer_started or time.time())
         answer_options = self._card_answer_options(card)
         card_type, cloze_index = self._study_card_type_info(card)
+        note_type_name = self._card_note_type_name(card)
         front = card.question()
         back = card.answer()
         typed_required, typed_prompt, typed_expected = self._study_typed_answer_info(
@@ -514,6 +526,7 @@ class Bridge:
             "deckId": int(card.did),
             "cardType": card_type,
             "clozeIndex": cloze_index,
+            "noteType": note_type_name,
             "typedAnswerRequired": typed_required,
             "typedAnswerPrompt": typed_prompt,
             "typedAnswerExpected": typed_expected,
@@ -1115,6 +1128,7 @@ class Bridge:
         note = card.note()
         fields = {name: note[name] for name in note.keys()}
         card_type, cloze_index = self._study_card_type_info(card)
+        note_type_name = self._card_note_type_name(card)
         front = card.question()
         back = card.answer()
         typed_required, typed_prompt, typed_expected = self._study_typed_answer_info(
@@ -1131,6 +1145,7 @@ class Bridge:
             "deck": col.decks.name(card.did),
             "cardType": card_type,
             "clozeIndex": cloze_index,
+            "noteType": note_type_name,
             "typedAnswerRequired": typed_required,
             "typedAnswerPrompt": typed_prompt,
             "typedAnswerExpected": typed_expected,

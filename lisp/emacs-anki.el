@@ -259,19 +259,48 @@ Set to 0 to disable periodic sync."
 (defcustom emacs-anki-org-note-style 'field-headings
   "Default org note style for org->anki conversion.
 `field-headings' follows anki-editor style (child headings are fields).
-`heading-body' follows anki-helper style (heading as Front, body as Back)."
+`heading-body' follows anki-helper style (heading as Front, body as Back).
+`cloze-list' builds overlap-style Cloze Text from list/paragraph segments."
   :type '(choice (const :tag "Field headings (anki-editor)" field-headings)
-                 (const :tag "Heading + body (anki-helper)" heading-body))
+                 (const :tag "Heading + body (anki-helper)" heading-body)
+                 (const :tag "Cloze list (overlap-style)" cloze-list))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-import-note-style 'field-headings
   "Default style for anki->org import conversion.
 `field-headings' emits child headings per field (anki-editor style).
 `heading-body' maps heading to Front and body to Back/Text (anki-helper style).
-`remnote' maps heading to prompt and body to bullet-style answers."
+`remnote' maps heading to prompt and body to bullet-style answers.
+`cloze-list' maps note text to overlap-style Cloze list entries."
   :type '(choice (const :tag "Field headings (anki-editor)" field-headings)
                  (const :tag "Heading + body (anki-helper)" heading-body)
-                 (const :tag "RemNote-like heading + bullets" remnote))
+                 (const :tag "RemNote-like heading + bullets" remnote)
+                 (const :tag "Cloze list (overlap-style)" cloze-list))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-cloze-list-source 'auto
+  "Source granularity for `cloze-list' style export.
+`auto' prefers Org list items when present, otherwise paragraph segmentation.
+`list' always consumes list items from subtree body.
+`paragraph' always consumes plain body text segmentation."
+  :type '(choice (const :tag "Auto" auto)
+                 (const :tag "List items" list)
+                 (const :tag "Paragraph text" paragraph))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-cloze-list-line-end 'punctuation
+  "Boundary rule for `cloze-list' paragraph segmentation.
+`line' splits by non-empty visual lines.
+`punctuation' splits by sentence-ending punctuation.
+`paragraph' splits by blank-line-separated paragraphs."
+  :type '(choice (const :tag "Line end" line)
+                 (const :tag "Sentence punctuation" punctuation)
+                 (const :tag "Paragraph break" paragraph))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-cloze-list-context-size 1
+  "How many previous segments to include for `cloze-list' overlap context."
+  :type 'integer
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-import-chunk-size 15
@@ -527,8 +556,16 @@ back to vertical for that render."
 (defconst emacs-anki--sync-spinner-frames ["-" "\\" "|" "/"])
 
 (defconst emacs-anki--script-template-hidden-element-ids
-  '("static_keys" "random_keys" "choices" "typeans" "scr-keyboard" "HintButton" "correctAnswer")
+  '("static_keys" "random_keys" "choices" "typeans" "scr-keyboard" "HintButton" "correctAnswer" "btn-reveal")
   "Element IDs commonly used as JS template helper/noise blocks.")
+
+(defconst emacs-anki--simple-cloze-overlapper-hidden-element-ids
+  '("cloze-original" "cloze-overlapping-config" "cloze-js-rendered")
+  "Element IDs removed for simple cloze-overlapper fallback rendering.")
+
+(defconst emacs-anki--simple-cloze-overlapper-visible-element-ids
+  '("cloze-anki-rendered" "cloze-is-back")
+  "Element IDs unhidden for simple cloze-overlapper fallback rendering.")
 
 
 (defconst emacs-anki--menu-hint-default
@@ -2496,7 +2533,7 @@ This provides a deck-driven custom study workflow."
 (defun emacs-anki--script-template-html-p (html)
   (let ((raw (or html "")))
     (or (string-match-p "<script\\b" raw)
-        (string-match-p "id=[\"']\\(?:static_keys\\|random_keys\\|choices\\|typeans\\|scr-keyboard\\|HintButton\\|correctAnswer\\)[\"']" raw))))
+        (string-match-p "id=[\"']\\(?:static_keys\\|random_keys\\|choices\\|typeans\\|scr-keyboard\\|HintButton\\|correctAnswer\\|btn-reveal\\|cloze-original\\|cloze-anki-rendered\\|cloze-overlapping-config\\|cloze-js-rendered\\|cloze-is-back\\)[\"']" raw))))
 
 (defun emacs-anki--strip-html-elements-by-id (html element-id)
   (let ((value (or html ""))
@@ -2506,12 +2543,58 @@ This provides a deck-driven custom study workflow."
       (setq value (replace-match "" t t value)))
     value))
 
+(defun emacs-anki--strip-html-elements-by-class (html class-name)
+  (let ((value (or html ""))
+        (pattern
+         (format
+          "<\\([[:alpha:]][-[:alnum:]]*\\)\\b[^>]*\\bclass=[\"'][^\"']*\\b%s\\b[^\"']*[\"'][^>]*>\\(?:.\\|\n\\)*?</\\1>"
+          (regexp-quote class-name))))
+    (while (string-match pattern value)
+      (setq value (replace-match "" t t value)))
+    value))
+
+(defun emacs-anki--strip-hidden-attribute-on-id-element (html element-id)
+  (let ((value (or html ""))
+        (start 0)
+        (pattern
+         (format
+          "<\\([[:alpha:]][-[:alnum:]]*\\)\\b\\([^>]*\\bid=[\"']%s[\"'][^>]*\\)>"
+          (regexp-quote element-id))))
+    (while (string-match pattern value start)
+      (let* ((tag (match-string 1 value))
+             (attrs (match-string 2 value))
+             (clean
+              (replace-regexp-in-string
+               "[ \t\n\r]+hidden\\(?:=[\"'][^\"']*[\"']\\)?"
+               ""
+               attrs
+               t t))
+             (replacement (format "<%s%s>" tag clean)))
+        (setq value (replace-match replacement t t value))
+        (setq start (+ (match-beginning 0) (length replacement))))
+      (when (>= start (length value))
+        (setq start (length value))))
+    value))
+
+(defun emacs-anki--sanitize-simple-cloze-overlapper-html (html)
+  (let ((value (or html "")))
+    (when (or (string-match-p "id=[\"']cloze-original[\"']" value)
+              (string-match-p "id=[\"']cloze-anki-rendered[\"']" value)
+              (string-match-p "id=[\"']cloze-is-back[\"']" value))
+      (dolist (element-id emacs-anki--simple-cloze-overlapper-visible-element-ids)
+        (setq value (emacs-anki--strip-hidden-attribute-on-id-element value element-id)))
+      (dolist (element-id emacs-anki--simple-cloze-overlapper-hidden-element-ids)
+        (setq value (emacs-anki--strip-html-elements-by-id value element-id))))
+    value))
+
 (defun emacs-anki--sanitize-script-template-html (html)
   (let ((value (or html "")))
     (setq value (replace-regexp-in-string "<script\\b[^>]*>\\(?:.\\|\n\\)*?</script>" "" value t t))
     (setq value (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" value t t))
+    (setq value (emacs-anki--sanitize-simple-cloze-overlapper-html value))
     (dolist (element-id emacs-anki--script-template-hidden-element-ids)
       (setq value (emacs-anki--strip-html-elements-by-id value element-id)))
+    (setq value (emacs-anki--strip-html-elements-by-class value "hidden"))
     value))
 
 (defun emacs-anki--insert-rendered-html (html)
@@ -2848,10 +2931,16 @@ This provides a deck-driven custom study workflow."
     (cond
      ((string= card-type "cloze") t)
      ((string= card-type "basic") nil)
-     (t (or (string-match-p "class=[\"'][^\"']*cloze" front)
-            (string-match-p "class=[\"'][^\"']*cloze" back)
-            (string-match-p "{{c[0-9]+::" front)
-            (string-match-p "{{c[0-9]+::" back))))))
+     (t (or (string-match-p "{{c[0-9]+::" front)
+            (string-match-p "{{c[0-9]+::" back)
+            (string-match-p "\\[\\[oc[0-9]+::" front)
+            (string-match-p "\\[\\[oc[0-9]+::" back)
+            (string-match-p "data-ordinal=[\"']?[0-9]+" front)
+            (string-match-p "data-ordinal=[\"']?[0-9]+" back)
+            (and (or (string-match-p "class=[\"'][^\"']*cloze" front)
+                     (string-match-p "class=[\"'][^\"']*cloze" back))
+                 (or (string-match-p "\\[\\.\\.\\.\\]" front)
+                     (string-match-p "\\[\\.\\.\\.\\]" back))))))))
 
 (defun emacs-anki--study-cloze-index (&optional card)
   (let* ((target (or card emacs-anki--study-card))
@@ -3856,6 +3945,7 @@ Search runs asynchronously over known org files."
     ((or "field-headings" "anki-editor") 'field-headings)
     ((or "heading-body" "anki-helper") 'heading-body)
     ((or "remnote" "remnote-like") 'remnote)
+    ((or "cloze-list" "overlap" "lpcg") 'cloze-list)
     (_ emacs-anki-org-import-note-style)))
 
 (defun emacs-anki--html-to-plain-text (value)
@@ -4016,9 +4106,12 @@ Search runs asynchronously over known org files."
           fields))
 
 (defun emacs-anki--org-import-heading (fields note-id)
-  (or (string-trim (or (alist-get "Front" fields nil nil #'equal) ""))
-      (string-trim (or (alist-get "Text" fields nil nil #'equal) ""))
-      (format "Imported note %d" note-id)))
+  (let ((front (string-trim (or (alist-get "Front" fields nil nil #'equal) "")))
+        (text (string-trim (or (alist-get "Text" fields nil nil #'equal) ""))))
+    (cond
+     ((not (string-empty-p front)) front)
+     ((not (string-empty-p text)) text)
+     (t (format "Imported note %d" note-id)))))
 
 (defun emacs-anki--org-import-remnote-body (answer)
   (let* ((raw (replace-regexp-in-string "<br\\s-*/?>" "\n" (or answer "") t t))
@@ -4038,11 +4131,14 @@ Search runs asynchronously over known org files."
                (when (and (stringp content-hash) (not (string-empty-p content-hash)))
                  (format ":%s: %s" emacs-anki--org-content-hash-property content-hash))
                (when tags
-                  (format ":ANKI_TAGS: %s" (string-join tags " ")))
-               (format ":ANKI_STYLE: %s"
-                       (pcase style
-                         ('field-headings "field-headings")
-                         (_ "heading-body")))
+                   (format ":ANKI_TAGS: %s" (string-join tags " ")))
+               (format ":ANKI_STYLE: %s" (emacs-anki--org-style-name style))
+               (when (eq style 'cloze-list)
+                 (format ":ANKI_CLOZE_LIST_LINE_END: %s" emacs-anki-org-cloze-list-line-end))
+               (when (eq style 'cloze-list)
+                 (format ":ANKI_CLOZE_LIST_SOURCE: %s" emacs-anki-org-cloze-list-source))
+               (when (eq style 'cloze-list)
+                 (format ":ANKI_CLOZE_LIST_CONTEXT: %d" (max 0 emacs-anki-org-cloze-list-context-size)))
                ":END:"))
    "\n"))
 
@@ -4056,7 +4152,7 @@ Search runs asynchronously over known org files."
                   media-target-dir))
          (spec `((deck . ,(or deck emacs-anki-org-default-deck))
                  (fields . ,fields)
-                 (style . ,(symbol-name (if (eq style 'field-headings) 'field-headings 'heading-body)))))
+                 (style . ,(emacs-anki--org-style-name style))))
          (spec (if (and note-type (not (string-empty-p note-type)))
                    (append spec `((noteType . ,note-type)))
                  spec))
@@ -4066,9 +4162,17 @@ Search runs asynchronously over known org files."
          (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
          (level (max 1 (or heading-level 1)))
          (heading-prefix (make-string level ?*))
-         (heading (emacs-anki--org-import-heading fields note-id))
+         (base-heading (emacs-anki--org-import-heading fields note-id))
+         (heading
+          (if (eq style 'cloze-list)
+              (let ((items (emacs-anki--org-import-cloze-list-items
+                            (or (alist-get "Text" fields nil nil #'equal)
+                                (alist-get "Back" fields nil nil #'equal)
+                                ""))))
+                (or (car items) base-heading))
+            base-heading))
          (body
-          (pcase style
+           (pcase style
             ('field-headings
              (mapconcat
               (lambda (pair)
@@ -4081,6 +4185,11 @@ Search runs asynchronously over known org files."
              (emacs-anki--org-import-remnote-body
               (or (alist-get "Back" fields nil nil #'equal)
                   (alist-get "Text" fields nil nil #'equal)
+                  "")))
+            ('cloze-list
+             (emacs-anki--org-import-cloze-list-body
+              (or (alist-get "Text" fields nil nil #'equal)
+                  (alist-get "Back" fields nil nil #'equal)
                   "")))
             (_
              (or (alist-get "Back" fields nil nil #'equal)
@@ -4101,7 +4210,7 @@ Search runs asynchronously over known org files."
                   media-target-dir))
          (spec `((deck . ,(or deck emacs-anki-org-default-deck))
                  (fields . ,fields)
-                 (style . ,(symbol-name (if (eq style 'field-headings) 'field-headings 'heading-body)))))
+                 (style . ,(emacs-anki--org-style-name style))))
          (spec (if (and note-type (not (string-empty-p note-type)))
                    (append spec `((noteType . ,note-type)))
                  spec))
@@ -4247,12 +4356,12 @@ Search runs asynchronously over known org files."
 
 (defun emacs-anki-org-import-notes-async (query style limit)
   "Import notes from Anki search QUERY into current org buffer asynchronously.
-STYLE selects subtree layout: field-headings, heading-body, or remnote.
+STYLE selects subtree layout: field-headings, heading-body, remnote, or cloze-list.
 LIMIT controls max cards fetched from Anki browser search." 
   (interactive
    (let* ((query (string-trim (read-string "Anki search query: ")))
           (style-choice (completing-read "Import style: "
-                                         '("field-headings" "heading-body" "remnote")
+                                         '("field-headings" "heading-body" "remnote" "cloze-list")
                                          nil t nil nil
                                          (symbol-name emacs-anki-org-import-note-style)))
           (limit (read-number "Max cards to scan: " 500)))
@@ -4883,12 +4992,216 @@ When QUERY is non-nil, set the browser query before refreshing."
       (when tags
         (emacs-anki--normalize-tags tags)))))
 
+(defun emacs-anki--org-style-name (style)
+  (pcase style
+    ('field-headings "field-headings")
+    ('heading-body "heading-body")
+    ('remnote "heading-body")
+    ('cloze-list "cloze-list")
+    (_ "heading-body")))
+
+(defun emacs-anki--org-cloze-list-source-from-entry ()
+  (let ((raw (string-trim (or (org-entry-get (point) "ANKI_CLOZE_LIST_SOURCE" t) ""))))
+    (pcase (downcase raw)
+      ((or "" "default") emacs-anki-org-cloze-list-source)
+      ((or "auto") 'auto)
+      ((or "list" "items") 'list)
+      ((or "paragraph" "text") 'paragraph)
+      (_ emacs-anki-org-cloze-list-source))))
+
+(defun emacs-anki--org-cloze-list-line-end-from-entry ()
+  (let ((raw (string-trim (or (org-entry-get (point) "ANKI_CLOZE_LIST_LINE_END" t) ""))))
+    (pcase (downcase raw)
+      ((or "" "default") emacs-anki-org-cloze-list-line-end)
+      ((or "line" "line-end") 'line)
+      ((or "sentence" "punctuation") 'punctuation)
+      ((or "paragraph" "paragraph-break") 'paragraph)
+      (_ emacs-anki-org-cloze-list-line-end))))
+
+(defun emacs-anki--org-cloze-list-context-size-from-entry ()
+  (let* ((raw (string-trim (or (org-entry-get (point) "ANKI_CLOZE_LIST_CONTEXT" t) "")))
+         (value (and (not (string-empty-p raw))
+                     (string-match-p "\\`[0-9]\\+\\'" raw)
+                     (string-to-number raw))))
+    (max 0 (or value emacs-anki-org-cloze-list-context-size 0))))
+
+(defun emacs-anki--org-cloze-list-clean-segment (value)
+  (let ((text (string-trim (replace-regexp-in-string "[ \t\n]\\+" " " (or value "")))))
+    (unless (string-empty-p text)
+      text)))
+
+(defun emacs-anki--org-cloze-list-split-line (text)
+  (let (segments)
+    (dolist (line (split-string (or text "") "\n" nil))
+      (let ((segment (emacs-anki--org-cloze-list-clean-segment line)))
+        (when segment
+          (push segment segments))))
+    (nreverse segments)))
+
+(defun emacs-anki--org-cloze-list-split-paragraph (text)
+  (let (segments)
+    (dolist (paragraph (split-string (or text "") "\n[ \t\n]*\n\\+" t "[ \t\n]\\+"))
+      (let ((segment (emacs-anki--org-cloze-list-clean-segment paragraph)))
+        (when segment
+          (push segment segments))))
+    (nreverse segments)))
+
+(defun emacs-anki--org-cloze-list-split-punctuation (text)
+  (let ((value (replace-regexp-in-string "[ \t\n]\\+" " " (or text "")))
+        (buffer "")
+        segments)
+    (dotimes (idx (length value))
+      (let ((ch (aref value idx)))
+        (setq buffer (concat buffer (string ch)))
+        (when (memq ch '(?. ?! ??))
+          (let ((segment (emacs-anki--org-cloze-list-clean-segment buffer)))
+            (when segment
+              (push segment segments)))
+          (setq buffer ""))))
+    (let ((tail (emacs-anki--org-cloze-list-clean-segment buffer)))
+      (when tail
+        (push tail segments)))
+    (nreverse segments)))
+
+(defun emacs-anki--org-cloze-list-strip-item-marker (line)
+  (let ((trimmed (string-trim-left (or line ""))))
+    (cond
+     ((or (string-prefix-p "- " trimmed)
+          (string-prefix-p "+ " trimmed)
+          (string-prefix-p "* " trimmed))
+      (string-trim-left (substring trimmed 2)))
+     (t
+      (let* ((len (length trimmed))
+             (idx 0))
+        (while (and (< idx len)
+                    (>= (aref trimmed idx) ?0)
+                    (<= (aref trimmed idx) ?9))
+          (setq idx (1+ idx)))
+        (when (and (> idx 0)
+                   (< idx (1- len))
+                   (memq (aref trimmed idx) '(?. ?\)))
+                   (memq (aref trimmed (1+ idx)) '(?\s ?\t)))
+          (string-trim-left (substring trimmed (1+ idx)))))))))
+
+(defun emacs-anki--org-cloze-list-list-items (body)
+  (let ((lines (split-string (or body "") "\n" nil))
+        current
+        items)
+    (dolist (line lines)
+      (let ((marker-stripped (emacs-anki--org-cloze-list-strip-item-marker line)))
+        (cond
+       (marker-stripped
+        (when current
+          (let ((item (emacs-anki--org-cloze-list-clean-segment current)))
+            (when item
+              (push item items))))
+        (setq current marker-stripped))
+       ((and current (not (string-empty-p (string-trim line))))
+        (setq current (concat current " " (string-trim line))))
+       (current
+        (let ((item (emacs-anki--org-cloze-list-clean-segment current)))
+          (when item
+            (push item items)))
+        (setq current nil)))))
+    (when current
+      (let ((item (emacs-anki--org-cloze-list-clean-segment current)))
+        (when item
+          (push item items))))
+    (nreverse items)))
+
+(defun emacs-anki--org-cloze-list-segments (body source line-end)
+  (let* ((list-items (emacs-anki--org-cloze-list-list-items body))
+         (mode (if (eq source 'auto)
+                   (if list-items 'list 'paragraph)
+                 source)))
+    (or (pcase mode
+          ('list list-items)
+          (_ (pcase line-end
+               ('line (emacs-anki--org-cloze-list-split-line body))
+               ('paragraph (emacs-anki--org-cloze-list-split-paragraph body))
+               (_ (emacs-anki--org-cloze-list-split-punctuation body)))))
+        nil)))
+
+(defun emacs-anki--org-cloze-list-build-text (segments context-size)
+  (let ((idx 0)
+        lines)
+    (dolist (segment segments)
+      (setq idx (1+ idx))
+      (let* ((window-start (max 0 (- idx context-size 1)))
+             (prefix (cl-subseq segments window-start (1- idx)))
+             (cloze (format "{{c%d::%s}}" idx segment))
+             (parts (append prefix (list cloze))))
+        (push (concat "- " (string-join parts " / ")) lines)))
+    (string-join (nreverse lines) "\n")))
+
+(defun emacs-anki--org-subtree-fields-cloze-list ()
+  (let* ((body (emacs-anki--org-subtree-body-raw))
+         (heading (string-trim (org-get-heading t t t t)))
+         (source (emacs-anki--org-cloze-list-source-from-entry))
+         (line-end (emacs-anki--org-cloze-list-line-end-from-entry))
+         (context-size (emacs-anki--org-cloze-list-context-size-from-entry))
+         (segments (emacs-anki--org-cloze-list-segments body source line-end))
+         (text (and segments (emacs-anki--org-cloze-list-build-text segments context-size)))
+         fields)
+    (when (and text (not (string-empty-p text)))
+      (push (cons "Text" text) fields)
+      (unless (string-empty-p heading)
+        (push (cons "Back Extra" heading) fields)))
+    (nreverse fields)))
+
+(defun emacs-anki--org-digits-only-p (value)
+  (let ((text (or value ""))
+        (idx 0)
+        (len (length (or value "")))
+        ok)
+    (when (> len 0)
+      (setq ok t)
+      (while (and ok (< idx len))
+        (let ((ch (aref text idx)))
+          (unless (and (>= ch ?0) (<= ch ?9))
+            (setq ok nil)))
+        (setq idx (1+ idx))))
+    ok))
+
+(defun emacs-anki--org-import-cloze-list-items (text)
+  (let ((value (or text ""))
+        (start 0)
+        items)
+    (while (and (< start (length value))
+                (string-search "{{c" value start))
+      (let* ((open (string-search "{{c" value start))
+             (number-start (+ open 3))
+             (sep (and (<= number-start (length value))
+                       (string-search "::" value number-start)))
+             (close (and sep (string-search "}}" value (+ sep 2)))))
+        (if (and sep close
+                 (emacs-anki--org-digits-only-p (substring value number-start sep)))
+            (let* ((token (substring value (+ sep 2) close))
+                   (hint-sep (string-search "::" token))
+                   (term (if hint-sep
+                             (substring token 0 hint-sep)
+                           token))
+                   (item (emacs-anki--org-cloze-list-clean-segment term)))
+              (when item
+                (push item items))
+              (setq start (+ close 2)))
+          (setq start (+ open 3)))))
+    (or (nreverse items)
+        (emacs-anki--org-cloze-list-split-line text))))
+
+(defun emacs-anki--org-import-cloze-list-body (text)
+  (let ((items (emacs-anki--org-import-cloze-list-items text)))
+    (if items
+        (mapconcat (lambda (item) (concat "- " item)) items "\n")
+      "")))
+
 (defun emacs-anki--org-style-from-entry ()
   (let ((raw (string-trim (or (org-entry-get (point) "ANKI_STYLE" t) ""))))
     (pcase (downcase raw)
       ((or "" "default") emacs-anki-org-note-style)
       ((or "field-headings" "fields" "anki-editor") 'field-headings)
       ((or "heading-body" "title-body" "anki-helper") 'heading-body)
+      ((or "cloze-list" "cloze_list" "overlap" "lpcg") 'cloze-list)
       (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
 (defun emacs-anki--org-field-format-enabled-p ()
@@ -5288,17 +5601,28 @@ When QUERY is non-nil, set the browser query before refreshing."
     (let* ((deck (string-trim (or (org-entry-get (point) "ANKI_DECK" t)
                                    emacs-anki-org-default-deck
                                    "")))
-           (note-type (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
+           (note-type-entry (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
            (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
            (style (emacs-anki--org-style-from-entry))
+           (note-type (if (and (eq style 'cloze-list)
+                               (string-empty-p note-type-entry))
+                          "Cloze"
+                        note-type-entry))
            (export-html (emacs-anki--org-field-format-enabled-p))
            (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
-           (fields
-            (pcase style
-              ('field-headings (emacs-anki--org-subtree-fields-field-headings))
-              ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
-              (_ (user-error "Unsupported org note style: %s" style))))
-           (spec nil))
+            (fields
+             (pcase style
+               ('field-headings (emacs-anki--org-subtree-fields-field-headings))
+               ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
+               ('cloze-list (emacs-anki--org-subtree-fields-cloze-list))
+               (_ (user-error "Unsupported org note style: %s" style))))
+            (spec nil))
+      (when (and fields
+                 (eq style 'cloze-list)
+                 (not (emacs-anki--org-note-type-cloze-p note-type)))
+        (if allow-empty
+            (setq fields nil)
+          (user-error "cloze-list style requires Cloze note type")))
       (when (string-empty-p deck)
         (if allow-empty
             (setq fields nil)
@@ -5312,8 +5636,8 @@ When QUERY is non-nil, set the browser query before refreshing."
         (setq fields (emacs-anki--org-normalize-fields fields note-type source-dir export-html style)))
       (when fields
         (setq spec `((deck . ,deck)
-                     (fields . ,fields)
-                     (style . ,(symbol-name style))))
+                      (fields . ,fields)
+                      (style . ,(emacs-anki--org-style-name style))))
         (unless (string-empty-p note-type)
           (setq spec (append spec `((noteType . ,note-type)))))
         (when tags
@@ -5497,13 +5821,13 @@ With prefix ASYNC, process notes in async chunk batches."
 
 (defun emacs-anki-org-set-style (style)
   "Set `ANKI_STYLE` property on current org subtree.
-STYLE must be one of `field-headings` or `heading-body`."
+STYLE must be one of `field-headings`, `heading-body`, or `cloze-list`."
   (interactive
    (list
     (intern
      (completing-read
       "Org note style: "
-      '("field-headings" "heading-body")
+      '("field-headings" "heading-body" "cloze-list")
       nil t nil nil (symbol-name emacs-anki-org-note-style)))))
   (emacs-anki--org-ensure-context)
   (save-excursion
@@ -5511,10 +5835,9 @@ STYLE must be one of `field-headings` or `heading-body`."
     (org-entry-put
      (point)
      "ANKI_STYLE"
-     (pcase style
-       ('field-headings "field-headings")
-       ('heading-body "heading-body")
-       (_ (user-error "Unsupported style: %s" style)))))
+     (if (memq style '(field-headings heading-body cloze-list))
+         (emacs-anki--org-style-name style)
+       (user-error "Unsupported style: %s" style))))
   (message "Set ANKI_STYLE=%s" (symbol-name style)))
 
 (defun emacs-anki--org-entry-note-id (raw)

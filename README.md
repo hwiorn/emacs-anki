@@ -42,7 +42,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Org -> Anki create:
   - `M-x emacs-anki-org-push-subtree`: create one note from current subtree.
   - `M-x emacs-anki-org-push-buffer`: create all note-like subtrees in buffer.
-  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings` or `heading-body`).
+  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings`, `heading-body`, or `cloze-list`).
   - Use `C-u` prefix for async chunked creation (`notes_create_batch`) to keep UI responsive on large imports.
   - Upsert sync (`ANKI_NOTE_ID` aware):
     - `M-x emacs-anki-org-sync-subtree`
@@ -52,7 +52,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Changed-only sync: when `ANKI_CONTENT_HASH` matches current normalized content, update is skipped (`emacs-anki-org-sync-update-changed-only`)
   - Anki -> Org import (style selectable, async):
     - `M-x emacs-anki-org-import-notes-async`
-    - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote`) + max cards
+    - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote` / `cloze-list`) + max cards
     - Default style: `emacs-anki-org-import-note-style`
     - Imports unique notes by `noteId` (dedupes multiple cards from same note)
     - Re-import upsert: existing `ANKI_NOTE_ID` subtree is updated in place, unchanged notes are skipped via `ANKI_CONTENT_HASH` (`emacs-anki-org-import-upsert-existing`)
@@ -66,6 +66,10 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Style resolution: subtree `ANKI_STYLE` -> `emacs-anki-org-note-style`
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
+    - `cloze-list` (overlap-style): subtree body is segmented and converted into incremental Cloze `Text` entries with optional overlap context
+      - `ANKI_CLOZE_LIST_SOURCE`: `auto` / `list` / `paragraph` (default follows `emacs-anki-org-cloze-list-source`)
+      - `ANKI_CLOZE_LIST_LINE_END`: `line` / `punctuation` / `paragraph` for paragraph segmentation behavior
+      - `ANKI_CLOZE_LIST_CONTEXT`: number of previous segments included as prompt context per cloze row
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
     - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
     - If `htmlize` is outside current load-path (common in `-Q`/vanilla sessions), emacs-anki probes common ELPA/straight roots plus `emacs-anki-org-htmlize-search-paths`
