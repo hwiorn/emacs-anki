@@ -67,9 +67,10 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
     - `cloze-list` (overlap-style): subtree body is segmented and converted into incremental Cloze `Text` entries with optional overlap context
-      - `ANKI_CLOZE_LIST_SOURCE`: `auto` / `list` / `paragraph` (default follows `emacs-anki-org-cloze-list-source`)
-      - `ANKI_CLOZE_LIST_LINE_END`: `line` / `punctuation` / `paragraph` for paragraph segmentation behavior
-      - `ANKI_CLOZE_LIST_CONTEXT`: number of previous segments included as prompt context per cloze row
+      - `ANKI_OVERLAP_MODE`: `auto` / `list` / `paragraph` (preferred unified key)
+      - `ANKI_OVERLAP_LINE_END`: `line` / `punctuation` / `paragraph` for paragraph segmentation behavior (preferred unified key)
+      - `ANKI_OVERLAP_CONTEXT`: number of previous segments included as prompt context per cloze row (preferred unified key)
+      - Legacy aliases remain supported: `ANKI_CLOZE_LIST_SOURCE`, `ANKI_CLOZE_LIST_LINE_END`, `ANKI_CLOZE_LIST_CONTEXT`
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
     - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
     - If `htmlize` is outside current load-path (common in `-Q`/vanilla sessions), emacs-anki probes common ELPA/straight roots plus `emacs-anki-org-htmlize-search-paths`

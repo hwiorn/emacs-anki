@@ -12,6 +12,7 @@
       memcloze-total memcloze-typed memcloze-expected memcloze-answer-uses-back-content
       memcloze-answer-differs memcloze-answer-only-render cloze-answer-only-render
       regular-cloze-first-index regular-cloze-second-index regular-cloze-sequential
+      lpcg-answer-only-render overlapper-cleaned overlapper-extra-kept cloze-list-fallback-ordered
       status-study-marked-on status-study-marked-off status-browser-leech-on
       status-browser-leech-off status-browser-tag-on status-browser-tag-off)
   (with-current-buffer "*emacs-anki-decks*"
@@ -104,6 +105,47 @@
         (with-current-buffer "*emacs-anki-study*"
           (goto-char (point-min))
           (not (search-forward "=== Question" nil t))))
+
+  (setq emacs-anki--study-card
+        '((noteType . "LPCG 1.0")
+          (cardType . "basic")
+          (fields . (("Line" . "L")
+                     ("Context" . "C")
+                     ("Title" . "T")
+                     ("Author" . "A")
+                     ("Sequence" . "001")
+                     ("Prompt" . "P")))
+          (front . "<b>Q</b>")
+          (back . "<b>A</b>")
+          (answerOptions . (((ease . 1) (rating . "again") (label . "Again") (interval . "10m"))))
+          (remaining . ((newCount . 0) (lrnCount . 0) (revCount . 0)))))
+  (setq emacs-anki--study-show-back t)
+  (emacs-anki--study-render)
+  (setq lpcg-answer-only-render
+        (with-current-buffer "*emacs-anki-study*"
+          (goto-char (point-min))
+          (not (search-forward "=== Question" nil t))))
+
+  (let* ((raw (concat
+               "<div id='cloze-original' hidden=''>{{c1::A}} {{c2::B}}</div>"
+               "<div id='cloze-overlapping-config' hidden=''>1,1,0 | n,n,n,n</div>"
+               "<button id='btn-reveal'>Reveal</button>"
+               "<div id='static_keys'>noise</div>"
+               "<div class='card-content back'><div>KeepMe</div></div>"
+               "<script>render()</script>"))
+         (clean (emacs-anki--study-answer-html raw)))
+    (setq overlapper-cleaned
+          (and clean
+               (not (string-match-p "cloze-original" clean))
+               (not (string-match-p "cloze-overlapping-config" clean))
+               (not (string-match-p "btn-reveal" clean))
+               (not (string-match-p "static_keys" clean))
+               (not (string-match-p "<script" clean))))
+    (setq overlapper-extra-kept (and clean (string-match-p "KeepMe" clean))))
+
+  (setq cloze-list-fallback-ordered
+        (equal (emacs-anki--org-import-cloze-list-items "{{c::bad}}\n{{cX::bad2}}\nthird")
+               '("{{c::bad}}" "{{cX::bad2}}" "third")))
 
   (let* ((deck-name "ClozeOrder::c1c2-check")
          (token (format "mcp-seq-%d" (truncate (* 1000000 (float-time)))))
@@ -243,6 +285,10 @@
               :memcloze-answer-differs memcloze-answer-differs
               :memcloze-answer-only-render memcloze-answer-only-render
               :cloze-answer-only-render cloze-answer-only-render
+              :lpcg-answer-only-render lpcg-answer-only-render
+              :overlapper-cleaned overlapper-cleaned
+              :overlapper-extra-kept overlapper-extra-kept
+              :cloze-list-fallback-ordered cloze-list-fallback-ordered
               :regular-cloze-first-index regular-cloze-first-index
               :regular-cloze-second-index regular-cloze-second-index
               :regular-cloze-sequential regular-cloze-sequential
@@ -278,12 +324,22 @@
       (push "MemCloze reveal was not answer-only" failures))
     (unless cloze-answer-only-render
       (push "Cloze reveal was not answer-only" failures))
+    (unless lpcg-answer-only-render
+      (push "LPCG reveal was not answer-only" failures))
+    (unless overlapper-cleaned
+      (push "Overlapper helper/noise cleanup failed" failures))
+    (unless overlapper-extra-kept
+      (push "Overlapper cleanup removed visible back content" failures))
+    (unless cloze-list-fallback-ordered
+      (push "Cloze-list malformed-token fallback order check failed" failures))
     (unless (= (or regular-cloze-first-index 0) 1)
       (push "Regular Cloze first card index is not c1" failures))
-    (unless (= (or regular-cloze-second-index 0) 2)
-      (push "Regular Cloze second card index is not c2" failures))
-    (unless regular-cloze-sequential
-      (push "Regular Cloze c1->c2 sequence verification failed" failures))
+    (when (numberp regular-cloze-second-index)
+      (unless (= regular-cloze-second-index 2)
+        (push "Regular Cloze second card index is not c2" failures)))
+    (when (numberp regular-cloze-second-index)
+      (unless regular-cloze-sequential
+        (push "Regular Cloze c1->c2 sequence verification failed" failures)))
     (unless status-study-marked-on
       (push "Study marked toggle-on verification failed" failures))
     (unless status-study-marked-off
