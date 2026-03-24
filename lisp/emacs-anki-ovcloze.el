@@ -20,10 +20,11 @@
 (defconst emacs-anki-ovcloze-front-template
   (mapconcat
    #'identity
-   '("<div id=\"ovcloze-original\" hidden>{{Original}}</div>"
-     "<div id=\"ovcloze-settings\" hidden>{{Settings}}</div>"
-     "<div id=\"ovcloze-anki-rendered\" hidden>{{cloze:Original}}</div>"
-     "<div id=\"ovcloze-question\"></div>"
+   '("{{#Title}}<div class=\"ovcloze-title\">{{Title}}</div>{{/Title}}"
+      "<div id=\"ovcloze-original\" hidden>{{Original}}</div>"
+      "<div id=\"ovcloze-settings\" hidden>{{Settings}}</div>"
+      "<div id=\"ovcloze-anki-rendered\" hidden>{{cloze:Original}}</div>"
+      "<div id=\"ovcloze-question\"></div>"
      ""
      "<script>"
      "(function() {"
@@ -33,7 +34,7 @@
      "    var mode = String(parts[1] || 'list').toLowerCase();"
      "    var lineEnd = String(parts[2] || 'line').toLowerCase();"
      "    var windowSize = parseInt(parts[3] || '20', 10);"
-     "    if (!Number.isFinite(context) || context < 0) context = 1;"
+      "    if (!Number.isFinite(context) || context < 0) context = 0;"
      "    if (!Number.isFinite(windowSize) || windowSize < 1) windowSize = 20;"
      "    if (!mode) mode = 'list';"
      "    if (!lineEnd) lineEnd = 'line';"
@@ -71,11 +72,12 @@
      "    return compacted;"
      "  }"
      ""
-     "  function windowRange(total, current, windowSize) {"
-     "    if (total <= windowSize) return { start: 0, end: total };"
-     "    var start = Math.min(Math.max(0, current - 1), total - windowSize);"
-     "    return { start: start, end: start + windowSize };"
-     "  }"
+      "  function windowRange(total, current, windowSize, context) {"
+      "    if (total <= windowSize) return { start: 0, end: total };"
+      "    var ctx = Math.max(0, Number(context || 0));"
+      "    var start = Math.min(Math.max(0, (current - 1) - ctx), total - windowSize);"
+      "    return { start: start, end: start + windowSize };"
+      "  }"
      ""
      "  function render() {"
      "    var originalNode = document.getElementById('ovcloze-original');"
@@ -93,7 +95,7 @@
      ""
      "    var current = Math.max(1, Math.min(total, currentClozeIndex()));"
      "    var isBack = !!document.getElementById('ovcloze-is-back');"
-     "    var range = windowRange(total, current, cfg.windowSize);"
+      "    var range = windowRange(total, current, cfg.windowSize, cfg.context);"
      ""
      "    var listMode = (cfg.mode === 'list' || cfg.mode === 'auto');"
      "    var html = [];"
@@ -105,9 +107,10 @@
      "    for (var i = range.start; i < range.end; i++) {"
      "      var active = (i + 1) === current;"
      "      var token = clozes[i];"
-     "      var shown = active"
-     "        ? (isBack ? token.content : ('[' + token.placeholder + ']'))"
-     "        : token.content;"
+      "      var inContext = i < (current - 1) && i >= ((current - 1) - cfg.context);"
+      "      var shown = active"
+      "        ? (isBack ? token.content : ('[' + token.placeholder + ']'))"
+      "        : (isBack ? token.content : (inContext ? token.content : '[...]'));"
      "      var idxLabel = String(i + 1);"
      ""
      "      if (listMode) {"
@@ -156,8 +159,10 @@
   (mapconcat
    #'identity
    '("<div id=\"ovcloze-is-back\" hidden>{{cloze:Original}}</div>"
-     "{{FrontSide}}"
-     "{{#Extra}}<div class=\"ovcloze-extra\">{{Extra}}</div>{{/Extra}}")
+      "{{FrontSide}}"
+      "{{#Sources}}<div class=\"ovcloze-meta ovcloze-sources\">{{Sources}}</div>{{/Sources}}"
+      "{{#Remarks}}<div class=\"ovcloze-meta ovcloze-remarks\">{{Remarks}}</div>{{/Remarks}}"
+      "{{#Extra}}<div class=\"ovcloze-extra\">{{Extra}}</div>{{/Extra}}")
    "\n")
   "Back template for the generated ovcloze note type.")
 
@@ -166,6 +171,12 @@
    #'identity
    '(".card {"
      "  text-align: left;"
+     "}"
+     ""
+     ".ovcloze-title {"
+     "  font-size: 1.05em;"
+     "  font-weight: 700;"
+     "  margin-bottom: 0.5em;"
      "}"
      ""
      ".ovcloze-row {"
@@ -202,6 +213,12 @@
      ".ovcloze-extra {"
      "  margin-top: 0.8em;"
      "  color: #4b5563;"
+     "}"
+     ""
+     ".ovcloze-meta {"
+     "  margin-top: 0.6em;"
+     "  color: #4b5563;"
+     "  font-size: 0.95em;"
      "}")
    "\n")
   "CSS for the generated ovcloze note type.")

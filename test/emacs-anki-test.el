@@ -730,6 +730,7 @@
          (rendered (emacs-anki--study-question-html front)))
     (should (string-match-p "ovcloze-row" rendered))
     (should (string-match-p (regexp-quote "<span class=\"cloze\">[...]") rendered))
+    (should-not (string-match-p (regexp-quote "Beta") rendered))
     (should-not (string-match-p "ovcloze-original" rendered))
     (should-not (string-match-p "ovcloze-settings" rendered))
     (should-not (string-match-p (regexp-quote "1|list|line|20") rendered))))
@@ -743,7 +744,19 @@
          (rendered (emacs-anki--study-question-html "<div>fallback</div>")))
     (should (string-match-p "ovcloze-row" rendered))
     (should (string-match-p (regexp-quote "<span class=\"cloze\">[...]") rendered))
+    (should-not (string-match-p (regexp-quote "Beta") rendered))
     (should-not (string-match-p (regexp-quote "fallback") rendered))))
+
+(ert-deftest emacs-anki-study-question-html-ovcloze-includes-title-metadata ()
+  (let* ((emacs-anki--study-card
+          '((cardType . "basic")
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Title" . "My OVCloze Title")
+                       ("Original" . "{{c1::Alpha}} {{c2::Beta::B?}}")
+                       ("Settings" . "1|list|line|20")))))
+         (rendered (emacs-anki--study-question-html "<div>fallback</div>")))
+    (should (string-match-p (regexp-quote "ovcloze-title") rendered))
+    (should (string-match-p (regexp-quote "My OVCloze Title") rendered))))
 
 (ert-deftest emacs-anki-study-typed-expected-falls-back-to-back-cloze-span ()
   (let ((card '((cardType . "cloze")

@@ -2932,14 +2932,34 @@ This provides a deck-driven custom study workflow."
   (or (emacs-anki--study-field-value "settings" card)
       "1|list|line|20"))
 
+(defun emacs-anki--study-ovcloze-title-from-fields (&optional card)
+  (let ((title (or (emacs-anki--study-field-value "title" card)
+                   (emacs-anki--study-field-value "front" card)
+                   "")))
+    (unless (string-empty-p (string-trim title))
+      title)))
+
+(defun emacs-anki--study-ovcloze-wrap-title (content &optional card)
+  (let ((title (emacs-anki--study-ovcloze-title-from-fields card)))
+    (if title
+        (concat "<div class=\"ovcloze-title\">" title "</div>\n" content)
+      content)))
+
 (defun emacs-anki--study-ovcloze-parse-config (raw)
   (let* ((parts (split-string (downcase (string-trim (or raw ""))) "[,|;[:space:]]+" t))
+         (context (max 0 (string-to-number (or (nth 0 parts) "1"))))
          (mode (let ((candidate (nth 1 parts)))
                  (if (and candidate (member candidate '("list" "auto" "paragraph")))
                      candidate
                    "list")))
+         (line-end (let ((candidate (nth 2 parts)))
+                     (if (and candidate (member candidate '("line" "paragraph" "punctuation")))
+                         candidate
+                       "line")))
          (window (string-to-number (or (nth 3 parts) "20"))))
-    `((mode . ,mode)
+    `((context . ,context)
+      (mode . ,mode)
+      (lineEnd . ,line-end)
       (window . ,(max 1 (if (> window 0) window 20))))))
 
 (defun emacs-anki--study-ovcloze-collect-tokens (original)
@@ -2958,10 +2978,11 @@ This provides a deck-driven custom study workflow."
         (setq scan (match-end 0))))
     (delq nil tokens)))
 
-(defun emacs-anki--study-ovcloze-window-range (count idx window)
+(defun emacs-anki--study-ovcloze-window-range (count idx window &optional context)
   (if (<= count window)
       (cons 0 count)
-    (let* ((start (min (max 0 (1- idx)) (- count window)))
+    (let* ((ctx (max 0 (or context 0)))
+           (start (min (max 0 (- (1- idx) ctx)) (- count window)))
            (end (+ start window)))
       (cons start end))))
 
@@ -2971,9 +2992,10 @@ This provides a deck-driven custom study workflow."
     (if (zerop count)
         ""
       (let* ((mode (alist-get 'mode config nil nil #'equal))
+             (context (max 0 (or (alist-get 'context config nil nil #'equal) 1)))
              (window (alist-get 'window config nil nil #'equal))
              (idx (max 1 (min count current-cloze)))
-             (range (emacs-anki--study-ovcloze-window-range count idx window))
+             (range (emacs-anki--study-ovcloze-window-range count idx window context))
              (start (car range))
              (end (cdr range))
              (list-mode (or (string= mode "list") (string= mode "auto")))
@@ -2986,11 +3008,14 @@ This provides a deck-driven custom study workflow."
                    (content (alist-get 'content token nil nil #'equal))
                    (hint (alist-get 'hint token nil nil #'equal))
                    (active (= (1+ cursor) idx))
-                   (shown (if active
-                              (if is-back
-                                  content
-                                (format "[%s]" hint))
-                            content)))
+                   (context-visible (and (< cursor (1- idx))
+                                         (>= cursor (- (1- idx) context))))
+                   (shown (cond
+                           (active
+                            (if is-back content (format "[%s]" hint)))
+                           (is-back content)
+                           (context-visible content)
+                           (t "[...]"))))
               (push (if list-mode
                         (format "<div class=\"ovcloze-row%s\"><span class=\"ovcloze-index\">%d.</span> <span class=\"ovcloze-body\">%s</span></div>"
                                 (if active " ovcloze-active" "")
@@ -3014,12 +3039,14 @@ This provides a deck-driven custom study workflow."
   (let* ((target (or card emacs-anki--study-card))
          (source (emacs-anki--study-ovcloze-source-from-fields target)))
     (when (and source (not (string-empty-p (string-trim source))))
-      (emacs-anki--study-ovcloze-render-source
-       source
-       (emacs-anki--study-ovcloze-parse-config
-        (emacs-anki--study-ovcloze-config-from-fields target))
-       (emacs-anki--study-cloze-index target)
-       is-back))))
+      (emacs-anki--study-ovcloze-wrap-title
+       (emacs-anki--study-ovcloze-render-source
+        source
+        (emacs-anki--study-ovcloze-parse-config
+         (emacs-anki--study-ovcloze-config-from-fields target))
+        (emacs-anki--study-cloze-index target)
+        is-back)
+       target))))
 
 (defun emacs-anki--study-render-ovcloze-template-html (html &optional card is-back)
   (let* ((raw (or html ""))
@@ -3027,11 +3054,13 @@ This provides a deck-driven custom study workflow."
          (source (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-original"))
          (settings (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-settings")))
     (if (and source settings)
-        (emacs-anki--study-ovcloze-render-source
-         source
-         (emacs-anki--study-ovcloze-parse-config settings)
-         (emacs-anki--study-cloze-index target)
-         (or is-back (not (null (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-is-back")))))
+        (emacs-anki--study-ovcloze-wrap-title
+         (emacs-anki--study-ovcloze-render-source
+          source
+          (emacs-anki--study-ovcloze-parse-config settings)
+          (emacs-anki--study-cloze-index target)
+          (or is-back (not (null (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-is-back")))))
+         target)
       raw)))
 
 (defun emacs-anki--study-render-known-template-html (html &optional side card)
