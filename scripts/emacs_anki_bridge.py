@@ -1316,8 +1316,19 @@ class Bridge:
         if not fields:
             raise ValueError("note type spec requires at least one valid field name")
 
-        model_type_raw = str(spec.get("type") or "").strip().lower()
-        model_type = self.MODEL_CLOZE if model_type_raw == "cloze" else 0
+        model_type_raw = (
+            str(
+                spec.get("type")
+                or spec.get("modelType")
+                or spec.get("model_type")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        model_type = (
+            self.MODEL_CLOZE if model_type_raw in {"cloze", "1", "model_cloze"} else 0
+        )
 
         raw_templates = spec.get("templates")
         templates: list[dict[str, str]] = []

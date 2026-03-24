@@ -2912,14 +2912,148 @@ This provides a deck-driven custom study workflow."
        (emacs-anki--study-cloze-index target)
        is-back))))
 
+(defun emacs-anki--study-ovcloze-family-p (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (note-type (downcase (format "%s" (or (alist-get 'noteType target nil nil #'equal) ""))))
+         (keys (emacs-anki--study-field-keys-lowercase target)))
+    (and (or (string= note-type "cloze (ovcloze)")
+             (and (string-match-p "cloze" note-type)
+                  (string-match-p "ovcloze" note-type)))
+         (or (null keys)
+              (and (member "original" keys)
+                   (member "settings" keys))))))
+
+(defun emacs-anki--study-ovcloze-source-from-fields (&optional card)
+  (or (emacs-anki--study-field-value "original" card)
+      (emacs-anki--study-field-value "full" card)
+      ""))
+
+(defun emacs-anki--study-ovcloze-config-from-fields (&optional card)
+  (or (emacs-anki--study-field-value "settings" card)
+      "1|list|line|20"))
+
+(defun emacs-anki--study-ovcloze-parse-config (raw)
+  (let* ((parts (split-string (downcase (string-trim (or raw ""))) "[,|;[:space:]]+" t))
+         (mode (let ((candidate (nth 1 parts)))
+                 (if (and candidate (member candidate '("list" "auto" "paragraph")))
+                     candidate
+                   "list")))
+         (window (string-to-number (or (nth 3 parts) "20"))))
+    `((mode . ,mode)
+      (window . ,(max 1 (if (> window 0) window 20))))))
+
+(defun emacs-anki--study-ovcloze-collect-tokens (original)
+  (let ((text (or original ""))
+        (scan 0)
+        tokens)
+    (while (string-match "{{c\\([0-9]+\\)::\\(.*?\\)\\(?:::\\(.*?\\)\\)?}}" text scan)
+      (let* ((idx (string-to-number (match-string 1 text)))
+             (content (or (match-string 2 text) ""))
+             (hint (or (match-string 3 text) "...")))
+        (while (< (length tokens) idx)
+          (setq tokens (append tokens (list nil))))
+        (setf (nth (1- idx) tokens)
+              `((content . ,content)
+                (hint . ,hint)))
+        (setq scan (match-end 0))))
+    (delq nil tokens)))
+
+(defun emacs-anki--study-ovcloze-window-range (count idx window)
+  (if (<= count window)
+      (cons 0 count)
+    (let* ((start (min (max 0 (1- idx)) (- count window)))
+           (end (+ start window)))
+      (cons start end))))
+
+(defun emacs-anki--study-ovcloze-render-source (source config current-cloze is-back)
+  (let* ((tokens (emacs-anki--study-ovcloze-collect-tokens source))
+         (count (length tokens)))
+    (if (zerop count)
+        ""
+      (let* ((mode (alist-get 'mode config nil nil #'equal))
+             (window (alist-get 'window config nil nil #'equal))
+             (idx (max 1 (min count current-cloze)))
+             (range (emacs-anki--study-ovcloze-window-range count idx window))
+             (start (car range))
+             (end (cdr range))
+             (list-mode (or (string= mode "list") (string= mode "auto")))
+             lines)
+        (when (> start 0)
+          (push "<div class=\"ovcloze-edge\">[Beginning]</div>" lines))
+        (let ((cursor start))
+          (while (< cursor end)
+            (let* ((token (nth cursor tokens))
+                   (content (alist-get 'content token nil nil #'equal))
+                   (hint (alist-get 'hint token nil nil #'equal))
+                   (active (= (1+ cursor) idx))
+                   (shown (if active
+                              (if is-back
+                                  content
+                                (format "[%s]" hint))
+                            content)))
+              (push (if list-mode
+                        (format "<div class=\"ovcloze-row%s\"><span class=\"ovcloze-index\">%d.</span> <span class=\"ovcloze-body\">%s</span></div>"
+                                (if active " ovcloze-active" "")
+                                (1+ cursor)
+                                (if active
+                                    (format "<span class=\"cloze\">%s</span>" shown)
+                                  shown))
+                      (if active
+                          (format "<span class=\"ovcloze-sentence-part ovcloze-active\"><span class=\"cloze\">%s</span></span>" shown)
+                        (format "<span class=\"ovcloze-sentence-part\">%s</span>" shown)))
+                    lines))
+            (setq cursor (1+ cursor))))
+        (when (< end count)
+          (push "<div class=\"ovcloze-edge\">[End]</div>" lines))
+        (setq lines (nreverse lines))
+        (if list-mode
+            (string-join lines "\n")
+          (format "<div class=\"ovcloze-sentence\">%s</div>" (string-join lines " ")))))))
+
+(defun emacs-anki--study-render-ovcloze-from-fields (&optional card is-back)
+  (let* ((target (or card emacs-anki--study-card))
+         (source (emacs-anki--study-ovcloze-source-from-fields target)))
+    (when (and source (not (string-empty-p (string-trim source))))
+      (emacs-anki--study-ovcloze-render-source
+       source
+       (emacs-anki--study-ovcloze-parse-config
+        (emacs-anki--study-ovcloze-config-from-fields target))
+       (emacs-anki--study-cloze-index target)
+       is-back))))
+
+(defun emacs-anki--study-render-ovcloze-template-html (html &optional card is-back)
+  (let* ((raw (or html ""))
+         (target (or card emacs-anki--study-card))
+         (source (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-original"))
+         (settings (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-settings")))
+    (if (and source settings)
+        (emacs-anki--study-ovcloze-render-source
+         source
+         (emacs-anki--study-ovcloze-parse-config settings)
+         (emacs-anki--study-cloze-index target)
+         (or is-back (not (null (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-is-back")))))
+      raw)))
+
 (defun emacs-anki--study-render-known-template-html (html &optional side card)
   (let* ((raw (or html ""))
          (target (or card emacs-anki--study-card))
+         (ovcloze-from-fields (and (emacs-anki--study-ovcloze-family-p target)
+                                   (emacs-anki--study-render-ovcloze-from-fields
+                                    target
+                                    (eq side 'a))))
          (from-fields (and (emacs-anki--study-overlapper-family-p target)
                            (emacs-anki--study-render-overlapper-from-fields
                             target
                             (eq side 'a)))))
     (cond
+     ((or (string-match-p "id=[\"']ovcloze-original[\"']" raw)
+          (string-match-p "id=[\"']ovcloze-settings[\"']" raw))
+      (emacs-anki--study-render-ovcloze-template-html
+       raw
+       target
+       (eq side 'a)))
+     (ovcloze-from-fields
+      ovcloze-from-fields)
      ((and (emacs-anki--study-overlapper-family-p target)
            (emacs-anki--overlapper-template-p raw))
       (emacs-anki--study-render-overlapper-template-html

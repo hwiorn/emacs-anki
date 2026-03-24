@@ -1126,6 +1126,31 @@ class BridgeNoteCreateTests(unittest.TestCase):
         )
         self.assertEqual(ensured["tmpls"][0]["name"], "Card 1")
 
+    def test_note_type_ensure_accepts_model_type_alias(self):
+        bridge = self._bridge_with_collection()
+
+        result = bridge.note_type_ensure(
+            {
+                "spec": {
+                    "name": "Cloze (ovcloze alias)",
+                    "modelType": "cloze",
+                    "fields": ["Original", "Settings", "Extra"],
+                    "templates": [
+                        {
+                            "name": "Card 1",
+                            "qfmt": "<div>{{cloze:Original}}</div>",
+                            "afmt": "{{FrontSide}}<hr id=answer><div>{{cloze:Original}}</div>{{Extra}}",
+                        }
+                    ],
+                    "css": ".card { text-align: left; }",
+                }
+            }
+        )
+
+        self.assertEqual(result["name"], "Cloze (ovcloze alias)")
+        ensured = bridge._col.models._by_name["Cloze (ovcloze alias)"]
+        self.assertEqual(ensured["type"], Bridge.MODEL_CLOZE)
+
     def test_dispatch_routes_note_type_ensure(self):
         bridge = Bridge.__new__(Bridge)
         bridge._has_running_sync = lambda: False

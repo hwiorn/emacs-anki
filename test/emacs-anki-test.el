@@ -657,6 +657,94 @@
     (should-not (string-match-p "cloze-generator" rendered))
     (should-not (string-match-p "<script" rendered))))
 
+(ert-deftest emacs-anki-study-question-html-renders-ovcloze-from-fields-with-window-placeholders ()
+  (let* ((source (string-join
+                  (cl-loop for idx from 1 to 25
+                           collect (if (= idx 3)
+                                       "{{c3::Item 3::H3}}"
+                                     (format "{{c%d::Item %d}}" idx idx)))
+                  " "))
+         (emacs-anki--study-card
+          `((cardType . "cloze")
+            (clozeIndex . 3)
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . ,source)
+                       ("Settings" . "1|list|line|20")))))
+         (rendered (emacs-anki--study-question-html "<div>ignored</div>")))
+    (should (string-match-p (regexp-quote "[Beginning]") rendered))
+    (should (string-match-p (regexp-quote "[End]") rendered))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">[H3]</span>") rendered))
+    (should (string-match-p (regexp-quote "Item 2") rendered))))
+
+(ert-deftest emacs-anki-study-answer-html-renders-ovcloze-from-fields-reveals-active-item ()
+  (let* ((source "{{c1::Alpha}} {{c2::Beta::B?}} {{c3::Gamma}}")
+         (emacs-anki--study-card
+          `((cardType . "cloze")
+            (clozeIndex . 2)
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . ,source)
+                       ("Settings" . "1|list|line|20")))))
+         (rendered (emacs-anki--study-answer-html "<div>ignored</div>")))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">Beta</span>") rendered))
+    (should-not (string-match-p (regexp-quote "[B?]") rendered))))
+
+(ert-deftest emacs-anki-study-question-html-renders-ovcloze-sentence-mode-inline ()
+  (let* ((source "{{c1::Alpha is one.}} {{c2::Beta is two!::B?}} {{c3::Gamma is three?}}")
+         (emacs-anki--study-card
+          `((cardType . "cloze")
+            (clozeIndex . 2)
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . ,source)
+                       ("Settings" . "1|paragraph|line|20")))))
+         (rendered (emacs-anki--study-question-html "<div>ignored</div>")))
+    (should (string-match-p (regexp-quote "ovcloze-sentence") rendered))
+    (should-not (string-match-p (regexp-quote "ovcloze-row") rendered))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">[B?]</span>") rendered))))
+
+(ert-deftest emacs-anki-study-question-html-renders-ovcloze-template-html-without-fields ()
+  (let* ((emacs-anki--study-card
+          '((cardType . "cloze")
+            (clozeIndex . 2)
+            (noteType . "Cloze (ovcloze)")))
+         (front (concat
+                 "<div id='ovcloze-original' hidden>{{c1::Alpha}} {{c2::Beta::B?}} {{c3::Gamma}}</div>"
+                 "<div id='ovcloze-settings' hidden>1|list|line|20</div>"
+                 "<div id='ovcloze-question'></div>"
+                 "<script>render()</script>"))
+         (rendered (emacs-anki--study-question-html front)))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">[B?]</span>") rendered))
+    (should-not (string-match-p "ovcloze-original" rendered))
+    (should-not (string-match-p "<script" rendered))))
+
+(ert-deftest emacs-anki-study-question-html-renders-ovcloze-template-when-cardtype-basic ()
+  (let* ((emacs-anki--study-card
+          '((cardType . "basic")
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . "{{c1::Alpha}} {{c2::Beta::B?}} {{c3::Gamma}}")
+                       ("Settings" . "1|list|line|20")))))
+         (front (concat
+                 "<div id='ovcloze-original' hidden>{{c1::Alpha}} {{c2::Beta::B?}} {{c3::Gamma}}</div>"
+                 "<div id='ovcloze-settings' hidden>1|list|line|20</div>"
+                 "<div id='ovcloze-anki-rendered' hidden>[...] Beta Gamma</div>"
+                 "<div id='ovcloze-question'></div>"))
+         (rendered (emacs-anki--study-question-html front)))
+    (should (string-match-p "ovcloze-row" rendered))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">[...]") rendered))
+    (should-not (string-match-p "ovcloze-original" rendered))
+    (should-not (string-match-p "ovcloze-settings" rendered))
+    (should-not (string-match-p (regexp-quote "1|list|line|20") rendered))))
+
+(ert-deftest emacs-anki-study-question-html-renders-ovcloze-from-fields-when-cardtype-basic ()
+  (let* ((emacs-anki--study-card
+          '((cardType . "basic")
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . "{{c1::Alpha}} {{c2::Beta::B?}} {{c3::Gamma}}")
+                       ("Settings" . "1|list|line|20")))))
+         (rendered (emacs-anki--study-question-html "<div>fallback</div>")))
+    (should (string-match-p "ovcloze-row" rendered))
+    (should (string-match-p (regexp-quote "<span class=\"cloze\">[...]") rendered))
+    (should-not (string-match-p (regexp-quote "fallback") rendered))))
+
 (ert-deftest emacs-anki-study-typed-expected-falls-back-to-back-cloze-span ()
   (let ((card '((cardType . "cloze")
                 (clozeIndex . 2)
