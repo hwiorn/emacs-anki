@@ -870,6 +870,7 @@ class BridgeNoteUpdateTests(unittest.TestCase):
         bridge = Bridge.__new__(Bridge)
         bridge._col = _FakeCol()
         bridge._col_obj = lambda: bridge._col
+        bridge._note_type_spec_cache = set()
         return bridge
 
     def test_note_update_rejects_non_list_tags(self):
@@ -917,19 +918,75 @@ class BridgeNoteCreateTests(unittest.TestCase):
                 self._by_name = {
                     "Basic": {
                         "name": "Basic",
+                        "type": 0,
                         "flds": [{"name": "Front"}, {"name": "Back"}],
+                        "tmpls": [
+                            {"name": "Card 1", "qfmt": "{{Front}}", "afmt": "{{Back}}"}
+                        ],
+                        "css": "",
                     },
                     "Cloze": {
                         "name": "Cloze",
+                        "type": 1,
                         "flds": [{"name": "Text"}, {"name": "Back Extra"}],
+                        "tmpls": [
+                            {
+                                "name": "Card 1",
+                                "qfmt": "{{cloze:Text}}",
+                                "afmt": "{{FrontSide}}",
+                            }
+                        ],
+                        "css": "",
                     },
                 }
 
+            def _copy_model(self, model):
+                copied = dict(model)
+                copied["flds"] = [dict(row) for row in model.get("flds", [])]
+                copied["tmpls"] = [dict(row) for row in model.get("tmpls", [])]
+                return copied
+
             def by_name(self, name):
-                return self._by_name.get(name)
+                model = self._by_name.get(name)
+                if model is None:
+                    return None
+                return self._copy_model(model)
 
             def current(self):
-                return self._by_name["Basic"]
+                return self._copy_model(self._by_name["Basic"])
+
+            def new(self, name):
+                return {
+                    "name": str(name),
+                    "type": 0,
+                    "flds": [],
+                    "tmpls": [],
+                    "css": "",
+                }
+
+            @staticmethod
+            def new_field(name):
+                return {"name": str(name)}
+
+            @staticmethod
+            def add_field(model, field):
+                model.setdefault("flds", []).append(dict(field))
+
+            @staticmethod
+            def new_template(name):
+                return {"name": str(name), "qfmt": "", "afmt": ""}
+
+            @staticmethod
+            def add_template(model, template):
+                model.setdefault("tmpls", []).append(dict(template))
+
+            def add(self, model):
+                name = str(model.get("name") or "").strip()
+                self._by_name[name] = self._copy_model(model)
+
+            def save(self, model):
+                name = str(model.get("name") or "").strip()
+                self._by_name[name] = self._copy_model(model)
 
         class _FakeDecks:
             @staticmethod
@@ -951,6 +1008,18 @@ class BridgeNoteCreateTests(unittest.TestCase):
                 model_name = str(model.get("name") or "")
                 if model_name == "Cloze":
                     return _FakeNote(["Text", "Back Extra"], 7001, [9001, 9002])
+                if model_name == "Cloze (ovcloze)":
+                    field_names = [
+                        str(row.get("name") or "") for row in model.get("flds", [])
+                    ]
+                    field_names = [name for name in field_names if name]
+                    return _FakeNote(field_names, 7010, [9010])
+                field_names = [
+                    str(row.get("name") or "") for row in model.get("flds", [])
+                ]
+                field_names = [name for name in field_names if name]
+                if field_names:
+                    return _FakeNote(field_names, 7009, [9009])
                 return _FakeNote(["Front", "Back"], 7002, [9003])
 
             def add_note(self, note, deck_id):
@@ -961,6 +1030,7 @@ class BridgeNoteCreateTests(unittest.TestCase):
         bridge = Bridge.__new__(Bridge)
         bridge._col = _FakeCol()
         bridge._col_obj = lambda: bridge._col
+        bridge._note_type_spec_cache = set()
         return bridge
 
     def test_note_create_creates_note_with_fields_tags_and_deck(self):
@@ -1013,6 +1083,65 @@ class BridgeNoteCreateTests(unittest.TestCase):
                     "fields": {"Nope": "Q"},
                 }
             )
+
+    def test_note_create_ensures_note_type_from_spec(self):
+        bridge = self._bridge_with_collection()
+
+        result = bridge.note_create(
+            {
+                "deck": "Default",
+                "noteType": "Cloze (ovcloze)",
+                "noteTypeSpec": {
+                    "name": "Cloze (ovcloze)",
+                    "type": "cloze",
+                    "fields": ["Title", "Original", "Settings", "Extra"],
+                    "templates": [
+                        {
+                            "name": "Card 1",
+                            "qfmt": "<div>{{cloze:Original}}</div>",
+                            "afmt": "{{FrontSide}}<hr id=answer>{{Extra}}",
+                        }
+                    ],
+                    "css": ".card { text-align: left; }",
+                },
+                "fields": {
+                    "Title": "Title",
+                    "Original": "{{c1::One}} {{c2::Two}}",
+                    "Settings": "1|list|line|20",
+                    "Extra": "Hint",
+                },
+            }
+        )
+
+        self.assertEqual(result["deckId"], 1)
+        self.assertEqual(result["noteType"], "Cloze (ovcloze)")
+        self.assertEqual(result["noteId"], 7010)
+        self.assertIn("Cloze (ovcloze)", bridge._col.models._by_name)
+
+        ensured = bridge._col.models._by_name["Cloze (ovcloze)"]
+        self.assertEqual(ensured["type"], Bridge.MODEL_CLOZE)
+        self.assertEqual(
+            [row["name"] for row in ensured["flds"]],
+            ["Title", "Original", "Settings", "Extra"],
+        )
+        self.assertEqual(ensured["tmpls"][0]["name"], "Card 1")
+
+    def test_dispatch_routes_note_type_ensure(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge._has_running_export = lambda: False
+        captured = {}
+
+        def _fake_note_type_ensure(args):
+            captured["args"] = args
+            return {"name": "Cloze (ovcloze)", "created": True, "updated": True}
+
+        bridge.note_type_ensure = _fake_note_type_ensure
+        payload = {"spec": {"name": "Cloze (ovcloze)", "fields": ["Original"]}}
+        result = bridge.dispatch("note_type_ensure", payload)
+
+        self.assertEqual(result["name"], "Cloze (ovcloze)")
+        self.assertEqual(captured["args"], payload)
 
     def test_dispatch_routes_note_create(self):
         bridge = Bridge.__new__(Bridge)

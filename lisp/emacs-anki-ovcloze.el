@@ -1,0 +1,679 @@
+;;; emacs-anki-ovcloze.el --- OVCloze model and style helpers -*- lexical-binding: t; -*-
+
+;; Author: emacs-anki contributors
+
+(require 'cl-lib)
+(require 'subr-x)
+
+(defvar emacs-anki-org-ovcloze-source)
+(defvar emacs-anki-org-ovcloze-line-end)
+(defvar emacs-anki-org-ovcloze-context-size)
+(defvar emacs-anki-org-ovcloze-template-style)
+(defvar emacs-anki-org-ovcloze-note-type)
+(defvar emacs-anki-org-ovcloze-max-fields)
+
+(declare-function org-entry-get "org" (pom property &optional inherit literal-nil))
+(declare-function org-get-heading "org" (&optional no-tags no-todo no-priority no-comment))
+
+(declare-function emacs-anki--org-subtree-body-raw "emacs-anki" ())
+
+(defconst emacs-anki-ovcloze-front-template
+  (mapconcat
+   #'identity
+   '("<div id=\"ovcloze-original\" hidden>{{Original}}</div>"
+     "<div id=\"ovcloze-settings\" hidden>{{Settings}}</div>"
+     "<div id=\"ovcloze-anki-rendered\" hidden>{{cloze:Original}}</div>"
+     "<div id=\"ovcloze-question\"></div>"
+     ""
+     "<script>"
+     "(function() {"
+     "  function parseConfig(raw) {"
+     "    var parts = String(raw || '').split(/[,\\s|;]+/);"
+     "    var context = parseInt(parts[0] || '1', 10);"
+     "    var mode = String(parts[1] || 'list').toLowerCase();"
+     "    var lineEnd = String(parts[2] || 'line').toLowerCase();"
+     "    var windowSize = parseInt(parts[3] || '20', 10);"
+     "    if (!Number.isFinite(context) || context < 0) context = 1;"
+     "    if (!Number.isFinite(windowSize) || windowSize < 1) windowSize = 20;"
+     "    if (!mode) mode = 'list';"
+     "    if (!lineEnd) lineEnd = 'line';"
+     "    return { context: context, mode: mode, lineEnd: lineEnd, windowSize: windowSize };"
+     "  }"
+     ""
+     "  function currentClozeIndex() {"
+     "    var bodyClass = (document.body && document.body.className) || '';"
+     "    var bodyMatch = bodyClass.match(/(^|\\s)card(\\d+)(\\s|$)/);"
+     "    if (bodyMatch && bodyMatch[2]) return Math.max(1, parseInt(bodyMatch[2], 10) || 1);"
+     "    var qa = document.getElementById('qa_box');"
+     "    if (qa && qa.className) {"
+     "      var qaMatch = qa.className.match(/(^|\\s)card(\\d+)(\\s|$)/);"
+     "      if (qaMatch && qaMatch[2]) return Math.max(1, parseInt(qaMatch[2], 10) || 1);"
+     "    }"
+     "    return 1;"
+     "  }"
+     ""
+     "  function collectClozes(originalHtml) {"
+     "    var pattern = /\\{\\{c(\\d+)::([\\s\\S]*?)(::([\\s\\S]*?))?\\}\\}/g;"
+     "    var parsed = [];"
+     "    var m;"
+     "    while ((m = pattern.exec(String(originalHtml || ''))) !== null) {"
+     "      var idx = parseInt(m[1], 10);"
+     "      if (!Number.isFinite(idx) || idx < 1) continue;"
+     "      parsed[idx - 1] = {"
+     "        content: m[2] || '',"
+     "        placeholder: m[4] || '...'"
+     "      };"
+     "    }"
+     "    var compacted = [];"
+     "    for (var i = 0; i < parsed.length; i++) {"
+     "      if (parsed[i]) compacted.push(parsed[i]);"
+     "    }"
+     "    return compacted;"
+     "  }"
+     ""
+     "  function windowRange(total, current, windowSize) {"
+     "    if (total <= windowSize) return { start: 0, end: total };"
+     "    var start = Math.min(Math.max(0, current - 1), total - windowSize);"
+     "    return { start: start, end: start + windowSize };"
+     "  }"
+     ""
+     "  function render() {"
+     "    var originalNode = document.getElementById('ovcloze-original');"
+     "    var settingsNode = document.getElementById('ovcloze-settings');"
+     "    var targetNode = document.getElementById('ovcloze-question');"
+     "    if (!originalNode || !targetNode) return;"
+     ""
+     "    var cfg = parseConfig(settingsNode ? settingsNode.textContent : '');"
+     "    var clozes = collectClozes(originalNode.innerHTML);"
+     "    var total = clozes.length;"
+     "    if (!total) {"
+     "      targetNode.innerHTML = '';"
+     "      return;"
+     "    }"
+     ""
+     "    var current = Math.max(1, Math.min(total, currentClozeIndex()));"
+     "    var isBack = !!document.getElementById('ovcloze-is-back');"
+     "    var range = windowRange(total, current, cfg.windowSize);"
+     ""
+     "    var listMode = (cfg.mode === 'list' || cfg.mode === 'auto');"
+     "    var html = [];"
+     ""
+     "    if (range.start > 0) {"
+     "      html.push('<div class=\"ovcloze-edge\">[Beginning]</div>');"
+     "    }"
+     ""
+     "    for (var i = range.start; i < range.end; i++) {"
+     "      var active = (i + 1) === current;"
+     "      var token = clozes[i];"
+     "      var shown = active"
+     "        ? (isBack ? token.content : ('[' + token.placeholder + ']'))"
+     "        : token.content;"
+     "      var idxLabel = String(i + 1);"
+     ""
+     "      if (listMode) {"
+     "        html.push("
+     "          '<div class=\"ovcloze-row' + (active ? ' ovcloze-active' : '') + '\">' +"
+     "          '<span class=\"ovcloze-index\">' + idxLabel + '.</span> ' +"
+     "          '<span class=\"ovcloze-body\">' + shown + '</span>' +"
+     "          '</div>'"
+     "        );"
+     "      } else {"
+     "        html.push("
+     "          '<span class=\"ovcloze-sentence-part' + (active ? ' ovcloze-active' : '') + '\">' + shown + '</span>'"
+     "        );"
+     "      }"
+     "    }"
+     ""
+     "    if (range.end < total) {"
+     "      html.push('<div class=\"ovcloze-edge\">[End]</div>');"
+     "    }"
+     ""
+     "    if (listMode) {"
+     "      targetNode.innerHTML = html.join('\\n');"
+     "    } else {"
+     "      targetNode.innerHTML = '<div class=\"ovcloze-sentence\">' + html.join(' ') + '</div>';"
+     "    }"
+     ""
+     "    var activeNode = targetNode.querySelector('.ovcloze-active');"
+     "    if (activeNode && activeNode.scrollIntoView) {"
+     "      try {"
+     "        activeNode.scrollIntoView({ block: 'center', inline: 'nearest' });"
+     "      } catch (_err) {"
+     "        activeNode.scrollIntoView(true);"
+     "      }"
+     "    }"
+     "  }"
+     ""
+     "  if (document.readyState === 'complete') render();"
+     "  else document.addEventListener('DOMContentLoaded', render);"
+     "  window.addEventListener('load', render);"
+     "})();"
+     "</script>")
+   "\n")
+  "Front template for the generated ovcloze note type.")
+
+(defconst emacs-anki-ovcloze-back-template
+  (mapconcat
+   #'identity
+   '("<div id=\"ovcloze-is-back\" hidden>{{cloze:Original}}</div>"
+     "{{FrontSide}}"
+     "{{#Extra}}<div class=\"ovcloze-extra\">{{Extra}}</div>{{/Extra}}")
+   "\n")
+  "Back template for the generated ovcloze note type.")
+
+(defconst emacs-anki-ovcloze-css
+  (mapconcat
+   #'identity
+   '(".card {"
+     "  text-align: left;"
+     "}"
+     ""
+     ".ovcloze-row {"
+     "  margin: 0.22em 0;"
+     "  padding: 0.22em 0.48em;"
+     "  border-left: 3px solid #6b7280;"
+     "  background: #f8fafc;"
+     "}"
+     ""
+     ".ovcloze-index {"
+     "  color: #6b7280;"
+     "  font-weight: 600;"
+     "}"
+     ""
+     ".ovcloze-active {"
+     "  color: #1d4ed8;"
+     "  font-weight: 700;"
+     "}"
+     ""
+     ".ovcloze-edge {"
+     "  color: #6b7280;"
+     "  font-style: italic;"
+     "  margin: 0.3em 0;"
+     "}"
+     ""
+     ".ovcloze-sentence {"
+     "  line-height: 1.7;"
+     "}"
+     ""
+     ".ovcloze-sentence-part {"
+     "  display: inline;"
+     "}"
+     ""
+     ".ovcloze-extra {"
+     "  margin-top: 0.8em;"
+     "  color: #4b5563;"
+     "}")
+   "\n")
+  "CSS for the generated ovcloze note type.")
+
+(defun emacs-anki-ovcloze-note-type-spec (&optional note-type-name)
+  "Return ovcloze note-type provisioning spec for the bridge."
+  (let* ((name (string-trim (or note-type-name emacs-anki-org-ovcloze-note-type "")))
+         (resolved-name (if (string-empty-p name)
+                            "Cloze (ovcloze)"
+                          name))
+         (max-fields (max 1 emacs-anki-org-ovcloze-max-fields))
+         q-fields
+         (idx 1))
+    (while (<= idx max-fields)
+      (push (format "Q%d" idx) q-fields)
+      (setq idx (1+ idx)))
+    `((name . ,resolved-name)
+      (type . "cloze")
+      (fields . ,(append '("Title" "Front" "Original" "Sequence")
+                         (nreverse q-fields)
+                         '("Full" "Sources" "Remarks" "Settings" "Extra")))
+      (templates . (((name . "Card 1")
+                     (qfmt . ,emacs-anki-ovcloze-front-template)
+                     (afmt . ,emacs-anki-ovcloze-back-template))))
+      (css . ,emacs-anki-ovcloze-css))))
+
+(defun emacs-anki--org-style-name (style &optional _target)
+  (pcase style
+    ('field-headings "field-headings")
+    ('heading-body "heading-body")
+    ('remnote "heading-body")
+    ('ovcloze "ovcloze")
+    ('overlapper "overlap")
+    ('lpcg "lpcg")
+    (_ "heading-body")))
+
+(defun emacs-anki--org-overlap-derived-style-p (style)
+  (memq style '(ovcloze overlapper lpcg)))
+
+(defun emacs-anki--org-overlap-defaults ()
+  `((mode . ,emacs-anki-org-ovcloze-source)
+    (lineEnd . ,emacs-anki-org-ovcloze-line-end)
+    (context . ,(max 0 emacs-anki-org-ovcloze-context-size))
+    (templateStyle . ,emacs-anki-org-ovcloze-template-style)))
+
+(defun emacs-anki--org-overlap-mode-normalize (value default)
+  (let ((raw (downcase (string-trim (format "%s" (or value ""))))))
+    (pcase raw
+      ((or "" "default") default)
+      ((or "auto") 'auto)
+      ((or "list" "items") 'list)
+      ((or "paragraph" "text") 'paragraph)
+      (_ default))))
+
+(defun emacs-anki--org-overlap-line-end-normalize (value default)
+  (let ((raw (downcase (string-trim (format "%s" (or value ""))))))
+    (pcase raw
+      ((or "" "default") default)
+      ((or "line" "line-end") 'line)
+      ((or "sentence" "punctuation") 'punctuation)
+      ((or "paragraph" "paragraph-break") 'paragraph)
+      (_ default))))
+
+(defun emacs-anki--org-overlap-context-normalize (value default)
+  (let* ((raw (string-trim (format "%s" (or value ""))))
+         (parsed (and (not (string-empty-p raw))
+                      (string-match-p "\\`[0-9]+\\'" raw)
+                      (string-to-number raw))))
+    (max 0 (or parsed default 0))))
+
+(defun emacs-anki--org-overlap-template-style-normalize (value default)
+  (let ((raw (downcase (string-trim (format "%s" (or value ""))))))
+    (pcase raw
+      ((or "" "default") default)
+      ((or "anki") 'anki)
+      ((or "emacs-anki" "emacs_anki" "emacsanki") 'emacs-anki)
+      ((or "overlapper" "cloze-overlapper" "cloze_overlapper") 'overlapper)
+      (_ default))))
+
+(defun emacs-anki--org-overlap-settings-resolved (&optional value &rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (mode-default (alist-get 'mode defaults nil nil #'equal))
+         (line-end-default (alist-get 'lineEnd defaults nil nil #'equal))
+         (context-default (alist-get 'context defaults nil nil #'equal))
+         (template-style-default (alist-get 'templateStyle defaults nil nil #'equal))
+         (mode-raw (and (listp value) (alist-get 'mode value nil nil #'equal)))
+         (line-end-raw (and (listp value) (alist-get 'lineEnd value nil nil #'equal)))
+         (context-raw (and (listp value) (alist-get 'context value nil nil #'equal)))
+         (template-style-raw (and (listp value) (alist-get 'templateStyle value nil nil #'equal)))
+         (mode (emacs-anki--org-overlap-mode-normalize mode-raw mode-default))
+         (line-end (emacs-anki--org-overlap-line-end-normalize line-end-raw line-end-default))
+         (context (emacs-anki--org-overlap-context-normalize context-raw context-default))
+         (template-style (emacs-anki--org-overlap-template-style-normalize
+                          template-style-raw
+                          template-style-default)))
+    `((mode . ,mode)
+      (lineEnd . ,line-end)
+      (context . ,context)
+      (templateStyle . ,template-style))))
+
+(defun emacs-anki--org-overlap-settings-from-entry (&rest _ignored)
+  `((mode . ,(emacs-anki--org-overlap-mode-from-entry))
+    (lineEnd . ,(emacs-anki--org-overlap-line-end-from-entry))
+    (context . ,(emacs-anki--org-overlap-context-size-from-entry))
+    (templateStyle . ,(emacs-anki--org-overlap-template-style-from-entry))))
+
+(defun emacs-anki--org-entry-first-nonempty (keys)
+  (let (value)
+    (while (and keys (string-empty-p (or value "")))
+      (setq value (string-trim (or (org-entry-get (point) (car keys) t) "")))
+      (setq keys (cdr keys)))
+    (or value "")))
+
+(defun emacs-anki--org-overlap-mode-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default-mode (alist-get 'mode defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_MODE" "ANKI_OVCLOZE_SOURCE"))))
+    (emacs-anki--org-overlap-mode-normalize raw default-mode)))
+
+(defun emacs-anki--org-overlap-line-end-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default-line-end (alist-get 'lineEnd defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_LINE_END" "ANKI_OVCLOZE_LINE_END"))))
+    (emacs-anki--org-overlap-line-end-normalize raw default-line-end)))
+
+(defun emacs-anki--org-overlap-context-size-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default (alist-get 'context defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_CONTEXT" "ANKI_OVCLOZE_CONTEXT"))))
+    (emacs-anki--org-overlap-context-normalize raw default)))
+
+(defun emacs-anki--org-overlap-template-style-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default-style (alist-get 'templateStyle defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_TEMPLATE_STYLE" "ANKI_OVCLOZE_TEMPLATE_STYLE"))))
+    (emacs-anki--org-overlap-template-style-normalize
+     raw
+     default-style)))
+
+(defun emacs-anki--org-ovcloze-source-from-entry (&rest _ignored)
+  (emacs-anki--org-overlap-mode-from-entry))
+
+(defun emacs-anki--org-ovcloze-line-end-from-entry (&rest _ignored)
+  (emacs-anki--org-overlap-line-end-from-entry))
+
+(defun emacs-anki--org-ovcloze-context-size-from-entry (&rest _ignored)
+  (emacs-anki--org-overlap-context-size-from-entry))
+
+(defun emacs-anki--org-ovcloze-template-style-from-entry (&rest _ignored)
+  (emacs-anki--org-overlap-template-style-from-entry))
+
+(defun emacs-anki--org-ovcloze-clean-segment (value)
+  (let ((text (string-trim (replace-regexp-in-string "[ \t\n]+" " " (or value "")))))
+    (unless (string-empty-p text)
+      text)))
+
+(defun emacs-anki--org-ovcloze-split-line (text)
+  (let (segments)
+    (dolist (line (split-string (or text "") "\n" nil))
+      (let ((segment (emacs-anki--org-ovcloze-clean-segment line)))
+        (when segment
+          (push segment segments))))
+    (nreverse segments)))
+
+(defun emacs-anki--org-ovcloze-split-paragraph (text)
+  (let (segments)
+    (dolist (paragraph (split-string (or text "") "\n[ \t]*\n+" t "[ \t\n]+"))
+      (let ((segment (emacs-anki--org-ovcloze-clean-segment paragraph)))
+        (when segment
+          (push segment segments))))
+    (nreverse segments)))
+
+(defun emacs-anki--org-ovcloze-split-punctuation (text)
+  (let ((value (replace-regexp-in-string "[ \t\n]+" " " (or text "")))
+        (buffer "")
+        segments)
+    (dotimes (idx (length value))
+      (let ((ch (aref value idx)))
+        (setq buffer (concat buffer (string ch)))
+        (when (memq ch '(?. ?! ??))
+          (let ((segment (emacs-anki--org-ovcloze-clean-segment buffer)))
+            (when segment
+              (push segment segments)))
+          (setq buffer ""))))
+    (let ((tail (emacs-anki--org-ovcloze-clean-segment buffer)))
+      (when tail
+        (push tail segments)))
+    (nreverse segments)))
+
+(defun emacs-anki--org-ovcloze-strip-item-marker (line)
+  (let ((trimmed (string-trim-left (or line ""))))
+    (cond
+     ((or (string-prefix-p "- " trimmed)
+          (string-prefix-p "+ " trimmed)
+          (string-prefix-p "* " trimmed))
+      (string-trim-left (substring trimmed 2)))
+     (t
+      (let* ((len (length trimmed))
+             (idx 0))
+        (while (and (< idx len)
+                    (>= (aref trimmed idx) ?0)
+                    (<= (aref trimmed idx) ?9))
+          (setq idx (1+ idx)))
+        (when (and (> idx 0)
+                   (< idx (1- len))
+                   (memq (aref trimmed idx) '(?. ?\)))
+                   (memq (aref trimmed (1+ idx)) '(?\s ?\t)))
+          (string-trim-left (substring trimmed (1+ idx)))))))))
+
+(defun emacs-anki--org-ovcloze-items-from-list (body)
+  (let ((lines (split-string (or body "") "\n" nil))
+        current
+        items)
+    (dolist (line lines)
+      (let ((marker-stripped (emacs-anki--org-ovcloze-strip-item-marker line)))
+        (cond
+         (marker-stripped
+          (when current
+            (let ((item (emacs-anki--org-ovcloze-clean-segment current)))
+              (when item
+                (push item items))))
+          (setq current marker-stripped))
+         ((and current (not (string-empty-p (string-trim line))))
+          (setq current (concat current " " (string-trim line))))
+         (current
+          (let ((item (emacs-anki--org-ovcloze-clean-segment current)))
+            (when item
+              (push item items)))
+          (setq current nil)))))
+    (when current
+      (let ((item (emacs-anki--org-ovcloze-clean-segment current)))
+        (when item
+          (push item items))))
+    (nreverse items)))
+
+(defun emacs-anki--org-ovcloze-effective-mode (body source)
+  (if (eq source 'auto)
+      (if (emacs-anki--org-ovcloze-items-from-list body) 'list 'paragraph)
+    source))
+
+(defun emacs-anki--org-ovcloze-segments (body source line-end)
+  (let ((mode (emacs-anki--org-ovcloze-effective-mode body source)))
+    (or (pcase mode
+          ('list (emacs-anki--org-ovcloze-items-from-list body))
+          (_ (pcase line-end
+               ('line (emacs-anki--org-ovcloze-split-line body))
+               ('paragraph (emacs-anki--org-ovcloze-split-paragraph body))
+               (_ (emacs-anki--org-ovcloze-split-punctuation body)))))
+        nil)))
+
+(defun emacs-anki--org-ovcloze-window-size ()
+  (max 1 emacs-anki-org-ovcloze-max-fields))
+
+(defun emacs-anki--org-ovcloze-window-range (count idx &optional window-size)
+  (let* ((size (max 1 (or window-size (emacs-anki--org-ovcloze-window-size))))
+         (safe-count (max 0 count))
+         (safe-idx (max 1 (min (max safe-count 1) idx))))
+    (if (<= safe-count size)
+        (cons 0 safe-count)
+      (let* ((start (min (max 0 (1- safe-idx)) (- safe-count size)))
+             (end (+ start size)))
+        (cons start end)))))
+
+(defun emacs-anki--org-ovcloze-question-parts (segments idx)
+  (let* ((count (length segments))
+         (range (emacs-anki--org-ovcloze-window-range count idx))
+         (start (car range))
+         (end (cdr range))
+         parts)
+    (when (> start 0)
+      (push "[Beginning]" parts))
+    (let ((cursor start))
+      (while (< cursor end)
+        (let ((segment (nth cursor segments)))
+          (push (if (= cursor (1- idx))
+                    (format "{{c%d::%s}}" idx segment)
+                  segment)
+                parts))
+        (setq cursor (1+ cursor))))
+    (when (< end count)
+      (push "[End]" parts))
+    (nreverse parts)))
+
+(defun emacs-anki--org-ovcloze-row-separator (style source-mode)
+  (if (eq source-mode 'list)
+      (pcase style
+        ((or 'anki 'overlapper) " :: ")
+        (_ " / "))
+    " "))
+
+(defun emacs-anki--org-ovcloze-build-text (segments context-size &optional template-style source-mode)
+  (let ((idx 0)
+        (style (or template-style emacs-anki-org-ovcloze-template-style))
+        (mode (or source-mode 'list))
+        lines)
+    (dolist (_segment segments)
+      (setq idx (1+ idx))
+      (push (emacs-anki--org-ovcloze-build-question-row
+             segments
+             idx
+             context-size
+             style
+             mode)
+            lines))
+    (string-join (nreverse lines) "\n")))
+
+(defun emacs-anki--org-ovcloze-build-original (segments &optional source-mode)
+  (let ((sep (if (eq source-mode 'list) "\n" " ")))
+    (string-join
+     (cl-loop for segment in segments
+              for idx from 1
+              collect (format "{{c%d::%s}}" idx segment))
+     sep)))
+
+(defun emacs-anki--org-ovcloze-build-overlapper-original (segments &optional source-mode)
+  (emacs-anki--org-ovcloze-build-original segments source-mode))
+
+(defun emacs-anki--org-ovcloze-build-question-row (segments idx context-size &optional template-style source-mode)
+  (ignore context-size)
+  (let* ((style (or template-style emacs-anki-org-ovcloze-template-style))
+         (mode (or source-mode 'list))
+         (parts (emacs-anki--org-ovcloze-question-parts segments idx))
+         (separator (emacs-anki--org-ovcloze-row-separator style mode))
+         (row-body (string-join parts separator))
+         (sentence-mode (not (eq mode 'list))))
+    (pcase style
+      ('anki
+       (format "<div class=\"anki-cloze-row\" style=\"padding:0.25em 0;border-bottom:1px solid #d1d5db;\"><span class=\"anki-cloze-index\" style=\"color:#6b7280;font-size:0.9em;\">%d.</span> %s</div>"
+               idx
+               row-body))
+      ('overlapper
+       (format "<div class=\"overlapper-cloze-row\" style=\"padding:0.24em 0.4em;margin:0.2em 0;border:1px solid #d0d7de;border-radius:6px;background:#ffffff;\"><span class=\"overlapper-cloze-index\" style=\"color:#6b7280;font-weight:600;\">%d</span> <span class=\"overlapper-cloze-body\">%s</span></div>"
+               idx
+               row-body))
+      (_
+       (if sentence-mode
+           (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">%s</div>"
+                   row-body)
+         (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">- %s</div>"
+                 row-body))))))
+
+(defun emacs-anki--org-ovcloze-build-ovcloze-question-fields (segments context-size &optional template-style source-mode)
+  (let* ((max-fields (emacs-anki--org-ovcloze-window-size))
+         (idx 1)
+         fields)
+    (while (<= idx max-fields)
+      (push (cons (format "Q%d" idx)
+                  (if (<= idx (length segments))
+                      (emacs-anki--org-ovcloze-build-question-row
+                       segments
+                       idx
+                       context-size
+                       template-style
+                       source-mode)
+                    ""))
+            fields)
+      (setq idx (1+ idx)))
+    (nreverse fields)))
+
+(defun emacs-anki--org-overlap-settings-ovcloze-config (settings)
+  (let* ((context (max 0 (or (alist-get 'context settings nil nil #'equal) 0)))
+         (mode (or (alist-get 'mode settings nil nil #'equal) 'list))
+         (line-end (or (alist-get 'lineEnd settings nil nil #'equal) 'line))
+         (window (emacs-anki--org-ovcloze-window-size)))
+    (format "%d|%s|%s|%d"
+            context
+            (symbol-name mode)
+            (symbol-name line-end)
+            window)))
+
+(defun emacs-anki--org-overlap-settings-with-effective-mode (settings mode)
+  (cons (cons 'mode mode)
+        (assq-delete-all 'mode (copy-tree settings))))
+
+(defun emacs-anki--org-subtree-fields-ovcloze (&optional settings)
+  (let* ((body (emacs-anki--org-subtree-body-raw))
+         (heading (string-trim (org-get-heading t t t t)))
+         (raw-settings (or settings (emacs-anki--org-overlap-settings-from-entry)))
+         (resolved-settings (emacs-anki--org-overlap-settings-resolved raw-settings))
+         (source (alist-get 'mode resolved-settings nil nil #'equal))
+         (line-end (alist-get 'lineEnd resolved-settings nil nil #'equal))
+         (effective-mode (emacs-anki--org-ovcloze-effective-mode body source))
+         (effective-settings (emacs-anki--org-overlap-settings-with-effective-mode
+                              resolved-settings
+                              effective-mode))
+         (context-size (max 0 (or (alist-get 'context effective-settings nil nil #'equal) 0)))
+         (template-style (alist-get 'templateStyle effective-settings nil nil #'equal))
+         (segments (emacs-anki--org-ovcloze-segments body effective-mode line-end))
+         (front (if (string-empty-p heading) "OVCloze" heading))
+         (full (if (eq effective-mode 'list)
+                   (string-join segments "\n")
+                 (string-join segments " ")))
+         (fields nil))
+    (push (cons "Title" front) fields)
+    (push (cons "Front" front) fields)
+    (push (cons "Original" (emacs-anki--org-ovcloze-build-original segments effective-mode)) fields)
+    (push (cons "Sequence" "001") fields)
+    (setq fields (append fields
+                         (emacs-anki--org-ovcloze-build-ovcloze-question-fields
+                          segments
+                          context-size
+                          template-style
+                          effective-mode)))
+    (push (cons "Full" full) fields)
+    (push (cons "Sources" (symbol-name effective-mode)) fields)
+    (push (cons "Remarks" "") fields)
+    (push (cons "Settings" (emacs-anki--org-overlap-settings-ovcloze-config effective-settings)) fields)
+    (push (cons "Extra" "") fields)
+    (list :fields fields
+          :settings effective-settings
+          :segments (or segments nil))))
+
+(defun emacs-anki--org-digits-only-p (value)
+  (let ((text (or value ""))
+        (idx 0)
+        (len (length (or value "")))
+        ok)
+    (when (> len 0)
+      (setq ok t)
+      (while (and ok (< idx len))
+        (let ((ch (aref text idx)))
+          (unless (and (>= ch ?0) (<= ch ?9))
+            (setq ok nil)))
+        (setq idx (1+ idx))))
+    ok))
+
+(defun emacs-anki--org-import-ovcloze-items (text)
+  (let ((value (or text ""))
+        (start 0)
+        items)
+    (while (and (< start (length value))
+                (string-search "{{" value start))
+      (let* ((open (string-search "{{" value start))
+             (tag-start (+ open 2))
+             (sep (and (<= tag-start (length value))
+                       (string-search "::" value tag-start)))
+             (close (and sep (string-search "}}" value (+ sep 2)))))
+        (if (and sep close)
+            (let* ((token (substring value (+ sep 2) close))
+                   (tag (downcase (substring value tag-start sep)))
+                   (valid-tag (or (string= tag "ocloze")
+                                  (and (string-prefix-p "c" tag)
+                                       (emacs-anki--org-digits-only-p (substring tag 1)))))
+                   (hint-sep (string-search "::" token))
+                   (term (if hint-sep
+                             (substring token 0 hint-sep)
+                           token))
+                   (item (emacs-anki--org-ovcloze-clean-segment term)))
+              (when (and valid-tag item)
+                (push item items))
+              (setq start (+ close 2)))
+          (setq start (+ open 2)))))
+    (or (nreverse items)
+        (emacs-anki--org-ovcloze-split-line text))))
+
+(defun emacs-anki--org-import-ovcloze-body (text &optional mode)
+  (let* ((items (emacs-anki--org-import-ovcloze-items text))
+         (resolved-mode (or mode 'list)))
+    (if items
+        (pcase resolved-mode
+          ((or 'list 'auto)
+           (mapconcat (lambda (item) (concat "- " item)) items "\n"))
+          ('paragraph
+           (string-join items " "))
+          (_
+           (string-join items "\n")))
+      "")))
+
+(provide 'emacs-anki-ovcloze)
+
+;;; emacs-anki-ovcloze.el ends here

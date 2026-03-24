@@ -67,12 +67,16 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
     - `ovcloze`: subtree body is segmented and exported to dedicated ovcloze model fields (`Title`, `Front`, `Original`, `Sequence`, `Q1..Qn`, `Full`, `Sources`, `Remarks`, `Settings`, `Extra`)
+      - `Original` uses native `{{cN::...}}` cloze stream (unbounded card generation).
+      - Display behavior: up to 20 rows shown directly; for longer material, cards use +1 sliding window with `[Beginning]` / `[End]` placeholders.
+      - Non-list source (`paragraph` mode) renders sentence-like inline windows instead of forced bullet rows.
       - Segmentation/options: `ANKI_OVERLAP_MODE` (`auto` / `list` / `paragraph`), `ANKI_OVERLAP_LINE_END` (`line` / `punctuation` / `paragraph`), `ANKI_OVERLAP_CONTEXT`, `ANKI_OVERLAP_TEMPLATE_STYLE` (`anki` / `emacs-anki` / `overlapper`)
       - OVCloze-specific property mirrors: `ANKI_OVCLOZE_SOURCE`, `ANKI_OVCLOZE_LINE_END`, `ANKI_OVCLOZE_CONTEXT`, `ANKI_OVCLOZE_TEMPLATE_STYLE`
     - `overlapper`: dedicated Cloze Overlapper export/import model (`Original`, `Settings`, `TextN`, `Full`, optional `Back Extra`)
       - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and overlap context
     - `lpcg`: dedicated LPCG export/import model (`Line`, `Context`, `Title`, `Author`, `Sequence`, `Prompt`)
       - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and context window
+    - Note-type provisioning: ovcloze / overlapper / lpcg model templates are auto-provisioned from Emacs when creating notes.
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
     - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
     - If `htmlize` is outside current load-path (common in `-Q`/vanilla sessions), emacs-anki probes common ELPA/straight roots plus `emacs-anki-org-htmlize-search-paths`
@@ -132,6 +136,9 @@ UI notes:
 ## Architecture
 
 - `lisp/emacs-anki.el` - Emacs UI, process client, flow orchestration
+- `lisp/emacs-anki-ovcloze.el` - ovcloze segmentation, window-shift rendering, ovcloze note-type template spec
+- `lisp/emacs-anki-cloze-overlapper.el` - overlapper export helpers and overlapper note-type template spec
+- `lisp/emacs-anki-lpcg.el` - lpcg export helpers and lpcg note-type template spec
 - `scripts/emacs_anki_bridge.py` - persistent Python JSON bridge
 - `docs/research.md` - research notes
 - `docs/architecture.md` - architecture and flow design

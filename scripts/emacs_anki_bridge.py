@@ -104,6 +104,7 @@ class Bridge:
         self._export_jobs: dict[str, dict[str, Any]] = {}
         self._export_lock = threading.Lock()
         self._study_started_at: dict[int, float] = {}
+        self._note_type_spec_cache: set[str] = set()
 
     @staticmethod
     def _sanitize_sched_label(text: Any) -> str:
@@ -1183,6 +1184,253 @@ class Bridge:
             raise ValueError("tags must be a list of strings")
         return [tag.strip() for tag in raw_tags if tag.strip()]
 
+    @staticmethod
+    def _note_type_spec_from_args(args: dict[str, Any]) -> dict[str, Any] | None:
+        raw = args.get("spec")
+        if raw is None:
+            raw = (
+                args.get("noteTypeSpec")
+                or args.get("notetypeSpec")
+                or args.get("note_type_spec")
+            )
+        if isinstance(raw, dict):
+            return raw
+        return None
+
+    @staticmethod
+    def _model_field_names(model: Any) -> list[str]:
+        if not isinstance(model, dict):
+            return []
+        rows = model.get("flds")
+        if not isinstance(rows, list):
+            return []
+        result: list[str] = []
+        for row in rows:
+            if isinstance(row, dict):
+                name = str(row.get("name") or "").strip()
+                if name:
+                    result.append(name)
+        return result
+
+    @staticmethod
+    def _model_templates(model: Any) -> list[dict[str, Any]]:
+        if not isinstance(model, dict):
+            return []
+        rows = model.get("tmpls")
+        if not isinstance(rows, list):
+            return []
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            if isinstance(row, dict):
+                result.append(row)
+        return result
+
+    @staticmethod
+    def _models_new_note_type(models: Any, name: str) -> dict[str, Any]:
+        for method_name in ("new", "new_notetype", "newNotetype"):
+            method = getattr(models, method_name, None)
+            if callable(method):
+                candidate = method(name)
+                if isinstance(candidate, dict):
+                    return candidate
+        return {"name": name, "flds": [], "tmpls": [], "css": "", "type": 0}
+
+    @staticmethod
+    def _models_new_field(models: Any, name: str) -> dict[str, Any]:
+        for method_name in ("new_field", "newField"):
+            method = getattr(models, method_name, None)
+            if callable(method):
+                candidate = method(name)
+                if isinstance(candidate, dict):
+                    return candidate
+        return {"name": name}
+
+    @staticmethod
+    def _models_add_field(
+        models: Any, model: dict[str, Any], field: dict[str, Any]
+    ) -> None:
+        for method_name in ("add_field", "addField"):
+            method = getattr(models, method_name, None)
+            if callable(method):
+                method(model, field)
+                return
+        model.setdefault("flds", []).append(field)
+
+    @staticmethod
+    def _models_new_template(models: Any, name: str) -> dict[str, Any]:
+        for method_name in ("new_template", "newTemplate"):
+            method = getattr(models, method_name, None)
+            if callable(method):
+                candidate = method(name)
+                if isinstance(candidate, dict):
+                    return candidate
+        return {"name": name, "qfmt": "", "afmt": ""}
+
+    @staticmethod
+    def _models_add_template(
+        models: Any, model: dict[str, Any], template: dict[str, Any]
+    ) -> None:
+        for method_name in ("add_template", "addTemplate"):
+            method = getattr(models, method_name, None)
+            if callable(method):
+                method(model, template)
+                return
+        model.setdefault("tmpls", []).append(template)
+
+    @staticmethod
+    def _models_commit_note_type(
+        models: Any, model: dict[str, Any], created: bool
+    ) -> None:
+        if created:
+            for method_name in ("add", "add_notetype", "addNotetype"):
+                method = getattr(models, method_name, None)
+                if callable(method):
+                    method(model)
+                    return
+        for method_name in ("save", "update_dict", "save_dict", "update"):
+            method = getattr(models, method_name, None)
+            if callable(method):
+                method(model)
+                return
+
+    def note_type_ensure(self, args: dict[str, Any]) -> dict[str, Any]:
+        col = self._col_obj()
+        spec = self._note_type_spec_from_args(args)
+        if not isinstance(spec, dict):
+            raise ValueError("spec (or noteTypeSpec) must be an object")
+
+        note_type_name = str(
+            spec.get("name") or spec.get("noteType") or spec.get("notetype") or ""
+        ).strip()
+        if not note_type_name:
+            raise ValueError("note type spec requires non-empty 'name'")
+
+        raw_fields = spec.get("fields")
+        if not isinstance(raw_fields, list) or not raw_fields:
+            raise ValueError("note type spec requires non-empty 'fields' list")
+        fields: list[str] = []
+        for raw_field in raw_fields:
+            field_name = str(raw_field or "").strip()
+            if field_name:
+                fields.append(field_name)
+        if not fields:
+            raise ValueError("note type spec requires at least one valid field name")
+
+        model_type_raw = str(spec.get("type") or "").strip().lower()
+        model_type = self.MODEL_CLOZE if model_type_raw == "cloze" else 0
+
+        raw_templates = spec.get("templates")
+        templates: list[dict[str, str]] = []
+        if isinstance(raw_templates, list):
+            for row in raw_templates:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("name") or "").strip()
+                qfmt = str(row.get("qfmt") or "")
+                afmt = str(row.get("afmt") or "")
+                if not name:
+                    continue
+                templates.append({"name": name, "qfmt": qfmt, "afmt": afmt})
+        if not templates:
+            templates.append(
+                {
+                    "name": "Card 1",
+                    "qfmt": "{{Front}}",
+                    "afmt": "{{FrontSide}}<hr id=answer>{{Back}}",
+                }
+            )
+
+        css = str(spec.get("css") or "")
+
+        try:
+            cache_key = json.dumps(spec, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            cache_key = ""
+
+        models = col.models
+        existing = models.by_name(note_type_name)
+        if cache_key and cache_key in self._note_type_spec_cache and existing:
+            return {
+                "name": note_type_name,
+                "created": False,
+                "updated": False,
+                "fieldCount": len(self._model_field_names(existing)),
+                "templateCount": len(self._model_templates(existing)),
+            }
+
+        model = existing
+        created = False
+        if not isinstance(model, dict):
+            model = self._models_new_note_type(models, note_type_name)
+            created = True
+
+        updated = False
+        if str(model.get("name") or "") != note_type_name:
+            model["name"] = note_type_name
+            updated = True
+
+        if model_type_raw:
+            if int(model.get("type", -1)) != model_type:
+                model["type"] = model_type
+                updated = True
+
+        known_fields = set(self._model_field_names(model))
+        for field_name in fields:
+            if field_name not in known_fields:
+                field_obj = self._models_new_field(models, field_name)
+                if str(field_obj.get("name") or "").strip() != field_name:
+                    field_obj["name"] = field_name
+                self._models_add_field(models, model, field_obj)
+                known_fields.add(field_name)
+                updated = True
+
+        template_rows = self._model_templates(model)
+        template_by_name = {
+            str(row.get("name") or "").strip(): row
+            for row in template_rows
+            if isinstance(row, dict)
+        }
+        for template in templates:
+            template_name = template["name"]
+            row = template_by_name.get(template_name)
+            if row is None:
+                row = self._models_new_template(models, template_name)
+                row["name"] = template_name
+                row["qfmt"] = template["qfmt"]
+                row["afmt"] = template["afmt"]
+                self._models_add_template(models, model, row)
+                template_by_name[template_name] = row
+                updated = True
+            else:
+                if str(row.get("qfmt") or "") != template["qfmt"]:
+                    row["qfmt"] = template["qfmt"]
+                    updated = True
+                if str(row.get("afmt") or "") != template["afmt"]:
+                    row["afmt"] = template["afmt"]
+                    updated = True
+
+        if css and str(model.get("css") or "") != css:
+            model["css"] = css
+            updated = True
+
+        if created or updated:
+            self._models_commit_note_type(models, model, created)
+
+        if cache_key:
+            self._note_type_spec_cache.add(cache_key)
+
+        refreshed = models.by_name(note_type_name)
+        if isinstance(refreshed, dict):
+            model = refreshed
+
+        return {
+            "name": note_type_name,
+            "created": created,
+            "updated": bool(created or updated),
+            "fieldCount": len(self._model_field_names(model)),
+            "templateCount": len(self._model_templates(model)),
+        }
+
     def note_create(self, args: dict[str, Any]) -> dict[str, Any]:
         col = self._col_obj()
         deck_id = self._deck_id(args)
@@ -1193,6 +1441,11 @@ class Bridge:
         note_type_name = str(
             args.get("noteType") or args.get("notetype") or args.get("model") or ""
         ).strip()
+        note_type_spec = self._note_type_spec_from_args(args)
+        if isinstance(note_type_spec, dict):
+            ensured = self.note_type_ensure({"spec": note_type_spec})
+            if not note_type_name:
+                note_type_name = str(ensured.get("name") or "").strip()
         if note_type_name:
             model = col.models.by_name(note_type_name)
             if not model:
@@ -1682,6 +1935,8 @@ class Bridge:
             return self.browser_search(args)
         if api == "browser_card":
             return self.browser_card(args)
+        if api == "note_type_ensure":
+            return self.note_type_ensure(args)
         if api == "note_create":
             return self.note_create(args)
         if api == "notes_create_batch":

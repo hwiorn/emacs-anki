@@ -25,6 +25,9 @@
 (declare-function org-attach-expand "org-attach" (file))
 (declare-function org-agenda-files "org-agenda" (&optional unrestricted archive))
 (declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
+(declare-function emacs-anki-ovcloze-note-type-spec "emacs-anki-ovcloze" (&optional note-type-name))
+(declare-function emacs-anki-cloze-overlapper-note-type-spec "emacs-anki-cloze-overlapper" (&optional note-type-name))
+(declare-function emacs-anki-lpcg-note-type-spec "emacs-anki-lpcg" (&optional note-type-name))
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
@@ -5824,7 +5827,8 @@ When QUERY is non-nil, set the browser query before refreshing."
                (_ (emacs-anki--org-ovcloze-split-punctuation body)))))
         nil)))
 
-(defun emacs-anki--org-ovcloze-build-text (segments context-size &optional template-style)
+(defun emacs-anki--org-ovcloze-build-text (segments context-size &optional template-style source-mode)
+  (ignore source-mode)
   (let ((idx 0)
          (style (or template-style emacs-anki-org-ovcloze-template-style))
          lines)
@@ -5864,7 +5868,8 @@ When QUERY is non-nil, set the browser query before refreshing."
       (push (format "{{c%d::%s}}" idx segment) tokens))
     (string-join (nreverse tokens) "\n")))
 
-(defun emacs-anki--org-ovcloze-build-question-row (segments idx context-size &optional template-style)
+(defun emacs-anki--org-ovcloze-build-question-row (segments idx context-size &optional template-style source-mode)
+  (ignore source-mode)
   (let* ((segment (nth (1- idx) segments))
          (window-start (max 0 (- idx context-size 1)))
          (prefix (cl-subseq segments window-start (1- idx)))
@@ -5884,7 +5889,7 @@ When QUERY is non-nil, set the browser query before refreshing."
        (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">- %s</div>"
                (string-join parts " / "))))))
 
-(defun emacs-anki--org-ovcloze-build-ovcloze-question-fields (segments context-size &optional template-style)
+(defun emacs-anki--org-ovcloze-build-ovcloze-question-fields (segments context-size &optional template-style source-mode)
   (let* ((max-fields (max 1 emacs-anki-org-ovcloze-max-fields))
          (idx 1)
          fields)
@@ -5895,7 +5900,8 @@ When QUERY is non-nil, set the browser query before refreshing."
                        segments
                        idx
                        context-size
-                       template-style)
+                       template-style
+                       source-mode)
                     ""))
             fields)
       (setq idx (1+ idx)))
@@ -6470,6 +6476,16 @@ When QUERY is non-nil, set the browser query before refreshing."
     ('lpcg emacs-anki-org-lpcg-note-type)
     (_ "")))
 
+(defun emacs-anki--org-note-type-spec-for-style (style note-type)
+  (pcase style
+    ('ovcloze
+     (emacs-anki-ovcloze-note-type-spec note-type))
+    ('overlapper
+     (emacs-anki-cloze-overlapper-note-type-spec note-type))
+    ('lpcg
+     (emacs-anki-lpcg-note-type-spec note-type))
+    (_ nil)))
+
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
   (save-excursion
     (org-back-to-heading t)
@@ -6495,15 +6511,17 @@ When QUERY is non-nil, set the browser query before refreshing."
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))
-            (fields
-             (pcase style
-               ('field-headings (emacs-anki--org-subtree-fields-field-headings))
-               ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
-               ('ovcloze (plist-get style-result :fields))
-               ('overlapper (plist-get style-result :fields))
-               ('lpcg (plist-get style-result :fields))
-               (_ (user-error "Unsupported org note style: %s" style))))
-            (spec nil))
+             (fields
+              (pcase style
+                ('field-headings (emacs-anki--org-subtree-fields-field-headings))
+                ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
+                ('ovcloze (plist-get style-result :fields))
+                ('overlapper (plist-get style-result :fields))
+                ('lpcg (plist-get style-result :fields))
+                (_ (user-error "Unsupported org note style: %s" style))))
+             (note-type-spec (and (memq style '(ovcloze overlapper lpcg))
+                                  (emacs-anki--org-note-type-spec-for-style style note-type)))
+             (spec nil))
       (when (and fields
                  (memq style '(ovcloze overlapper))
                  (not (emacs-anki--org-note-type-cloze-p note-type)))
@@ -6529,6 +6547,8 @@ When QUERY is non-nil, set the browser query before refreshing."
           (setq spec (append spec `((overlapSettings . ,resolved-overlap-settings)))))
         (unless (string-empty-p note-type)
           (setq spec (append spec `((noteType . ,note-type)))))
+        (when note-type-spec
+          (setq spec (append spec `((noteTypeSpec . ,note-type-spec)))))
         (when tags
           (setq spec (append spec `((tags . ,tags))))))
       spec)))
@@ -7363,6 +7383,11 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
   "Open emacs-anki deck list entry screen."
   (interactive)
   (emacs-anki-decks))
+
+;; Style/model modules override dedicated style implementations.
+(require 'emacs-anki-ovcloze)
+(require 'emacs-anki-cloze-overlapper)
+(require 'emacs-anki-lpcg)
 
 (provide 'emacs-anki)
 
