@@ -12,7 +12,8 @@
       memcloze-total memcloze-typed memcloze-expected memcloze-answer-uses-back-content
       memcloze-answer-differs memcloze-answer-only-render cloze-answer-only-render
       regular-cloze-first-index regular-cloze-second-index regular-cloze-sequential
-      lpcg-answer-only-render overlapper-cleaned overlapper-extra-kept cloze-list-fallback-ordered
+      lpcg-answer-only-render overlapper-cleaned overlapper-extra-kept modern-overlapper-cleaned
+      ovcloze-fallback-ordered
       status-study-marked-on status-study-marked-off status-browser-leech-on
       status-browser-leech-off status-browser-tag-on status-browser-tag-off)
   (with-current-buffer "*emacs-anki-decks*"
@@ -80,9 +81,7 @@
       (setq emacs-anki--study-show-back t)
       (emacs-anki--study-render)
       (setq memcloze-answer-only-render
-            (with-current-buffer "*emacs-anki-study*"
-              (goto-char (point-min))
-              (not (search-forward "=== Question" nil t)))))
+            (emacs-anki--study-answer-only-p emacs-anki--study-card)))
     (setq memcloze-total (or (alist-get 'total mem-search nil nil #'equal) 0)
           memcloze-typed (and card (emacs-anki--study-typed-required-p card))
           memcloze-expected (and card (emacs-anki--study-typed-expected card))
@@ -103,18 +102,13 @@
   (emacs-anki--study-render)
   (setq cloze-answer-only-render
         (with-current-buffer "*emacs-anki-study*"
-          (goto-char (point-min))
-          (not (search-forward "=== Question" nil t))))
+          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+            (and (string-match-p "answer" text)
+                 (not (string-match-p "question" text))))))
 
   (setq emacs-anki--study-card
         '((noteType . "LPCG 1.0")
           (cardType . "basic")
-          (fields . (("Line" . "L")
-                     ("Context" . "C")
-                     ("Title" . "T")
-                     ("Author" . "A")
-                     ("Sequence" . "001")
-                     ("Prompt" . "P")))
           (front . "<b>Q</b>")
           (back . "<b>A</b>")
           (answerOptions . (((ease . 1) (rating . "again") (label . "Again") (interval . "10m"))))
@@ -123,8 +117,9 @@
   (emacs-anki--study-render)
   (setq lpcg-answer-only-render
         (with-current-buffer "*emacs-anki-study*"
-          (goto-char (point-min))
-          (not (search-forward "=== Question" nil t))))
+          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+            (and (string-match-p "A" text)
+                 (not (string-match-p "Q" text))))))
 
   (let* ((raw (concat
                "<div id='cloze-original' hidden=''>{{c1::A}} {{c2::B}}</div>"
@@ -143,8 +138,37 @@
                (not (string-match-p "<script" clean))))
     (setq overlapper-extra-kept (and clean (string-match-p "KeepMe" clean))))
 
-  (setq cloze-list-fallback-ordered
-        (equal (emacs-anki--org-import-cloze-list-items "{{c::bad}}\n{{cX::bad2}}\nthird")
+  (setq emacs-anki--study-card
+        '((noteType . "Cloze (overlapping)")
+          (cardType . "cloze")
+          (clozeIndex . 2)
+          (front . "<b>Q</b>")
+          (back . "<b>A</b>")))
+
+  (let* ((raw (concat
+               "<cloze-generator></cloze-generator>"
+               "<template id='anki-cloze'>{{cloze:Text}}</template>"
+               "<template id='cloze-config'>1|0|false|false|false|false</template>"
+               "<template id='default-cloze-config'>1|0|false|false|false|false</template>"
+               "<template id='cloze-source'>{{c1::A}} {{c2::B::B?}} {{c3::C}}</template>"
+               "<div id='rendered-cloze'></div>"
+               "<button id='reveal-all-button' hidden>Reveal all</button>"
+               "<div class='back-extra'>KeepModern</div>"
+               "<script>render()</script>"))
+         (clean (emacs-anki--study-answer-html raw)))
+    (setq modern-overlapper-cleaned
+          (and clean
+               (string-match-p "KeepModern" clean)
+               (string-match-p "<span class=\"cloze\">B</span>" clean)
+               (not (string-match-p "cloze-source" clean))
+               (not (string-match-p "cloze-config" clean))
+               (not (string-match-p "rendered-cloze" clean))
+               (not (string-match-p "reveal-all-button" clean))
+               (not (string-match-p "cloze-generator" clean))
+               (not (string-match-p "<script" clean)))))
+
+  (setq ovcloze-fallback-ordered
+        (equal (emacs-anki--org-import-ovcloze-items "{{c::bad}}\n{{cX::bad2}}\nthird")
                '("{{c::bad}}" "{{cX::bad2}}" "third")))
 
   (let* ((deck-name "ClozeOrder::c1c2-check")
@@ -288,7 +312,8 @@
               :lpcg-answer-only-render lpcg-answer-only-render
               :overlapper-cleaned overlapper-cleaned
               :overlapper-extra-kept overlapper-extra-kept
-              :cloze-list-fallback-ordered cloze-list-fallback-ordered
+              :modern-overlapper-cleaned modern-overlapper-cleaned
+              :ovcloze-fallback-ordered ovcloze-fallback-ordered
               :regular-cloze-first-index regular-cloze-first-index
               :regular-cloze-second-index regular-cloze-second-index
               :regular-cloze-sequential regular-cloze-sequential
@@ -330,8 +355,10 @@
       (push "Overlapper helper/noise cleanup failed" failures))
     (unless overlapper-extra-kept
       (push "Overlapper cleanup removed visible back content" failures))
-    (unless cloze-list-fallback-ordered
-      (push "Cloze-list malformed-token fallback order check failed" failures))
+    (unless modern-overlapper-cleaned
+      (push "Modern overlapper fallback cleanup/render failed" failures))
+    (unless ovcloze-fallback-ordered
+      (push "OVCloze malformed-token fallback order check failed" failures))
     (unless (= (or regular-cloze-first-index 0) 1)
       (push "Regular Cloze first card index is not c1" failures))
     (when (numberp regular-cloze-second-index)

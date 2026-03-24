@@ -504,6 +504,13 @@ class Bridge:
 
         qcard = queued.cards[0]
         card = col.get_card(qcard.card.id)
+        note = card.note() if hasattr(card, "note") else None
+        fields = (
+            {name: note[name] for name in note.keys()}
+            if note is not None and hasattr(note, "keys")
+            else {}
+        )
+        tags = list(getattr(note, "tags", [])) if note is not None else []
         if getattr(card, "timer_started", None) is None:
             card.start_timer()
         self._study_started_at[int(card.id)] = float(card.timer_started or time.time())
@@ -533,6 +540,8 @@ class Bridge:
             "flag": self._card_user_flag(card),
             "marked": self._card_marked(card),
             "leech": self._card_leech(card),
+            "fields": fields,
+            "tags": tags,
             "front": front,
             "back": back,
             "ansButtonCount": len(answer_options),

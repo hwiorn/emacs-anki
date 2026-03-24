@@ -42,7 +42,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Org -> Anki create:
   - `M-x emacs-anki-org-push-subtree`: create one note from current subtree.
   - `M-x emacs-anki-org-push-buffer`: create all note-like subtrees in buffer.
-  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings`, `heading-body`, or `cloze-list`).
+  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings`, `heading-body`, `ovcloze`, `overlapper`, or `lpcg`).
   - Use `C-u` prefix for async chunked creation (`notes_create_batch`) to keep UI responsive on large imports.
   - Upsert sync (`ANKI_NOTE_ID` aware):
     - `M-x emacs-anki-org-sync-subtree`
@@ -52,7 +52,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Changed-only sync: when `ANKI_CONTENT_HASH` matches current normalized content, update is skipped (`emacs-anki-org-sync-update-changed-only`)
   - Anki -> Org import (style selectable, async):
     - `M-x emacs-anki-org-import-notes-async`
-    - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote` / `cloze-list`) + max cards
+    - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote` / `ovcloze` / `overlapper` / `lpcg`) + max cards
     - Default style: `emacs-anki-org-import-note-style`
     - Imports unique notes by `noteId` (dedupes multiple cards from same note)
     - Re-import upsert: existing `ANKI_NOTE_ID` subtree is updated in place, unchanged notes are skipped via `ANKI_CONTENT_HASH` (`emacs-anki-org-import-upsert-existing`)
@@ -66,11 +66,13 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Style resolution: subtree `ANKI_STYLE` -> `emacs-anki-org-note-style`
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
-    - `cloze-list` (overlap-style): subtree body is segmented and converted into incremental Cloze `Text` entries with optional overlap context
-      - `ANKI_OVERLAP_MODE`: `auto` / `list` / `paragraph` (preferred unified key)
-      - `ANKI_OVERLAP_LINE_END`: `line` / `punctuation` / `paragraph` for paragraph segmentation behavior (preferred unified key)
-      - `ANKI_OVERLAP_CONTEXT`: number of previous segments included as prompt context per cloze row (preferred unified key)
-      - Legacy aliases remain supported: `ANKI_CLOZE_LIST_SOURCE`, `ANKI_CLOZE_LIST_LINE_END`, `ANKI_CLOZE_LIST_CONTEXT`
+    - `ovcloze`: subtree body is segmented and exported to dedicated ovcloze model fields (`Title`, `Front`, `Original`, `Sequence`, `Q1..Qn`, `Full`, `Sources`, `Remarks`, `Settings`, `Extra`)
+      - Segmentation/options: `ANKI_OVERLAP_MODE` (`auto` / `list` / `paragraph`), `ANKI_OVERLAP_LINE_END` (`line` / `punctuation` / `paragraph`), `ANKI_OVERLAP_CONTEXT`, `ANKI_OVERLAP_TEMPLATE_STYLE` (`anki` / `emacs-anki` / `overlapper`)
+      - OVCloze-specific property mirrors: `ANKI_OVCLOZE_SOURCE`, `ANKI_OVCLOZE_LINE_END`, `ANKI_OVCLOZE_CONTEXT`, `ANKI_OVCLOZE_TEMPLATE_STYLE`
+    - `overlapper`: dedicated Cloze Overlapper export/import model (`Original`, `Settings`, `TextN`, `Full`, optional `Back Extra`)
+      - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and overlap context
+    - `lpcg`: dedicated LPCG export/import model (`Line`, `Context`, `Title`, `Author`, `Sequence`, `Prompt`)
+      - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and context window
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
     - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
     - If `htmlize` is outside current load-path (common in `-Q`/vanilla sessions), emacs-anki probes common ELPA/straight roots plus `emacs-anki-org-htmlize-search-paths`

@@ -106,6 +106,11 @@
   "Face for Easy answer action button."
   :group 'emacs-anki)
 
+(defface emacs-anki-study-cloze-placeholder-face
+  '((t (:foreground "#3498DB" :weight bold)))
+  "Face for cloze placeholders such as `[...]` in study view."
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-python-command "python3"
   "Python executable used by the bridge process."
   :type 'string
@@ -260,10 +265,14 @@ Set to 0 to disable periodic sync."
   "Default org note style for org->anki conversion.
 `field-headings' follows anki-editor style (child headings are fields).
 `heading-body' follows anki-helper style (heading as Front, body as Back).
-`cloze-list' builds overlap-style Cloze Text from list/paragraph segments."
+`ovcloze' exports to the dedicated ovcloze model.
+`overlapper' exports to Cloze Overlapper-compatible fields.
+`lpcg' exports to LPCG-compatible fields."
   :type '(choice (const :tag "Field headings (anki-editor)" field-headings)
                  (const :tag "Heading + body (anki-helper)" heading-body)
-                 (const :tag "Cloze list (overlap-style)" cloze-list))
+                 (const :tag "OVCloze" ovcloze)
+                 (const :tag "Cloze Overlapper" overlapper)
+                 (const :tag "LPCG" lpcg))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-import-note-style 'field-headings
@@ -271,15 +280,18 @@ Set to 0 to disable periodic sync."
 `field-headings' emits child headings per field (anki-editor style).
 `heading-body' maps heading to Front and body to Back/Text (anki-helper style).
 `remnote' maps heading to prompt and body to bullet-style answers.
-`cloze-list' maps note text to overlap-style Cloze list entries."
+`ovcloze' maps note text into ovcloze-style list entries.
+`overlapper' and `lpcg' keep dedicated model semantics."
   :type '(choice (const :tag "Field headings (anki-editor)" field-headings)
                  (const :tag "Heading + body (anki-helper)" heading-body)
                  (const :tag "RemNote-like heading + bullets" remnote)
-                 (const :tag "Cloze list (overlap-style)" cloze-list))
+                 (const :tag "OVCloze" ovcloze)
+                 (const :tag "Cloze Overlapper" overlapper)
+                 (const :tag "LPCG" lpcg))
   :group 'emacs-anki)
 
-(defcustom emacs-anki-org-cloze-list-source 'auto
-  "Source granularity for `cloze-list' style export.
+(defcustom emacs-anki-org-ovcloze-source 'auto
+  "Source granularity for `ovcloze' style export.
 `auto' prefers Org list items when present, otherwise paragraph segmentation.
 `list' always consumes list items from subtree body.
 `paragraph' always consumes plain body text segmentation."
@@ -288,8 +300,8 @@ Set to 0 to disable periodic sync."
                  (const :tag "Paragraph text" paragraph))
   :group 'emacs-anki)
 
-(defcustom emacs-anki-org-cloze-list-line-end 'punctuation
-  "Boundary rule for `cloze-list' paragraph segmentation.
+(defcustom emacs-anki-org-ovcloze-line-end 'punctuation
+  "Boundary rule for `ovcloze' paragraph segmentation.
 `line' splits by non-empty visual lines.
 `punctuation' splits by sentence-ending punctuation.
 `paragraph' splits by blank-line-separated paragraphs."
@@ -298,9 +310,39 @@ Set to 0 to disable periodic sync."
                  (const :tag "Paragraph break" paragraph))
   :group 'emacs-anki)
 
-(defcustom emacs-anki-org-cloze-list-context-size 1
-  "How many previous segments to include for `cloze-list' overlap context."
+(defcustom emacs-anki-org-ovcloze-context-size 1
+  "How many previous segments to include for ovcloze overlap context."
   :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-ovcloze-template-style 'emacs-anki
+  "Template preset for ovcloze generated question rows.
+`emacs-anki' keeps the terminal-friendly list format.
+`anki' uses an Anki-like plain line format.
+`overlapper' uses an overlapper-inspired row format."
+  :type '(choice (const :tag "emacs-anki" emacs-anki)
+                 (const :tag "anki" anki)
+                 (const :tag "overlapper" overlapper))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-ovcloze-note-type "Cloze (ovcloze)"
+  "Default note type for `ovcloze' style export."
+  :type 'string
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-ovcloze-max-fields 20
+  "Maximum number of `Qn' fields generated for ovcloze export."
+  :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-overlapper-note-type "Cloze (overlapping)"
+  "Default note type for `overlapper' style export."
+  :type 'string
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-lpcg-note-type "LPCG 1.0"
+  "Default note type for `lpcg' style export."
+  :type 'string
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-import-chunk-size 15
@@ -415,6 +457,16 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
                  (const :tag "Fullscreen" fullscreen)
                  (const :tag "Horizontal half (left/right)" horizontal-half)
                  (const :tag "Vertical half (top/bottom)" vertical-half))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-content-centering 'auto
+  "How study content should be horizontally centered.
+`auto' follows template alignment signals.
+`always' forces centered content.
+`never' disables forced centering."
+  :type '(choice (const :tag "Auto (template-driven)" auto)
+                 (const :tag "Always center content" always)
+                 (const :tag "Never center content" never))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-study-autoplay-question-audio t
@@ -557,7 +609,8 @@ back to vertical for that render."
 (defconst emacs-anki--sync-spinner-frames ["-" "\\" "|" "/"])
 
 (defconst emacs-anki--script-template-hidden-element-ids
-  '("static_keys" "random_keys" "choices" "typeans" "scr-keyboard" "HintButton" "correctAnswer" "btn-reveal")
+  '("static_keys" "random_keys" "choices" "typeans" "scr-keyboard" "HintButton" "correctAnswer" "btn-reveal"
+    "anki-cloze" "cloze-config" "default-cloze-config" "cloze-source" "rendered-cloze" "reveal-all-button")
   "Element IDs commonly used as JS template helper/noise blocks.")
 
 (defconst emacs-anki--simple-cloze-overlapper-hidden-element-ids
@@ -2574,6 +2627,13 @@ This provides a deck-driven custom study workflow."
       (setq value (replace-match "" t t value)))
     value))
 
+(defun emacs-anki--strip-display-none-elements (html)
+  (let ((value (or html ""))
+        (pattern "<\\([[:alpha:]][-[:alnum:]]*\\)\\b[^>]*\\bstyle=[\"'][^\"']*display[[:space:]]*:[[:space:]]*none[^\"']*[\"'][^>]*>\\(?:.\\|\n\\)*?</\\1>"))
+    (while (string-match pattern value)
+      (setq value (replace-match "" t t value)))
+    value))
+
 (defun emacs-anki--strip-hidden-attribute-on-id-element (html element-id)
   (let ((value (or html ""))
         (start 0)
@@ -2611,6 +2671,16 @@ This provides a deck-driven custom study workflow."
     (and (string-match-p "id=[\"']cloze-original[\"']" raw)
          (string-match-p "id=[\"']cloze-overlapping-config[\"']" raw))))
 
+(defun emacs-anki--modern-overlapper-template-p (html)
+  (let ((raw (or html "")))
+    (and (string-match-p "id=[\"']cloze-source[\"']" raw)
+         (or (string-match-p "id=[\"']cloze-config[\"']" raw)
+             (string-match-p "id=[\"']default-cloze-config[\"']" raw)))))
+
+(defun emacs-anki--overlapper-template-p (html)
+  (or (emacs-anki--simple-overlapper-template-p html)
+      (emacs-anki--modern-overlapper-template-p html)))
+
 (defun emacs-anki--simple-overlapper-parse-config-flag (raw default)
   (if (or (null raw) (string-empty-p raw))
       default
@@ -2645,6 +2715,24 @@ This provides a deck-driven custom study workflow."
           :reveal-all-placeholders reveal-all-placeholders
           :clozes-per-card clozes-per-card
           :show-next show-next)))
+
+(defun emacs-anki--modern-overlapper-parse-config (raw)
+  (let* ((parts (split-string (or raw "") "[,[:space:]|.]+" t))
+         (before (nth 0 parts))
+         (after (nth 1 parts))
+         (only-context (emacs-anki--simple-overlapper-parse-config-flag (nth 2 parts) nil))
+         (reveal-all (emacs-anki--simple-overlapper-parse-config-flag (nth 3 parts) nil))
+         (inactive-hints (emacs-anki--simple-overlapper-parse-config-flag (nth 4 parts) nil))
+         (leading (if (equal before "0") 0 (or (and before (string-to-number before)) 1)))
+         (following (or (and after (string-to-number after)) 0))
+         (num-hidden (if only-context 0 9999999)))
+    (list :leading leading
+          :following following
+          :num-hidden num-hidden
+          :reveal-all reveal-all
+          :reveal-all-placeholders inactive-hints
+          :clozes-per-card 1
+          :show-next 0)))
 
 (defun emacs-anki--simple-overlapper-collect-tokens (original)
   (let ((start 0)
@@ -2731,19 +2819,35 @@ This provides a deck-driven custom study workflow."
     (string-trim (apply #'concat (nreverse chunks)))))
 
 (defun emacs-anki--simple-overlapper-extra-from-back (html)
-  (let ((value (or html "")))
+  (let* ((raw (or html ""))
+         (back-content (emacs-anki--extract-back-content-div-html raw))
+         (value raw))
     (setq value (replace-regexp-in-string "<script\\b[^>]*>\\(?:.\\|\n\\)*?</script>" "" value t t))
     (setq value (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" value t t))
+    (setq value (replace-regexp-in-string "<cloze-generator\\b[^>]*>\\(?:.\\|\n\\)*?</cloze-generator>" "" value t t))
     (dolist (element-id '("cloze-is-back"
                           "cloze-original"
                           "cloze-anki-rendered"
                           "cloze-overlapping-config"
                           "cloze-js-rendered"
+                          "anki-cloze"
+                          "cloze-config"
+                          "default-cloze-config"
+                          "cloze-source"
+                          "rendered-cloze"
+                          "reveal-all-button"
                           "original"))
       (setq value (emacs-anki--strip-html-elements-by-id value element-id)))
     (dolist (element-id emacs-anki--script-template-hidden-element-ids)
       (setq value (emacs-anki--strip-html-elements-by-id value element-id)))
     (setq value (emacs-anki--strip-html-elements-by-class value "hidden"))
+    (setq value (emacs-anki--strip-display-none-elements value))
+    (when (and back-content
+               (not (string-empty-p (emacs-anki--study-strip-html back-content)))
+               (not (string-match-p (regexp-quote back-content) value)))
+      (setq value (if (string-empty-p (string-trim value))
+                      back-content
+                    (concat value "\n" back-content))))
     (string-trim value)))
 
 (defun emacs-anki--study-render-simple-overlapper-html (html &optional card is-back)
@@ -2765,18 +2869,64 @@ This provides a deck-driven custom study workflow."
             (concat rendered "\n" extra)
           rendered)))))
 
+(defun emacs-anki--study-render-modern-overlapper-html (html &optional card is-back)
+  (let* ((raw (or html ""))
+         (target (or card emacs-anki--study-card))
+         (source (emacs-anki--extract-element-inner-html-by-id raw "cloze-source"))
+         (config-raw (or (emacs-anki--extract-element-inner-html-by-id raw "cloze-config")
+                         (emacs-anki--extract-element-inner-html-by-id raw "default-cloze-config"))))
+    (if (or (null source) (null config-raw))
+        raw
+      (let* ((clean-source (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" source t t))
+             (config (emacs-anki--modern-overlapper-parse-config config-raw))
+             (current-cloze (emacs-anki--study-cloze-index target))
+             (rendered (emacs-anki--simple-overlapper-render-original
+                        clean-source
+                        config
+                        current-cloze
+                        is-back))
+             (extra (and is-back (emacs-anki--simple-overlapper-extra-from-back raw))))
+        (if (and extra (not (string-empty-p extra)))
+            (concat rendered "\n" extra)
+          rendered)))))
+
+(defun emacs-anki--study-render-overlapper-template-html (html &optional card is-back)
+  (cond
+   ((emacs-anki--simple-overlapper-template-p html)
+    (emacs-anki--study-render-simple-overlapper-html html card is-back))
+   ((emacs-anki--modern-overlapper-template-p html)
+    (emacs-anki--study-render-modern-overlapper-html html card is-back))
+   (t (or html ""))))
+
+(defun emacs-anki--study-render-overlapper-from-fields (&optional card is-back)
+  (let* ((target (or card emacs-anki--study-card))
+         (source (emacs-anki--study-overlapper-source-from-fields target))
+         (config-raw (emacs-anki--study-overlapper-config-from-fields target)))
+    (when (and source (not (string-empty-p (string-trim source))))
+      (emacs-anki--simple-overlapper-render-original
+       source
+       (emacs-anki--simple-overlapper-parse-config config-raw)
+       (emacs-anki--study-cloze-index target)
+       is-back))))
+
 (defun emacs-anki--study-render-known-template-html (html &optional side card)
   (let* ((raw (or html ""))
-         (target (or card emacs-anki--study-card)))
+         (target (or card emacs-anki--study-card))
+         (from-fields (and (emacs-anki--study-overlapper-family-p target)
+                           (emacs-anki--study-render-overlapper-from-fields
+                            target
+                            (eq side 'a)))))
     (cond
      ((and (emacs-anki--study-overlapper-family-p target)
-           (emacs-anki--simple-overlapper-template-p raw))
-      (emacs-anki--study-render-simple-overlapper-html
+           (emacs-anki--overlapper-template-p raw))
+      (emacs-anki--study-render-overlapper-template-html
        raw
        target
        (eq side 'a)))
-     ((emacs-anki--simple-overlapper-template-p raw)
-      (emacs-anki--study-render-simple-overlapper-html
+     (from-fields
+      from-fields)
+     ((emacs-anki--overlapper-template-p raw)
+      (emacs-anki--study-render-overlapper-template-html
        raw
        target
        (eq side 'a)))
@@ -2801,6 +2951,7 @@ This provides a deck-driven custom study workflow."
     (dolist (element-id emacs-anki--script-template-hidden-element-ids)
       (setq value (emacs-anki--strip-html-elements-by-id value element-id)))
     (setq value (emacs-anki--strip-html-elements-by-class value "hidden"))
+    (setq value (emacs-anki--strip-display-none-elements value))
     value))
 
 (defun emacs-anki--insert-rendered-html (html)
@@ -3031,14 +3182,6 @@ This provides a deck-driven custom study workflow."
   (with-temp-buffer
     (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
           (emacs-anki--render-use-fonts nil))
-      (if (emacs-anki--study-cloze-card-p emacs-anki--study-card)
-          (emacs-anki--insert-section-heading
-           (format "Question (Cloze %d%s)"
-                   (emacs-anki--study-cloze-index emacs-anki--study-card)
-                   (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
-                       ", Type"
-                     "")))
-        (emacs-anki--insert-section-heading "Question"))
       (emacs-anki--insert-study-markers emacs-anki--study-card)
       (emacs-anki--insert-html-section-with-media
        (emacs-anki--study-question-html front)
@@ -3134,24 +3277,98 @@ This provides a deck-driven custom study workflow."
 (defun emacs-anki--study-lpcg-family-p (&optional card)
   (let* ((target (or card emacs-anki--study-card))
          (note-type (downcase (format "%s" (or (alist-get 'noteType target nil nil #'equal) ""))))
-         (card-type (downcase (format "%s" (or (alist-get 'cardType target nil nil #'equal) "")))))
+         (card-type (downcase (format "%s" (or (alist-get 'cardType target nil nil #'equal) ""))))
+         (fields (alist-get 'fields target nil nil #'equal)))
     (and (string= note-type "lpcg 1.0")
          (string= card-type "basic")
-         (emacs-anki--study-field-signature-p
-          '("line" "context" "title" "author" "sequence" "prompt")
-          target))))
+         (or (null fields)
+             (not (listp fields))
+             (emacs-anki--study-field-signature-p
+              '("line" "context" "title" "author" "sequence" "prompt")
+              target)))))
+
+(defun emacs-anki--study-field-value (field-name &optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (fields (alist-get 'fields target nil nil #'equal))
+         (needle (downcase (format "%s" (or field-name "")))))
+    (catch 'found
+      (when (listp fields)
+        (dolist (entry fields)
+          (when (and (consp entry)
+                     (string= needle (downcase (format "%s" (car entry)))))
+            (throw 'found (format "%s" (or (cdr entry) ""))))))
+      nil)))
+
+(defun emacs-anki--study-overlapper-text-field-keys (&optional card)
+  (let ((keys (emacs-anki--study-field-keys-lowercase card))
+        matches)
+    (dolist (key keys (nreverse matches))
+      (when (or (string= key "textn")
+                (string-match-p "\\`text[0-9]+\\'" key))
+        (push key matches)))))
+
+(defun emacs-anki--study-overlapper-source-from-fields (&optional card)
+  (let* ((target (or card emacs-anki--study-card))
+         (idx (emacs-anki--study-cloze-index target))
+         (text-by-index (emacs-anki--study-field-value (format "text%d" idx) target))
+         (textn (emacs-anki--study-field-value "textn" target))
+         (original (emacs-anki--study-field-value "original" target))
+         (full (emacs-anki--study-field-value "full" target)))
+    (cond
+     ((and original
+           (not (string-empty-p (string-trim original)))
+           (string-match-p "{{c[0-9]+::" original))
+      original)
+     ((and text-by-index
+           (not (string-empty-p (string-trim text-by-index)))
+           (string-match-p "{{c[0-9]+::" text-by-index))
+      text-by-index)
+     ((and textn
+           (not (string-empty-p (string-trim textn)))
+           (string-match-p "{{c[0-9]+::" textn))
+      textn)
+     ((and full
+           (not (string-empty-p (string-trim full)))
+           (string-match-p "{{c[0-9]+::" full))
+      full)
+     ((and text-by-index (not (string-empty-p (string-trim text-by-index))))
+      text-by-index)
+     ((and textn (not (string-empty-p (string-trim textn))))
+      textn)
+     ((and original (not (string-empty-p (string-trim original))))
+      original)
+     ((and full (not (string-empty-p (string-trim full))))
+      full)
+     (t nil))))
+
+(defun emacs-anki--study-overlapper-config-from-fields (&optional card)
+  (or (emacs-anki--study-field-value "settings" card)
+      (emacs-anki--study-field-value "overlapping" card)
+      (emacs-anki--study-field-value "before|after|onlycontext|revealall|inactivehints|nohintbrackets" card)
+      ""))
 
 (defun emacs-anki--study-overlapper-family-p (&optional card)
   (let* ((target (or card emacs-anki--study-card))
          (note-type (downcase (format "%s" (or (alist-get 'noteType target nil nil #'equal) ""))))
-         (card-type (downcase (format "%s" (or (alist-get 'cardType target nil nil #'equal) "")))))
+         (card-type (downcase (format "%s" (or (alist-get 'cardType target nil nil #'equal) ""))))
+         (fields (alist-get 'fields target nil nil #'equal))
+         (keys (emacs-anki--study-field-keys-lowercase target))
+         (has-text-field (or (member "textn" keys)
+                             (cl-some (lambda (key)
+                                        (string-match-p "\\`text[0-9]+\\'" key))
+                                      keys))))
     (and (or (string= note-type "cloze (overlapping)")
-             (string= note-type "cloze overlapper"))
+             (string= note-type "cloze overlapper")
+             (and (string-match-p "cloze" note-type)
+                  (string-match-p "overlap" note-type)))
          (or (string= card-type "cloze")
-             (string-empty-p card-type))
-         (emacs-anki--study-field-signature-p
-          '("original" "settings" "textn" "full")
-          target))))
+              (string-empty-p card-type))
+         (or (null fields)
+             (not (listp fields))
+             (and has-text-field
+                  (or (member "original" keys)
+                      (member "full" keys)
+                      (member "settings" keys)))))))
 
 (defun emacs-anki--study-question-html (front)
   (let ((value (emacs-anki--study-render-known-template-html
@@ -3330,11 +3547,22 @@ This provides a deck-driven custom study workflow."
                     lines)))
       (string-join normalized "\n"))))
 
+(defun emacs-anki--study-highlight-cloze-placeholders (&optional start end)
+  (let ((from (or start (point-min)))
+        (to (or end (point-max))))
+    (save-excursion
+      (goto-char from)
+      (while (re-search-forward "\\[\\.\\.\\.\\(?:,?[0-9]+\\)?\\]" to t)
+        (add-face-text-property
+         (match-beginning 0)
+         (match-end 0)
+         'emacs-anki-study-cloze-placeholder-face
+         t)))))
+
 (defun emacs-anki--study-answer-panel-string (back &optional pane-width)
   (with-temp-buffer
     (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
           (emacs-anki--render-use-fonts nil))
-      (emacs-anki--insert-section-heading "Answer")
       (emacs-anki--insert-html-section-with-media (emacs-anki--study-answer-html back)
                                                   emacs-anki--study-card
                                                   'a
@@ -3454,15 +3682,43 @@ This provides a deck-driven custom study workflow."
           (let ((emacs-anki--study-resize-guard t))
             (emacs-anki--study-render)))))))
 
-(defun emacs-anki--insert-centered-content (content &optional vertical-center)
+(defun emacs-anki--study-template-centered-p (html)
+  (let* ((raw (or html ""))
+         (value (downcase raw)))
+    (setq value (replace-regexp-in-string "<style\\b[^>]*>\\(?:.\\|\\n\\)*?</style>" "" value t t))
+    (or (string-match-p "<center\\b" value)
+        (string-match-p "\\bstyle=[\"'][^\"']*text-align[[:space:]]*:[[:space:]]*center\\b" value)
+        (string-match-p "\\balign=[\"']center[\"']" value)
+        (string-match-p "\\bclass=[\"'][^\"']*\\btext-center\\b[^\"']*[\"']" value))))
+
+(defun emacs-anki--study-content-centered-p (front back show-back)
+  (pcase emacs-anki-study-content-centering
+    ('always t)
+    ('never nil)
+    (_
+     (if show-back
+         (or (emacs-anki--study-template-centered-p front)
+             (emacs-anki--study-template-centered-p back))
+       (emacs-anki--study-template-centered-p front)))))
+
+(defun emacs-anki--insert-centered-content (content &optional vertical-center center-content)
   (let* ((line-count (emacs-anki--string-line-count content))
          (max-width (emacs-anki--string-max-line-width content))
          (top-margin (if vertical-center
                          (max 0 (/ (- (emacs-anki--study-window-height) line-count) 2))
-                       0)))
+                       0))
+         (window-width (max 60 (emacs-anki--study-window-width)))
+         (left-padding (if center-content
+                           (max 0 (/ (- window-width max-width) 2))
+                         0))
+         (prefix (if (> left-padding 0)
+                     (make-string left-padding ?\s)
+                   ""))
+         (lines (split-string (or content "") "\n" nil)))
     (insert-char ?\n top-margin)
-    (insert content)
-    `(space . (:align-to (- center ,(/ max-width 2))))))
+    (if (> (length prefix) 0)
+        (insert (mapconcat (lambda (line) (concat prefix line)) lines "\n"))
+      (insert content))))
 
 (defun emacs-anki--study-answer-by-rating (rating)
   (let* ((options (emacs-anki--study-answer-options emacs-anki--study-card))
@@ -3509,7 +3765,7 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
       (erase-buffer)
       (setq-local line-prefix nil)
       (let ((emacs-anki--render-window (emacs-anki--study-window))
-            center-prefix)
+            center-content)
       (if emacs-anki--study-card
           (let* ((emacs-anki--study-card (emacs-anki--study-enrich-markers emacs-anki--study-card))
                  (front (or (alist-get 'front emacs-anki--study-card nil nil #'equal) ""))
@@ -3520,31 +3776,29 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                                      layout
                                      emacs-anki--study-show-back
                                      (max 60 (emacs-anki--study-window-width)))))
+            (setq center-content (emacs-anki--study-content-centered-p
+                                  front
+                                  back
+                                  emacs-anki--study-show-back))
             (when emacs-anki-study-show-overview
               (let* ((remaining (alist-get 'remaining emacs-anki--study-card nil nil #'equal))
                      (new (or (alist-get 'newCount remaining nil nil #'equal) 0))
                      (lrn (or (alist-get 'lrnCount remaining nil nil #'equal) 0))
                      (rev (or (alist-get 'revCount remaining nil nil #'equal) 0)))
                 (emacs-anki--insert-study-overview emacs-anki--study-deck new lrn rev)))
-            (when (and (emacs-anki--script-template-card-p emacs-anki--study-card)
-                       (not (or (emacs-anki--xwidget-available-p)
-                                (emacs-anki--script-template-webview-available-p emacs-anki--study-card))))
-              (insert (propertize
-                       "Note: JavaScript template detected; terminal renderer shows simplified fallback.\n\n"
-                       'face 'shadow)))
             (if emacs-anki--study-show-back
                 (progn
                   (let* ((window-width (max 60 (emacs-anki--study-window-width)))
                          (pane-width (if answer-only
                                          (emacs-anki--study-single-pane-width window-width)
                                        (emacs-anki--study-pane-width effective-layout window-width)))
-                         (content (if answer-only
-                                      (emacs-anki--study-answer-panel-string back pane-width)
-                                    (emacs-anki--study-grid-string effective-layout front back t))))
-                    (setq center-prefix
-                          (emacs-anki--insert-centered-content
-                           content
-                           (eq effective-layout 'fullscreen))))
+                          (content (if answer-only
+                                       (emacs-anki--study-answer-panel-string back pane-width)
+                                     (emacs-anki--study-grid-string effective-layout front back t))))
+                    (emacs-anki--insert-centered-content
+                     content
+                     (eq effective-layout 'fullscreen)
+                     center-content))
                   (insert "\n")
                   (when (emacs-anki--study-typed-required-p emacs-anki--study-card)
                     (insert (propertize "Typed input: " 'face 'emacs-anki-study-meta-label-face))
@@ -3566,30 +3820,32 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                      (emacs-anki--study-pane-width effective-layout
                                                   (emacs-anki--study-window-width)))))
               (let ((content (emacs-anki--study-grid-string effective-layout front nil nil)))
-                (setq center-prefix
-                      (emacs-anki--insert-centered-content
-                       content
-                       (eq effective-layout 'fullscreen))))
+                (emacs-anki--insert-centered-content
+                 content
+                 (eq effective-layout 'fullscreen)
+                 center-content))
               (insert "\n")
               (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
                   (progn
                     (if emacs-anki--study-typed-checked
                         (insert (format "Typed input captured. Press SPC to reveal answer (%s).\n"
                                         (if emacs-anki--study-typed-correct "correct" "incorrect")))
-                      (insert "Typed input required. Press t to enter answer before reveal.\n")))
+                (insert "Typed input required. Press t to enter answer before reveal.\n")))
                 (insert "Press SPC to reveal answer.\n")))
+            (when (or (emacs-anki--study-cloze-card-p emacs-anki--study-card)
+                      (emacs-anki--study-lpcg-family-p emacs-anki--study-card)
+                      (emacs-anki--study-overlapper-family-p emacs-anki--study-card))
+              (emacs-anki--study-highlight-cloze-placeholders))
             )
           (insert "No cards due.\n"))
         (when (and emacs-anki--study-card emacs-anki--study-show-back
                    (or (emacs-anki--xwidget-available-p)
                        (emacs-anki--script-template-webview-available-p emacs-anki--study-card)))
-          (emacs-anki--render-card-webkit
+         (emacs-anki--render-card-webkit
            (format "Deck: %s" (or emacs-anki--study-deck "(current)"))
            (alist-get 'front emacs-anki--study-card nil nil #'equal)
            (alist-get 'back emacs-anki--study-card nil nil #'equal)))
-        (emacs-anki--finalize-special-buffer #'emacs-anki-study-mode)
-        (when center-prefix
-          (setq-local line-prefix center-prefix))
+         (emacs-anki--finalize-special-buffer #'emacs-anki-study-mode)
         (if emacs-anki--study-card
             (emacs-anki--study-maybe-autoplay-audio)
           (setq emacs-anki--study-last-autoplay-token nil))))
@@ -4201,7 +4457,9 @@ Search runs asynchronously over known org files."
     ((or "field-headings" "anki-editor") 'field-headings)
     ((or "heading-body" "anki-helper") 'heading-body)
     ((or "remnote" "remnote-like") 'remnote)
-    ((or "cloze-list" "overlap" "lpcg") 'cloze-list)
+    ("ovcloze" 'ovcloze)
+    ((or "overlap" "overlapper" "cloze-overlapper") 'overlapper)
+    ((or "lpcg") 'lpcg)
     (_ emacs-anki-org-import-note-style)))
 
 (defun emacs-anki--html-to-plain-text (value)
@@ -4369,13 +4627,36 @@ Search runs asynchronously over known org files."
                   (emacs-anki--org-import-html-to-org (cdr pair) media-target-dir)))
           fields))
 
-(defun emacs-anki--org-import-heading (fields note-id)
-  (let ((front (string-trim (or (alist-get "Front" fields nil nil #'equal) "")))
-        (text (string-trim (or (alist-get "Text" fields nil nil #'equal) ""))))
-    (cond
-     ((not (string-empty-p front)) front)
-     ((not (string-empty-p text)) text)
-     (t (format "Imported note %d" note-id)))))
+(defun emacs-anki--org-import-heading-candidate (fields style)
+  (let* ((title (string-trim (or (alist-get "Title" fields nil nil #'equal) "")))
+         (front (string-trim (or (alist-get "Front" fields nil nil #'equal) "")))
+         (back-extra (string-trim (or (alist-get "Back Extra" fields nil nil #'equal) "")))
+         (text (string-trim (or (alist-get "Text" fields nil nil #'equal) ""))))
+    (pcase style
+      ('ovcloze
+       (cond
+        ((not (string-empty-p title)) title)
+        ((not (string-empty-p front)) front)
+        (t nil)))
+      ('overlapper
+       (cond
+        ((not (string-empty-p back-extra)) back-extra)
+        ((not (string-empty-p front)) front)
+        (t nil)))
+      ('lpcg
+       (cond
+        ((not (string-empty-p title)) title)
+        ((not (string-empty-p front)) front)
+        (t nil)))
+      (_
+       (cond
+        ((not (string-empty-p front)) front)
+        ((not (string-empty-p text)) text)
+        (t nil))))))
+
+(defun emacs-anki--org-import-heading (fields note-id &optional style)
+  (or (emacs-anki--org-import-heading-candidate fields style)
+      (format "Imported note %d" note-id)))
 
 (defun emacs-anki--org-import-remnote-body (answer)
   (let* ((raw (replace-regexp-in-string "<br\\s-*/?>" "\n" (or answer "") t t))
@@ -4384,46 +4665,76 @@ Search runs asynchronously over known org files."
         (mapconcat (lambda (line) (concat "- " line)) lines "\n")
       "")))
 
-(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style content-hash &optional overlap-settings)
-  (let* ((resolved (and (eq style 'cloze-list)
+(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style content-hash &optional overlap-settings extra-properties)
+  (let* ((resolved (and (emacs-anki--org-overlap-derived-style-p style)
                         (emacs-anki--org-overlap-settings-resolved overlap-settings)))
          (mode (and resolved (alist-get 'mode resolved nil nil #'equal)))
          (line-end (and resolved (alist-get 'lineEnd resolved nil nil #'equal)))
-         (context (and resolved (alist-get 'context resolved nil nil #'equal))))
-  (string-join
-   (delq nil
-         (list ":PROPERTIES:"
-               (format ":ANKI_DECK: %s" (or deck emacs-anki-org-default-deck))
-               (when (and note-type (not (string-empty-p note-type)))
-                 (format ":ANKI_NOTE_TYPE: %s" note-type))
-               (format ":ANKI_NOTE_ID: %d" note-id)
-               (when (and (stringp content-hash) (not (string-empty-p content-hash)))
-                 (format ":%s: %s" emacs-anki--org-content-hash-property content-hash))
-               (when tags
-                   (format ":ANKI_TAGS: %s" (string-join tags " ")))
-               (format ":ANKI_STYLE: %s" (emacs-anki--org-style-name style))
-               (when (eq style 'cloze-list)
-                  (format ":ANKI_OVERLAP_MODE: %s" mode))
-               (when (eq style 'cloze-list)
-                  (format ":ANKI_OVERLAP_LINE_END: %s" line-end))
-               (when (eq style 'cloze-list)
-                  (format ":ANKI_OVERLAP_CONTEXT: %d" context))
-               (when (eq style 'cloze-list)
-                 (format ":ANKI_CLOZE_LIST_SOURCE: %s" mode))
-               (when (eq style 'cloze-list)
-                 (format ":ANKI_CLOZE_LIST_LINE_END: %s" line-end))
-               (when (eq style 'cloze-list)
-                 (format ":ANKI_CLOZE_LIST_CONTEXT: %d" context))
-               ":END:"))
-   "\n")))
+         (context (and resolved (alist-get 'context resolved nil nil #'equal)))
+         (template-style (and resolved (alist-get 'templateStyle resolved nil nil #'equal)))
+         (lines
+          (delq nil
+                (list ":PROPERTIES:"
+                      (format ":ANKI_DECK: %s" (or deck emacs-anki-org-default-deck))
+                      (when (and note-type (not (string-empty-p note-type)))
+                        (format ":ANKI_NOTE_TYPE: %s" note-type))
+                      (format ":ANKI_NOTE_ID: %d" note-id)
+                      (when (and (stringp content-hash) (not (string-empty-p content-hash)))
+                        (format ":%s: %s" emacs-anki--org-content-hash-property content-hash))
+                      (when tags
+                        (format ":ANKI_TAGS: %s" (string-join tags " ")))
+                      (format ":ANKI_STYLE: %s" (emacs-anki--org-style-name style))
+                      (when (emacs-anki--org-overlap-derived-style-p style)
+                        (format ":ANKI_OVERLAP_MODE: %s" mode))
+                      (when (emacs-anki--org-overlap-derived-style-p style)
+                        (format ":ANKI_OVERLAP_LINE_END: %s" line-end))
+                      (when (emacs-anki--org-overlap-derived-style-p style)
+                        (format ":ANKI_OVERLAP_CONTEXT: %d" context))
+                      (when (emacs-anki--org-overlap-derived-style-p style)
+                        (format ":ANKI_OVERLAP_TEMPLATE_STYLE: %s" template-style))
+                      (when (eq style 'ovcloze)
+                        (format ":ANKI_OVCLOZE_SOURCE: %s" mode))
+                      (when (eq style 'ovcloze)
+                        (format ":ANKI_OVCLOZE_LINE_END: %s" line-end))
+                      (when (eq style 'ovcloze)
+                        (format ":ANKI_OVCLOZE_CONTEXT: %d" context))
+                      (when (eq style 'ovcloze)
+                        (format ":ANKI_OVCLOZE_TEMPLATE_STYLE: %s" template-style))))))
+    (when extra-properties
+      (setq lines
+            (append lines
+                    (mapcar (lambda (pair)
+                              (format ":%s: %s" (car pair) (cdr pair)))
+                            extra-properties))))
+    (setq lines (append lines '(":END:")))
+    (string-join lines "\n")))
+
+(defun emacs-anki--org-import-ovcloze-source-text (fields &optional style)
+  (pcase style
+    ('lpcg
+     (or (alist-get "Line" fields nil nil #'equal)
+         (alist-get "Prompt" fields nil nil #'equal)
+         (alist-get "Back" fields nil nil #'equal)
+         (alist-get "Text" fields nil nil #'equal)
+         ""))
+    ((or 'overlapper 'ovcloze (pred null))
+     (or (alist-get "Original" fields nil nil #'equal)
+         (alist-get "Full" fields nil nil #'equal)
+         (alist-get "Text" fields nil nil #'equal)
+         (alist-get "Back" fields nil nil #'equal)
+         ""))
+    (_
+     (or (alist-get "Text" fields nil nil #'equal)
+         (alist-get "Back" fields nil nil #'equal)
+         ""))))
 
 (defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level content-hash)
   (let* ((note-id (or (alist-get 'noteId card nil nil #'equal) 0))
          (deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
          (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
-         (overlap-settings (and (eq style 'cloze-list)
-                                (emacs-anki--org-import-overlap-settings-from-card card)))
+         (overlap-settings (and (emacs-anki--org-overlap-derived-style-p style)
+                                   (emacs-anki--org-import-overlap-settings-from-card card)))
          (fields (emacs-anki--org-import-normalize-fields
                   (alist-get 'fields card nil nil #'equal)
                   media-target-dir))
@@ -4436,23 +4747,30 @@ Search runs asynchronously over known org files."
          (spec (if (and note-type (not (string-empty-p note-type)))
                    (append spec `((noteType . ,note-type)))
                  spec))
-         (spec (if tags
-                   (append spec `((tags . ,tags)))
-                 spec))
-         (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
-         (level (max 1 (or heading-level 1)))
-         (heading-prefix (make-string level ?*))
-         (base-heading (emacs-anki--org-import-heading fields note-id))
-         (heading
-          (if (eq style 'cloze-list)
-              (let ((items (emacs-anki--org-import-cloze-list-items
-                            (or (alist-get "Text" fields nil nil #'equal)
-                                (alist-get "Back" fields nil nil #'equal)
-                                ""))))
-                (or (car items) base-heading))
-            base-heading))
-         (body
+          (spec (if tags
+                    (append spec `((tags . ,tags)))
+                  spec))
+          (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
+          (level (max 1 (or heading-level 1)))
+          (heading-prefix (make-string level ?*))
+          (base-heading (emacs-anki--org-import-heading-candidate fields style))
+          (fallback-heading (format "Imported note %d" note-id))
+          (style-extra-properties
            (pcase style
+             ('lpcg
+              (let ((author (string-trim (or (alist-get "Author" fields nil nil #'equal) ""))))
+                (unless (string-empty-p author)
+                  `(("ANKI_AUTHOR" . ,author)))))
+             (_ nil)))
+          (import-mode (and overlap-settings (alist-get 'mode overlap-settings nil nil #'equal)))
+          (heading
+           (if (emacs-anki--org-overlap-derived-style-p style)
+               (let ((items (emacs-anki--org-import-ovcloze-items
+                             (emacs-anki--org-import-ovcloze-source-text fields style))))
+                (or base-heading (car items) fallback-heading))
+            (or base-heading fallback-heading)))
+           (body
+             (pcase style
             ('field-headings
              (mapconcat
               (lambda (pair)
@@ -4466,17 +4784,24 @@ Search runs asynchronously over known org files."
               (or (alist-get "Back" fields nil nil #'equal)
                   (alist-get "Text" fields nil nil #'equal)
                   "")))
-            ('cloze-list
-             (emacs-anki--org-import-cloze-list-body
-              (or (alist-get "Text" fields nil nil #'equal)
-                  (alist-get "Back" fields nil nil #'equal)
-                  "")))
-            (_
-             (or (alist-get "Back" fields nil nil #'equal)
-                 (alist-get "Text" fields nil nil #'equal)
-                 "")))))
+             ((or 'ovcloze 'overlapper 'lpcg)
+               (emacs-anki--org-import-ovcloze-body
+                (emacs-anki--org-import-ovcloze-source-text fields style)
+                import-mode))
+             (_
+              (or (alist-get "Back" fields nil nil #'equal)
+                  (alist-get "Text" fields nil nil #'equal)
+                  "")))))
     (concat heading-prefix " " heading "\n"
-            (emacs-anki--org-import-note-properties deck note-type note-id tags style content-hash overlap-settings)
+            (emacs-anki--org-import-note-properties
+             deck
+             note-type
+             note-id
+             tags
+             style
+             content-hash
+             overlap-settings
+             style-extra-properties)
             "\n"
             (or body "")
             "\n\n")))
@@ -4485,8 +4810,8 @@ Search runs asynchronously over known org files."
   (let* ((deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
          (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
-         (overlap-settings (and (eq style 'cloze-list)
-                                (emacs-anki--org-import-overlap-settings-from-card card)))
+         (overlap-settings (and (emacs-anki--org-overlap-derived-style-p style)
+                                   (emacs-anki--org-import-overlap-settings-from-card card)))
          (fields (emacs-anki--org-import-normalize-fields
                   (alist-get 'fields card nil nil #'equal)
                   media-target-dir))
@@ -4641,12 +4966,13 @@ Search runs asynchronously over known org files."
 
 (defun emacs-anki-org-import-notes-async (query style limit)
   "Import notes from Anki search QUERY into current org buffer asynchronously.
-STYLE selects subtree layout: field-headings, heading-body, remnote, or cloze-list.
-LIMIT controls max cards fetched from Anki browser search." 
+STYLE selects subtree layout:
+field-headings, heading-body, remnote, ovcloze, overlapper, or lpcg.
+LIMIT controls max cards fetched from Anki browser search."
   (interactive
    (let* ((query (string-trim (read-string "Anki search query: ")))
           (style-choice (completing-read "Import style: "
-                                         '("field-headings" "heading-body" "remnote" "cloze-list")
+                                         '("field-headings" "heading-body" "remnote" "ovcloze" "overlapper" "lpcg")
                                          nil t nil nil
                                          (symbol-name emacs-anki-org-import-note-style)))
           (limit (read-number "Max cards to scan: " 500)))
@@ -4706,12 +5032,6 @@ LIMIT controls max cards fetched from Anki browser search."
       (insert (format "Deck: %s\n" (alist-get 'deck card nil nil #'equal)))
       (insert "Edit: press e to open editable field screen\n")
       (insert (format "Tags: %s\n\n" (string-join (alist-get 'tags card nil nil #'equal) ", ")))
-      (when (and (emacs-anki--script-template-card-p card)
-                 (not (or (emacs-anki--xwidget-available-p)
-                          (emacs-anki--script-template-webview-available-p card))))
-        (insert (propertize
-                 "Note: JavaScript template detected; showing simplified fallback.\n\n"
-                 'face 'shadow)))
       (insert "Fields\n------\n")
       (let ((fields (alist-get 'fields card nil nil #'equal)))
         (dolist (pair fields)
@@ -5277,13 +5597,24 @@ When QUERY is non-nil, set the browser query before refreshing."
       (when tags
         (emacs-anki--normalize-tags tags)))))
 
-(defun emacs-anki--org-style-name (style)
+(defun emacs-anki--org-style-name (style &optional _target)
   (pcase style
     ('field-headings "field-headings")
     ('heading-body "heading-body")
     ('remnote "heading-body")
-    ('cloze-list "cloze-list")
+    ('ovcloze "ovcloze")
+    ('overlapper "overlap")
+    ('lpcg "lpcg")
     (_ "heading-body")))
+
+(defun emacs-anki--org-overlap-derived-style-p (style)
+  (memq style '(ovcloze overlapper lpcg)))
+
+(defun emacs-anki--org-overlap-defaults ()
+  `((mode . ,emacs-anki-org-ovcloze-source)
+    (lineEnd . ,emacs-anki-org-ovcloze-line-end)
+    (context . ,(max 0 emacs-anki-org-ovcloze-context-size))
+    (templateStyle . ,emacs-anki-org-ovcloze-template-style)))
 
 (defun emacs-anki--org-overlap-mode-normalize (value default)
   (let ((raw (downcase (string-trim (format "%s" (or value ""))))))
@@ -5310,24 +5641,41 @@ When QUERY is non-nil, set the browser query before refreshing."
                       (string-to-number raw))))
     (max 0 (or parsed default 0))))
 
-(defun emacs-anki--org-overlap-settings-resolved (&optional value)
-  (let* ((mode-default emacs-anki-org-cloze-list-source)
-         (line-end-default emacs-anki-org-cloze-list-line-end)
-         (context-default (max 0 emacs-anki-org-cloze-list-context-size))
+(defun emacs-anki--org-overlap-template-style-normalize (value default)
+  (let ((raw (downcase (string-trim (format "%s" (or value ""))))))
+    (pcase raw
+      ((or "" "default") default)
+      ((or "anki") 'anki)
+      ((or "emacs-anki" "emacs_anki" "emacsanki") 'emacs-anki)
+      ((or "overlapper" "cloze-overlapper" "cloze_overlapper") 'overlapper)
+      (_ default))))
+
+(defun emacs-anki--org-overlap-settings-resolved (&optional value &rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (mode-default (alist-get 'mode defaults nil nil #'equal))
+         (line-end-default (alist-get 'lineEnd defaults nil nil #'equal))
+         (context-default (alist-get 'context defaults nil nil #'equal))
+         (template-style-default (alist-get 'templateStyle defaults nil nil #'equal))
          (mode-raw (and (listp value) (alist-get 'mode value nil nil #'equal)))
          (line-end-raw (and (listp value) (alist-get 'lineEnd value nil nil #'equal)))
          (context-raw (and (listp value) (alist-get 'context value nil nil #'equal)))
+         (template-style-raw (and (listp value) (alist-get 'templateStyle value nil nil #'equal)))
          (mode (emacs-anki--org-overlap-mode-normalize mode-raw mode-default))
          (line-end (emacs-anki--org-overlap-line-end-normalize line-end-raw line-end-default))
-         (context (emacs-anki--org-overlap-context-normalize context-raw context-default)))
+         (context (emacs-anki--org-overlap-context-normalize context-raw context-default))
+         (template-style (emacs-anki--org-overlap-template-style-normalize
+                           template-style-raw
+                           template-style-default)))
     `((mode . ,mode)
       (lineEnd . ,line-end)
-      (context . ,context))))
+      (context . ,context)
+      (templateStyle . ,template-style))))
 
-(defun emacs-anki--org-overlap-settings-from-entry ()
+(defun emacs-anki--org-overlap-settings-from-entry (&rest _ignored)
   `((mode . ,(emacs-anki--org-overlap-mode-from-entry))
     (lineEnd . ,(emacs-anki--org-overlap-line-end-from-entry))
-    (context . ,(emacs-anki--org-overlap-context-size-from-entry))))
+    (context . ,(emacs-anki--org-overlap-context-size-from-entry))
+    (templateStyle . ,(emacs-anki--org-overlap-template-style-from-entry))))
 
 (defun emacs-anki--org-entry-first-nonempty (keys)
   (let (value)
@@ -5336,53 +5684,71 @@ When QUERY is non-nil, set the browser query before refreshing."
       (setq keys (cdr keys)))
     (or value "")))
 
-(defun emacs-anki--org-overlap-mode-from-entry ()
-  (let ((raw (emacs-anki--org-entry-first-nonempty '("ANKI_OVERLAP_MODE"
-                                                     "ANKI_CLOZE_LIST_SOURCE"))))
-    (emacs-anki--org-overlap-mode-normalize raw emacs-anki-org-cloze-list-source)))
 
-(defun emacs-anki--org-overlap-line-end-from-entry ()
-  (let ((raw (emacs-anki--org-entry-first-nonempty '("ANKI_OVERLAP_LINE_END"
-                                                     "ANKI_CLOZE_LIST_LINE_END"))))
-    (emacs-anki--org-overlap-line-end-normalize raw emacs-anki-org-cloze-list-line-end)))
+(defun emacs-anki--org-overlap-mode-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default-mode (alist-get 'mode defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_MODE" "ANKI_OVCLOZE_SOURCE"))))
+    (emacs-anki--org-overlap-mode-normalize raw default-mode)))
 
-(defun emacs-anki--org-overlap-context-size-from-entry ()
-  (let* ((raw (emacs-anki--org-entry-first-nonempty '("ANKI_OVERLAP_CONTEXT"
-                                                      "ANKI_CLOZE_LIST_CONTEXT")))
-         (default (max 0 emacs-anki-org-cloze-list-context-size)))
+(defun emacs-anki--org-overlap-line-end-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default-line-end (alist-get 'lineEnd defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_LINE_END" "ANKI_OVCLOZE_LINE_END"))))
+    (emacs-anki--org-overlap-line-end-normalize raw default-line-end)))
+
+(defun emacs-anki--org-overlap-context-size-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default (alist-get 'context defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_CONTEXT" "ANKI_OVCLOZE_CONTEXT"))))
     (emacs-anki--org-overlap-context-normalize raw default)))
 
-(defun emacs-anki--org-cloze-list-source-from-entry ()
+(defun emacs-anki--org-overlap-template-style-from-entry (&rest _ignored)
+  (let* ((defaults (emacs-anki--org-overlap-defaults))
+         (default-style (alist-get 'templateStyle defaults nil nil #'equal))
+         (raw (emacs-anki--org-entry-first-nonempty
+               '("ANKI_OVERLAP_TEMPLATE_STYLE" "ANKI_OVCLOZE_TEMPLATE_STYLE"))))
+    (emacs-anki--org-overlap-template-style-normalize
+     raw
+     default-style)))
+
+(defun emacs-anki--org-ovcloze-source-from-entry (&rest _ignored)
   (emacs-anki--org-overlap-mode-from-entry))
 
-(defun emacs-anki--org-cloze-list-line-end-from-entry ()
+(defun emacs-anki--org-ovcloze-line-end-from-entry (&rest _ignored)
   (emacs-anki--org-overlap-line-end-from-entry))
 
-(defun emacs-anki--org-cloze-list-context-size-from-entry ()
+(defun emacs-anki--org-ovcloze-context-size-from-entry (&rest _ignored)
   (emacs-anki--org-overlap-context-size-from-entry))
 
-(defun emacs-anki--org-cloze-list-clean-segment (value)
+(defun emacs-anki--org-ovcloze-template-style-from-entry (&rest _ignored)
+  (emacs-anki--org-overlap-template-style-from-entry))
+
+(defun emacs-anki--org-ovcloze-clean-segment (value)
   (let ((text (string-trim (replace-regexp-in-string "[ \t\n]\\+" " " (or value "")))))
     (unless (string-empty-p text)
       text)))
 
-(defun emacs-anki--org-cloze-list-split-line (text)
+(defun emacs-anki--org-ovcloze-split-line (text)
   (let (segments)
     (dolist (line (split-string (or text "") "\n" nil))
-      (let ((segment (emacs-anki--org-cloze-list-clean-segment line)))
+      (let ((segment (emacs-anki--org-ovcloze-clean-segment line)))
         (when segment
           (push segment segments))))
     (nreverse segments)))
 
-(defun emacs-anki--org-cloze-list-split-paragraph (text)
+(defun emacs-anki--org-ovcloze-split-paragraph (text)
   (let (segments)
     (dolist (paragraph (split-string (or text "") "\n[ \t]*\n+" t "[ \t\n]+"))
-      (let ((segment (emacs-anki--org-cloze-list-clean-segment paragraph)))
+      (let ((segment (emacs-anki--org-ovcloze-clean-segment paragraph)))
         (when segment
           (push segment segments))))
     (nreverse segments)))
 
-(defun emacs-anki--org-cloze-list-split-punctuation (text)
+(defun emacs-anki--org-ovcloze-split-punctuation (text)
   (let ((value (replace-regexp-in-string "[ \t\n]\\+" " " (or text "")))
         (buffer "")
         segments)
@@ -5390,16 +5756,16 @@ When QUERY is non-nil, set the browser query before refreshing."
       (let ((ch (aref value idx)))
         (setq buffer (concat buffer (string ch)))
         (when (memq ch '(?. ?! ??))
-          (let ((segment (emacs-anki--org-cloze-list-clean-segment buffer)))
+          (let ((segment (emacs-anki--org-ovcloze-clean-segment buffer)))
             (when segment
               (push segment segments)))
           (setq buffer ""))))
-    (let ((tail (emacs-anki--org-cloze-list-clean-segment buffer)))
+    (let ((tail (emacs-anki--org-ovcloze-clean-segment buffer)))
       (when tail
         (push tail segments)))
     (nreverse segments)))
 
-(defun emacs-anki--org-cloze-list-strip-item-marker (line)
+(defun emacs-anki--org-ovcloze-strip-item-marker (line)
   (let ((trimmed (string-trim-left (or line ""))))
     (cond
      ((or (string-prefix-p "- " trimmed)
@@ -5419,71 +5785,227 @@ When QUERY is non-nil, set the browser query before refreshing."
                    (memq (aref trimmed (1+ idx)) '(?\s ?\t)))
           (string-trim-left (substring trimmed (1+ idx)))))))))
 
-(defun emacs-anki--org-cloze-list-list-items (body)
+(defun emacs-anki--org-ovcloze-items-from-list (body)
   (let ((lines (split-string (or body "") "\n" nil))
         current
         items)
     (dolist (line lines)
-      (let ((marker-stripped (emacs-anki--org-cloze-list-strip-item-marker line)))
+      (let ((marker-stripped (emacs-anki--org-ovcloze-strip-item-marker line)))
         (cond
        (marker-stripped
         (when current
-          (let ((item (emacs-anki--org-cloze-list-clean-segment current)))
+          (let ((item (emacs-anki--org-ovcloze-clean-segment current)))
             (when item
               (push item items))))
         (setq current marker-stripped))
        ((and current (not (string-empty-p (string-trim line))))
         (setq current (concat current " " (string-trim line))))
        (current
-        (let ((item (emacs-anki--org-cloze-list-clean-segment current)))
+        (let ((item (emacs-anki--org-ovcloze-clean-segment current)))
           (when item
             (push item items)))
         (setq current nil)))))
     (when current
-      (let ((item (emacs-anki--org-cloze-list-clean-segment current)))
+      (let ((item (emacs-anki--org-ovcloze-clean-segment current)))
         (when item
           (push item items))))
     (nreverse items)))
 
-(defun emacs-anki--org-cloze-list-segments (body source line-end)
-  (let* ((list-items (emacs-anki--org-cloze-list-list-items body))
+(defun emacs-anki--org-ovcloze-segments (body source line-end)
+  (let* ((list-items (emacs-anki--org-ovcloze-items-from-list body))
          (mode (if (eq source 'auto)
                    (if list-items 'list 'paragraph)
                  source)))
     (or (pcase mode
           ('list list-items)
           (_ (pcase line-end
-               ('line (emacs-anki--org-cloze-list-split-line body))
-               ('paragraph (emacs-anki--org-cloze-list-split-paragraph body))
-               (_ (emacs-anki--org-cloze-list-split-punctuation body)))))
+               ('line (emacs-anki--org-ovcloze-split-line body))
+               ('paragraph (emacs-anki--org-ovcloze-split-paragraph body))
+               (_ (emacs-anki--org-ovcloze-split-punctuation body)))))
         nil)))
 
-(defun emacs-anki--org-cloze-list-build-text (segments context-size)
+(defun emacs-anki--org-ovcloze-build-text (segments context-size &optional template-style)
   (let ((idx 0)
-        lines)
+         (style (or template-style emacs-anki-org-ovcloze-template-style))
+         lines)
     (dolist (segment segments)
       (setq idx (1+ idx))
       (let* ((window-start (max 0 (- idx context-size 1)))
              (prefix (cl-subseq segments window-start (1- idx)))
              (cloze (format "{{c%d::%s}}" idx segment))
              (parts (append prefix (list cloze))))
-        (push (concat "- " (string-join parts " / ")) lines)))
+        (push (pcase style
+                ('anki
+                  (format "<div class=\"anki-cloze-row\" style=\"padding:0.25em 0;border-bottom:1px solid #d1d5db;\"><span class=\"anki-cloze-index\" style=\"color:#6b7280;font-size:0.9em;\">%d.</span> %s</div>"
+                          idx
+                          (string-join parts " :: ")))
+                ('overlapper
+                 (format "<div class=\"overlapper-cloze-row\" style=\"padding:0.24em 0.4em;margin:0.2em 0;border:1px solid #d0d7de;border-radius:6px;background:#ffffff;\"><span class=\"overlapper-cloze-index\" style=\"color:#6b7280;font-weight:600;\">%d</span> <span class=\"overlapper-cloze-body\">%s</span></div>"
+                         idx
+                         (string-join parts " :: ")))
+                (_
+                 (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">- %s</div>"
+                         (string-join parts " / "))))
+              lines)))
     (string-join (nreverse lines) "\n")))
 
-(defun emacs-anki--org-subtree-fields-cloze-list ()
+(defun emacs-anki--org-ovcloze-build-original (segments)
+  (string-join
+   (mapcar (lambda (segment)
+             (format "{{ocloze::%s}}" segment))
+           segments)
+   "\n"))
+
+(defun emacs-anki--org-ovcloze-build-overlapper-original (segments)
+  (let ((idx 0)
+        tokens)
+    (dolist (segment segments)
+      (setq idx (1+ idx))
+      (push (format "{{c%d::%s}}" idx segment) tokens))
+    (string-join (nreverse tokens) "\n")))
+
+(defun emacs-anki--org-ovcloze-build-question-row (segments idx context-size &optional template-style)
+  (let* ((segment (nth (1- idx) segments))
+         (window-start (max 0 (- idx context-size 1)))
+         (prefix (cl-subseq segments window-start (1- idx)))
+         (cloze (format "{{c%d::%s}}" idx segment))
+         (parts (append prefix (list cloze)))
+         (style (or template-style emacs-anki-org-ovcloze-template-style)))
+    (pcase style
+      ('anki
+       (format "<div class=\"anki-cloze-row\" style=\"padding:0.25em 0;border-bottom:1px solid #d1d5db;\"><span class=\"anki-cloze-index\" style=\"color:#6b7280;font-size:0.9em;\">%d.</span> %s</div>"
+               idx
+               (string-join parts " :: ")))
+      ('overlapper
+       (format "<div class=\"overlapper-cloze-row\" style=\"padding:0.24em 0.4em;margin:0.2em 0;border:1px solid #d0d7de;border-radius:6px;background:#ffffff;\"><span class=\"overlapper-cloze-index\" style=\"color:#6b7280;font-weight:600;\">%d</span> <span class=\"overlapper-cloze-body\">%s</span></div>"
+               idx
+               (string-join parts " :: ")))
+      (_
+       (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">- %s</div>"
+               (string-join parts " / "))))))
+
+(defun emacs-anki--org-ovcloze-build-ovcloze-question-fields (segments context-size &optional template-style)
+  (let* ((max-fields (max 1 emacs-anki-org-ovcloze-max-fields))
+         (idx 1)
+         fields)
+    (while (<= idx max-fields)
+      (push (cons (format "Q%d" idx)
+                  (if (<= idx (length segments))
+                      (emacs-anki--org-ovcloze-build-question-row
+                       segments
+                       idx
+                       context-size
+                       template-style)
+                    ""))
+            fields)
+      (setq idx (1+ idx)))
+    (nreverse fields)))
+
+(defun emacs-anki--org-overlap-settings-ovcloze-config (settings)
+  (let ((context (max 0 (or (alist-get 'context settings nil nil #'equal) 0))))
+    (format "(%d 1 0 nil nil nil)" context)))
+
+(defun emacs-anki--org-subtree-fields-ovcloze (&optional settings)
   (let* ((body (emacs-anki--org-subtree-body-raw))
          (heading (string-trim (org-get-heading t t t t)))
-         (source (emacs-anki--org-cloze-list-source-from-entry))
-         (line-end (emacs-anki--org-cloze-list-line-end-from-entry))
-         (context-size (emacs-anki--org-cloze-list-context-size-from-entry))
-         (segments (emacs-anki--org-cloze-list-segments body source line-end))
-         (text (and segments (emacs-anki--org-cloze-list-build-text segments context-size)))
+         (resolved-settings (or settings (emacs-anki--org-overlap-settings-from-entry)))
+         (source (alist-get 'mode resolved-settings nil nil #'equal))
+         (line-end (alist-get 'lineEnd resolved-settings nil nil #'equal))
+         (context-size (max 0 (or (alist-get 'context resolved-settings nil nil #'equal) 0)))
+         (template-style (alist-get 'templateStyle resolved-settings nil nil #'equal))
+         (segments (emacs-anki--org-ovcloze-segments body source line-end))
+         (front (if (string-empty-p heading) "OVCloze" heading))
+         (full (string-join segments "\n"))
+         (fields nil))
+    (push (cons "Title" front) fields)
+    (push (cons "Front" front) fields)
+    (push (cons "Original" (emacs-anki--org-ovcloze-build-original segments)) fields)
+    (push (cons "Sequence" "0") fields)
+    (setq fields (append fields
+                         (emacs-anki--org-ovcloze-build-ovcloze-question-fields
+                          segments
+                          context-size
+                          template-style)))
+    (push (cons "Full" full) fields)
+    (push (cons "Sources" "") fields)
+    (push (cons "Remarks" "") fields)
+    (push (cons "Settings" (emacs-anki--org-overlap-settings-ovcloze-config resolved-settings)) fields)
+    (push (cons "Extra" "") fields)
+    (list :fields fields
+          :settings (emacs-anki--org-overlap-settings-resolved resolved-settings)
+          :segments (or segments nil))))
+
+(defun emacs-anki--org-overlap-settings-overlapper-config (settings)
+  (let* ((context (max 0 (or (alist-get 'context settings nil nil #'equal) 0)))
+         (leading context)
+         (following 0)
+         (only-context "false")
+         (reveal-all "false")
+         (inactive-hints "false")
+         (no-hint-brackets "false"))
+    (format "%d|%d|%s|%s|%s|%s"
+            leading
+            following
+            only-context
+            reveal-all
+            inactive-hints
+            no-hint-brackets)))
+
+(defun emacs-anki--org-ovcloze-overlapper-fields (segments heading settings)
+  (let* ((original (emacs-anki--org-ovcloze-build-overlapper-original segments))
+         (full (string-join segments "\n"))
+         (config (emacs-anki--org-overlap-settings-overlapper-config settings))
+         (textn (format "Text%d" (max 1 (min 20 (length segments)))))
          fields)
-    (when (and text (not (string-empty-p text)))
-      (push (cons "Text" text) fields)
-      (unless (string-empty-p heading)
-        (push (cons "Back Extra" heading) fields)))
+    (push (cons "Original" original) fields)
+    (push (cons "Settings" config) fields)
+    (push (cons "TextN" textn) fields)
+    (push (cons "Full" full) fields)
+    (unless (string-empty-p heading)
+      (push (cons "Back Extra" heading) fields))
     (nreverse fields)))
+
+(defun emacs-anki--org-ovcloze-lpcg-fields (segments heading settings)
+  (let* ((context-size (max 0 (or (alist-get 'context settings nil nil #'equal) 0)))
+         (line (string-join segments "\n"))
+         (context-lines (cl-subseq segments 0 (min context-size (length segments))))
+         (context (string-join context-lines "\n"))
+         (author (string-trim (or (org-entry-get (point) "ANKI_AUTHOR" t) "")))
+         (prompt (if (string-empty-p context)
+                     "[...]"
+                   (format "%s\n[...]" context)))
+         fields)
+    (push (cons "Line" line) fields)
+    (push (cons "Context" context) fields)
+    (push (cons "Title" heading) fields)
+    (push (cons "Author" author) fields)
+    (push (cons "Sequence" "001") fields)
+    (push (cons "Prompt" prompt) fields)
+    (nreverse fields)))
+
+(defun emacs-anki--org-subtree-fields-overlapper (&optional settings)
+  (let* ((body (emacs-anki--org-subtree-body-raw))
+         (heading (string-trim (org-get-heading t t t t)))
+         (resolved-settings (or settings (emacs-anki--org-overlap-settings-from-entry)))
+         (source (alist-get 'mode resolved-settings nil nil #'equal))
+         (line-end (alist-get 'lineEnd resolved-settings nil nil #'equal))
+         (segments (emacs-anki--org-ovcloze-segments body source line-end))
+         (fields (emacs-anki--org-ovcloze-overlapper-fields segments heading resolved-settings)))
+    (list :fields fields
+          :settings (emacs-anki--org-overlap-settings-resolved resolved-settings)
+          :segments (or segments nil))))
+
+(defun emacs-anki--org-subtree-fields-lpcg (&optional settings)
+  (let* ((body (emacs-anki--org-subtree-body-raw))
+         (heading (string-trim (org-get-heading t t t t)))
+         (resolved-settings (or settings (emacs-anki--org-overlap-settings-from-entry)))
+         (source (alist-get 'mode resolved-settings nil nil #'equal))
+         (line-end (alist-get 'lineEnd resolved-settings nil nil #'equal))
+         (segments (emacs-anki--org-ovcloze-segments body source line-end))
+         (fields (emacs-anki--org-ovcloze-lpcg-fields segments heading resolved-settings)))
+    (list :fields fields
+          :settings (emacs-anki--org-overlap-settings-resolved resolved-settings)
+          :segments (or segments nil))))
 
 (defun emacs-anki--org-digits-only-p (value)
   (let ((text (or value ""))
@@ -5499,36 +6021,44 @@ When QUERY is non-nil, set the browser query before refreshing."
         (setq idx (1+ idx))))
     ok))
 
-(defun emacs-anki--org-import-cloze-list-items (text)
+(defun emacs-anki--org-import-ovcloze-items (text)
   (let ((value (or text ""))
         (start 0)
         items)
     (while (and (< start (length value))
-                (string-search "{{c" value start))
-      (let* ((open (string-search "{{c" value start))
-             (number-start (+ open 3))
-             (sep (and (<= number-start (length value))
-                       (string-search "::" value number-start)))
+                (string-search "{{" value start))
+      (let* ((open (string-search "{{" value start))
+             (tag-start (+ open 2))
+             (sep (and (<= tag-start (length value))
+                       (string-search "::" value tag-start)))
              (close (and sep (string-search "}}" value (+ sep 2)))))
-        (if (and sep close
-                 (emacs-anki--org-digits-only-p (substring value number-start sep)))
+        (if (and sep close)
             (let* ((token (substring value (+ sep 2) close))
-                   (hint-sep (string-search "::" token))
-                   (term (if hint-sep
-                             (substring token 0 hint-sep)
-                           token))
-                   (item (emacs-anki--org-cloze-list-clean-segment term)))
-              (when item
+                   (tag (downcase (substring value tag-start sep)))
+                   (valid-tag (or (string= tag "ocloze")
+                                  (and (string-prefix-p "c" tag)
+                                       (emacs-anki--org-digits-only-p (substring tag 1)))))
+                    (hint-sep (string-search "::" token))
+                    (term (if hint-sep
+                              (substring token 0 hint-sep)
+                            token))
+                    (item (emacs-anki--org-ovcloze-clean-segment term)))
+              (when (and valid-tag item)
                 (push item items))
               (setq start (+ close 2)))
-          (setq start (+ open 3)))))
+          (setq start (+ open 2)))))
     (or (nreverse items)
-        (emacs-anki--org-cloze-list-split-line text))))
+        (emacs-anki--org-ovcloze-split-line text))))
 
-(defun emacs-anki--org-import-cloze-list-body (text)
-  (let ((items (emacs-anki--org-import-cloze-list-items text)))
+(defun emacs-anki--org-import-ovcloze-body (text &optional mode)
+  (let* ((items (emacs-anki--org-import-ovcloze-items text))
+         (resolved-mode (or mode 'list)))
     (if items
-        (mapconcat (lambda (item) (concat "- " item)) items "\n")
+        (pcase resolved-mode
+          ((or 'list 'auto)
+           (mapconcat (lambda (item) (concat "- " item)) items "\n"))
+          (_
+           (string-join items "\n")))
       "")))
 
 (defun emacs-anki--org-style-from-entry ()
@@ -5537,7 +6067,9 @@ When QUERY is non-nil, set the browser query before refreshing."
       ((or "" "default") emacs-anki-org-note-style)
       ((or "field-headings" "fields" "anki-editor") 'field-headings)
       ((or "heading-body" "title-body" "anki-helper") 'heading-body)
-      ((or "cloze-list" "cloze_list" "overlap" "lpcg") 'cloze-list)
+      ("ovcloze" 'ovcloze)
+      ((or "overlap" "overlapper" "cloze-overlapper" "cloze_overlapper") 'overlapper)
+      ((or "lpcg") 'lpcg)
       (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
 (defun emacs-anki--org-field-format-enabled-p ()
@@ -5931,34 +6463,53 @@ When QUERY is non-nil, set the browser query before refreshing."
   (unless (derived-mode-p 'org-mode)
     (user-error "This command requires org-mode buffer")))
 
+(defun emacs-anki--org-default-note-type-for-style (style)
+  (pcase style
+    ('ovcloze emacs-anki-org-ovcloze-note-type)
+    ('overlapper emacs-anki-org-overlapper-note-type)
+    ('lpcg emacs-anki-org-lpcg-note-type)
+    (_ "")))
+
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
   (save-excursion
     (org-back-to-heading t)
     (let* ((deck (string-trim (or (org-entry-get (point) "ANKI_DECK" t)
                                    emacs-anki-org-default-deck
                                    "")))
-           (note-type-entry (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
-           (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
-           (style (emacs-anki--org-style-from-entry))
-           (note-type (if (and (eq style 'cloze-list)
-                               (string-empty-p note-type-entry))
-                          "Cloze"
-                        note-type-entry))
-           (export-html (emacs-anki--org-field-format-enabled-p))
-           (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
+            (note-type-entry (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
+            (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
+            (style (emacs-anki--org-style-from-entry))
+            (default-note-type (emacs-anki--org-default-note-type-for-style style))
+            (note-type (if (string-empty-p note-type-entry)
+                           default-note-type
+                         note-type-entry))
+            (export-html (emacs-anki--org-field-format-enabled-p))
+            (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
+            (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
+                                   (emacs-anki--org-overlap-settings-from-entry)))
+            (style-result
+             (pcase style
+               ('ovcloze (emacs-anki--org-subtree-fields-ovcloze overlap-settings))
+               ('overlapper (emacs-anki--org-subtree-fields-overlapper overlap-settings))
+               ('lpcg (emacs-anki--org-subtree-fields-lpcg overlap-settings))
+               (_ nil)))
+            (resolved-overlap-settings (and style-result
+                                            (plist-get style-result :settings)))
             (fields
              (pcase style
                ('field-headings (emacs-anki--org-subtree-fields-field-headings))
                ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
-               ('cloze-list (emacs-anki--org-subtree-fields-cloze-list))
+               ('ovcloze (plist-get style-result :fields))
+               ('overlapper (plist-get style-result :fields))
+               ('lpcg (plist-get style-result :fields))
                (_ (user-error "Unsupported org note style: %s" style))))
             (spec nil))
       (when (and fields
-                 (eq style 'cloze-list)
+                 (memq style '(ovcloze overlapper))
                  (not (emacs-anki--org-note-type-cloze-p note-type)))
         (if allow-empty
             (setq fields nil)
-          (user-error "cloze-list style requires Cloze note type")))
+          (user-error "%s style requires Cloze note type" (emacs-anki--org-style-name style))))
       (when (string-empty-p deck)
         (if allow-empty
             (setq fields nil)
@@ -5974,8 +6525,8 @@ When QUERY is non-nil, set the browser query before refreshing."
         (setq spec `((deck . ,deck)
                       (fields . ,fields)
                       (style . ,(emacs-anki--org-style-name style))))
-        (when (eq style 'cloze-list)
-          (setq spec (append spec `((overlapSettings . ,(emacs-anki--org-overlap-settings-from-entry))))))
+        (when (memq style '(ovcloze overlapper lpcg))
+          (setq spec (append spec `((overlapSettings . ,resolved-overlap-settings)))))
         (unless (string-empty-p note-type)
           (setq spec (append spec `((noteType . ,note-type)))))
         (when tags
@@ -6159,13 +6710,14 @@ With prefix ASYNC, process notes in async chunk batches."
 
 (defun emacs-anki-org-set-style (style)
   "Set `ANKI_STYLE` property on current org subtree.
-STYLE must be one of `field-headings`, `heading-body`, or `cloze-list`."
+STYLE must be one of:
+`field-headings`, `heading-body`, `ovcloze`, `overlapper`, or `lpcg`."
   (interactive
    (list
     (intern
      (completing-read
       "Org note style: "
-      '("field-headings" "heading-body" "cloze-list")
+      '("field-headings" "heading-body" "ovcloze" "overlapper" "lpcg")
       nil t nil nil (symbol-name emacs-anki-org-note-style)))))
   (emacs-anki--org-ensure-context)
   (save-excursion
@@ -6173,9 +6725,9 @@ STYLE must be one of `field-headings`, `heading-body`, or `cloze-list`."
     (org-entry-put
      (point)
      "ANKI_STYLE"
-     (if (memq style '(field-headings heading-body cloze-list))
-         (emacs-anki--org-style-name style)
-       (user-error "Unsupported style: %s" style))))
+     (if (memq style '(field-headings heading-body ovcloze overlapper lpcg))
+          (emacs-anki--org-style-name style)
+        (user-error "Unsupported style: %s" style))))
   (message "Set ANKI_STYLE=%s" (symbol-name style)))
 
 (defun emacs-anki--org-entry-note-id (raw)
