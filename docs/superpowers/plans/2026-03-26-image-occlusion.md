@@ -85,16 +85,17 @@ def media_write_batch(self, args: dict[str, Any]) -> dict[str, Any]:
         if os.path.basename(name) != name:
             raise ValueError(f"filename must not include path separators: {name}")
         dest = media_dir / name
-        dest.write_text(data, encoding="utf-8")
+        col.media.write_data(name, data.encode("utf-8"))
         written += 1
 
     return {"written": written}
 ```
 
-Also register it in the dispatch dict (around line 188):
+Also register it in the dispatch if-chain in the `dispatch()` method (~line 1996, after `media_export`):
 
 ```python
-"media_write_batch": self.media_write_batch,
+        if api == "media_write_batch":
+            return self.media_write_batch(args)
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
@@ -161,9 +162,6 @@ Create `lisp/emacs-anki-image-occlusion.el`:
 (require 'subr-x)
 (require 'dom)
 
-(defvar emacs-anki-io-default-format)
-(defvar emacs-anki-io-default-mode)
-
 (declare-function emacs-anki--media-dir "emacs-anki" ())
 (declare-function emacs-anki--media-file-path "emacs-anki" (filename))
 (declare-function emacs-anki--media-base-url "emacs-anki" ())
@@ -207,7 +205,7 @@ Create `lisp/emacs-anki-image-occlusion.el`:
 
 (cl-defun emacs-anki-io--make-mask-set (&key image-file image-width image-height mode masks)
   "Create an internal mask set structure."
-  (let ((uuid (replace-regexp-in-string "-" "" (format "%s" (org-id-uuid)))))
+  (let ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random)))))
     (list :uuid uuid
           :image-file image-file
           :image-width image-width
@@ -481,15 +479,15 @@ git commit -m "feat: add built-in IO cloze parser for Image Occlusion"
     ;; Should generate data for 2 masks + 1 original
     (should (equal (length result) 2))
     ;; Original SVG should have both masks
-    (let ((orig (plist-get (cdar result) :original)))
+    (let ((orig (plist-get (cdr (car result)) :original)))
       (should (string-match-p "test123-ao-1" orig))
       (should (string-match-p "test123-ao-2" orig)))
     ;; Question SVG for mask 1: mask 1 = red, mask 2 = yellow
-    (let ((q1 (plist-get (cdar result) :question)))
+    (let ((q1 (plist-get (cdr (car result)) :question)))
       (should (string-match-p "#FF7E7E" q1))
       (should (string-match-p "#FFEBA2" q1)))
     ;; Answer SVG for mask 1: mask 1 removed, mask 2 present
-    (let ((a1 (plist-get (cdar result) :answer)))
+    (let ((a1 (plist-get (cdr (car result)) :answer)))
       (should-not (string-match-p "test123-ao-1" a1))
       (should (string-match-p "test123-ao-2" a1)))))
 
@@ -498,11 +496,11 @@ git commit -m "feat: add built-in IO cloze parser for Image Occlusion"
                   (:id 2 :type rect :x 200 :y 30 :width 80 :height 40)))
          (result (emacs-anki-io--generate-mask-svgs masks "oa" "test456" 800 600)))
     ;; Question SVG for mask 1: only mask 1 (red), mask 2 removed
-    (let ((q1 (plist-get (cdar result) :question)))
+    (let ((q1 (plist-get (cdr (car result)) :question)))
       (should (string-match-p "#FF7E7E" q1))
       (should-not (string-match-p "test456-oa-2" q1)))
     ;; Answer SVG for mask 1: all masks removed (empty masks group)
-    (let ((a1 (plist-get (cdar result) :answer)))
+    (let ((a1 (plist-get (cdr (car result)) :answer)))
       (should-not (string-match-p "test456-oa-1" a1))
       (should-not (string-match-p "test456-oa-2" a1)))))
 ```
@@ -561,34 +559,34 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
     (dotimes (k n)
       (let* ((target-idx (1+ k))
              (q-body
-              (mapconcat
-               (lambda (pair)
-                 (let ((idx (car pair)) (m (cdr pair)))
-                   (if (string= mode "oa")
-                       ;; oa: only target mask (in red)
-                       (when (= idx target-idx)
-                         (emacs-anki-io--mask-to-svg-element
-                          m uuid mode idx emacs-anki-io-question-fill))
-                     ;; ao: all masks, target in red
-                     (emacs-anki-io--mask-to-svg-element
-                      m uuid mode idx
-                      (if (= idx target-idx)
-                          emacs-anki-io-question-fill
-                        emacs-anki-io-mask-fill)))))
-               (cl-mapcar #'cons (number-sequence 1 n) masks)
+              (mapconcat #'identity
+               (delq nil
+                (cl-mapcar
+                 (lambda (pair)
+                   (let ((idx (car pair)) (m (cdr pair)))
+                     (if (string= mode "oa")
+                         (when (= idx target-idx)
+                           (emacs-anki-io--mask-to-svg-element
+                            m uuid mode idx emacs-anki-io-question-fill))
+                       (emacs-anki-io--mask-to-svg-element
+                        m uuid mode idx
+                        (if (= idx target-idx)
+                            emacs-anki-io-question-fill
+                          emacs-anki-io-mask-fill)))))
+                 (cl-mapcar #'cons (number-sequence 1 n) masks)))
                "\n"))
              (a-body
-              (mapconcat
-               (lambda (pair)
-                 (let ((idx (car pair)) (m (cdr pair)))
-                   (if (string= mode "oa")
-                       ;; oa: all masks removed
-                       ""
-                     ;; ao: target removed, others retained
-                     (unless (= idx target-idx)
-                       (emacs-anki-io--mask-to-svg-element
-                        m uuid mode idx)))))
-               (cl-mapcar #'cons (number-sequence 1 n) masks)
+              (mapconcat #'identity
+               (delq nil
+                (cl-mapcar
+                 (lambda (pair)
+                   (let ((idx (car pair)) (m (cdr pair)))
+                     (if (string= mode "oa")
+                         nil
+                       (unless (= idx target-idx)
+                         (emacs-anki-io--mask-to-svg-element
+                          m uuid mode idx)))))
+                 (cl-mapcar #'cons (number-sequence 1 n) masks)))
                "\n")))
         (push (cons target-idx
                     (list :original original-svg
@@ -886,10 +884,53 @@ Returns \\='ioe or \\='builtin."
 
 (defun emacs-anki-io--render-card (card is-back)
   "Render an Image Occlusion card as composited SVG.
-Returns SVG string or nil if rendering fails."
-  ;; ... implementation dispatches to composite-svg
-  ;; after parsing card fields based on detected format
-  )
+Returns rendered HTML string with SVG image, or nil."
+  (let* ((format (emacs-anki-io--detect-format card))
+         (fields (alist-get 'fields card nil nil #'equal))
+         (image-src (emacs-anki-io--extract-img-src
+                     (alist-get "Image" fields nil nil #'equal)))
+         (image-path (and image-src (emacs-anki--media-file-path image-src)))
+         masks mode target-idx)
+    (when (and image-path (file-exists-p image-path))
+      (pcase format
+        ('ioe
+         (let* ((qmask-html (alist-get "Question Mask" fields nil nil #'equal))
+                (qmask-src (emacs-anki-io--extract-img-src qmask-html))
+                (qmask-path (and qmask-src (emacs-anki--media-file-path qmask-src)))
+                (qmask-svg (and qmask-path (file-exists-p qmask-path)
+                                (with-temp-buffer
+                                  (insert-file-contents qmask-path)
+                                  (buffer-string))))
+                (parsed (and qmask-svg (emacs-anki-io--parse-ioe-svg qmask-svg))))
+           (setq masks (plist-get parsed :masks)
+                 mode (plist-get parsed :mode)
+                 ;; Target is the mask with qshape fill color
+                 target-idx 1)))  ; IOE Q SVGs already have correct visibility
+        ('builtin
+         (let* ((occlusion (alist-get "Occlusion" fields nil nil #'equal))
+                (parsed (emacs-anki-io--parse-builtin-cloze occlusion))
+                (card-ord (1+ (or (alist-get 'ord card nil nil #'equal) 0))))
+           (setq masks parsed
+                 mode (if (plist-get (car parsed) :hideinactive) "oa" "ao")
+                 target-idx card-ord))))
+      (when masks
+        (let* ((dims (image-size (create-image image-path nil nil :max-width 1 :max-height 1) t))
+               (width (or (plist-get (emacs-anki-io--parse-ioe-svg
+                                      (or "" "")) :image-width)
+                          (car dims)))
+               (height (or (cdr dims) 600))
+               (svg (emacs-anki-io--composite-svg
+                     image-path width height masks mode target-idx is-back))
+               (max-w (emacs-anki--image-max-width-pixels))
+               (img (create-image svg 'svg t :max-width max-w)))
+          (with-temp-buffer
+            (insert-image img "[Image Occlusion]")
+            (buffer-string)))))))
+
+(defun emacs-anki-io--extract-img-src (html)
+  "Extract src attribute value from an <img> HTML string."
+  (when (and html (string-match "src=[\"']\\([^\"']+\\)[\"']" html))
+    (match-string 1 html)))
 ```
 
 - [ ] **Step 4: Add IO detection to `emacs-anki.el`**
@@ -909,6 +950,8 @@ And add to the cond:
 ```elisp
 (io-from-fields io-from-fields)
 ```
+
+Also check `emacs-anki--study-answer-only-p` (~line 3547). Built-in IO cards are cloze type so they're handled by existing `emacs-anki--study-cloze-card-p`. For IOE cards (non-cloze), add an `emacs-anki-io--family-p` check so they get correct study answer behavior.
 
 At line 7296, add require:
 
@@ -983,7 +1026,27 @@ In `emacs-anki--org-note-type-spec-for-style` (line 6345), add:
 ('image-occlusion (emacs-anki-io-note-type-spec emacs-anki-io-default-format note-type))
 ```
 
-In `emacs-anki--org-subtree-note-spec` (line 6373), add `'image-occlusion` to the `style-result` pcase and `fields` pcase branches.
+In `emacs-anki--org-subtree-note-spec` (line 6355):
+
+1. In the `style-result` pcase (~line 6373), add:
+```elisp
+('image-occlusion (emacs-anki-io--org-subtree-fields))
+```
+
+2. In the `fields` pcase (~line 6382), add:
+```elisp
+('image-occlusion (plist-get style-result :fields))
+```
+
+3. In the `note-type-spec` conditional (~line 6389), change:
+```elisp
+;; From:
+(and (memq style '(ovcloze overlapper lpcg))
+;; To:
+(and (memq style '(ovcloze overlapper lpcg image-occlusion))
+```
+
+4. Do NOT add `'image-occlusion` to the `overlap-settings` memq (~line 6371) or the cloze-type check (~line 6393).
 
 - [ ] **Step 5: Run tests to verify they pass**
 
