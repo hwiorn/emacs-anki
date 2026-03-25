@@ -106,7 +106,7 @@ Inlined in `<script>` tags within templates (~2KB). Provides state persistence f
    - Wrong + not selected -> no special styling
 5. Result text:
    - SC: "Correct!" or "Wrong."
-   - MC: "Correct: X%" where formula = `(correct_selected + wrong_not_selected) / total_choices * 100`. Example: 5 choices (3 correct), user selects 2 correct + 1 wrong = (2+1)/5 = 60%
+   - MC: "Correct: X%" where formula = `(correct_selected + wrong_not_selected) / total_choices * 100`. Example: 5 choices (3 correct, 2 wrong), user selects 2 correct + 1 wrong. correct_selected=2, wrong_not_selected=1 (2 total wrong - 1 wrong selected). Score: (2+1)/5 = 60%
 6. Conditionally display Sources, Remarks, Extra fields (only if non-empty)
 7. Clear Persistence
 
@@ -147,7 +147,7 @@ Inlined in `<script>` tags within templates (~2KB). Provides state persistence f
    - `ANKI_SOURCES` -> `Sources` field
    - `ANKI_REMARKS` -> `Remarks` field
 
-**`export-html` handling:** mchoice manages its own field formatting (like ovcloze), so `export-html` should be `nil` for mchoice style in `emacs-anki--org-normalize-fields`. The Question field is exported to HTML explicitly within the extraction function.
+**`export-html` handling:** mchoice manages its own field formatting (like ovcloze), so `export-html` should be `nil` for mchoice style. The gate is in `emacs-anki--org-subtree-note-spec` where the current check `(not (eq style 'ovcloze))` must become `(not (memq style '(ovcloze mchoice)))`. The Question field is exported to HTML explicitly within the mchoice extraction function.
 
 **Output:** Alist of `(field-name . value)` pairs
 
@@ -184,13 +184,15 @@ What is the capital of France?
 | SC select | Auto-show answer (like Anki auto-flip) |
 | `C-c C-c` | MC: confirm selections and reveal answers |
 
+**Keybinding conflict resolution:** The `1`-`9` keys conflict with study mode's answer rating keys (`1`=Again, `2`=Hard, `3`=Good, `4`=Easy). Resolution: mchoice uses a **temporary overlay keymap** (`emacs-anki--mchoice-front-map`) that is active only during front-side display (when `emacs-anki--study-show-back` is nil). On answer reveal (SC auto-flip or MC confirm), the overlay keymap is removed, restoring the standard `1`-`4` rating key bindings. The overlay keymap is set via `(set-transient-map)` or by setting a buffer-local `overriding-local-map` that is cleared on answer reveal.
+
 **SC behavior:**
 - `○` -> `●` (only one selected at a time, previous deselected)
-- Selection triggers answer reveal
+- Selection triggers answer reveal, overlay keymap removed
 
 **MC behavior:**
 - `☐` -> `☑` (multiple toggleable)
-- `C-c C-c` to confirm selections and reveal answers
+- `C-c C-c` to confirm selections and reveal answers, overlay keymap removed
 
 ### Study Mode Back
 
