@@ -32,6 +32,9 @@
 (declare-function emacs-anki--org-subtree-fields-mchoice "emacs-anki-mchoice" ())
 (declare-function emacs-anki--study-mchoice-family-p "emacs-anki-mchoice" (&optional card))
 (declare-function emacs-anki--study-render-mchoice-from-fields "emacs-anki-mchoice" (&optional card is-back))
+(declare-function emacs-anki--mchoice-cleanup "emacs-anki-mchoice" ())
+(declare-function emacs-anki--mchoice-attach-properties "emacs-anki-mchoice" ())
+(declare-function emacs-anki--mchoice-apply-faces "emacs-anki-mchoice" ())
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
@@ -4173,6 +4176,10 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                   (emacs-anki--study-lpcg-family-p emacs-anki--study-card)
                   (emacs-anki--study-overlapper-family-p emacs-anki--study-card))
               (emacs-anki--study-highlight-cloze-placeholders)))
+            (when (emacs-anki--study-mchoice-family-p)
+              (if emacs-anki--study-show-back
+                  (emacs-anki--mchoice-apply-faces)
+                (emacs-anki--mchoice-attach-properties)))
             )
           (insert "No cards due.\n"))
         (when (and emacs-anki--study-card emacs-anki--study-show-back
@@ -4191,6 +4198,8 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
 (defun emacs-anki-study-next ()
   "Fetch and render next study card."
   (interactive)
+  (when (fboundp 'emacs-anki--mchoice-cleanup)
+    (emacs-anki--mchoice-cleanup))
   (setq emacs-anki--study-card (emacs-anki--rpc "study_next"
                                                  `((deckName . ,(or emacs-anki--study-deck "")))
                                                  20)
