@@ -1673,6 +1673,26 @@ class Bridge:
             "mimeType": mime_type or "",
         }
 
+    def media_write_batch(self, args: dict[str, Any]) -> dict[str, Any]:
+        files = args.get("files", [])
+        if not files:
+            raise ValueError("files list is required and must not be empty")
+
+        col = self._col_obj()
+        written = 0
+
+        for entry in files:
+            name = str(entry.get("name", "")).strip()
+            data = str(entry.get("data", ""))
+            if not name:
+                raise ValueError("each file entry requires a 'name'")
+            if os.path.basename(name) != name:
+                raise ValueError(f"filename must not include path separators: {name}")
+            col.media.write_data(name, data.encode("utf-8"))
+            written += 1
+
+        return {"written": written}
+
     def plugins_list(self) -> dict[str, Any]:
         collection_dir = Path(self.collection_path).parent
         addons_root = collection_dir / "addons21"
@@ -1994,6 +2014,8 @@ class Bridge:
             return self.media_import(args)
         if api == "media_export":
             return self.media_export(args)
+        if api == "media_write_batch":
+            return self.media_write_batch(args)
         if api == "note_tags_add":
             return self.note_tags_add(args)
         if api == "note_tags_remove":
