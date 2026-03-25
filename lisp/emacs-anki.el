@@ -6399,7 +6399,7 @@ When QUERY is non-nil, set the browser query before refreshing."
             (export-html (and (emacs-anki--org-field-format-enabled-p)
                               (not (memq style '(ovcloze mchoice)))))
             (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
-            (overlap-settings (and (memq style '(ovcloze overlapper lpcg mchoice))
+            (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
                                    (emacs-anki--org-overlap-settings-from-entry)))
             (style-result
              (pcase style
@@ -6443,7 +6443,7 @@ When QUERY is non-nil, set the browser query before refreshing."
         (setq spec `((deck . ,deck)
                       (fields . ,fields)
                       (style . ,(emacs-anki--org-style-name style))))
-        (when (memq style '(ovcloze overlapper lpcg mchoice))
+        (when (memq style '(ovcloze overlapper lpcg))
           (setq spec (append spec `((overlapSettings . ,resolved-overlap-settings)))))
         (unless (string-empty-p note-type)
           (setq spec (append spec `((noteType . ,note-type)))))

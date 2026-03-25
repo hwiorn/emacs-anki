@@ -171,13 +171,12 @@
      "  var choices = choicesRaw.split(/<br\\s*\\/?>|\\n/).map(function(s) { return s.trim(); }).filter(Boolean);"
      "  if (!choices.length) { container.textContent = '(no choices)'; return; }"
      ""
-     "  var answerBits = parseInt(answersRaw.trim(), 10);"
-     "  if (!Number.isFinite(answerBits) || answerBits < 0) answerBits = 0;"
+     "  var answers = answersRaw.trim().split(/\\s+/).map(Number);"
      "  var numChoices = choices.length;"
-     "  var answerFlags = [];"
-     "  for (var i = 0; i < numChoices; i++) {"
-     "    answerFlags.push(!!(answerBits & (1 << i)));"
-     "  }"
+     "  var answerFlags = answers.map(function(v) { return v === 1; });"
+     "  // pad/truncate to match numChoices"
+     "  while (answerFlags.length < numChoices) answerFlags.push(false);"
+     "  answerFlags = answerFlags.slice(0, numChoices);"
      ""
      "  var settings = settingsRaw.trim().toLowerCase();"
      "  var doShuffle = (settings !== 'noshuffle');"
@@ -329,13 +328,11 @@
      "  var choices = choicesRaw.split(/<br\\s*\\/?>|\\n/).map(function(s) { return s.trim(); }).filter(Boolean);"
      "  if (!choices.length) { container.textContent = '(no choices)'; return; }"
      ""
-     "  var answerBits = parseInt(answersRaw.trim(), 10);"
-     "  if (!Number.isFinite(answerBits) || answerBits < 0) answerBits = 0;"
+     "  var answers = answersRaw.trim().split(/\\s+/).map(Number);"
      "  var numChoices = choices.length;"
-     "  var answerFlags = [];"
-     "  for (var i = 0; i < numChoices; i++) {"
-     "    answerFlags.push(!!(answerBits & (1 << i)));"
-     "  }"
+     "  var answerFlags = answers.map(function(v) { return v === 1; });"
+     "  while (answerFlags.length < numChoices) answerFlags.push(false);"
+     "  answerFlags = answerFlags.slice(0, numChoices);"
      ""
      "  var numCorrect = answerFlags.filter(Boolean).length;"
      "  var isSC = (numCorrect === 1);"
@@ -606,7 +603,7 @@ Returns an HTML string."
                   (mapconcat
                    (lambda (pair)
                      (let ((idx (cl-position pair shuffled-items :test #'eq)))
-                       (format "<div><span>%s %d.</span> %s</div>"
+                       (format "<div><span>[%s] %d.</span> %s</div>"
                                marker-sym
                                (1+ (or idx 0))
                                (car pair))))
@@ -642,7 +639,7 @@ Returns an HTML string."
                                  ((and (not selected) correct-p)
                                   "✓ (missed)")
                                  (t "○"))))
-                   (format "<div><span>%s</span> %s</div>"
+                   (format "<div><span>[%s]</span> %s</div>"
                            marker text)))
                items-to-use
                "\n"))
