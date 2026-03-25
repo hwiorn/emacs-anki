@@ -535,6 +535,13 @@ In the `completing-read` at emacs-anki.el:6646, add `"mchoice"` to the style lis
 '("field-headings" "heading-body" "ovcloze" "overlapper" "lpcg" "mchoice")
 ```
 
+In the `memq` guard at emacs-anki.el:6654, add `mchoice`:
+```elisp
+(memq style '(field-headings heading-body ovcloze overlapper lpcg mchoice))
+```
+
+Update the docstring at emacs-anki.el:6638-6640 to include mchoice in the list of supported styles.
+
 - [ ] **Step 3c: Add require at end of emacs-anki.el**
 
 Near line ~7296, after the existing `(require 'emacs-anki-lpcg)`, add:
