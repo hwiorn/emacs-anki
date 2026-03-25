@@ -8,7 +8,7 @@
 
 SuperMemo-grade incremental reading for emacs-anki. Articles, extracts, and items flow through an SRS-scheduled pipeline entirely within Emacs, with Anki serving as an invisible scheduling engine.
 
-**Core principle**: Anki handles "when to review next" (interval/due calculation). Emacs handles everything else — reading, extracting, grading UI, priority ordering, metadata, and content storage.
+**Core principle**: Anki handles "when to review next" (interval/due date for meta cards, full SRS for content cards). Emacs handles everything else — reading, extracting, priority ordering, metadata, and content storage. Meta cards (article/extract) use simple interval scheduling via `set_due_date`; content cards (cloze/QA) use Anki's native SRS via `study_answer`.
 
 ### Key Design Decisions
 
@@ -20,7 +20,8 @@ SuperMemo-grade incremental reading for emacs-anki. Articles, extracts, and item
 | Extract hierarchy | Hybrid — article as file, extracts as subtrees, org-noter integration |
 | Grading model | Reading phase: IR-specific actions; Memory phase: Anki-style (Again/Hard/Good/Easy) |
 | Deck structure | Single `IR` deck containing both meta cards and content cards |
-| Priority ordering | Emacs-side sorting by `ANKI_IR_PRIORITY`; Anki for interval computation |
+| Priority ordering | Emacs-side sorting by `ANKI_IR_PRIORITY` (never touches Anki due dates); Anki for interval computation |
+| Scheduling model | Meta cards: simple interval via `set_due_date`; Content cards: Anki native SRS via `study_answer` |
 | File identification | org-id UUID (primary) + relative path + SHA-256 hash (fallback) |
 
 ## 2. Architecture
@@ -84,12 +85,14 @@ SuperMemo-grade incremental reading for emacs-anki. Articles, extracts, and item
 ### Data Flow
 
 1. `emacs-anki-ir-read` starts session
-2. Bridge fetches all due cards from IR deck
-3. Queue Builder resolves org-ids and sorts by priority
+2. Bridge fetches all due cards from IR deck via `ir_due_cards`
+3. Queue Builder resolves org-ids, reads `ANKI_IR_PRIORITY`, sorts by priority
 4. Session Controller presents first card:
    - Meta card (article/extract) → opens source in Reading mode with IR actions
-   - Content card (cloze/QA) → opens in emacs-anki Study mode with SRS grading
-5. User actions update org properties (immediately) and Anki state (via bridge)
+   - Content card (cloze/QA) → creates filtered study deck, presents via `emacs-anki-study`
+5. User actions:
+   - Reading mode: org properties updated in buffer → flushed on card advance → `cards_set_due_date` for meta card interval
+   - Study mode: `study_answer` via existing Anki SRS
 6. Session advances to next card until queue is exhausted
 
 ## 3. Data Model
@@ -98,7 +101,7 @@ SuperMemo-grade incremental reading for emacs-anki. Articles, extracts, and item
 
 ```
 Note Type: "IR Meta"
-Type: Basic
+Type: Basic (exactly 1 card per note — this invariant is assumed throughout)
 
 Fields:
   IRType       — "article" | "extract"
@@ -118,7 +121,9 @@ Card Template:
   Back:  OrgID: {{OrgID}}
 ```
 
-Content cards (Cloze/QA) use existing emacs-anki note types. IR origin tracked via:
+**Card ID / Note ID contract**: `ANKI_IR_ID` in org properties stores the **card ID** (not note ID), because all bridge scheduling APIs (`cards_set_due_date`, `cards_suspend`, `cards_unsuspend`) operate on card IDs. On meta card creation, the bridge returns both note ID and card ID; we store the card ID. The note ID can be derived via `browser_search("cid:CARD_ID")` when needed.
+
+Content cards (Cloze/QA) use existing emacs-anki note types and are placed in the IR deck (`ANKI_DECK: IR`). IR origin tracked via:
 - Tag: `ir`
 - Property: `ANKI_IR_FROM` (parent extract UUID)
 - Back Extra or Sources field: reference info injected on creation
@@ -139,9 +144,12 @@ Content cards (Cloze/QA) use existing emacs-anki note types. IR origin tracked v
 :ANKI_IR_REF_TITLE:  Self-supervised Speech Representations for Emotion Recognition
 :ANKI_IR_REF_AUTHOR: Kim et al.
 :ANKI_IR_REF_SOURCE: https://arxiv.org/abs/2024.xxxxx
+:ANKI_IR_INTERVAL:   4.0
+:ANKI_IR_A_FACTOR:   2.0
+:ANKI_IR_REVIEW_COUNT: 3
 :ANKI_IR_CREATED:    2026-03-26
-:ANKI_IR_HIGHLIGHTS: 100-150,200-280
-:ANKI_IR_IGNORES:    500-600
+:ANKI_IR_HIGHLIGHTS: SSL representations|40,low-resource emotion|22
+:ANKI_IR_IGNORES:    Furthermore the authors|25
 :NOTER_DOCUMENT:     papers/ssl-speech-2024.pdf
 :END:
 
@@ -189,20 +197,23 @@ robustness in {{c2::low-resource}} settings.
 | Property | Type | Required | Description |
 |---|---|---|---|
 | `ID` | UUID | Yes | org-id, system-wide primary key |
-| `ANKI_IR_ID` | integer | Yes | Anki meta card note ID |
+| `ANKI_IR_ID` | integer | Yes | Anki meta card **card ID** (not note ID) |
 | `ANKI_IR_TYPE` | string | Yes | `article` or `extract` |
-| `ANKI_IR_STATUS` | string | Yes | `active`, `done`, `dismissed` |
-| `ANKI_IR_PRIORITY` | 0-100 | Yes | Lower = higher priority (SuperMemo convention) |
-| `ANKI_IR_READ_POINT` | integer | | Reading position (char offset) |
+| `ANKI_IR_STATUS` | string | Yes | `active`, `done`, `dismissed` (see Status Transitions below) |
+| `ANKI_IR_PRIORITY` | 0-100 | Yes | Lower = higher priority (SuperMemo convention). Emacs-side sort key only; never modifies Anki due dates. |
+| `ANKI_IR_READ_POINT` | string | | Reading position — backend-specific format (see Read-Point Strategy below) |
+| `ANKI_IR_REVIEW_COUNT` | integer | | Number of times this item has been reviewed in IR sessions |
 | `ANKI_IR_PARENT` | UUID | | Parent article/extract org-id |
 | `ANKI_IR_SOURCE` | path | | Source file relative path |
 | `ANKI_IR_SOURCE_HASH` | string | | Source file SHA-256 |
 | `ANKI_IR_REF_TITLE` | string | | Source title (auto-inherited by children) |
 | `ANKI_IR_REF_AUTHOR` | string | | Source author (auto-inherited) |
 | `ANKI_IR_REF_SOURCE` | string | | Source URL/path (auto-inherited) |
+| `ANKI_IR_INTERVAL` | float | | Current scheduling interval in days (meta cards only) |
+| `ANKI_IR_A_FACTOR` | float | | Interval growth multiplier (default 2.0, meta cards only) |
 | `ANKI_IR_CREATED` | date | | Creation date |
-| `ANKI_IR_HIGHLIGHTS` | string | | Highlight ranges "beg-end,beg-end,..." |
-| `ANKI_IR_IGNORES` | string | | Ignore ranges |
+| `ANKI_IR_HIGHLIGHTS` | string | | Highlight ranges — backend-specific format (see Highlight Persistence below) |
+| `ANKI_IR_IGNORES` | string | | Ignore ranges — backend-specific format |
 | `NOTER_DOCUMENT` | path | | org-noter document link |
 | `NOTER_PAGE` | cons | | org-noter position |
 
@@ -218,7 +229,111 @@ On cloze/QA creation:
 - Reference info injected into Back Extra or Sources field
 - Tag `ir` added to Anki note
 
-### 3.5 File Resolve Order
+### 3.5 Status Transitions
+
+```
+         ┌──────────────────────┐
+         │      active          │
+         │  (default on create) │
+         └──┬───────┬───────┬───┘
+            │       │       │
+     Done(D)│  Dismiss(d)   │ reactivate
+            │       │       │
+            ▼       ▼       │
+         ┌──────┐ ┌─────────┴─┐
+         │ done │ │ dismissed  │
+         └──┬───┘ └───────────┘
+            │
+            │ reactivate
+            ▼
+         ┌──────────┐
+         │  active   │
+         └──────────┘
+```
+
+- **active → done** (`D`): Suspends meta card. All child extracts/clozes remain active and independently scheduled.
+- **active → dismissed** (`d`): Suspends meta card. Optionally prompts to also suspend direct child extracts (not cloze/QA items).
+- **done → active** / **dismissed → active**: Unsuspends meta card. Available via `emacs-anki-ir-reactivate`.
+
+### 3.6 Read-Point Strategy
+
+Read-point format is **backend-specific** to handle mutability differences:
+
+| Backend | Format | Rationale |
+|---|---|---|
+| **org** | `"anchor-text\|offset"` — first 40 chars at position + char offset | Org buffers are mutable (extracts modify content). On restore: search for anchor text first, fall back to offset. |
+| **pdf** | `"page\|y-ratio"` e.g. `"5\|0.35"` | PDF is immutable. Stable across sessions. |
+| **epub** | `"chapter\|char-pos"` e.g. `"3\|1250"` | EPUB is immutable in-place. |
+| **eww** | `"anchor-text\|offset"` | Similar to org — buffer may change on re-fetch. |
+
+The org backend restore algorithm:
+1. Parse anchor text and offset from `ANKI_IR_READ_POINT`
+2. Search for anchor text in buffer (exact substring match)
+3. If found → position at match
+4. If not found → fall back to char offset (best-effort)
+5. If offset beyond buffer → position at end
+
+### 3.7 Highlight & Ignore Persistence
+
+Highlight/ignore ranges are **backend-specific**:
+
+| Backend | Format | Storage |
+|---|---|---|
+| **org** | `"anchor1\|len,anchor2\|len,..."` — anchor text + length | `ANKI_IR_HIGHLIGHTS` property. Uses text anchors (first 30 chars of highlighted region + length) to survive edits. |
+| **pdf** | N/A — stored as PDF annotations | pdf-tools annotations persist in the PDF file itself. No org property needed. |
+| **epub** | `"chapter:beg-end,..."` | `ANKI_IR_HIGHLIGHTS` property. Stable (EPUB is immutable). |
+| **eww** | Not persisted (session-only) | Web pages may change on re-fetch. Highlights are session-only overlays. |
+
+### 3.8 Scheduling Model
+
+**Two distinct scheduling strategies** based on card type:
+
+#### Meta Cards (article/extract) — Simple Interval Scheduling
+
+Meta cards do NOT use Anki's native SRS (`study_answer`). Instead, the IR engine calculates intervals and sets due dates directly via `cards_set_due_date`:
+
+```
+[Good]   → new_due = today + current_interval * a_factor
+           current_interval updated in org property
+[Again]  → new_due = today + 1 day
+[Postpone] → new_due = today + user_specified_days
+```
+
+Default values:
+- `emacs-anki-ir-initial-interval`: 1 (day, for new articles)
+- `emacs-anki-ir-a-factor`: 2.0 (interval multiplier, like mir.el)
+- `emacs-anki-ir-again-interval`: 1 (day)
+
+**Why not `study_answer`**: Anki's scheduler requires cards to be presented in its own queue order (`study_next`). IR sessions present cards in Emacs-side priority order, which is incompatible with `study_answer`. Using `set_due_date` avoids this entirely.
+
+Interval state stored in org:
+```
+:ANKI_IR_INTERVAL: 4.0    ;; current interval in days
+:ANKI_IR_A_FACTOR: 2.0    ;; growth multiplier
+```
+
+#### Content Cards (cloze/QA) — Anki Native SRS
+
+Content cards use the full Anki SRS via a **filtered study deck** approach:
+1. Session Controller identifies content cards in the queue
+2. Creates a temporary filtered deck: `"deck:IR is:due (tag:ir)"` with priority order
+3. Presents cards through existing `emacs-anki-study` using `study_next` / `study_answer`
+4. Filtered deck emptied after session
+
+This ensures content cards go through Anki's scheduler correctly while appearing in the IR session flow.
+
+### 3.9 Priority vs Scheduling — Separation of Concerns
+
+These are **orthogonal concepts** that must not be conflated:
+
+| Concept | Controls | Storage | Mechanism |
+|---|---|---|---|
+| **Priority** | "Which due item to show first" | `ANKI_IR_PRIORITY` (org property, 0-100) | Emacs-side sort key. `+`/`-` only modify this value. |
+| **Scheduling** | "When does this item become due" | Anki `due` field | `cards_set_due_date` for meta cards, `study_answer` for content cards. |
+
+`+`/`-` keys **never** modify Anki due dates. They only change the org-side priority value, which affects sort order within already-due items.
+
+### 3.10 File Resolve Order
 
 1. `org-id-find(UUID)` — direct heading location
 2. `ANKI_IR_SOURCE` + `emacs-anki-ir-base-directories` — relative path search
@@ -297,7 +412,7 @@ Optional backends (pdf, epub) only activate when their dependencies are installe
 #### Priority & Scheduling
 | Key | Action | Description |
 |---|---|---|
-| `+` / `-` | **Priority Up/Down** | Adjust priority via due date manipulation |
+| `+` / `-` | **Priority Up/Down** | Modify `ANKI_IR_PRIORITY` org property only (Emacs-side sort order). Never touches Anki due dates. |
 
 #### Context & Metadata
 | Key | Action | Description |
@@ -393,6 +508,8 @@ When IR meta card appears in Anki's study queue, the card template contains an o
     :function emacs-anki-ir-open-by-id))
 ```
 
+**Note**: org-protocol is a new **optional** dependency. The Anki redirect feature only activates if org-protocol is configured system-wide (desktop file registration). Without it, IR functions fully within Emacs — only the Anki-side "Open in Emacs" link is unavailable. `emacs-anki-ir-setup` checks and guides org-protocol configuration if desired.
+
 ### 6.6 Session State
 
 ```elisp
@@ -459,60 +576,102 @@ When IR meta card appears in Anki's study queue, the card template contains an o
 
 ## 8. Bridge API Extensions
 
-### 8.1 New IR-specific APIs
+### 8.1 Design Principle: Reuse Existing APIs
+
+The bridge already provides generic APIs for most operations. IR avoids creating parallel `ir_*` variants. Only **one genuinely new endpoint** is needed.
+
+### 8.2 New API: `ir_due_cards`
+
+The only new bridge API. Existing `browser_search` returns truncated field data; IR needs full fields for all due cards in a deck.
 
 ```python
 "ir_due_cards"
-  args: {"deck": "IR"}
-  returns: [{"cardId", "noteId", "fields", "due", "queue", "type"}, ...]
-
-"ir_create_meta"
-  args: {"deck": "IR", "model": "IR Meta", "fields": {...}}
-  returns: {"noteId": 12345}
-
-"ir_update_meta"
-  args: {"noteId": 12345, "fields": {...}}
-  returns: {"ok": true}
-
-"ir_set_due"
-  args: {"cardIds": [101, 102], "due": "+30d"}
-  returns: {"ok": true}
-
-"ir_suspend"
-  args: {"cardIds": [101]}
-  returns: {"ok": true}
-
-"ir_unsuspend"
-  args: {"cardIds": [101]}
-  returns: {"ok": true}
-
-"ir_ensure_model"
-  args: {}
-  returns: {"ok": true, "model": "IR Meta"}
+  args: {
+    "deck": "IR",           # deck name
+    "include_suspended": false  # optional, default false
+  }
+  returns: [
+    {
+      "cardId": 101,          # int — card ID (used for scheduling ops)
+      "noteId": 201,          # int — note ID (used for field updates)
+      "modelName": "IR Meta", # string — note type name
+      "fields": {             # dict — all field name→value pairs
+        "IRType": "article",
+        "Title": "SSL Speech Paper",
+        "OrgID": "550e8400-...",
+        ...
+      },
+      "due": 19843,           # int — Anki internal due (days since epoch for review,
+                              #        timestamp for learning, position for new)
+      "queue": 2,             # int — 0=new, 1=learning, 2=review,
+                              #        3=day-learning, -1=suspended
+      "type": 2,              # int — 0=new, 1=learning, 2=review
+      "tags": ["ir"]          # list — note tags
+    },
+    ...
+  ]
 ```
 
-### 8.2 Existing API Reuse
+Implementation: queries `col.find_cards("deck:IR is:due")`, then batch-loads card and note data.
 
-| IR Operation | Existing Bridge API |
-|---|---|
-| Cloze/QA creation | `notes_create_batch` (via org-push) |
-| SRS grading | `study_answer` |
-| Card search | `browser_search` |
-| Tag management | `note_update` |
-| Sync | `sync_run` |
+### 8.3 Existing API Reuse
 
-## 9. Error Handling
+| IR Operation | Existing Bridge API | Notes |
+|---|---|---|
+| Meta card creation | `note_create` | Same as org-push note creation |
+| Meta card field update | `note_update` | Update title, OrgID, etc. |
+| Meta card model provisioning | `note_type_ensure` | Reuses ovcloze/overlapper pattern |
+| Set due date (meta cards) | `cards_set_due_date` | IR interval scheduling |
+| Suspend (Done/Dismiss) | `cards_suspend` | Accepts card IDs |
+| Unsuspend (Reactivate) | `cards_unsuspend` | Accepts card IDs |
+| Cloze/QA creation | `notes_create_batch` | Via existing org-push |
+| Cloze/QA SRS grading | `study_answer` | Only for content cards via filtered deck |
+| Card search | `browser_search` | For integrity checks, lookups |
+| Tag management | `note_update` | Add/remove ir tag |
+| Sync | `sync_run` | Existing auto-sync |
+
+### 8.4 Card ID Resolution
+
+`ANKI_IR_ID` stores the card ID. When a note ID is needed (e.g., for `note_update`):
+- On card creation: bridge returns both `noteId` and `cardId`; store `cardId` in `ANKI_IR_ID`
+- For subsequent note updates: use `browser_search("cid:CARD_ID")` to resolve note ID
+- Invariant: IR Meta notes always produce exactly 1 card (Basic type). This is enforced by the note type definition.
+
+## 9. Error Handling & Concurrency
+
+### 9.1 Error Scenarios
 
 | Scenario | Response |
 |---|---|
 | Bridge not running | Auto-start attempt, fallback to manual `emacs-anki-start` |
 | Org file resolve failure | org-id → relative path → hash → prompt user to relocate |
-| Meta card missing in Anki | Auto-recreate via `ensure-meta-card` |
+| Meta card missing in Anki | Auto-recreate via `note_type_ensure` + `note_create` |
 | Org heading has IR props but no meta card | Integrity check detects, offers repair |
 | No due cards | Offer import or force-review (pull nearest due cards to today) |
 | Priority tie | Secondary sort by `ANKI_IR_CREATED` (oldest first), tertiary by type (article > extract) |
-| Session crash | Org properties already saved (immediate write); Anki grading may be lost but card reappears as due |
+| Session crash | Org properties already saved (immediate write); Anki due date may not be updated but card reappears as still-due |
 | Multi-device sync conflict | Meta cards are Emacs→Anki unidirectional; org properties independent of Anki; content cards follow existing Anki sync |
+
+### 9.2 Org Property Write Concurrency
+
+IR sessions mutate org files (properties, extract subtrees) unlike existing emacs-anki study which is read-only. Concurrency strategy:
+
+**Write policy**: Batch + flush on card advance.
+1. During reading of a single card, property changes accumulate in memory (org property API writes to buffer but does not save)
+2. On card advance (`g`, `a`, `D`, `d`, etc.), flush: `save-buffer` on all modified org buffers
+3. On session end or quit, flush all pending writes
+
+**Conflict handling**:
+- If target org buffer has unsaved user modifications: warn before writing, offer to save user changes first
+- IR never modifies buffer content outside `:PROPERTIES:` drawers and extract subtree creation
+- Extract creation (which adds a heading) uses `save-excursion` + `org-end-of-subtree` to minimize disruption to user editing position
+
+### 9.3 Later-Queue Persistence
+
+`later-queue` items (marked with `l`) are **session-only**. If the user quits mid-session:
+- Later-queue items have NOT been graded in Anki (no `set_due_date` called)
+- They remain due in Anki and will reappear in the next session
+- No data loss — the only cost is re-encountering them next session
 
 ### Integrity Check
 
@@ -539,9 +698,10 @@ lisp/
 ├── emacs-anki-ir-backend-eww.el       <- EWW backend (new)
 
 test/
-├── emacs-anki-ir-test.el              <- IR core tests (new)
+├── emacs-anki-ir-test.el              <- IR core + session lifecycle tests (new)
 ├── emacs-anki-ir-state-test.el        <- State Manager tests (new)
-└── emacs-anki-ir-backend-test.el      <- Backend tests (new)
+├── emacs-anki-ir-backend-test.el      <- Backend tests (new)
+└── emacs-anki-ir-import-test.el       <- Import pipeline tests (new)
 ```
 
 ### 10.2 Dependency Graph
@@ -571,7 +731,7 @@ emacs-anki-ir-backend-epub.el
 
 Minimal changes:
 
-1. **Bridge API additions**: `ir_*` handlers in `emacs_anki_bridge.py`
+1. **Bridge API addition**: `ir_due_cards` handler in `emacs_anki_bridge.py` (only new endpoint)
 2. **Study screen IR context**: Conditional IR source display + `o` key for source jump
 3. **Home/Deck screen**: "Incremental Reading" menu entry + IR deck stats
 4. **IR Meta model provisioning**: Reuses existing ovcloze/overlapper pattern
@@ -594,8 +754,16 @@ Backends loaded on demand. PDF/EPUB backends silently skip when dependencies abs
 ;; Core
 (defcustom emacs-anki-ir-deck "IR")
 (defcustom emacs-anki-ir-default-priority 50)
-(defcustom emacs-anki-ir-extract-priority-boost 5)
+(defcustom emacs-anki-ir-extract-priority-boost 5
+  "Extract priority = max(0, parent_priority - this value).
+   Lower priority number = higher importance.")
 (defcustom emacs-anki-ir-priority-step 10)
+
+;; Scheduling (meta cards only)
+(defcustom emacs-anki-ir-initial-interval 1.0   "Initial interval in days for new articles.")
+(defcustom emacs-anki-ir-extract-initial-interval 2.0 "Initial interval for new extracts.")
+(defcustom emacs-anki-ir-default-a-factor 2.0   "Default interval growth multiplier.")
+(defcustom emacs-anki-ir-again-interval 1        "Interval in days for Again grading.")
 
 ;; File paths
 (defcustom emacs-anki-ir-inbox-file "~/org/ir/inbox.org")
