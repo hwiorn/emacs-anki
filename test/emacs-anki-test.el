@@ -4491,6 +4491,108 @@
       (should (stringp fallback))
       (should (string= fallback "DefaultNoteType")))))
 
+;;; mchoice tests
+
+(ert-deftest emacs-anki-mchoice-parse-single-choice ()
+  "Parse a single-answer checkbox list."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* What is the capital of France?\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:END:\n"
+            "- [x] Paris\n"
+            "- [ ] London\n"
+            "- [ ] Berlin\n")
+    (goto-char (point-min))
+    (let* ((result (emacs-anki--org-mchoice-parse-choices))
+           (choices (plist-get result :choices))
+           (answers (plist-get result :answers)))
+      (should (equal choices '("Paris" "London" "Berlin")))
+      (should (equal answers '(1 0 0))))))
+
+(ert-deftest emacs-anki-mchoice-parse-multi-choice ()
+  "Parse a multi-answer checkbox list."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Which are prime numbers?\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:END:\n"
+            "- [x] 2\n"
+            "- [x] 3\n"
+            "- [ ] 4\n"
+            "- [x] 5\n"
+            "- [ ] 6\n")
+    (goto-char (point-min))
+    (let* ((result (emacs-anki--org-mchoice-parse-choices))
+           (answers (plist-get result :answers)))
+      (should (equal answers '(1 1 0 1 0))))))
+
+(ert-deftest emacs-anki-mchoice-fields-extraction ()
+  "Extract fields from mchoice subtree."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question heading\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:END:\n"
+            "- [x] A\n"
+            "- [ ] B\n"
+            "- [ ] C\n")
+    (goto-char (point-min))
+    (let* ((result (emacs-anki--org-subtree-fields-mchoice))
+           (fields (plist-get result :fields)))
+      (should (assoc "Question" fields))
+      (should (string= (cdr (assoc "Choices" fields)) "A<br>B<br>C"))
+      (should (string= (cdr (assoc "Answers" fields)) "1 0 0"))
+      (should (string= (cdr (assoc "Settings" fields)) "shuffle")))))
+
+(ert-deftest emacs-anki-mchoice-validation-too-few-choices ()
+  "Signal user-error when fewer than 2 choices are given."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:END:\n"
+            "- [x] Only one\n")
+    (goto-char (point-min))
+    (should-error (emacs-anki--org-subtree-fields-mchoice) :type 'user-error)))
+
+(ert-deftest emacs-anki-mchoice-validation-no-correct ()
+  "Signal user-error when no choice is marked correct."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:END:\n"
+            "- [ ] Option A\n"
+            "- [ ] Option B\n")
+    (goto-char (point-min))
+    (should-error (emacs-anki--org-subtree-fields-mchoice) :type 'user-error)))
+
+(ert-deftest emacs-anki-mchoice-shuffle-normalize-default ()
+  "Return \"shuffle\" when ANKI_MCHOICE_SHUFFLE property is absent."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:END:\n"
+            "- [x] A\n"
+            "- [ ] B\n")
+    (goto-char (point-min))
+    (should (string= (emacs-anki--org-mchoice-shuffle-normalize) "shuffle"))))
+
+(ert-deftest emacs-anki-mchoice-shuffle-normalize-nil ()
+  "Return \"noshuffle\" when ANKI_MCHOICE_SHUFFLE is nil."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n"
+            ":PROPERTIES:\n:ANKI_STYLE: mchoice\n:ANKI_MCHOICE_SHUFFLE: nil\n:END:\n"
+            "- [x] A\n"
+            "- [ ] B\n")
+    (goto-char (point-min))
+    (should (string= (emacs-anki--org-mchoice-shuffle-normalize) "noshuffle"))))
+
+(ert-deftest emacs-anki-mchoice-note-type-spec-structure ()
+  "Verify note type spec has correct name, type, field count, and template count."
+  (let ((spec (emacs-anki-mchoice-note-type-spec)))
+    (should (string= (cdr (assoc 'name spec)) "emacs-anki-mchoice"))
+    (should (string= (cdr (assoc 'type spec)) "basic"))
+    (should (= (length (cdr (assoc 'fields spec))) 7))
+    (should (= (length (cdr (assoc 'templates spec))) 1))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
