@@ -517,5 +517,175 @@ Returns plist (:fields ALIST)."
               ("Remarks"  . ,remarks)
               ("Extra"    . ""))))))
 
+;;; Study mode rendering
+
+(declare-function emacs-anki--study-field-value "emacs-anki" (field &optional card))
+(declare-function emacs-anki--study-field-keys-lowercase "emacs-anki" (&optional card))
+
+(defvar emacs-anki--study-card)
+(defvar emacs-anki--study-show-back)
+
+(defface emacs-anki-mchoice-correct-face
+  '((t :foreground "#006600" :weight bold))
+  "Face for correct + selected mchoice answers."
+  :group 'emacs-anki)
+
+(defface emacs-anki-mchoice-wrong-face
+  '((t :foreground "#8B0000" :weight bold))
+  "Face for wrong + selected mchoice answers."
+  :group 'emacs-anki)
+
+(defface emacs-anki-mchoice-missed-face
+  '((t :foreground "#006600" :slant italic))
+  "Face for correct + not selected (missed) mchoice answers."
+  :group 'emacs-anki)
+
+(defvar-local emacs-anki--mchoice-state nil
+  "Buffer-local mchoice selection state.
+Plist: (:shuffled-items ITEMS :selections SELECTIONS :mode MODE)
+where ITEMS is a list of (text . correct-p) pairs,
+SELECTIONS is a vector of booleans, MODE is `sc' or `mc'.")
+
+(defun emacs-anki--study-mchoice-family-p (&optional card)
+  "Return non-nil if CARD is a mchoice note type."
+  (let* ((target (or card (bound-and-true-p emacs-anki--study-card)))
+         (note-type (downcase (format "%s" (or (alist-get 'noteType target nil nil #'equal) ""))))
+         (keys (when (fboundp 'emacs-anki--study-field-keys-lowercase)
+                 (emacs-anki--study-field-keys-lowercase target))))
+    (and (or (string-match-p "mchoice" note-type)
+             (string= note-type "emacs-anki-mchoice"))
+         (or (null keys)
+             (and (member "choices" keys)
+                  (member "answers" keys))))))
+
+(defun emacs-anki--mchoice-shuffle (items)
+  "Fisher-Yates shuffle a list of ITEMS. Returns the shuffled list."
+  (let ((vec (vconcat items))
+        (n (length items)))
+    (cl-loop for i from (1- n) downto 1
+             do (let* ((j (random (1+ i)))
+                       (tmp (aref vec i)))
+                  (aset vec i (aref vec j))
+                  (aset vec j tmp)))
+    (append vec nil)))
+
+(defun emacs-anki--study-render-mchoice-from-fields (&optional card is-back)
+  "Render mchoice card from CARD fields for Emacs study mode.
+IS-BACK when non-nil renders the answer side.
+Returns an HTML string."
+  (let* ((target (or card (bound-and-true-p emacs-anki--study-card)))
+         (question (or (emacs-anki--study-field-value "question" target) ""))
+         (choices-raw (or (emacs-anki--study-field-value "choices" target) ""))
+         (answers-raw (or (emacs-anki--study-field-value "answers" target) ""))
+         (settings-raw (downcase (string-trim
+                                  (or (emacs-anki--study-field-value "settings" target) ""))))
+         ;; Split choices on <br> (case-insensitive)
+         (choices (cl-remove-if #'string-empty-p
+                                (mapcar #'string-trim
+                                        (split-string choices-raw
+                                                      "<br[ \t]*/?>\\|<br>" t))))
+         ;; answers-raw is space-separated 0/1 flags
+         (answer-flags (mapcar (lambda (s) (not (string= s "0")))
+                               (split-string (string-trim answers-raw) "[ \t]+" t)))
+         ;; Build (text . correct-p) pairs
+         (items (cl-mapcar (lambda (text correct-p) (cons text correct-p))
+                           choices answer-flags))
+         (do-shuffle (not (string= settings-raw "noshuffle")))
+         (shuffled-items (if do-shuffle (emacs-anki--mchoice-shuffle items) items))
+         (num-correct (cl-count-if #'identity answer-flags))
+         (mode (if (= num-correct 1) 'sc 'mc)))
+    (if (not is-back)
+        ;; Front side
+        (progn
+          (setq emacs-anki--mchoice-state
+                (list :shuffled-items shuffled-items
+                      :selections (make-vector (length shuffled-items) nil)
+                      :mode mode))
+          (let* ((marker-sym (if (eq mode 'sc) "○" "☐"))
+                 (choices-html
+                  (mapconcat
+                   (lambda (pair)
+                     (let ((idx (cl-position pair shuffled-items :test #'eq)))
+                       (format "<div><span>%s %d.</span> %s</div>"
+                               marker-sym
+                               (1+ (or idx 0))
+                               (car pair))))
+                   shuffled-items
+                   "\n")))
+            (format "<div>%s</div>\n<div>\n%s\n</div>"
+                    question
+                    choices-html)))
+      ;; Back side
+      (let* ((state emacs-anki--mchoice-state)
+             (items-to-use (if state
+                               (plist-get state :shuffled-items)
+                             shuffled-items))
+             (selections (and state (plist-get state :selections)))
+             (correct-count 0)
+             (wrong-count 0)
+             (choices-html
+              (mapconcat
+               (lambda (pair)
+                 (let* ((idx (if items-to-use
+                                 (cl-position pair items-to-use :test #'eq)
+                               0))
+                        (selected (and selections idx (aref selections idx)))
+                        (correct-p (cdr pair))
+                        (text (car pair))
+                        (marker (cond
+                                 ((and selected correct-p)
+                                  (cl-incf correct-count)
+                                  "✓")
+                                 ((and selected (not correct-p))
+                                  (cl-incf wrong-count)
+                                  "✗")
+                                 ((and (not selected) correct-p)
+                                  "✓ (missed)")
+                                 (t "○"))))
+                   (format "<div><span>%s</span> %s</div>"
+                           marker text)))
+               items-to-use
+               "\n"))
+             (result-line
+              (cond
+               ((eq mode 'sc)
+                (if (= correct-count 1) "Correct!" "Wrong."))
+               (t
+                (let* ((n (length items-to-use))
+                       (wrong-not-selected (- n num-correct wrong-count))
+                       (wrong-not-selected (max 0 wrong-not-selected))
+                       (score (if (> n 0)
+                                  (round (* (/ (float (+ correct-count wrong-not-selected)) n) 100))
+                                0)))
+                  (format "Correct: %d%%" score))))))
+        (format "<div>%s</div>\n<div>\n%s\n</div>\n<div>%s</div>"
+                question
+                choices-html
+                result-line)))))
+
+(defun emacs-anki--mchoice-apply-faces ()
+  "Apply faces to mchoice markers in the current buffer after SHR rendering."
+  (save-excursion
+    (goto-char (point-min))
+    (while (re-search-forward "^\\(.*\\)$" nil t)
+      (let* ((line-start (line-beginning-position))
+             (line-end (line-end-position))
+             (line-text (buffer-substring-no-properties line-start line-end)))
+        (cond
+         ((string-match-p "✓ (missed)" line-text)
+          (put-text-property line-start line-end 'face 'emacs-anki-mchoice-missed-face))
+         ((string-match-p "^✓" (string-trim line-text))
+          (put-text-property line-start line-end 'face 'emacs-anki-mchoice-correct-face))
+         ((string-match-p "^✗" (string-trim line-text))
+          (put-text-property line-start line-end 'face 'emacs-anki-mchoice-wrong-face))
+         ((string-match-p "^\\(Correct!\\|Wrong\\.\\|Correct: [0-9]+%\\)" (string-trim line-text))
+          (let ((face (cond
+                       ((string-match-p "Correct!" (string-trim line-text))
+                        'emacs-anki-mchoice-correct-face)
+                       ((string-match-p "Wrong\\." (string-trim line-text))
+                        'emacs-anki-mchoice-wrong-face)
+                       (t 'emacs-anki-mchoice-correct-face))))
+            (put-text-property line-start line-end 'face face))))))))
+
 (provide 'emacs-anki-mchoice)
 ;;; emacs-anki-mchoice.el ends here

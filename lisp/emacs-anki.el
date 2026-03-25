@@ -30,6 +30,8 @@
 (declare-function emacs-anki-lpcg-note-type-spec "emacs-anki-lpcg" (&optional note-type-name))
 (declare-function emacs-anki-mchoice-note-type-spec "emacs-anki-mchoice" (&optional note-type-name))
 (declare-function emacs-anki--org-subtree-fields-mchoice "emacs-anki-mchoice" ())
+(declare-function emacs-anki--study-mchoice-family-p "emacs-anki-mchoice" (&optional card))
+(declare-function emacs-anki--study-render-mchoice-from-fields "emacs-anki-mchoice" (&optional card is-back))
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
@@ -3208,7 +3210,11 @@ This provides a deck-driven custom study workflow."
          (from-fields (and (emacs-anki--study-overlapper-family-p target)
                            (emacs-anki--study-render-overlapper-from-fields
                             target
-                            (eq side 'a)))))
+                            (eq side 'a))))
+         (mchoice-from-fields (and (emacs-anki--study-mchoice-family-p target)
+                                   (emacs-anki--study-render-mchoice-from-fields
+                                    target
+                                    (eq side 'a)))))
     (cond
      ((or (string-match-p "id=[\"']ovcloze-original[\"']" raw)
           (string-match-p "id=[\"']ovcloze-settings[\"']" raw))
@@ -3226,6 +3232,8 @@ This provides a deck-driven custom study workflow."
        (eq side 'a)))
      (from-fields
       from-fields)
+     (mchoice-from-fields
+      mchoice-from-fields)
      ((emacs-anki--overlapper-template-p raw)
       (emacs-anki--study-render-overlapper-template-html
        raw
