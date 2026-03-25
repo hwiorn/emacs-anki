@@ -43,11 +43,13 @@
      "    var lineEnd = String(parts[2] || 'line').toLowerCase();"
      "    var windowSize = parseInt(parts[3] || '20', 10);"
       "    if (!Number.isFinite(context) || context < 0) context = 0;"
-     "    if (!Number.isFinite(windowSize) || windowSize < 1) windowSize = 20;"
-     "    if (!mode) mode = 'list';"
-     "    if (!lineEnd) lineEnd = 'line';"
-     "    return { context: context, mode: mode, lineEnd: lineEnd, windowSize: windowSize };"
-     "  }"
+      "    if (!Number.isFinite(windowSize) || windowSize < 1) windowSize = 20;"
+      "    if (!mode) mode = 'list';"
+      "    if (!lineEnd) lineEnd = 'line';"
+      "    if (['list', 'auto', 'unordered', 'paragraph', 'line'].indexOf(mode) < 0) mode = 'list';"
+      "    if (['line', 'punctuation', 'paragraph'].indexOf(lineEnd) < 0) lineEnd = 'line';"
+      "    return { context: context, mode: mode, lineEnd: lineEnd, windowSize: windowSize };"
+      "  }"
      ""
      "  function currentClozeIndex() {"
      "    var bodyClass = (document.body && document.body.className) || '';"
@@ -62,17 +64,25 @@
      "  }"
      ""
      "  function collectClozes(originalHtml) {"
-     "    var pattern = /\\{\\{c(\\d+)::([\\s\\S]*?)(::([\\s\\S]*?))?\\}\\}/g;"
-     "    var parsed = [];"
-     "    var m;"
-     "    while ((m = pattern.exec(String(originalHtml || ''))) !== null) {"
-     "      var idx = parseInt(m[1], 10);"
-     "      if (!Number.isFinite(idx) || idx < 1) continue;"
-     "      parsed[idx - 1] = {"
-     "        content: m[2] || '',"
-     "        placeholder: m[4] || '...'"
-     "      };"
-     "    }"
+      "    var pattern = /\\{\\{c(\\d+)::([\\s\\S]*?)(::([\\s\\S]*?))?\\}\\}/g;"
+      "    var raw = String(originalHtml || '');"
+      "    var lastEnd = 0;"
+      "    var parsed = [];"
+      "    var m;"
+      "    while ((m = pattern.exec(raw)) !== null) {"
+      "      var idx = parseInt(m[1], 10);"
+      "      if (!Number.isFinite(idx) || idx < 1) continue;"
+      "      var between = raw.slice(lastEnd, m.index);"
+      "      var nlCount = (between.match(/\\n/g) || []).length;"
+      "      var brCount = (between.match(/<br\\s*\\/?>/gi) || []).length;"
+      "      var gapBefore = Math.max(0, (nlCount + brCount) - 1);"
+      "      parsed[idx - 1] = {"
+      "        content: m[2] || '',"
+      "        placeholder: m[4] || '...',"
+      "        gapBefore: gapBefore"
+      "      };"
+      "      lastEnd = pattern.lastIndex;"
+      "    }"
      "    var compacted = [];"
      "    for (var i = 0; i < parsed.length; i++) {"
      "      if (parsed[i]) compacted.push(parsed[i]);"
@@ -107,6 +117,7 @@
      ""
       "    var unorderedMode = (cfg.mode === 'unordered');"
       "    var listMode = (cfg.mode === 'list' || cfg.mode === 'auto');"
+      "    var lineMode = (cfg.mode === 'line');"
       "    var paragraphBlockMode = (cfg.mode === 'paragraph' && cfg.lineEnd === 'paragraph');"
       "    var html = [];"
      ""
@@ -122,6 +133,13 @@
       "        ? (isBack ? token.content : ('[' + token.placeholder + ']'))"
       "        : (inContext ? token.content : '[...]');"
       "      var idxLabel = String(i + 1);"
+      "      var gapBefore = Number(token.gapBefore || 0);"
+
+      "      if (lineMode && gapBefore > 0) {"
+      "        for (var g = 0; g < gapBefore; g++) {"
+      "          html.push('<div class=\"ovcloze-line-gap\"></div>');"
+      "        }"
+      "      }"
      ""
       "      if (unorderedMode) {"
       "        html.push("
@@ -137,6 +155,13 @@
      "          '<span class=\"ovcloze-body\">' + shown + '</span>' +"
      "          '</div>'"
      "        );"
+      "      } else if (lineMode) {"
+      "        html.push("
+      "          '<div class=\"ovcloze-line' + (active ? ' ovcloze-active' : '') + '\">' +"
+      "          '<span class=\"ovcloze-index\">' + idxLabel + '.</span> ' +"
+      "          '<span class=\"ovcloze-line-body\">' + shown + '</span>' +"
+      "          '</div>'"
+      "        );"
       "      } else if (paragraphBlockMode) {"
       "        html.push("
       "          '<p class=\"ovcloze-paragraph' + (active ? ' ovcloze-active' : '') + '\">' + shown + '</p>'"
@@ -152,7 +177,7 @@
       "      html.push('<div class=\"ovcloze-edge\">[End]</div>');"
       "    }"
      ""
-      "    if (listMode || unorderedMode || paragraphBlockMode) {"
+      "    if (listMode || unorderedMode || lineMode || paragraphBlockMode) {"
       "      targetNode.innerHTML = html.join('\\n');"
       "    } else {"
       "      targetNode.innerHTML = '<div class=\"ovcloze-sentence\">' + html.join(' ') + '</div>';"
@@ -206,6 +231,21 @@
      "  border-left: 3px solid #6b7280;"
      "  background: #f8fafc;"
      "}"
+
+      ".ovcloze-line {"
+      "  margin: 0.22em 0;"
+      "  padding: 0.22em 0.48em;"
+      "  border-left: 3px solid #6b7280;"
+      "  background: #f8fafc;"
+      "}"
+
+      ".ovcloze-line-body {"
+      "  white-space: pre-wrap;"
+      "}"
+
+      ".ovcloze-line-gap {"
+      "  height: 0.9em;"
+      "}"
      ""
      ".ovcloze-index {"
      "  color: #6b7280;"
@@ -296,6 +336,7 @@
       ((or "" "default") default)
       ((or "auto") 'auto)
       ((or "list" "items") 'list)
+      ((or "line" "lines") 'line)
       ((or "unordered" "bullet" "bullets") 'unordered)
       ((or "paragraph" "text") 'paragraph)
       (_ default))))
@@ -409,10 +450,24 @@
 (defun emacs-anki--org-ovcloze-split-line (text)
   (let (segments)
     (dolist (line (split-string (or text "") "\n" nil))
-      (let ((segment (emacs-anki--org-ovcloze-clean-segment line)))
-        (when segment
+      (let ((segment (replace-regexp-in-string "\r$" "" line t t)))
+        (unless (string-match-p "\\`[ \t]*\\'" segment)
           (push segment segments))))
     (nreverse segments)))
+
+(defun emacs-anki--org-ovcloze-build-line-original (body)
+  (let ((idx 1)
+        parts)
+    (dolist (line (split-string (or body "") "\n" nil))
+      (let ((segment (replace-regexp-in-string "\r$" "" line t t)))
+        (if (string-match-p "\\`[ \t]*\\'" segment)
+            (when parts
+              (push "" parts))
+          (push (format "{{c%d::%s}}" idx segment) parts)
+          (setq idx (1+ idx)))))
+    (while (and parts (string-empty-p (car parts)))
+      (setq parts (cdr parts)))
+    (string-join (nreverse parts) "\n")))
 
 (defun emacs-anki--org-ovcloze-split-paragraph (text)
   (let (segments)
@@ -592,6 +647,7 @@
                        (emacs-anki--org-ovcloze-items-from-list body)))
             ('unordered (or (alist-get 'unordered analysis nil nil #'equal)
                             (emacs-anki--org-ovcloze-items-from-list body)))
+            ('line (emacs-anki--org-ovcloze-split-line body))
             (_ (pcase line-end
                  ('paragraph paragraphs)
                  ('punctuation (emacs-anki--org-ovcloze-sentence-segments paragraphs))
@@ -600,6 +656,7 @@
         (pcase mode
           ((or 'list 'unordered)
            (emacs-anki--org-ovcloze-items-from-list body))
+          ('line (emacs-anki--org-ovcloze-split-line body))
           (_ (pcase line-end
                ('line (emacs-anki--org-ovcloze-split-line body))
                ('paragraph (emacs-anki--org-ovcloze-split-paragraph body))
@@ -639,7 +696,7 @@
     (nreverse parts)))
 
 (defun emacs-anki--org-ovcloze-row-separator (style source-mode)
-  (if (memq source-mode '(list unordered))
+  (if (memq source-mode '(list unordered line))
       (pcase style
         ((or 'anki 'overlapper) " :: ")
         (_ " / "))
@@ -662,7 +719,7 @@
     (string-join (nreverse lines) "\n")))
 
 (defun emacs-anki--org-ovcloze-build-original (segments &optional source-mode)
-  (let ((sep (if (memq source-mode '(list unordered)) "\n" " ")))
+  (let ((sep (if (memq source-mode '(list unordered line)) "\n" " ")))
     (string-join
      (cl-loop for segment in segments
               for idx from 1
@@ -729,13 +786,15 @@
          (template-style (alist-get 'templateStyle effective-settings nil nil #'equal))
          (segments (emacs-anki--org-ovcloze-segments body effective-mode line-end))
          (front (if (string-empty-p heading) "OVCloze" heading))
-         (full (if (memq effective-mode '(list unordered))
+         (full (if (memq effective-mode '(list unordered line))
                    (string-join segments "\n")
-                  (string-join segments " ")))
+                   (string-join segments " ")))
          (fields nil))
     (push (cons "Title" front) fields)
     (push (cons "Front" front) fields)
-    (push (cons "Original" (emacs-anki--org-ovcloze-build-original segments effective-mode)) fields)
+    (push (cons "Original" (if (eq effective-mode 'line)
+                                (emacs-anki--org-ovcloze-build-line-original body)
+                              (emacs-anki--org-ovcloze-build-original segments effective-mode))) fields)
     (push (cons "Sequence" "001") fields)
     (setq fields (append fields
                          (emacs-anki--org-ovcloze-build-ovcloze-question-fields
@@ -802,6 +861,8 @@
         (pcase resolved-mode
           ((or 'list 'unordered 'auto)
            (mapconcat (lambda (item) (concat "- " item)) items "\n"))
+          ('line
+           (string-join items "\n"))
           ('paragraph
            (string-join items " "))
           (_

@@ -297,12 +297,14 @@ Set to 0 to disable periodic sync."
   "Source granularity for `ovcloze' style export.
 `auto' prefers Org list items when present, otherwise paragraph segmentation.
 `list' always consumes ordered list items from subtree body.
+`line' always consumes non-empty physical lines from subtree body.
 `unordered' always consumes unordered list items from subtree body.
 `paragraph' always consumes plain body text segmentation."
   :type '(choice (const :tag "Auto" auto)
-                 (const :tag "Ordered list items" list)
-                 (const :tag "Unordered list items" unordered)
-                 (const :tag "Paragraph text" paragraph))
+                  (const :tag "Ordered list items" list)
+                  (const :tag "Line units" line)
+                  (const :tag "Unordered list items" unordered)
+                  (const :tag "Paragraph text" paragraph))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-ovcloze-line-end 'punctuation
@@ -3035,9 +3037,9 @@ This provides a deck-driven custom study workflow."
          (parts (split-string normalized "[,|;[:space:]]+" t))
          (context (max 0 (string-to-number (or (nth 0 parts) "1"))))
          (mode (let ((candidate (nth 1 parts)))
-                 (if (and candidate (member candidate '("list" "auto" "paragraph" "unordered")))
-                     candidate
-                   "list")))
+                 (if (and candidate (member candidate '("list" "auto" "paragraph" "unordered" "line")))
+                      candidate
+                    "list")))
          (line-end (let ((candidate (nth 2 parts)))
                      (if (and candidate (member candidate '("line" "paragraph" "punctuation")))
                          candidate
@@ -3051,17 +3053,35 @@ This provides a deck-driven custom study workflow."
 (defun emacs-anki--study-ovcloze-collect-tokens (original)
   (let ((text (or original ""))
         (scan 0)
+        (prev-end 0)
         tokens)
     (while (string-match "{{c\\([0-9]+\\)::\\(.*?\\)\\(?:::\\(.*?\\)\\)?}}" text scan)
-      (let* ((idx (string-to-number (match-string 1 text)))
+      (let* ((beg (match-beginning 0))
+             (end (match-end 0))
+             (idx (string-to-number (match-string 1 text)))
              (content (or (match-string 2 text) ""))
-             (hint (or (match-string 3 text) "...")))
+             (hint (or (match-string 3 text) "..."))
+             (between (substring text prev-end beg))
+             (newline-count 0)
+             (newline-scan 0)
+             (br-count 0)
+             (br-scan 0)
+             (gap-before 0))
+        (while (string-match "\n" between newline-scan)
+          (setq newline-count (1+ newline-count)
+                newline-scan (match-end 0)))
+        (while (string-match "<br\\s-*/?>" between br-scan)
+          (setq br-count (1+ br-count)
+                br-scan (match-end 0)))
+        (setq gap-before (max 0 (- (+ newline-count br-count) 1)))
         (while (< (length tokens) idx)
           (setq tokens (append tokens (list nil))))
         (setf (nth (1- idx) tokens)
               `((content . ,content)
-                (hint . ,hint)))
-        (setq scan (match-end 0))))
+                (hint . ,hint)
+                (gapBefore . ,gap-before)))
+        (setq prev-end end
+              scan end)))
     (delq nil tokens)))
 
 (defun emacs-anki--study-ovcloze-window-range (count idx window &optional context)
@@ -3104,6 +3124,7 @@ This provides a deck-driven custom study workflow."
              (end (cdr range))
              (unordered-mode (string= mode "unordered"))
              (list-mode (or (string= mode "list") (string= mode "auto")))
+             (line-mode (string= mode "line"))
              (paragraph-block-mode (and (string= mode "paragraph")
                                         (string= line-end "paragraph")))
              lines)
@@ -3113,10 +3134,11 @@ This provides a deck-driven custom study workflow."
           (while (< cursor end)
             (let* ((token (nth cursor tokens))
                    (content (alist-get 'content token nil nil #'equal))
-                   (hint (alist-get 'hint token nil nil #'equal))
-                    (active (= (1+ cursor) idx))
-                    (context-visible (and (< cursor (1- idx))
-                                          (>= cursor (- (1- idx) context))))
+                    (hint (alist-get 'hint token nil nil #'equal))
+                    (gap-before (or (alist-get 'gapBefore token nil nil #'equal) 0))
+                     (active (= (1+ cursor) idx))
+                     (context-visible (and (< cursor (1- idx))
+                                           (>= cursor (- (1- idx) context))))
                      (shown (cond
                              (active
                               (if is-back
@@ -3127,6 +3149,9 @@ This provides a deck-driven custom study workflow."
                                     placeholder))))
                              (context-visible content)
                              (t "[...]"))))
+              (when line-mode
+                (dotimes (_ gap-before)
+                  (push "<div class=\"ovcloze-line-gap\"></div>" lines)))
               (push (cond
                      (unordered-mode
                       (let ((cleaned (emacs-anki--study-ovcloze-strip-unordered-marker shown)))
@@ -3137,6 +3162,13 @@ This provides a deck-driven custom study workflow."
                                   cleaned))))
                      (list-mode
                       (format "<div class=\"ovcloze-row%s\"><span class=\"ovcloze-index\">%d.</span> <span class=\"ovcloze-body\">%s</span></div>"
+                              (if active " ovcloze-active" "")
+                              (1+ cursor)
+                              (if active
+                                  (format "<span class=\"cloze\">%s</span>" shown)
+                                shown)))
+                     (line-mode
+                      (format "<div class=\"ovcloze-line%s\"><span class=\"ovcloze-index\">%d.</span> <span class=\"ovcloze-line-body\">%s</span></div>"
                               (if active " ovcloze-active" "")
                               (1+ cursor)
                               (if active
@@ -3157,7 +3189,7 @@ This provides a deck-driven custom study workflow."
         (when (= end count)
           (push "<div class=\"ovcloze-edge\">[End]</div>" lines))
         (setq lines (nreverse lines))
-        (if (or list-mode unordered-mode paragraph-block-mode)
+        (if (or list-mode unordered-mode line-mode paragraph-block-mode)
             (string-join lines "\n")
           (format "<div class=\"ovcloze-sentence\">%s</div>" (string-join lines " ")))))))
 

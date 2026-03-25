@@ -69,8 +69,9 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `ovcloze`: subtree body is segmented and exported to dedicated ovcloze model fields (`Title`, `Front`, `Original`, `Sequence`, `Q1..Qn`, `Full`, `Sources`, `Remarks`, `Settings`, `Extra`)
       - `Original` uses native `{{cN::...}}` cloze stream (unbounded card generation).
 - Display behavior: cards use a +1 sliding window (up to 20 visible rows); `[Beginning]` appears when the original start is visible, and `[End]` appears when the original end is visible.
-      - Non-list source (`paragraph` mode) renders sentence-like inline windows instead of forced bullet rows.
-      - Segmentation/options: `ANKI_OVERLAP_MODE` (`auto` / `list` / `unordered` / `paragraph`), `ANKI_OVERLAP_LINE_END` (`line` / `punctuation` / `paragraph`), `ANKI_OVERLAP_CONTEXT`, `ANKI_OVERLAP_TEMPLATE_STYLE` (`anki` / `emacs-anki` / `overlapper`)
+      - `paragraph` + `line_end=paragraph` renders paragraph blocks.
+      - `line` renders per-line units (whitespace-only lines are skipped as segments, but blank-line gaps are preserved visually).
+      - Segmentation/options: `ANKI_OVERLAP_MODE` (`auto` / `list` / `line` / `unordered` / `paragraph`), `ANKI_OVERLAP_LINE_END` (`line` / `punctuation` / `paragraph`), `ANKI_OVERLAP_CONTEXT`, `ANKI_OVERLAP_TEMPLATE_STYLE` (`anki` / `emacs-anki` / `overlapper`)
       - OVCloze-specific property mirrors: `ANKI_OVCLOZE_SOURCE`, `ANKI_OVCLOZE_LINE_END`, `ANKI_OVCLOZE_CONTEXT`, `ANKI_OVCLOZE_TEMPLATE_STYLE`
     - `overlapper`: dedicated Cloze Overlapper export/import model (`Original`, `Settings`, `TextN`, `Full`, optional `Back Extra`)
       - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and overlap context

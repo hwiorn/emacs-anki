@@ -756,6 +756,13 @@
     (should (equal (alist-get 'lineEnd cfg nil nil #'equal) "paragraph"))
     (should (= (alist-get 'window cfg nil nil #'equal) 20))))
 
+(ert-deftest emacs-anki-study-ovcloze-parse-config-accepts-line-mode ()
+  (let* ((cfg (emacs-anki--study-ovcloze-parse-config "2|line|line|18")))
+    (should (= (alist-get 'context cfg nil nil #'equal) 2))
+    (should (equal (alist-get 'mode cfg nil nil #'equal) "line"))
+    (should (equal (alist-get 'lineEnd cfg nil nil #'equal) "line"))
+    (should (= (alist-get 'window cfg nil nil #'equal) 18))))
+
 (ert-deftest emacs-anki-study-question-html-ovcloze-paragraph-mode-from-html-settings ()
   (let* ((source "{{c1::Paragraph one.}} {{c2::Paragraph two.}} {{c3::Paragraph three.}}")
          (emacs-anki--study-card
@@ -785,6 +792,21 @@
     (should (string-match-p (regexp-quote "ovcloze-sentence") rendered))
     (should-not (string-match-p (regexp-quote "ovcloze-paragraph") rendered))
     (should-not (string-match-p (regexp-quote "ovcloze-index") rendered))))
+
+(ert-deftest emacs-anki-study-question-html-ovcloze-line-mode-preserves-gap-markers ()
+  (let* ((source "{{c1::    A}}\n{{c2::    B}}\n\n{{c3::    C}}")
+         (emacs-anki--study-card
+          `((cardType . "cloze")
+            (clozeIndex . 2)
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . ,source)
+                       ("Settings" . "1|line|line|20")))))
+         (rendered (emacs-anki--study-question-html "<div>ignored</div>")))
+    (should (string-match-p (regexp-quote "ovcloze-line") rendered))
+    (should (string-match-p (regexp-quote "ovcloze-line-gap") rendered))
+    (should (string-match-p (regexp-quote "ovcloze-line-body") rendered))
+    (should-not (string-match-p (regexp-quote "ovcloze-paragraph") rendered))
+    (should-not (string-match-p (regexp-quote "ovcloze-bullet") rendered))))
 
 (ert-deftest emacs-anki-study-question-html-renders-ovcloze-template-html-without-fields ()
   (let* ((emacs-anki--study-card
@@ -2333,6 +2355,21 @@
     (should (string-match-p (regexp-quote "{{c2::Para two line.}}") text))
     (should (string-match-p (regexp-quote "{{c3::Para three line.}}") text))
     (should (equal items '("Para one line." "Para two line." "Para three line.")))))
+
+(ert-deftest emacs-anki-org-ovcloze-mode-line-split-preserves-indentation ()
+  (let* ((body "    A\n\tB\n   \n\n C")
+         (segments (emacs-anki--org-ovcloze-segments body 'line 'line))
+         (text (emacs-anki--org-ovcloze-build-text segments 0 'emacs-anki 'line)))
+    (should (equal segments '("    A" "\tB" " C")))
+    (should (string-match-p (regexp-quote "{{c1::    A}}") text))
+    (should (string-match-p (regexp-quote "{{c2::\tB}}") text))
+    (should (string-match-p (regexp-quote "{{c3:: C}}") text))))
+
+(ert-deftest emacs-anki-org-ovcloze-build-line-original-preserves-blank-line-gaps ()
+  (let* ((body "A\nB\n\nC\nD\n\n\nE")
+         (original (emacs-anki--org-ovcloze-build-line-original body)))
+    (should (equal original
+                   "{{c1::A}}\n{{c2::B}}\n\n{{c3::C}}\n{{c4::D}}\n\n\n{{c5::E}}"))))
 
 (ert-deftest emacs-anki-org-ovcloze-template-style-presets-build-different-output ()
   (let* ((segments '("Mercury" "Venus"))
