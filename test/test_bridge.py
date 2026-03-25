@@ -1566,5 +1566,42 @@ class BridgeSchedulerActionTests(unittest.TestCase):
         self.assertEqual(captured["args"], payload)
 
 
+class BridgeSyncWorkerErrorTests(unittest.TestCase):
+    def test_sync_worker_records_structured_error_for_full_sync_conflict(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._sync_lock = threading.Lock()
+        bridge._sync_jobs = {
+            "job-1": {
+                "state": "queued",
+                "createdAt": 0.0,
+                "startedAt": None,
+                "finishedAt": None,
+                "result": None,
+                "error": None,
+                "errorType": None,
+                "errorCode": None,
+                "traceback": None,
+            }
+        }
+
+        def _raise_conflict(*_args):
+            raise RuntimeError(
+                "Full sync conflict requires explicit mode. Set full_sync_mode to upload or download."
+            )
+
+        bridge._sync_operation = _raise_conflict
+
+        bridge._sync_worker("job-1", "", "", None, "auto")
+
+        polled = bridge.sync_poll({"jobId": "job-1"})
+        self.assertEqual(polled["state"], "failed")
+        self.assertEqual(polled["errorType"], "RuntimeError")
+        self.assertEqual(polled["errorCode"], "FULL_SYNC_CONFLICT")
+        self.assertIn(
+            "RuntimeError: Full sync conflict requires explicit mode", polled["error"]
+        )
+        self.assertIn("Traceback (most recent call last):", polled["traceback"])
+
+
 if __name__ == "__main__":
     unittest.main()

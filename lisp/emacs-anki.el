@@ -1873,6 +1873,32 @@ back to vertical for that render."
       (goto-char (point-max))
       (insert (apply #'format format-string args) "\n"))))
 
+(defun emacs-anki--sync-extract-traceback-summary (traceback-text)
+  (let ((lines (reverse (split-string (or traceback-text "") "\n" t)))
+        summary)
+    (while (and lines (null summary))
+      (let ((line (string-trim (pop lines))))
+        (unless (or (string-empty-p line)
+                    (string-prefix-p "Traceback " line)
+                    (string-prefix-p "File " line))
+          (setq summary line))))
+    summary))
+
+(defun emacs-anki--sync-failed-detail (status)
+  (let* ((error-code (alist-get 'errorCode status nil nil #'equal))
+         (error-text (or (alist-get 'error status nil nil #'equal)
+                         (emacs-anki--sync-extract-traceback-summary
+                          (alist-get 'traceback status nil nil #'equal))
+                         "unknown error"))
+         (summary (if (string-match-p "Traceback (most recent call last):" error-text)
+                      (or (emacs-anki--sync-extract-traceback-summary error-text)
+                          error-text)
+                    error-text)))
+    (if (equal error-code "FULL_SYNC_CONFLICT")
+        (format "%s (set emacs-anki-sync-full-sync-policy to 'download or 'upload, then sync again)"
+                summary)
+      summary)))
+
 (defun emacs-anki--post-sync-refresh ()
   (dolist (buffer-name '("*emacs-anki-decks*" "*emacs-anki-deck*" "*emacs-anki-browser*" "*emacs-anki*"))
     (let ((buffer (get-buffer buffer-name)))
@@ -2025,7 +2051,7 @@ back to vertical for that render."
                (emacs-anki--sync-render-final-state)))
             ("failed"
               (emacs-anki--sync-log "[%s] sync failed" (format-time-string "%T"))
-              (let ((error-text (or (alist-get 'error status nil nil #'equal) "unknown error")))
+              (let ((error-text (emacs-anki--sync-failed-detail status)))
                 (emacs-anki--sync-log-final-status "FAILED" error-text)
                 (emacs-anki--sync-log "%s" error-text))
               (emacs-anki--cancel-sync-poll)

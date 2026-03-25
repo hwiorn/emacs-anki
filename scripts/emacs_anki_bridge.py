@@ -1822,13 +1822,27 @@ class Bridge:
                 job["finishedAt"] = time.time()
                 job["result"] = result
                 job["error"] = None
-        except Exception:
+                job["errorType"] = None
+                job["errorCode"] = None
+                job["traceback"] = None
+        except Exception as exc:
+            detail = str(exc)
+            error_type = type(exc).__name__
+            error_code = None
+            if (
+                error_type == "RuntimeError"
+                and "Full sync conflict requires explicit mode" in detail
+            ):
+                error_code = "FULL_SYNC_CONFLICT"
             with self._sync_lock:
                 job = self._sync_jobs[job_id]
                 job["state"] = "failed"
                 job["finishedAt"] = time.time()
                 job["result"] = None
-                job["error"] = traceback.format_exc()
+                job["error"] = f"{error_type}: {detail}"
+                job["errorType"] = error_type
+                job["errorCode"] = error_code
+                job["traceback"] = traceback.format_exc()
 
     def sync_start(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._has_running_export():
@@ -1856,6 +1870,9 @@ class Bridge:
                 "finishedAt": None,
                 "result": None,
                 "error": None,
+                "errorType": None,
+                "errorCode": None,
+                "traceback": None,
             }
 
         worker = threading.Thread(
@@ -1882,6 +1899,9 @@ class Bridge:
                 "finishedAt": job["finishedAt"],
                 "result": job["result"],
                 "error": job["error"],
+                "errorType": job.get("errorType"),
+                "errorCode": job.get("errorCode"),
+                "traceback": job.get("traceback"),
             }
 
     def sync_run(self, args: dict[str, Any]) -> dict[str, Any]:

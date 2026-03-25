@@ -1547,6 +1547,19 @@
        (emacs-anki--sync-poll)
        (should (string-prefix-p " AnkiSync:" emacs-anki--mode-line-sync)))))
 
+(ert-deftest emacs-anki-sync-failed-detail-uses-structured-conflict-guidance ()
+  (let* ((detail (emacs-anki--sync-failed-detail
+                  '((error . "RuntimeError: Full sync conflict requires explicit mode. Set full_sync_mode to upload or download.")
+                    (errorCode . "FULL_SYNC_CONFLICT")))))
+    (should (string-match-p "Full sync conflict requires explicit mode" detail))
+    (should (string-match-p "emacs-anki-sync-full-sync-policy" detail))
+    (should-not (string-match-p "Traceback" detail))))
+
+(ert-deftest emacs-anki-sync-failed-detail-extracts-traceback-summary ()
+  (let* ((detail (emacs-anki--sync-failed-detail
+                  '((error . "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\nRuntimeError: boom")))))
+    (should (equal detail "RuntimeError: boom"))))
+
 (ert-deftest emacs-anki-sync-log-final-status-writes-summary-lines ()
   (let ((emacs-anki--sync-started-at (- (float-time) 1.5)))
     (with-current-buffer (emacs-anki--sync-buffer)
