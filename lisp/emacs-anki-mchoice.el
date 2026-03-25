@@ -443,7 +443,7 @@
 (defun emacs-anki--org-mchoice-shuffle-normalize ()
   "Read ANKI_MCHOICE_SHUFFLE from current org entry.
 Returns \"shuffle\" (default) or \"noshuffle\"."
-  (let* ((raw (org-entry-get nil "ANKI_MCHOICE_SHUFFLE"))
+  (let* ((raw (org-entry-get nil "ANKI_MCHOICE_SHUFFLE" nil t))
          (val (and raw (downcase (string-trim raw)))))
     (if (member val '("nil" "false" "0" "no"))
         "noshuffle"
