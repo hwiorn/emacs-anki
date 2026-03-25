@@ -279,6 +279,7 @@
     ('ovcloze "ovcloze")
     ('overlapper "overlap")
     ('lpcg "lpcg")
+    ('mchoice "mchoice")
     (_ "heading-body")))
 
 (defun emacs-anki--org-overlap-derived-style-p (style)

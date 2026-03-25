@@ -28,6 +28,8 @@
 (declare-function emacs-anki-ovcloze-note-type-spec "emacs-anki-ovcloze" (&optional note-type-name))
 (declare-function emacs-anki-cloze-overlapper-note-type-spec "emacs-anki-cloze-overlapper" (&optional note-type-name))
 (declare-function emacs-anki-lpcg-note-type-spec "emacs-anki-lpcg" (&optional note-type-name))
+(declare-function emacs-anki-mchoice-note-type-spec "emacs-anki-mchoice" (&optional note-type-name))
+(declare-function emacs-anki--org-subtree-fields-mchoice "emacs-anki-mchoice" ())
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
@@ -275,7 +277,8 @@ Set to 0 to disable periodic sync."
                  (const :tag "Heading + body (anki-helper)" heading-body)
                  (const :tag "OVCloze" ovcloze)
                  (const :tag "Cloze Overlapper" overlapper)
-                 (const :tag "LPCG" lpcg))
+                 (const :tag "LPCG" lpcg)
+                 (const :tag "Multiple Choice" mchoice))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-import-note-style 'field-headings
@@ -290,7 +293,8 @@ Set to 0 to disable periodic sync."
                  (const :tag "RemNote-like heading + bullets" remnote)
                  (const :tag "OVCloze" ovcloze)
                  (const :tag "Cloze Overlapper" overlapper)
-                 (const :tag "LPCG" lpcg))
+                 (const :tag "LPCG" lpcg)
+                 (const :tag "Multiple Choice" mchoice))
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-ovcloze-source 'auto
@@ -347,6 +351,11 @@ Set to 0 to disable periodic sync."
 
 (defcustom emacs-anki-org-lpcg-note-type "LPCG 1.0"
   "Default note type for `lpcg' style export."
+  :type 'string
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-org-mchoice-note-type "emacs-anki-mchoice"
+  "Default note type for `mchoice' style export."
   :type 'string
   :group 'emacs-anki)
 
@@ -4796,6 +4805,7 @@ Search runs asynchronously over known org files."
     ("ovcloze" 'ovcloze)
     ((or "overlap" "overlapper" "cloze-overlapper") 'overlapper)
     ((or "lpcg") 'lpcg)
+    ((or "mchoice" "mc" "multiple-choice") 'mchoice)
     (_ emacs-anki-org-import-note-style)))
 
 (defun emacs-anki--html-to-plain-text (value)
@@ -5308,7 +5318,7 @@ LIMIT controls max cards fetched from Anki browser search."
   (interactive
    (let* ((query (string-trim (read-string "Anki search query: ")))
           (style-choice (completing-read "Import style: "
-                                         '("field-headings" "heading-body" "remnote" "ovcloze" "overlapper" "lpcg")
+                                         '("field-headings" "heading-body" "remnote" "ovcloze" "overlapper" "lpcg" "mchoice")
                                          nil t nil nil
                                          (symbol-name emacs-anki-org-import-note-style)))
           (limit (read-number "Max cards to scan: " 500)))
@@ -5942,6 +5952,7 @@ When QUERY is non-nil, set the browser query before refreshing."
       ("ovcloze" 'ovcloze)
       ((or "overlap" "overlapper" "cloze-overlapper" "cloze_overlapper") 'overlapper)
       ((or "lpcg") 'lpcg)
+      ((or "mchoice" "mc" "multiple-choice") 'mchoice)
       (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
 (defun emacs-anki--org-field-format-enabled-p ()
@@ -6340,6 +6351,7 @@ When QUERY is non-nil, set the browser query before refreshing."
     ('ovcloze emacs-anki-org-ovcloze-note-type)
     ('overlapper emacs-anki-org-overlapper-note-type)
     ('lpcg emacs-anki-org-lpcg-note-type)
+    ('mchoice emacs-anki-org-mchoice-note-type)
     (_ "")))
 
 (defun emacs-anki--org-note-type-spec-for-style (style note-type)
@@ -6350,6 +6362,8 @@ When QUERY is non-nil, set the browser query before refreshing."
      (emacs-anki-cloze-overlapper-note-type-spec note-type))
     ('lpcg
      (emacs-anki-lpcg-note-type-spec note-type))
+    ('mchoice
+     (emacs-anki-mchoice-note-type-spec note-type))
     (_ nil)))
 
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
@@ -6366,15 +6380,16 @@ When QUERY is non-nil, set the browser query before refreshing."
                            default-note-type
                          note-type-entry))
             (export-html (and (emacs-anki--org-field-format-enabled-p)
-                              (not (eq style 'ovcloze))))
+                              (not (memq style '(ovcloze mchoice)))))
             (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
-            (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
+            (overlap-settings (and (memq style '(ovcloze overlapper lpcg mchoice))
                                    (emacs-anki--org-overlap-settings-from-entry)))
             (style-result
              (pcase style
                ('ovcloze (emacs-anki--org-subtree-fields-ovcloze overlap-settings))
                ('overlapper (emacs-anki--org-subtree-fields-overlapper overlap-settings))
                ('lpcg (emacs-anki--org-subtree-fields-lpcg overlap-settings))
+               ('mchoice (emacs-anki--org-subtree-fields-mchoice))
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))
@@ -6385,8 +6400,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                 ('ovcloze (plist-get style-result :fields))
                 ('overlapper (plist-get style-result :fields))
                 ('lpcg (plist-get style-result :fields))
+                ('mchoice (plist-get style-result :fields))
                 (_ (user-error "Unsupported org note style: %s" style))))
-             (note-type-spec (and (memq style '(ovcloze overlapper lpcg))
+             (note-type-spec (and (memq style '(ovcloze overlapper lpcg mchoice))
                                   (emacs-anki--org-note-type-spec-for-style style note-type)))
              (spec nil))
       (when (and fields
@@ -6410,7 +6426,7 @@ When QUERY is non-nil, set the browser query before refreshing."
         (setq spec `((deck . ,deck)
                       (fields . ,fields)
                       (style . ,(emacs-anki--org-style-name style))))
-        (when (memq style '(ovcloze overlapper lpcg))
+        (when (memq style '(ovcloze overlapper lpcg mchoice))
           (setq spec (append spec `((overlapSettings . ,resolved-overlap-settings)))))
         (unless (string-empty-p note-type)
           (setq spec (append spec `((noteType . ,note-type)))))
@@ -6643,7 +6659,7 @@ STYLE must be one of:
     (intern
      (completing-read
       "Org note style: "
-      '("field-headings" "heading-body" "ovcloze" "overlapper" "lpcg")
+      '("field-headings" "heading-body" "ovcloze" "overlapper" "lpcg" "mchoice")
       nil t nil nil (symbol-name emacs-anki-org-note-style)))))
   (emacs-anki--org-ensure-context)
   (save-excursion
@@ -6651,7 +6667,7 @@ STYLE must be one of:
     (org-entry-put
      (point)
      "ANKI_STYLE"
-     (if (memq style '(field-headings heading-body ovcloze overlapper lpcg))
+     (if (memq style '(field-headings heading-body ovcloze overlapper lpcg mchoice))
           (emacs-anki--org-style-name style)
         (user-error "Unsupported style: %s" style))))
   (message "Set ANKI_STYLE=%s" (symbol-name style)))
@@ -7294,6 +7310,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-ovcloze)
 (require 'emacs-anki-cloze-overlapper)
 (require 'emacs-anki-lpcg)
+(require 'emacs-anki-mchoice)
 
 (provide 'emacs-anki)
 
