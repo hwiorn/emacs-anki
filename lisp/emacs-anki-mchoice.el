@@ -440,5 +440,82 @@
                      (afmt . ,emacs-anki-mchoice-back-template))))
       (css . ,emacs-anki-mchoice-css))))
 
+(defun emacs-anki--org-mchoice-shuffle-normalize ()
+  "Read ANKI_MCHOICE_SHUFFLE from current org entry.
+Returns \"shuffle\" (default) or \"noshuffle\"."
+  (let* ((raw (org-entry-get nil "ANKI_MCHOICE_SHUFFLE"))
+         (val (and raw (downcase (string-trim raw)))))
+    (if (member val '("nil" "false" "0" "no"))
+        "noshuffle"
+      "shuffle")))
+
+(defun emacs-anki--org-mchoice-parse-choices ()
+  "Parse checkbox list from current subtree body.
+Returns plist (:choices LIST :answers LIST) where each answer is 1 (on) or 0 (off).
+Handles both [X] and [x] as checked (org-element only recognizes uppercase [X] as `on')."
+  (save-excursion
+    (org-back-to-heading t)
+    (org-end-of-meta-data t)
+    (let ((start (point)))
+      (org-end-of-subtree t)
+      (let ((end (point)))
+        (save-restriction
+          (narrow-to-region start end)
+          (let* ((tree (org-element-parse-buffer))
+                 (choices '())
+                 (answers '()))
+            (org-element-map tree 'item
+              (lambda (item)
+                (let* ((checkbox (org-element-property :checkbox item))
+                       (item-begin (org-element-property :begin item))
+                       (cb-begin (org-element-property :contents-begin item))
+                       (cb-end (org-element-property :contents-end item))
+                       ;; org-element in org 9.7 only sets :checkbox to `on' for [X]
+                       ;; (uppercase). Detect lowercase [x] via raw text.
+                       (checked (or (eq checkbox 'on)
+                                    (and item-begin
+                                         (save-excursion
+                                           (goto-char item-begin)
+                                           (looking-at "[ \t]*[-+*][ \t]+\\[x\\]")))))
+                       (text (when (and cb-begin cb-end)
+                               (string-trim
+                                (buffer-substring-no-properties cb-begin cb-end)))))
+                  (when text
+                    (push text choices)
+                    (push (if checked 1 0) answers)))))
+            (list :choices (nreverse choices) :answers (nreverse answers))))))))
+
+(defun emacs-anki--org-subtree-fields-mchoice ()
+  "Extract fields from current org subtree for an mchoice note.
+Returns plist (:fields ALIST)."
+  (let* ((heading (org-get-heading t t t t))
+         (html (org-export-string-as heading 'html t '(:with-toc nil)))
+         (parsed (emacs-anki--org-mchoice-parse-choices))
+         (choices (plist-get parsed :choices))
+         (answers (plist-get parsed :answers))
+         (settings (emacs-anki--org-mchoice-shuffle-normalize))
+         (num-correct (cl-count 1 answers))
+         (num-choices (length choices))
+         (sources (or (org-entry-get nil "ANKI_SOURCES") ""))
+         (remarks (or (org-entry-get nil "ANKI_REMARKS") "")))
+    (when (< num-choices 2)
+      (user-error "mchoice: at least 2 choices required, found %d" num-choices))
+    (when (= num-correct 0)
+      (user-error "mchoice: at least 1 correct answer ([x]) required"))
+    (when (= num-correct num-choices)
+      (display-warning 'emacs-anki
+                       "mchoice: all choices are marked correct"
+                       :warning))
+    (let* ((choices-str (mapconcat #'identity choices "<br>"))
+           (answers-str (mapconcat #'number-to-string answers " ")))
+      (list :fields
+            `(("Question" . ,html)
+              ("Choices"  . ,choices-str)
+              ("Answers"  . ,answers-str)
+              ("Settings" . ,settings)
+              ("Sources"  . ,sources)
+              ("Remarks"  . ,remarks)
+              ("Extra"    . ""))))))
+
 (provide 'emacs-anki-mchoice)
 ;;; emacs-anki-mchoice.el ends here
