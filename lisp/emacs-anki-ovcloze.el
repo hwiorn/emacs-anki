@@ -121,7 +121,7 @@
       "      var shown = active"
       "        ? (isBack ? token.content : ('[' + token.placeholder + ']'))"
       "        : (inContext ? token.content : '[...]');"
-     "      var idxLabel = String(i + 1);"
+      "      var idxLabel = String(i + 1);"
      ""
       "      if (unorderedMode) {"
       "        html.push("
@@ -232,10 +232,8 @@
       "}"
       ""
       ".ovcloze-paragraph {"
-      "  margin: 0.32em 0;"
-      "  padding: 0.2em 0.48em;"
-      "  border-left: 3px solid #94a3b8;"
-      "  background: #f8fafc;"
+      "  margin: 0.95em 0;"
+      "  line-height: 1.65;"
       "}"
      ""
      ".ovcloze-extra {"
@@ -680,23 +678,8 @@
          (mode (or source-mode 'list))
          (parts (emacs-anki--org-ovcloze-question-parts segments idx))
          (separator (emacs-anki--org-ovcloze-row-separator style mode))
-         (row-body (string-join parts separator))
-         (sentence-mode (not (memq mode '(list unordered)))))
-    (pcase style
-      ('anki
-       (format "<div class=\"anki-cloze-row\" style=\"padding:0.25em 0;border-bottom:1px solid #d1d5db;\"><span class=\"anki-cloze-index\" style=\"color:#6b7280;font-size:0.9em;\">%d.</span> %s</div>"
-               idx
-               row-body))
-      ('overlapper
-       (format "<div class=\"overlapper-cloze-row\" style=\"padding:0.24em 0.4em;margin:0.2em 0;border:1px solid #d0d7de;border-radius:6px;background:#ffffff;\"><span class=\"overlapper-cloze-index\" style=\"color:#6b7280;font-weight:600;\">%d</span> <span class=\"overlapper-cloze-body\">%s</span></div>"
-               idx
-               row-body))
-      (_
-       (if sentence-mode
-           (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">%s</div>"
-                   row-body)
-         (format "<div class=\"emacs-anki-cloze-row\" style=\"margin:0.2em 0;padding:0.2em 0.45em;background:#f5f7fa;border-left:3px solid #4b5563;\">- %s</div>"
-                 row-body))))))
+         (row-body (string-join parts separator)))
+    row-body))
 
 (defun emacs-anki--org-ovcloze-build-ovcloze-question-fields (segments context-size &optional template-style source-mode)
   (let* ((max-fields (emacs-anki--org-ovcloze-window-size))

@@ -579,6 +579,7 @@ back to vertical for that render."
 (defvar emacs-anki--auto-sync-hooks-installed nil)
 (defvar emacs-anki--sync-running nil)
 (defvar emacs-anki--export-running nil)
+(defvar emacs-anki--sync-last-auto nil)
 (defvar emacs-anki--sync-dirty nil)
 (defvar emacs-anki--startup-sync-done nil)
 (defvar emacs-anki--sync-auth-ready nil)
@@ -1899,6 +1900,27 @@ back to vertical for that render."
                 summary)
       summary)))
 
+(defun emacs-anki--sync-handle-full-sync-conflict (status error-text)
+  (when (and (equal (alist-get 'errorCode status nil nil #'equal) "FULL_SYNC_CONFLICT")
+             (eq emacs-anki-sync-full-sync-policy 'auto)
+             (not emacs-anki--sync-last-auto))
+    (let ((choice (read-char-choice
+                   "Full sync conflict: [d]ownload server->local, [u]pload local->server, [c]ancel: "
+                   '(?d ?u ?c))))
+      (pcase choice
+        (?d
+         (emacs-anki--sync-log "Retrying sync with fullSyncMode=download")
+         (emacs-anki-sync-start nil "download")
+         t)
+        (?u
+         (emacs-anki--sync-log "Retrying sync with fullSyncMode=upload")
+         (emacs-anki-sync-start nil "upload")
+         t)
+        (_
+         (emacs-anki--sync-log-final-status "FAILED" error-text)
+         (emacs-anki--sync-log "Sync cancelled by user due to full sync conflict.")
+         t)))))
+
 (defun emacs-anki--post-sync-refresh ()
   (dolist (buffer-name '("*emacs-anki-decks*" "*emacs-anki-deck*" "*emacs-anki-browser*" "*emacs-anki*"))
     (let ((buffer (get-buffer buffer-name)))
@@ -2050,13 +2072,14 @@ back to vertical for that render."
                (emacs-anki--post-sync-refresh)
                (emacs-anki--sync-render-final-state)))
             ("failed"
-              (emacs-anki--sync-log "[%s] sync failed" (format-time-string "%T"))
               (let ((error-text (emacs-anki--sync-failed-detail status)))
-                (emacs-anki--sync-log-final-status "FAILED" error-text)
-                (emacs-anki--sync-log "%s" error-text))
-              (emacs-anki--cancel-sync-poll)
-              (emacs-anki--sync-reset-state)
-              (emacs-anki--sync-render-final-state))))
+                (emacs-anki--cancel-sync-poll)
+                (emacs-anki--sync-reset-state)
+                (unless (emacs-anki--sync-handle-full-sync-conflict status error-text)
+                  (emacs-anki--sync-log "[%s] sync failed" (format-time-string "%T"))
+                  (emacs-anki--sync-log-final-status "FAILED" error-text)
+                  (emacs-anki--sync-render-final-state)))
+              )))
       (error
         (emacs-anki--sync-log "[sync-poll-error] %s" (error-message-string err))
         (emacs-anki--sync-log-final-status "FAILED" "poll error")
@@ -2064,9 +2087,10 @@ back to vertical for that render."
         (emacs-anki--sync-reset-state)
         (emacs-anki--sync-render-final-state)))))
 
-(defun emacs-anki-sync-start (&optional auto)
+(defun emacs-anki-sync-start (&optional auto full-sync-mode-override)
   "Start sync asynchronously.
-When AUTO is non-nil, do not prompt for missing credentials."
+When AUTO is non-nil, do not prompt for missing credentials.
+When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
   (interactive)
   (unless (emacs-anki--process-live-p)
     (emacs-anki-start))
@@ -2086,12 +2110,14 @@ When AUTO is non-nil, do not prompt for missing credentials."
       (let* ((response (emacs-anki--rpc "sync_start"
                                         `((email . ,email)
                                           (password . ,password)
-                                          (fullSyncMode . ,(symbol-name emacs-anki-sync-full-sync-policy)))
+                                          (fullSyncMode . ,(or full-sync-mode-override
+                                                               (symbol-name emacs-anki-sync-full-sync-policy))))
                                         20))
              (job-id (alist-get 'jobId response nil nil #'equal)))
         (setq emacs-anki--sync-job-id job-id
               emacs-anki--sync-started-at (float-time)
-              emacs-anki--sync-running t)
+              emacs-anki--sync-running t
+              emacs-anki--sync-last-auto auto)
          (with-current-buffer (emacs-anki--sync-buffer)
            (let ((inhibit-read-only t))
              (erase-buffer)
@@ -3091,16 +3117,16 @@ This provides a deck-driven custom study workflow."
                     (active (= (1+ cursor) idx))
                     (context-visible (and (< cursor (1- idx))
                                           (>= cursor (- (1- idx) context))))
-                    (shown (cond
-                            (active
-                             (if is-back
-                                 content
-                               (let ((placeholder (format "[%s]" hint)))
-                                 (if emacs-anki--study-mark-active-ovcloze-placeholder
-                                     (emacs-anki--study-ovcloze-mark-active-placeholder placeholder)
-                                   placeholder))))
-                            (context-visible content)
-                            (t "[...]"))))
+                     (shown (cond
+                             (active
+                              (if is-back
+                                  content
+                                (let ((placeholder (format "[%s]" hint)))
+                                  (if emacs-anki--study-mark-active-ovcloze-placeholder
+                                      (emacs-anki--study-ovcloze-mark-active-placeholder placeholder)
+                                    placeholder))))
+                             (context-visible content)
+                             (t "[...]"))))
               (push (cond
                      (unordered-mode
                       (let ((cleaned (emacs-anki--study-ovcloze-strip-unordered-marker shown)))
@@ -6339,7 +6365,8 @@ When QUERY is non-nil, set the browser query before refreshing."
             (note-type (if (string-empty-p note-type-entry)
                            default-note-type
                          note-type-entry))
-            (export-html (emacs-anki--org-field-format-enabled-p))
+            (export-html (and (emacs-anki--org-field-format-enabled-p)
+                              (not (eq style 'ovcloze))))
             (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
             (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
                                    (emacs-anki--org-overlap-settings-from-entry)))
