@@ -687,5 +687,118 @@ Returns an HTML string."
                        (t 'emacs-anki-mchoice-correct-face))))
             (put-text-property line-start line-end 'face face))))))))
 
+;;; Interactive selection support
+
+(declare-function emacs-anki-study-show-answer "emacs-anki" ())
+
+(defvar emacs-anki--mchoice-front-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'emacs-anki--mchoice-toggle-at-point)
+    (define-key map (kbd "C-c C-c") #'emacs-anki--mchoice-confirm)
+    (cl-loop for i from 1 to 9
+             do (let ((n i))
+                  (define-key map (kbd (number-to-string n))
+                    (lambda () (interactive) (emacs-anki--mchoice-toggle-index n)))))
+    (define-key map [mouse-1] #'emacs-anki--mchoice-toggle-at-click)
+    map)
+  "Overlay keymap for mchoice choice lines on the front of the card.")
+
+(defun emacs-anki--mchoice-toggle-index (idx)
+  "Toggle selection of choice at 1-based IDX."
+  (let* ((state emacs-anki--mchoice-state)
+         (selections (and state (plist-get state :selections)))
+         (mode (and state (plist-get state :mode)))
+         (zero-idx (1- idx)))
+    (when (and selections (>= zero-idx 0) (< zero-idx (length selections)))
+      (cond
+       ((eq mode 'sc)
+        ;; Clear all, select only this one
+        (cl-loop for i from 0 below (length selections)
+                 do (aset selections i nil))
+        (aset selections zero-idx t))
+       ((eq mode 'mc)
+        ;; Toggle this selection
+        (aset selections zero-idx (not (aref selections zero-idx)))))
+      (emacs-anki--mchoice-refresh-display)
+      (when (eq mode 'sc)
+        (emacs-anki--mchoice-reveal-answer)))))
+
+(defun emacs-anki--mchoice-toggle-at-point ()
+  "Toggle the mchoice selection at point."
+  (interactive)
+  (let ((idx (get-text-property (point) 'mchoice-index)))
+    (when idx
+      (emacs-anki--mchoice-toggle-index idx))))
+
+(defun emacs-anki--mchoice-toggle-at-click (event)
+  "Toggle the mchoice selection at click EVENT."
+  (interactive "e")
+  (let* ((pos (posn-point (event-end event)))
+         (idx (get-text-property pos 'mchoice-index)))
+    (when idx
+      (emacs-anki--mchoice-toggle-index idx))))
+
+(defun emacs-anki--mchoice-confirm ()
+  "Confirm MC selection and reveal answer."
+  (interactive)
+  (let* ((state emacs-anki--mchoice-state)
+         (mode (and state (plist-get state :mode))))
+    (when (eq mode 'mc)
+      (emacs-anki--mchoice-reveal-answer))))
+
+(defun emacs-anki--mchoice-reveal-answer ()
+  "Reveal the answer by calling `emacs-anki-study-show-answer'."
+  (emacs-anki-study-show-answer))
+
+(defun emacs-anki--mchoice-refresh-display ()
+  "Update marker characters in the buffer to reflect current selection state."
+  (let* ((state emacs-anki--mchoice-state)
+         (selections (and state (plist-get state :selections)))
+         (mode (and state (plist-get state :mode))))
+    (when selections
+      (let ((inhibit-read-only t))
+        (save-excursion
+          (goto-char (point-min))
+          (while (not (eobp))
+            (let ((idx (get-text-property (point) 'mchoice-index)))
+              (when (and idx (>= (1- idx) 0) (< (1- idx) (length selections)))
+                (let* ((zero-idx (1- idx))
+                       (selected (aref selections zero-idx))
+                       (empty-marker (if (eq mode 'sc) "○" "☐"))
+                       (filled-marker (if (eq mode 'sc) "●" "☑"))
+                       (new-marker (if selected filled-marker empty-marker))
+                       (line-start (line-beginning-position))
+                       (line-end (line-end-position))
+                       (line-text (buffer-substring-no-properties line-start line-end)))
+                  ;; Replace marker between [ and ] or the standalone marker char
+                  (save-excursion
+                    (goto-char line-start)
+                    (when (re-search-forward "\\[\\([○●☐☑]\\)\\]" line-end t)
+                      (let ((marker-start (match-beginning 1))
+                            (marker-end (match-end 1)))
+                        (delete-region marker-start marker-end)
+                        (goto-char marker-start)
+                        (insert new-marker)))))))
+            (forward-line 1)))))))
+
+(defun emacs-anki--mchoice-attach-properties ()
+  "Attach mchoice-index and keymap text properties to choice lines after SHR render."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((idx 0))
+      (while (not (eobp))
+        (let ((line-start (line-beginning-position))
+              (line-end (line-end-position)))
+          (let ((line-text (buffer-substring-no-properties line-start line-end)))
+            (when (string-match "\\[\\([○●☐☑]\\)\\]" line-text)
+              (cl-incf idx)
+              (put-text-property line-start line-end 'mchoice-index idx)
+              (put-text-property line-start line-end 'keymap emacs-anki--mchoice-front-map))))
+        (forward-line 1)))))
+
+(defun emacs-anki--mchoice-cleanup ()
+  "Clear mchoice selection state."
+  (setq emacs-anki--mchoice-state nil))
+
 (provide 'emacs-anki-mchoice)
 ;;; emacs-anki-mchoice.el ends here
