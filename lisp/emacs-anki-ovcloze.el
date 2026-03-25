@@ -11,9 +11,17 @@
 (defvar emacs-anki-org-ovcloze-template-style)
 (defvar emacs-anki-org-ovcloze-note-type)
 (defvar emacs-anki-org-ovcloze-max-fields)
+(defvar org-list-allow-alphabetical)
 
 (declare-function org-entry-get "org" (pom property &optional inherit literal-nil))
 (declare-function org-get-heading "org" (&optional no-tags no-todo no-priority no-comment))
+(declare-function org-mode "org" ())
+
+(declare-function org-element-parse-buffer "org-element" (&optional granularity visible-only keep-deferred))
+(declare-function org-element-map "org-element" (data types fun &optional info first-match no-recursion with-affiliated))
+(declare-function org-element-property "org-element" (property element &optional dflt force-undefer))
+(declare-function org-element-type "org-element" (datum))
+(declare-function org-element-contents "org-element" (element))
 
 (declare-function emacs-anki--org-subtree-body-raw "emacs-anki" ())
 
@@ -97,12 +105,14 @@
      "    var isBack = !!document.getElementById('ovcloze-is-back');"
       "    var range = windowRange(total, current, cfg.windowSize, cfg.context);"
      ""
-     "    var listMode = (cfg.mode === 'list' || cfg.mode === 'auto');"
-     "    var html = [];"
+      "    var unorderedMode = (cfg.mode === 'unordered');"
+      "    var listMode = (cfg.mode === 'list' || cfg.mode === 'auto');"
+      "    var paragraphBlockMode = (cfg.mode === 'paragraph' && cfg.lineEnd === 'paragraph');"
+      "    var html = [];"
      ""
-     "    if (range.start > 0) {"
-     "      html.push('<div class=\"ovcloze-edge\">[Beginning]</div>');"
-     "    }"
+      "    if (range.start === 0) {"
+      "      html.push('<div class=\"ovcloze-edge\">[Beginning]</div>');"
+      "    }"
      ""
      "    for (var i = range.start; i < range.end; i++) {"
      "      var active = (i + 1) === current;"
@@ -110,32 +120,43 @@
       "      var inContext = i < (current - 1) && i >= ((current - 1) - cfg.context);"
       "      var shown = active"
       "        ? (isBack ? token.content : ('[' + token.placeholder + ']'))"
-      "        : (isBack ? token.content : (inContext ? token.content : '[...]'));"
+      "        : (inContext ? token.content : '[...]');"
      "      var idxLabel = String(i + 1);"
      ""
-     "      if (listMode) {"
-     "        html.push("
-     "          '<div class=\"ovcloze-row' + (active ? ' ovcloze-active' : '') + '\">' +"
-     "          '<span class=\"ovcloze-index\">' + idxLabel + '.</span> ' +"
+      "      if (unorderedMode) {"
+      "        html.push("
+      "          '<div class=\"ovcloze-row' + (active ? ' ovcloze-active' : '') + '\">' +"
+      "          '<span class=\"ovcloze-bullet\">•</span> ' +"
+      "          '<span class=\"ovcloze-body\">' + shown + '</span>' +"
+      "          '</div>'"
+      "        );"
+      "      } else if (listMode) {"
+      "        html.push("
+      "          '<div class=\"ovcloze-row' + (active ? ' ovcloze-active' : '') + '\">' +"
+      "          '<span class=\"ovcloze-index\">' + idxLabel + '.</span> ' +"
      "          '<span class=\"ovcloze-body\">' + shown + '</span>' +"
      "          '</div>'"
      "        );"
-     "      } else {"
-     "        html.push("
-     "          '<span class=\"ovcloze-sentence-part' + (active ? ' ovcloze-active' : '') + '\">' + shown + '</span>'"
-     "        );"
-     "      }"
+      "      } else if (paragraphBlockMode) {"
+      "        html.push("
+      "          '<p class=\"ovcloze-paragraph' + (active ? ' ovcloze-active' : '') + '\">' + shown + '</p>'"
+      "        );"
+      "      } else {"
+      "        html.push("
+      "          '<span class=\"ovcloze-sentence-part' + (active ? ' ovcloze-active' : '') + '\">' + shown + '</span>'"
+      "        );"
+      "      }"
      "    }"
      ""
-     "    if (range.end < total) {"
-     "      html.push('<div class=\"ovcloze-edge\">[End]</div>');"
-     "    }"
+      "    if (range.end === total) {"
+      "      html.push('<div class=\"ovcloze-edge\">[End]</div>');"
+      "    }"
      ""
-     "    if (listMode) {"
-     "      targetNode.innerHTML = html.join('\\n');"
-     "    } else {"
-     "      targetNode.innerHTML = '<div class=\"ovcloze-sentence\">' + html.join(' ') + '</div>';"
-     "    }"
+      "    if (listMode || unorderedMode || paragraphBlockMode) {"
+      "      targetNode.innerHTML = html.join('\\n');"
+      "    } else {"
+      "      targetNode.innerHTML = '<div class=\"ovcloze-sentence\">' + html.join(' ') + '</div>';"
+      "    }"
      ""
      "    var activeNode = targetNode.querySelector('.ovcloze-active');"
      "    if (activeNode && activeNode.scrollIntoView) {"
@@ -206,9 +227,16 @@
      "  line-height: 1.7;"
      "}"
      ""
-     ".ovcloze-sentence-part {"
-     "  display: inline;"
-     "}"
+      ".ovcloze-sentence-part {"
+      "  display: inline;"
+      "}"
+      ""
+      ".ovcloze-paragraph {"
+      "  margin: 0.32em 0;"
+      "  padding: 0.2em 0.48em;"
+      "  border-left: 3px solid #94a3b8;"
+      "  background: #f8fafc;"
+      "}"
      ""
      ".ovcloze-extra {"
      "  margin-top: 0.8em;"
@@ -270,6 +298,7 @@
       ((or "" "default") default)
       ((or "auto") 'auto)
       ((or "list" "items") 'list)
+      ((or "unordered" "bullet" "bullets") 'unordered)
       ((or "paragraph" "text") 'paragraph)
       (_ default))))
 
@@ -412,6 +441,93 @@
         (push tail segments)))
     (nreverse segments)))
 
+(defun emacs-anki--org-ovcloze-element-segment (element begin-key end-key)
+  (let ((beg (org-element-property begin-key element))
+        (end (org-element-property end-key element)))
+    (when (and beg end (> end beg))
+      (emacs-anki--org-ovcloze-clean-segment
+       (buffer-substring-no-properties beg end)))))
+
+(defun emacs-anki--org-ovcloze-element-under-item-p (element)
+  (let ((cursor (org-element-property :parent element))
+        found)
+    (while (and cursor (not found))
+      (when (eq (org-element-type cursor) 'item)
+        (setq found t))
+      (setq cursor (org-element-property :parent cursor)))
+    found))
+
+(defun emacs-anki--org-ovcloze-list-segments-from-ast (ast list-type)
+  (let ((list-element
+         (org-element-map ast 'plain-list
+           (lambda (element)
+             (when (and (eq (org-element-property :type element) list-type)
+                        (not (emacs-anki--org-ovcloze-element-under-item-p element)))
+               element))
+           nil 'first-match)))
+    (when list-element
+      (let (segments)
+        (org-element-map (org-element-contents list-element) 'item
+          (lambda (item)
+            (let ((segment (emacs-anki--org-ovcloze-element-segment
+                            item
+                            :contents-begin
+                            :contents-end)))
+              (when segment
+                (push segment segments))))
+          nil nil t)
+        (nreverse segments)))))
+
+(defun emacs-anki--org-ovcloze-paragraph-segments-from-ast (ast)
+  (let (segments)
+    (org-element-map ast 'paragraph
+      (lambda (paragraph)
+        (unless (emacs-anki--org-ovcloze-element-under-item-p paragraph)
+          (let ((segment (emacs-anki--org-ovcloze-element-segment
+                          paragraph
+                          :begin
+                          :end)))
+            (when segment
+              (push segment segments)))))
+      nil nil nil)
+    (nreverse segments)))
+
+(defun emacs-anki--org-ovcloze-auto-mode-from-ast (ast)
+  (let ((first-element
+         (org-element-map ast '(plain-list paragraph)
+           (lambda (element)
+             (unless (emacs-anki--org-ovcloze-element-under-item-p element)
+               element))
+           nil 'first-match)))
+    (pcase (and first-element (org-element-type first-element))
+      ('plain-list
+       (if (eq (org-element-property :type first-element) 'unordered)
+           'unordered
+         'list))
+      ('paragraph 'paragraph)
+      (_ 'paragraph))))
+
+(defun emacs-anki--org-ovcloze-source-analysis (body)
+  (with-temp-buffer
+    (let ((org-list-allow-alphabetical t))
+      (insert (or body ""))
+      (org-mode)
+      (let* ((ast (org-element-parse-buffer 'element))
+             (ordered (emacs-anki--org-ovcloze-list-segments-from-ast ast 'ordered))
+             (unordered (emacs-anki--org-ovcloze-list-segments-from-ast ast 'unordered))
+             (paragraphs (emacs-anki--org-ovcloze-paragraph-segments-from-ast ast))
+             (auto-mode (emacs-anki--org-ovcloze-auto-mode-from-ast ast)))
+        `((autoMode . ,auto-mode)
+          (ordered . ,ordered)
+          (unordered . ,unordered)
+          (paragraphs . ,paragraphs))))))
+
+(defun emacs-anki--org-ovcloze-sentence-segments (paragraphs)
+  (let (segments)
+    (dolist (paragraph paragraphs)
+      (setq segments (append segments (emacs-anki--org-ovcloze-split-punctuation paragraph))))
+    segments))
+
 (defun emacs-anki--org-ovcloze-strip-item-marker (line)
   (let ((trimmed (string-trim-left (or line ""))))
     (cond
@@ -460,18 +576,36 @@
 
 (defun emacs-anki--org-ovcloze-effective-mode (body source)
   (if (eq source 'auto)
-      (if (emacs-anki--org-ovcloze-items-from-list body) 'list 'paragraph)
+      (or (alist-get 'autoMode
+                     (emacs-anki--org-ovcloze-source-analysis body)
+                     nil nil #'equal)
+          'paragraph)
     source))
 
 (defun emacs-anki--org-ovcloze-segments (body source line-end)
-  (let ((mode (emacs-anki--org-ovcloze-effective-mode body source)))
-    (or (pcase mode
-          ('list (emacs-anki--org-ovcloze-items-from-list body))
+  (let* ((analysis (emacs-anki--org-ovcloze-source-analysis body))
+         (mode (if (eq source 'auto)
+                   (or (alist-get 'autoMode analysis nil nil #'equal) 'paragraph)
+                 source))
+         (paragraphs (or (alist-get 'paragraphs analysis nil nil #'equal) '()))
+         (segments
+          (pcase mode
+            ('list (or (alist-get 'ordered analysis nil nil #'equal)
+                       (emacs-anki--org-ovcloze-items-from-list body)))
+            ('unordered (or (alist-get 'unordered analysis nil nil #'equal)
+                            (emacs-anki--org-ovcloze-items-from-list body)))
+            (_ (pcase line-end
+                 ('paragraph paragraphs)
+                 ('punctuation (emacs-anki--org-ovcloze-sentence-segments paragraphs))
+                 (_ paragraphs))))))
+    (or segments
+        (pcase mode
+          ((or 'list 'unordered)
+           (emacs-anki--org-ovcloze-items-from-list body))
           (_ (pcase line-end
                ('line (emacs-anki--org-ovcloze-split-line body))
                ('paragraph (emacs-anki--org-ovcloze-split-paragraph body))
-               (_ (emacs-anki--org-ovcloze-split-punctuation body)))))
-        nil)))
+               (_ (emacs-anki--org-ovcloze-split-punctuation body))))))))
 
 (defun emacs-anki--org-ovcloze-window-size ()
   (max 1 emacs-anki-org-ovcloze-max-fields))
@@ -492,7 +626,7 @@
          (start (car range))
          (end (cdr range))
          parts)
-    (when (> start 0)
+    (when (= start 0)
       (push "[Beginning]" parts))
     (let ((cursor start))
       (while (< cursor end)
@@ -502,12 +636,12 @@
                   segment)
                 parts))
         (setq cursor (1+ cursor))))
-    (when (< end count)
+    (when (= end count)
       (push "[End]" parts))
     (nreverse parts)))
 
 (defun emacs-anki--org-ovcloze-row-separator (style source-mode)
-  (if (eq source-mode 'list)
+  (if (memq source-mode '(list unordered))
       (pcase style
         ((or 'anki 'overlapper) " :: ")
         (_ " / "))
@@ -530,7 +664,7 @@
     (string-join (nreverse lines) "\n")))
 
 (defun emacs-anki--org-ovcloze-build-original (segments &optional source-mode)
-  (let ((sep (if (eq source-mode 'list) "\n" " ")))
+  (let ((sep (if (memq source-mode '(list unordered)) "\n" " ")))
     (string-join
      (cl-loop for segment in segments
               for idx from 1
@@ -547,7 +681,7 @@
          (parts (emacs-anki--org-ovcloze-question-parts segments idx))
          (separator (emacs-anki--org-ovcloze-row-separator style mode))
          (row-body (string-join parts separator))
-         (sentence-mode (not (eq mode 'list))))
+         (sentence-mode (not (memq mode '(list unordered)))))
     (pcase style
       ('anki
        (format "<div class=\"anki-cloze-row\" style=\"padding:0.25em 0;border-bottom:1px solid #d1d5db;\"><span class=\"anki-cloze-index\" style=\"color:#6b7280;font-size:0.9em;\">%d.</span> %s</div>"
@@ -612,9 +746,9 @@
          (template-style (alist-get 'templateStyle effective-settings nil nil #'equal))
          (segments (emacs-anki--org-ovcloze-segments body effective-mode line-end))
          (front (if (string-empty-p heading) "OVCloze" heading))
-         (full (if (eq effective-mode 'list)
+         (full (if (memq effective-mode '(list unordered))
                    (string-join segments "\n")
-                 (string-join segments " ")))
+                  (string-join segments " ")))
          (fields nil))
     (push (cons "Title" front) fields)
     (push (cons "Front" front) fields)
@@ -683,7 +817,7 @@
          (resolved-mode (or mode 'list)))
     (if items
         (pcase resolved-mode
-          ((or 'list 'auto)
+          ((or 'list 'unordered 'auto)
            (mapconcat (lambda (item) (concat "- " item)) items "\n"))
           ('paragraph
            (string-join items " "))

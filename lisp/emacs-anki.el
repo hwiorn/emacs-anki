@@ -296,10 +296,12 @@ Set to 0 to disable periodic sync."
 (defcustom emacs-anki-org-ovcloze-source 'auto
   "Source granularity for `ovcloze' style export.
 `auto' prefers Org list items when present, otherwise paragraph segmentation.
-`list' always consumes list items from subtree body.
+`list' always consumes ordered list items from subtree body.
+`unordered' always consumes unordered list items from subtree body.
 `paragraph' always consumes plain body text segmentation."
   :type '(choice (const :tag "Auto" auto)
-                 (const :tag "List items" list)
+                 (const :tag "Ordered list items" list)
+                 (const :tag "Unordered list items" unordered)
                  (const :tag "Paragraph text" paragraph))
   :group 'emacs-anki)
 
@@ -1727,6 +1729,12 @@ back to vertical for that render."
   (define-key map (kbd "d") #'emacs-anki-decks)
   (define-key map (kbd "r") #'emacs-anki-study)
   (define-key map (kbd "b") #'emacs-anki-browser-entry)
+  (let ((j-binding (lookup-key map (kbd "j")))
+        (k-binding (lookup-key map (kbd "k"))))
+    (when (or (null j-binding) (numberp j-binding))
+      (define-key map (kbd "j") #'next-line))
+    (when (or (null k-binding) (numberp k-binding))
+      (define-key map (kbd "k") #'previous-line)))
   (define-key map (kbd "s") #'emacs-anki-stats)
   (define-key map (kbd "y") #'emacs-anki-sync)
   (define-key map (kbd "p") #'emacs-anki-plugins)
@@ -2436,28 +2444,49 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
        (and (derived-mode-p 'emacs-anki-decks-mode) (emacs-anki--deck-at-point))
        (user-error "No deck selected"))))
 
+(defun emacs-anki--filtered-deck-backend-error-p (err)
+  (let ((message-text (error-message-string err)))
+    (and (stringp message-text)
+         (string-match-p "Deck is not a filtered deck" message-text))))
+
 (defun emacs-anki-decks-filtered-rebuild ()
   "Rebuild selected filtered deck."
   (interactive)
   (let* ((deck (emacs-anki--selected-deck-name))
-         (result (emacs-anki--rpc "filtered_deck_rebuild" `((deck . ,deck)) 20))
-         (count (or (alist-get 'count result nil nil #'equal) 0)))
-    (message "Rebuilt filtered deck %s (%s cards)" deck count)
-    (emacs-anki--mark-dirty)
-    (if (derived-mode-p 'emacs-anki-deck-mode)
-        (emacs-anki-deck-refresh)
-      (emacs-anki-decks-refresh))))
+         (result (condition-case err
+                     (emacs-anki--rpc "filtered_deck_rebuild" `((deck . ,deck)) 20)
+                   (error
+                    (if (emacs-anki--filtered-deck-backend-error-p err)
+                        (progn
+                          (message "Deck %s is not a filtered deck" deck)
+                          nil)
+                      (signal (car err) (cdr err)))))))
+    (when result
+      (let ((count (or (alist-get 'count result nil nil #'equal) 0)))
+        (message "Rebuilt filtered deck %s (%s cards)" deck count)
+        (emacs-anki--mark-dirty)
+        (if (derived-mode-p 'emacs-anki-deck-mode)
+            (emacs-anki-deck-refresh)
+          (emacs-anki-decks-refresh))))))
 
 (defun emacs-anki-decks-filtered-empty ()
   "Empty selected filtered deck."
   (interactive)
-  (let ((deck (emacs-anki--selected-deck-name)))
-    (emacs-anki--rpc "filtered_deck_empty" `((deck . ,deck)) 20)
-    (message "Emptied filtered deck %s" deck)
-    (emacs-anki--mark-dirty)
-    (if (derived-mode-p 'emacs-anki-deck-mode)
-        (emacs-anki-deck-refresh)
-      (emacs-anki-decks-refresh))))
+  (let* ((deck (emacs-anki--selected-deck-name))
+         (result (condition-case err
+                     (emacs-anki--rpc "filtered_deck_empty" `((deck . ,deck)) 20)
+                   (error
+                    (if (emacs-anki--filtered-deck-backend-error-p err)
+                        (progn
+                          (message "Deck %s is not a filtered deck" deck)
+                          nil)
+                      (signal (car err) (cdr err)))))))
+    (when result
+      (message "Emptied filtered deck %s" deck)
+      (emacs-anki--mark-dirty)
+      (if (derived-mode-p 'emacs-anki-deck-mode)
+          (emacs-anki-deck-refresh)
+        (emacs-anki-decks-refresh)))))
 
 (defun emacs-anki-decks-filtered-order-labels ()
   "Show filtered deck order labels from the backend scheduler."
@@ -2946,10 +2975,15 @@ This provides a deck-driven custom study workflow."
       content)))
 
 (defun emacs-anki--study-ovcloze-parse-config (raw)
-  (let* ((parts (split-string (downcase (string-trim (or raw ""))) "[,|;[:space:]]+" t))
+  (let* ((normalized (let ((text (or raw "")))
+                       (when (string-match-p "<[[:alpha:]][^>]*>" text)
+                         (setq text (replace-regexp-in-string "<br\\s-*/?>" "\n" text t t))
+                         (setq text (replace-regexp-in-string "<[^>]+>" " " text t t)))
+                       (downcase (string-trim (emacs-anki--html-unescape-basic text)))))
+         (parts (split-string normalized "[,|;[:space:]]+" t))
          (context (max 0 (string-to-number (or (nth 0 parts) "1"))))
          (mode (let ((candidate (nth 1 parts)))
-                 (if (and candidate (member candidate '("list" "auto" "paragraph")))
+                 (if (and candidate (member candidate '("list" "auto" "paragraph" "unordered")))
                      candidate
                    "list")))
          (line-end (let ((candidate (nth 2 parts)))
@@ -2982,9 +3016,26 @@ This provides a deck-driven custom study workflow."
   (if (<= count window)
       (cons 0 count)
     (let* ((ctx (max 0 (or context 0)))
-           (start (min (max 0 (- (1- idx) ctx)) (- count window)))
-           (end (+ start window)))
-      (cons start end))))
+            (start (min (max 0 (- (1- idx) ctx)) (- count window)))
+            (end (+ start window)))
+       (cons start end))))
+
+(defconst emacs-anki--ovcloze-active-placeholder-start "\uF111")
+(defconst emacs-anki--ovcloze-active-placeholder-end "\uF112")
+
+(defvar emacs-anki--study-mark-active-ovcloze-placeholder nil)
+
+(defun emacs-anki--study-ovcloze-mark-active-placeholder (text)
+  (format "%s%s%s"
+          emacs-anki--ovcloze-active-placeholder-start
+          (or text "")
+          emacs-anki--ovcloze-active-placeholder-end))
+
+(defun emacs-anki--study-ovcloze-strip-unordered-marker (text)
+  (let ((value (or text "")))
+    (if (string-match "\\`[ \t]*[-+*][ \t]+\\(.+\\)\\'" value)
+        (match-string 1 value)
+      value)))
 
 (defun emacs-anki--study-ovcloze-render-source (source config current-cloze is-back)
   (let* ((tokens (emacs-anki--study-ovcloze-collect-tokens source))
@@ -2992,46 +3043,69 @@ This provides a deck-driven custom study workflow."
     (if (zerop count)
         ""
       (let* ((mode (alist-get 'mode config nil nil #'equal))
+             (line-end (alist-get 'lineEnd config nil nil #'equal))
              (context (max 0 (or (alist-get 'context config nil nil #'equal) 1)))
              (window (alist-get 'window config nil nil #'equal))
              (idx (max 1 (min count current-cloze)))
              (range (emacs-anki--study-ovcloze-window-range count idx window context))
              (start (car range))
              (end (cdr range))
+             (unordered-mode (string= mode "unordered"))
              (list-mode (or (string= mode "list") (string= mode "auto")))
+             (paragraph-block-mode (and (string= mode "paragraph")
+                                        (string= line-end "paragraph")))
              lines)
-        (when (> start 0)
+        (when (= start 0)
           (push "<div class=\"ovcloze-edge\">[Beginning]</div>" lines))
         (let ((cursor start))
           (while (< cursor end)
             (let* ((token (nth cursor tokens))
                    (content (alist-get 'content token nil nil #'equal))
                    (hint (alist-get 'hint token nil nil #'equal))
-                   (active (= (1+ cursor) idx))
-                   (context-visible (and (< cursor (1- idx))
-                                         (>= cursor (- (1- idx) context))))
-                   (shown (cond
-                           (active
-                            (if is-back content (format "[%s]" hint)))
-                           (is-back content)
-                           (context-visible content)
-                           (t "[...]"))))
-              (push (if list-mode
-                        (format "<div class=\"ovcloze-row%s\"><span class=\"ovcloze-index\">%d.</span> <span class=\"ovcloze-body\">%s</span></div>"
+                    (active (= (1+ cursor) idx))
+                    (context-visible (and (< cursor (1- idx))
+                                          (>= cursor (- (1- idx) context))))
+                    (shown (cond
+                            (active
+                             (if is-back
+                                 content
+                               (let ((placeholder (format "[%s]" hint)))
+                                 (if emacs-anki--study-mark-active-ovcloze-placeholder
+                                     (emacs-anki--study-ovcloze-mark-active-placeholder placeholder)
+                                   placeholder))))
+                            (context-visible content)
+                            (t "[...]"))))
+              (push (cond
+                     (unordered-mode
+                      (let ((cleaned (emacs-anki--study-ovcloze-strip-unordered-marker shown)))
+                        (format "<div class=\"ovcloze-row%s\"><span class=\"ovcloze-bullet\">•</span> <span class=\"ovcloze-body\">%s</span></div>"
                                 (if active " ovcloze-active" "")
-                                (1+ cursor)
                                 (if active
-                                    (format "<span class=\"cloze\">%s</span>" shown)
-                                  shown))
+                                    (format "<span class=\"cloze\">%s</span>" cleaned)
+                                  cleaned))))
+                     (list-mode
+                      (format "<div class=\"ovcloze-row%s\"><span class=\"ovcloze-index\">%d.</span> <span class=\"ovcloze-body\">%s</span></div>"
+                              (if active " ovcloze-active" "")
+                              (1+ cursor)
+                              (if active
+                                  (format "<span class=\"cloze\">%s</span>" shown)
+                                shown)))
+                     (paragraph-block-mode
+                      (format "<p class=\"ovcloze-paragraph%s\">%s</p>"
+                              (if active " ovcloze-active" "")
+                              (if active
+                                  (format "<span class=\"cloze\">%s</span>" shown)
+                                shown)))
+                     (t
                       (if active
                           (format "<span class=\"ovcloze-sentence-part ovcloze-active\"><span class=\"cloze\">%s</span></span>" shown)
-                        (format "<span class=\"ovcloze-sentence-part\">%s</span>" shown)))
+                        (format "<span class=\"ovcloze-sentence-part\">%s</span>" shown))))
                     lines))
             (setq cursor (1+ cursor))))
-        (when (< end count)
+        (when (= end count)
           (push "<div class=\"ovcloze-edge\">[End]</div>" lines))
         (setq lines (nreverse lines))
-        (if list-mode
+        (if (or list-mode unordered-mode paragraph-block-mode)
             (string-join lines "\n")
           (format "<div class=\"ovcloze-sentence\">%s</div>" (string-join lines " ")))))))
 
@@ -3725,6 +3799,30 @@ This provides a deck-driven custom study workflow."
          'emacs-anki-study-cloze-placeholder-face
          t)))))
 
+(defun emacs-anki--study-highlight-ovcloze-active-placeholder (&optional start end)
+  (let* ((from (or start (point-min)))
+         (to (or end (point-max)))
+         (start-marker emacs-anki--ovcloze-active-placeholder-start)
+         (end-marker emacs-anki--ovcloze-active-placeholder-end))
+    (save-excursion
+      (goto-char from)
+      (while (search-forward start-marker to t)
+        (let ((marker-beg (match-beginning 0))
+              (content-beg (point)))
+          (when (search-forward end-marker to t)
+            (let ((content-end (match-beginning 0))
+                  (marker-end (match-end 0)))
+              (when (< content-beg content-end)
+                (add-face-text-property
+                 content-beg
+                 content-end
+                 'emacs-anki-study-cloze-placeholder-face
+                 t))
+              (delete-region content-end marker-end)
+              (delete-region marker-beg content-beg)
+              (setq to (- to (length start-marker) (length end-marker)))
+              (goto-char marker-beg))))))))
+
 (defun emacs-anki--study-answer-panel-string (back &optional pane-width)
   (with-temp-buffer
     (let ((emacs-anki--render-max-width-chars (and pane-width (max 24 (- pane-width 6))))
@@ -3934,6 +4032,7 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
             center-content)
       (if emacs-anki--study-card
           (let* ((emacs-anki--study-card (emacs-anki--study-enrich-markers emacs-anki--study-card))
+                 (emacs-anki--study-mark-active-ovcloze-placeholder t)
                  (front (or (alist-get 'front emacs-anki--study-card nil nil #'equal) ""))
                  (back (or (alist-get 'back emacs-anki--study-card nil nil #'equal) ""))
                  (layout (emacs-anki--study-layout-resolved))
@@ -3998,10 +4097,13 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                                         (if emacs-anki--study-typed-correct "correct" "incorrect")))
                 (insert "Typed input required. Press t to enter answer before reveal.\n")))
                 (insert "Press SPC to reveal answer.\n")))
-            (when (or (emacs-anki--study-cloze-card-p emacs-anki--study-card)
-                      (emacs-anki--study-lpcg-family-p emacs-anki--study-card)
-                      (emacs-anki--study-overlapper-family-p emacs-anki--study-card))
-              (emacs-anki--study-highlight-cloze-placeholders))
+            (cond
+             ((emacs-anki--study-ovcloze-family-p emacs-anki--study-card)
+              (emacs-anki--study-highlight-ovcloze-active-placeholder))
+             ((or (emacs-anki--study-cloze-card-p emacs-anki--study-card)
+                  (emacs-anki--study-lpcg-family-p emacs-anki--study-card)
+                  (emacs-anki--study-overlapper-family-p emacs-anki--study-card))
+              (emacs-anki--study-highlight-cloze-placeholders)))
             )
           (insert "No cards due.\n"))
         (when (and emacs-anki--study-card emacs-anki--study-show-back
@@ -4271,20 +4373,36 @@ Note: Anki can also manage this tag automatically from lapse logic."
   "Rebuild current filtered study deck."
   (interactive)
   (let* ((deck (emacs-anki--study-deck-name-required))
-         (result (emacs-anki--rpc "filtered_deck_rebuild" `((deck . ,deck)) 20))
-         (count (or (alist-get 'count result nil nil #'equal) 0)))
-    (emacs-anki--mark-dirty)
-    (message "Rebuilt filtered deck %s (%s cards)" deck count)
-    (emacs-anki-study-next)))
+         (result (condition-case err
+                     (emacs-anki--rpc "filtered_deck_rebuild" `((deck . ,deck)) 20)
+                   (error
+                    (if (emacs-anki--filtered-deck-backend-error-p err)
+                        (progn
+                          (message "Deck %s is not a filtered deck" deck)
+                          nil)
+                      (signal (car err) (cdr err)))))))
+    (when result
+      (let ((count (or (alist-get 'count result nil nil #'equal) 0)))
+        (emacs-anki--mark-dirty)
+        (message "Rebuilt filtered deck %s (%s cards)" deck count)
+        (emacs-anki-study-next)))))
 
 (defun emacs-anki-study-filtered-empty ()
   "Empty current filtered study deck."
   (interactive)
-  (let ((deck (emacs-anki--study-deck-name-required)))
-    (emacs-anki--rpc "filtered_deck_empty" `((deck . ,deck)) 20)
-    (emacs-anki--mark-dirty)
-    (message "Emptied filtered deck %s" deck)
-    (emacs-anki-study-next)))
+  (let* ((deck (emacs-anki--study-deck-name-required))
+         (result (condition-case err
+                     (emacs-anki--rpc "filtered_deck_empty" `((deck . ,deck)) 20)
+                   (error
+                    (if (emacs-anki--filtered-deck-backend-error-p err)
+                        (progn
+                          (message "Deck %s is not a filtered deck" deck)
+                          nil)
+                      (signal (car err) (cdr err)))))))
+    (when result
+      (emacs-anki--mark-dirty)
+      (message "Emptied filtered deck %s" deck)
+      (emacs-anki-study-next))))
 
 (defvar emacs-anki-study-mode-map
   (let ((map (make-sparse-keymap)))
@@ -6268,9 +6386,32 @@ When QUERY is non-nil, set the browser query before refreshing."
                             (error nil))))
                 (when spec
                   (push spec notes))))
-            nil
-            nil)))))
+             nil
+             nil)))))
     (nreverse notes)))
+
+(defun emacs-anki--org-strip-note-type-spec (spec)
+  (assq-delete-all 'noteTypeSpec (copy-alist spec)))
+
+(defun emacs-anki--org-prepare-note-specs-for-create (notes &optional _ensured-cache)
+  (mapcar #'emacs-anki--org-strip-note-type-spec notes))
+
+(defun emacs-anki--org-create-notes-individually (notes)
+  (let ((created 0)
+        (failed 0)
+        errors)
+    (dolist (note notes)
+      (condition-case err
+          (progn
+            (emacs-anki--rpc "note_create" note 120)
+            (setq created (1+ created)))
+        (error
+         (setq failed (1+ failed)
+               errors (append errors
+                              (list (list (cons 'error (error-message-string err)))))))))
+    `((count . ,created)
+      (failed . ,failed)
+      (errors . ,errors))))
 
 (defun emacs-anki--org-create-buffer ()
   (get-buffer-create "*emacs-anki-org-create*"))
@@ -6326,13 +6467,14 @@ When QUERY is non-nil, set the browser query before refreshing."
         (emacs-anki--org-create-finish)
       (let* ((split (emacs-anki--org-create-pop-chunk notes emacs-anki-org-create-chunk-size))
              (chunk (car split))
+             (prepared-chunk (emacs-anki--org-prepare-note-specs-for-create chunk))
              (remaining (cdr split))
              (created (or (plist-get job :created) 0))
              (failed (or (plist-get job :failed) 0))
              (errors (or (plist-get job :errors) nil)))
         (condition-case err
             (let* ((response (emacs-anki--rpc "notes_create_batch"
-                                              `((notes . ,chunk)
+                                              `((notes . ,prepared-chunk)
                                                 (continueOnError . t))
                                               120))
                    (count (or (alist-get 'count response nil nil #'equal) 0))
@@ -6348,12 +6490,22 @@ When QUERY is non-nil, set the browser query before refreshing."
                failed-count
                (length remaining)))
           (error
-           (setq failed (+ failed (length chunk))
-                 errors (append errors (list (list (cons 'error (error-message-string err))))))
-           (emacs-anki--org-create-log
-            "[%s] batch error: %s"
-            (format-time-string "%T")
-            (error-message-string err))))
+           (let* ((fallback (emacs-anki--org-create-notes-individually prepared-chunk))
+                  (count (or (alist-get 'count fallback nil nil #'equal) 0))
+                  (failed-count (or (alist-get 'failed fallback nil nil #'equal) 0))
+                  (fallback-errors (or (alist-get 'errors fallback nil nil #'equal) nil)))
+             (setq created (+ created count)
+                   failed (+ failed failed-count)
+                   errors (append errors
+                                  (list (list (cons 'error (error-message-string err))))
+                                  fallback-errors))
+            (emacs-anki--org-create-log
+             "[%s] batch timeout/error, fallback note_create used: created=%d failed=%d remaining=%d (%s)"
+             (format-time-string "%T")
+             count
+             failed-count
+             (length remaining)
+             (error-message-string err))))
         (setq job (plist-put job :notes remaining))
         (setq job (plist-put job :created created))
         (setq job (plist-put job :failed failed))
@@ -6361,7 +6513,7 @@ When QUERY is non-nil, set the browser query before refreshing."
         (setq emacs-anki--org-create-job job)
         (if remaining
             (emacs-anki--org-create-schedule-next)
-          (emacs-anki--org-create-finish))))))
+          (emacs-anki--org-create-finish)))))))
 
 (defun emacs-anki--org-create-start (notes)
   (when emacs-anki--org-create-job
@@ -6390,10 +6542,11 @@ When QUERY is non-nil, set the browser query before refreshing."
 With prefix ASYNC, queue it in async chunk worker."
   (interactive "P")
   (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
-        (spec (car (emacs-anki--org-collect-note-specs 'subtree))))
+         (spec (car (emacs-anki--org-collect-note-specs 'subtree))))
     (if async
         (emacs-anki--org-create-start (list spec))
-      (let ((result (emacs-anki--rpc "note_create" spec 60)))
+      (let* ((prepared (car (emacs-anki--org-prepare-note-specs-for-create (list spec))))
+             (result (emacs-anki--rpc "note_create" prepared 60)))
         (emacs-anki--mark-dirty 'org-create)
         (message "Created note %s (%s cards)"
                  (alist-get 'noteId result nil nil #'equal)
@@ -6409,10 +6562,14 @@ With prefix ASYNC, process notes in async chunk batches."
       (user-error "No Anki note subtrees found in this buffer"))
     (if async
         (emacs-anki--org-create-start notes)
-      (let* ((response (emacs-anki--rpc "notes_create_batch"
-                                        `((notes . ,notes)
-                                          (continueOnError . t))
-                                        120))
+      (let* ((prepared-notes (emacs-anki--org-prepare-note-specs-for-create notes))
+             (response (condition-case _
+                           (emacs-anki--rpc "notes_create_batch"
+                                            `((notes . ,prepared-notes)
+                                              (continueOnError . t))
+                                            120)
+                         (error
+                          (emacs-anki--org-create-notes-individually prepared-notes))))
              (count (or (alist-get 'count response nil nil #'equal) 0))
              (failed (or (alist-get 'failed response nil nil #'equal) 0)))
         (when (> count 0)
