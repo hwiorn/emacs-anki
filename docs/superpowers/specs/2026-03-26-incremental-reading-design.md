@@ -138,7 +138,7 @@ Content cards (Cloze/QA) use existing emacs-anki note types and are placed in th
 :ANKI_IR_TYPE:       article
 :ANKI_IR_STATUS:     active
 :ANKI_IR_PRIORITY:   30
-:ANKI_IR_READ_POINT: 245
+:ANKI_IR_READ_POINT: 5|0.35
 :ANKI_IR_SOURCE:     papers/ssl-speech-2024.pdf
 :ANKI_IR_SOURCE_HASH: a3f2b8c9d...
 :ANKI_IR_REF_TITLE:  Self-supervised Speech Representations for Emotion Recognition
@@ -293,10 +293,15 @@ Highlight/ignore ranges are **backend-specific**:
 Meta cards do NOT use Anki's native SRS (`study_answer`). Instead, the IR engine calculates intervals and sets due dates directly via `cards_set_due_date`:
 
 ```
-[Good]   → new_due = today + current_interval * a_factor
-           current_interval updated in org property
-[Again]  → new_due = today + 1 day
+[Good]   → new_interval = current_interval * a_factor
+           new_due = today + new_interval
+           ANKI_IR_INTERVAL := new_interval
+           ANKI_IR_REVIEW_COUNT += 1
+[Again]  → new_due = today + again_interval (default 1 day)
+           ANKI_IR_INTERVAL unchanged (no growth)
+           ANKI_IR_REVIEW_COUNT += 1
 [Postpone] → new_due = today + user_specified_days
+             ANKI_IR_INTERVAL unchanged
 ```
 
 Default values:
@@ -321,6 +326,13 @@ Content cards use the full Anki SRS via a **filtered study deck** approach:
 4. Filtered deck emptied after session
 
 This ensures content cards go through Anki's scheduler correctly while appearing in the IR session flow.
+
+**Filtered deck lifecycle**:
+- Name convention: `IR::_session` (prefixed with `_` to sort after user decks)
+- Created on-demand when the first content card is encountered in the queue (not at session start)
+- Uses existing bridge APIs: `filtered_deck_create` → `study_next` / `study_answer` → `filtered_deck_empty`
+- On session end (normal or quit): `filtered_deck_empty` returns cards to IR deck
+- On session start: detect and empty stale `IR::_session` decks from crashed sessions before building queue
 
 ### 3.9 Priority vs Scheduling — Separation of Concerns
 
