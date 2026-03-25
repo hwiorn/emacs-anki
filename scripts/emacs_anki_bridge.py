@@ -1299,6 +1299,9 @@ class Bridge:
         if not isinstance(spec, dict):
             raise ValueError("spec (or noteTypeSpec) must be an object")
 
+        update_templates = bool(args.get("updateTemplates", True))
+        update_css = bool(args.get("updateCss", True))
+
         note_type_name = str(
             spec.get("name") or spec.get("noteType") or spec.get("notetype") or ""
         ).strip()
@@ -1353,8 +1356,13 @@ class Bridge:
 
         css = str(spec.get("css") or "")
 
+        cache_basis = {
+            "spec": spec,
+            "updateTemplates": update_templates,
+            "updateCss": update_css,
+        }
         try:
-            cache_key = json.dumps(spec, ensure_ascii=False, sort_keys=True)
+            cache_key = json.dumps(cache_basis, ensure_ascii=False, sort_keys=True)
         except Exception:
             cache_key = ""
 
@@ -1412,7 +1420,7 @@ class Bridge:
                 self._models_add_template(models, model, row)
                 template_by_name[template_name] = row
                 updated = True
-            else:
+            elif update_templates:
                 if str(row.get("qfmt") or "") != template["qfmt"]:
                     row["qfmt"] = template["qfmt"]
                     updated = True
@@ -1420,7 +1428,7 @@ class Bridge:
                     row["afmt"] = template["afmt"]
                     updated = True
 
-        if css and str(model.get("css") or "") != css:
+        if update_css and css and str(model.get("css") or "") != css:
             model["css"] = css
             updated = True
 
@@ -1454,7 +1462,13 @@ class Bridge:
         ).strip()
         note_type_spec = self._note_type_spec_from_args(args)
         if isinstance(note_type_spec, dict):
-            ensured = self.note_type_ensure({"spec": note_type_spec})
+            ensured = self.note_type_ensure(
+                {
+                    "spec": note_type_spec,
+                    "updateTemplates": False,
+                    "updateCss": False,
+                }
+            )
             if not note_type_name:
                 note_type_name = str(ensured.get("name") or "").strip()
         if note_type_name:
