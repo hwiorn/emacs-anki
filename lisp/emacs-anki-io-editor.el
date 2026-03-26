@@ -310,9 +310,10 @@ Returns mask plist or nil."
 
 ;;; SVG Building
 
-(defun emacs-anki-io-editor--mask-to-svg (mask &optional selected-p)
+(defun emacs-anki-io-editor--mask-to-svg (mask &optional selected-p ordinal)
   "Convert MASK plist to SVG element string.
-If SELECTED-P, draw with selection highlight."
+If SELECTED-P, draw with selection highlight.
+If ORDINAL is a positive integer, render a number badge on the mask."
   (let ((fill (or (plist-get mask :fill)
                   (bound-and-true-p emacs-anki-io-mask-fill)
                   "#FFEBA2"))
@@ -321,43 +322,69 @@ If SELECTED-P, draw with selection highlight."
         (stroke-w (if selected-p 3
                     (or (bound-and-true-p emacs-anki-io-stroke-width) 3)))
         (opacity (if selected-p "0.7" "0.5")))
-    (let ((shape-svg
-           (pcase (plist-get mask :type)
-             ('rect
-              (format "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
-                      (plist-get mask :x) (plist-get mask :y)
-                      (plist-get mask :width) (plist-get mask :height)
-                      fill opacity stroke stroke-w))
-             ('ellipse
-              (format "<ellipse cx=\"%s\" cy=\"%s\" rx=\"%s\" ry=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
-                      (plist-get mask :cx) (plist-get mask :cy)
-                      (plist-get mask :rx) (plist-get mask :ry)
-                      fill opacity stroke stroke-w))
-             ('path
-              (format "<path d=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
-                      (or (plist-get mask :d) "")
-                      fill opacity stroke stroke-w))
-             ('group
-              (let* ((children-svg (mapconcat
-                                    (lambda (child)
-                                      (emacs-anki-io-editor--mask-to-svg child))
-                                    (plist-get mask :children) "\n"))
-                     (bounds (emacs-anki-io-editor--mask-bounds mask)))
-                (if bounds
-                    (format "%s\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"none\" stroke=\"#0066FF\" stroke-width=\"2\" stroke-dasharray=\"6,3\"/>"
-                            children-svg
-                            (nth 0 bounds) (nth 1 bounds) (nth 2 bounds) (nth 3 bounds))
-                  children-svg)))
-             (_ "")))
-          (label (plist-get mask :label)))
-      (if label
-          (let* ((bounds (emacs-anki-io-editor--mask-bounds mask))
-                 (tx (if bounds (+ (nth 0 bounds) (/ (nth 2 bounds) 2.0)) 0))
-                 (ty (if bounds (+ (nth 1 bounds) (/ (nth 3 bounds) 2.0)) 0)))
-            (concat shape-svg
-                    (format "\n<text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"14\" fill=\"#000\">%s</text>"
-                            tx ty (xml-escape-string label))))
-        shape-svg))))
+    (let* ((shape-svg
+            (pcase (plist-get mask :type)
+              ('rect
+               (format "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+                       (plist-get mask :x) (plist-get mask :y)
+                       (plist-get mask :width) (plist-get mask :height)
+                       fill opacity stroke stroke-w))
+              ('ellipse
+               (format "<ellipse cx=\"%s\" cy=\"%s\" rx=\"%s\" ry=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+                       (plist-get mask :cx) (plist-get mask :cy)
+                       (plist-get mask :rx) (plist-get mask :ry)
+                       fill opacity stroke stroke-w))
+              ('path
+               (format "<path d=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+                       (or (plist-get mask :d) "")
+                       fill opacity stroke stroke-w))
+              ('group
+               (let* ((children-svg (mapconcat
+                                     (lambda (child)
+                                       (emacs-anki-io-editor--mask-to-svg child))
+                                     (plist-get mask :children) "\n"))
+                      (bounds (emacs-anki-io-editor--mask-bounds mask)))
+                 (if bounds
+                     (format "%s\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"none\" stroke=\"#0066FF\" stroke-width=\"2\" stroke-dasharray=\"6,3\"/>"
+                             children-svg
+                             (nth 0 bounds) (nth 1 bounds) (nth 2 bounds) (nth 3 bounds))
+                   children-svg)))
+              (_ "")))
+           (label (plist-get mask :label))
+           (bounds (emacs-anki-io-editor--mask-bounds mask))
+           ;; Group-pending highlight: blue dashed border
+           (shape-svg
+            (let ((in-group-pending
+                   (and emacs-anki-io-editor--group-pending
+                        (cl-find (plist-get mask :id)
+                                 emacs-anki-io-editor--group-pending
+                                 :test (lambda (id m)
+                                         (equal id (plist-get m :id)))))))
+              (if (and in-group-pending bounds)
+                  (concat shape-svg
+                          (format "\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"none\" stroke=\"#0066FF\" stroke-width=\"3\" stroke-dasharray=\"8,4\"/>"
+                                  (nth 0 bounds) (nth 1 bounds)
+                                  (nth 2 bounds) (nth 3 bounds)))
+                shape-svg)))
+           ;; Label text
+           (shape-svg
+            (if label
+                (let* ((tx (if bounds (+ (nth 0 bounds) (/ (nth 2 bounds) 2.0)) 0))
+                       (ty (if bounds (+ (nth 1 bounds) (/ (nth 3 bounds) 2.0)) 0)))
+                  (concat shape-svg
+                          (format "\n<text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"14\" fill=\"#000\">%s</text>"
+                                  tx ty (xml-escape-string label))))
+              shape-svg))
+           ;; Ordinal number badge
+           (shape-svg
+            (if (and ordinal bounds)
+                (let* ((cx (+ (nth 0 bounds) (/ (nth 2 bounds) 2.0)))
+                       (cy (+ (nth 1 bounds) (/ (nth 3 bounds) 2.0))))
+                  (concat shape-svg
+                          (format "\n<circle cx=\"%s\" cy=\"%s\" r=\"12\" fill=\"white\" stroke=\"#333\" stroke-width=\"1.5\"/><text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"14\" font-weight=\"bold\" fill=\"#333\">%d</text>"
+                                  cx cy cx cy ordinal)))
+              shape-svg)))
+      shape-svg)))
 
 (defun emacs-anki-io-editor--selection-handles-svg (mask)
   "Generate SVG selection handles for MASK."
@@ -399,12 +426,14 @@ If SELECTED-P, draw with selection highlight."
                        (emacs-anki-io--file-uri emacs-anki-io-editor--image-path)))
          ;; Mask elements
          (mask-elements
-          (mapconcat
-           (lambda (mask)
-             (emacs-anki-io-editor--mask-to-svg
-              mask (eq mask emacs-anki-io-editor--selected)))
-           emacs-anki-io-editor--masks
-           "\n    "))
+          (let ((idx 0))
+            (mapconcat
+             (lambda (mask)
+               (cl-incf idx)
+               (emacs-anki-io-editor--mask-to-svg
+                mask (eq mask emacs-anki-io-editor--selected) idx))
+             emacs-anki-io-editor--masks
+             "\n    ")))
          ;; UI elements: selection handles + drag preview + path preview
          (ui-parts nil))
     ;; Selection handles
@@ -456,9 +485,12 @@ If SELECTED-P, draw with selection highlight."
 (defun emacs-anki-io-editor--update-mode-line ()
   "Update mode-line with tool and mask info."
   (setq mode-line-format
-        (list (format " Tool: %s | Masks: %d | Mode: %s"
+        (list (format " Tool: %s | Masks: %d%s | Mode: %s"
                       (capitalize (symbol-name emacs-anki-io-editor--current-tool))
                       (length emacs-anki-io-editor--masks)
+                      (if emacs-anki-io-editor--group-pending
+                          (format " (grouping: %d)" (length emacs-anki-io-editor--group-pending))
+                        "")
                       (if (equal emacs-anki-io-editor--mode "ao")
                           "Hide All (ao)" "Hide One (oa)"))))
   (force-mode-line-update))
@@ -644,31 +676,28 @@ If SELECTED-P, draw with selection highlight."
          (setq emacs-anki-io-editor--selected
                (emacs-anki-io-editor--hit-test x y))
          (emacs-anki-io-editor--render))
-       ;; Group pending: check if a new mask was clicked
+       ;; Group pending: toggle clicked mask in/out of pending list
        (when (and emacs-anki-io-editor--group-pending
-                  emacs-anki-io-editor--selected
-                  (not (equal (plist-get emacs-anki-io-editor--group-pending :id)
-                              (plist-get emacs-anki-io-editor--selected :id))))
-         (emacs-anki-io-editor--push-undo)
-         (let* ((id emacs-anki-io-editor--next-id)
-                (pending emacs-anki-io-editor--group-pending)
-                (clicked emacs-anki-io-editor--selected)
-                (pending-id (plist-get pending :id))
+                  emacs-anki-io-editor--selected)
+         (let* ((clicked emacs-anki-io-editor--selected)
                 (clicked-id (plist-get clicked :id))
-                (children (list pending clicked)))
-           (cl-incf emacs-anki-io-editor--next-id)
-           ;; Remove both from masks, add group
-           (setq emacs-anki-io-editor--masks
-                 (cl-remove-if (lambda (m)
-                                 (member (plist-get m :id) (list pending-id clicked-id)))
-                               emacs-anki-io-editor--masks))
-           (setq emacs-anki-io-editor--masks
-                 (append emacs-anki-io-editor--masks
-                         (list (list :id id :type 'group :children children))))
-           (setq emacs-anki-io-editor--group-pending nil
-                 emacs-anki-io-editor--selected nil)
-           (emacs-anki-io-editor--render)
-           (message "Grouped 2 masks")))))))
+                (already (cl-find clicked-id emacs-anki-io-editor--group-pending
+                                  :test (lambda (id m)
+                                          (equal id (plist-get m :id))))))
+           (if already
+               ;; Remove from pending (toggle off)
+               (progn
+                 (setq emacs-anki-io-editor--group-pending
+                       (cl-remove-if (lambda (m)
+                                       (equal (plist-get m :id) clicked-id))
+                                     emacs-anki-io-editor--group-pending))
+                 (message "Removed from group (%d selected)"
+                          (length emacs-anki-io-editor--group-pending)))
+             ;; Add to pending
+             (push (copy-tree clicked) emacs-anki-io-editor--group-pending)
+             (message "Added to group (%d selected, g or RET to confirm)"
+                      (length emacs-anki-io-editor--group-pending)))
+           (emacs-anki-io-editor--render)))))))
 
 ;;; Double-Click Handler
 
@@ -742,18 +771,40 @@ If SELECTED-P, draw with selection highlight."
 ;;; Group
 
 (defun emacs-anki-io-editor-group ()
-  "Group masks: select first mask, press g, click second mask."
+  "Group masks: press g, click masks to add, press g or RET to confirm."
   (interactive)
   (cond
-   ;; Cancel pending group
+   ;; Confirm pending group (2+ masks collected)
+   ((and emacs-anki-io-editor--group-pending
+         (>= (length emacs-anki-io-editor--group-pending) 2))
+    (emacs-anki-io-editor--push-undo)
+    (let* ((id emacs-anki-io-editor--next-id)
+           (children (copy-tree emacs-anki-io-editor--group-pending))
+           (child-ids (mapcar (lambda (m) (plist-get m :id)) children)))
+      (cl-incf emacs-anki-io-editor--next-id)
+      ;; Remove grouped masks from list
+      (setq emacs-anki-io-editor--masks
+            (cl-remove-if (lambda (m) (member (plist-get m :id) child-ids))
+                          emacs-anki-io-editor--masks))
+      ;; Add group
+      (setq emacs-anki-io-editor--masks
+            (append emacs-anki-io-editor--masks
+                    (list (list :id id :type 'group :children children))))
+      (setq emacs-anki-io-editor--group-pending nil
+            emacs-anki-io-editor--selected nil)
+      (emacs-anki-io-editor--render)
+      (message "Grouped %d masks" (length children))))
+   ;; Cancel pending with < 2 masks
    (emacs-anki-io-editor--group-pending
     (setq emacs-anki-io-editor--group-pending nil)
+    (emacs-anki-io-editor--render)
     (message "Group cancelled"))
-   ;; Start grouping with selected mask
+   ;; Start grouping: add selected mask to pending list
    (emacs-anki-io-editor--selected
     (setq emacs-anki-io-editor--group-pending
-          (copy-tree emacs-anki-io-editor--selected))
-    (message "Click another mask to group with (g to cancel)"))
+          (list (copy-tree emacs-anki-io-editor--selected)))
+    (emacs-anki-io-editor--render)
+    (message "Group mode: click more masks, then g or RET to confirm (g with <2 to cancel)"))
    (t (message "Select a mask first, then press g"))))
 
 ;;; Ungroup
@@ -800,7 +851,7 @@ If SELECTED-P, draw with selection highlight."
           (cl-rotatef (nth idx masks) (nth (1- idx) masks))
           (setq emacs-anki-io-editor--masks masks)
           (emacs-anki-io-editor--render)
-          (message "Moved back (%d/%d)" idx (length masks)))))))
+          (message "Cloze order: #%d of %d" idx (length masks)))))))
 
 (defun emacs-anki-io-editor-move-forward ()
   "Move selected mask forward (higher z-order)."
@@ -815,7 +866,7 @@ If SELECTED-P, draw with selection highlight."
           (cl-rotatef (nth idx masks) (nth (1+ idx) masks))
           (setq emacs-anki-io-editor--masks masks)
           (emacs-anki-io-editor--render)
-          (message "Moved forward (%d/%d)" (+ idx 2) (length masks)))))))
+          (message "Cloze order: #%d of %d" (+ idx 2) (length masks)))))))
 
 ;;; Color Customization
 
@@ -918,6 +969,18 @@ If SELECTED-P, draw with selection highlight."
       (when (buffer-live-p origin)
         (pop-to-buffer origin)))))
 
+(defun emacs-anki-io-editor--handle-ret ()
+  "Handle RET: confirm group if pending, or close path."
+  (interactive)
+  (cond
+   ((and emacs-anki-io-editor--group-pending
+         (>= (length emacs-anki-io-editor--group-pending) 2))
+    (emacs-anki-io-editor-group))
+   ((and (eq emacs-anki-io-editor--current-tool 'path)
+         emacs-anki-io-editor--path-points)
+    (emacs-anki-io-editor-close-path))
+   (t (message "Nothing to confirm"))))
+
 ;;; Keymap
 
 (defvar emacs-anki-io-editor-mode-map
@@ -945,7 +1008,7 @@ If SELECTED-P, draw with selection highlight."
     (define-key map (kbd "?") #'emacs-anki-io-editor-help)
     (define-key map (kbd "C-c C-c") #'emacs-anki-io-editor-finish)
     (define-key map (kbd "C-c C-k") #'emacs-anki-io-editor-cancel)
-    (define-key map (kbd "RET") #'emacs-anki-io-editor-close-path)
+    (define-key map (kbd "RET") #'emacs-anki-io-editor--handle-ret)
     (define-key map [down-mouse-1] #'emacs-anki-io-editor--mouse-down)
     (define-key map [mouse-1] #'emacs-anki-io-editor--mouse-up)
     (define-key map [drag-mouse-1] #'emacs-anki-io-editor--mouse-up)
@@ -966,7 +1029,7 @@ If SELECTED-P, draw with selection highlight."
   (setq-local track-mouse t)
   (setq header-line-format
         '(:eval
-          (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [/]order C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
+          (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [/]order(cloze#) C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
                   (if (eq emacs-anki-io-editor--current-tool 'rect) "[R]ect" " [r]ect")
                   (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[E]llipse" " [e]llipse")
                   (if (eq emacs-anki-io-editor--current-tool 'path) "[P]ath" " [p]ath")
