@@ -459,66 +459,25 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
 
 ;;; Built-in IO Cloze Generator
 
-(defun emacs-anki-io--generate-builtin-cloze (masks mode)
-  "Generate Anki built-in IO cloze text from mask list."
+(defun emacs-anki-io--generate-builtin-cloze (masks mode &optional img-width img-height)
+  "Generate Anki built-in IO cloze text from mask list.
+Coordinates are normalized to 0.0-1.0 relative to IMG-WIDTH/IMG-HEIGHT."
   (let ((oa-p (equal mode "oa"))
-        (ordinal 0))
+        (ordinal 0)
+        (w (float (or img-width 1)))
+        (h (float (or img-height 1))))
     (mapconcat
      (lambda (mask)
        (cl-incf ordinal)
        (let* ((type (plist-get mask :type))
-              (fill (or (plist-get mask :fill) emacs-anki-io-mask-fill))
-              (shape-params
-               (pcase type
-                 ('rect
-                  (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
-                          (plist-get mask :x)
-                          (plist-get mask :y)
-                          (plist-get mask :width)
-                          (plist-get mask :height)
-                          fill))
-                 ('ellipse
-                  ;; Convert cx/cy/rx/ry back to left/top/width/height bounding box
-                  (let* ((cx (or (plist-get mask :cx) 0))
-                         (cy (or (plist-get mask :cy) 0))
-                         (rx (or (plist-get mask :rx) 0))
-                         (ry (or (plist-get mask :ry) 0))
-                         (left (truncate (- cx rx)))
-                         (top (truncate (- cy ry)))
-                         (w (truncate (* 2 rx)))
-                         (h (truncate (* 2 ry))))
-                    (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
-                            left top w h fill)))
-                 ('path
-                  ;; Convert path to bounding-box rect
-                  (let* ((d-str (or (plist-get mask :d) ""))
-                         (nums (mapcar #'string-to-number
-                                       (split-string (replace-regexp-in-string "[^0-9.,-]" " " d-str) "[ ,]+" t)))
-                         (xs (cl-loop for i from 0 below (length nums) by 2 collect (nth i nums)))
-                         (ys (cl-loop for i from 1 below (length nums) by 2 collect (nth i nums)))
-                         (min-x (or (and xs (apply #'min xs)) 0))
-                         (min-y (or (and ys (apply #'min ys)) 0))
-                         (max-x (or (and xs (apply #'max xs)) 0))
-                         (max-y (or (and ys (apply #'max ys)) 0)))
-                    (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
-                            min-x min-y (- max-x min-x) (- max-y min-y) fill)))
-                 ('group
-                  ;; Groups not supported in built-in format - use bounding box
-                  (let* ((children (plist-get mask :children))
-                         (bounds (mapcar #'emacs-anki-io--mask-bounding-box children))
-                         (min-x (apply #'min (mapcar #'car bounds)))
-                         (min-y (apply #'min (mapcar #'cadr bounds)))
-                         (max-x (apply #'max (mapcar #'caddr bounds)))
-                         (max-y (apply #'max (mapcar #'cadddr bounds))))
-                    (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
-                            min-x min-y (- max-x min-x) (- max-y min-y) fill)))
-                 (_ (format "fill=%s" fill))))
+              (bounds (emacs-anki-io--mask-bounding-box mask))
+              (left (if bounds (/ (float (nth 0 bounds)) w) 0))
+              (top (if bounds (/ (float (nth 1 bounds)) h) 0))
+              (mw (if bounds (/ (float (- (nth 2 bounds) (nth 0 bounds))) w) 0))
+              (mh (if bounds (/ (float (- (nth 3 bounds) (nth 1 bounds))) h) 0))
               (hideinactive-part (if oa-p ":hideinactive=0" "")))
-         (format "{{c%d::image-occlusion:%s:%s:oi=1%s}}"
-                 ordinal
-                 (symbol-name type)
-                 shape-params
-                 hideinactive-part)))
+         (format "{{c%d::image-occlusion:rect:left=%s:top=%s:width=%s:height=%s:oi=1%s}}"
+                 ordinal left top mw mh hideinactive-part)))
      masks
      "<br>")))
 
@@ -906,8 +865,10 @@ Returns propertized string with image, or nil if rendering not possible."
                (let ((dest (expand-file-name img-name media-dir)))
                  (unless (file-exists-p dest)
                    (copy-file (expand-file-name image-path) dest t))))
-             (let ((cloze-text (emacs-anki-io--generate-builtin-cloze masks io-mode))
-                   (img-tag (format "<img src=\"%s\">" img-name)))
+             (let* ((img-dims (emacs-anki-io--image-dimensions (expand-file-name image-path)))
+                    (cloze-text (emacs-anki-io--generate-builtin-cloze
+                                 masks io-mode (car img-dims) (cdr img-dims)))
+                    (img-tag (format "<img src=\"%s\">" img-name)))
                (list :fields (append (list (cons "Occlusion" cloze-text)
                                            (cons "Image" img-tag))
                                      ;; Include Header, Back Extra, etc. from sub-headings
@@ -1057,7 +1018,9 @@ Opens the mask editor.  On finish, creates cards or org heading."
           (copy-file image-path dest t))))
     (pcase format
       ('builtin
-       (let* ((cloze (emacs-anki-io--generate-builtin-cloze masks mode))
+       (let* ((img-dims (emacs-anki-io--image-dimensions image-path))
+              (cloze (emacs-anki-io--generate-builtin-cloze
+                      masks mode (car img-dims) (cdr img-dims)))
               (fields `(("Occlusion" . ,cloze)
                         ("Image" . ,(format "<img src=\"%s\">" img-name)))))
          (condition-case err
