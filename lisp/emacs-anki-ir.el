@@ -14,6 +14,17 @@
 (require 'emacs-anki-ir-state)
 (require 'emacs-anki-ir-backend)
 
+;;; RPC wrapper
+
+(defun emacs-anki-ir--rpc (api args &optional timeout)
+  "Call bridge API with error handling.
+Returns result on success, nil on error (with user message)."
+  (condition-case err
+      (emacs-anki--rpc api args (or timeout 10))
+    (error
+     (message "[IR] Bridge error on %s: %s" api (error-message-string err))
+     nil)))
+
 ;;; Configuration
 
 (defcustom emacs-anki-ir-deck "IR"
@@ -54,6 +65,9 @@
 (defconst emacs-anki-ir-meta-note-type "IR Meta"
   "Name of the Anki note type for IR meta cards.")
 
+(defvar emacs-anki-ir--meta-model-ensured nil
+  "Non-nil if IR Meta model has been verified this session.")
+
 (defun emacs-anki-ir--meta-model-spec ()
   "Return IR Meta model specification for provisioning.
 Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'."
@@ -83,10 +97,13 @@ Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'."
 
 (defun emacs-anki-ir--ensure-meta-model ()
   "Ensure IR Meta note type exists in Anki.
-Uses `note_type_ensure' with spec wrapper, matching existing ovcloze pattern."
-  (emacs-anki--rpc "note_type_ensure"
-                   `((spec . ,(emacs-anki-ir--meta-model-spec)))
-                   20))
+Caches result to avoid redundant RPC calls within a session."
+  (unless emacs-anki-ir--meta-model-ensured
+    (emacs-anki-ir--rpc "note_type_ensure"
+                        `((spec . ,(emacs-anki-ir--meta-model-spec)))
+                        20)
+    (setq emacs-anki-ir--meta-model-ensured t))
+  t)
 
 ;;; Sync: push org state to Anki, pull Anki state to org
 
@@ -95,7 +112,7 @@ Uses `note_type_ensure' with spec wrapper, matching existing ovcloze pattern."
 CARD is the card alist with at minimum 'noteId."
   (let ((note-id (alist-get 'noteId card)))
     (when note-id
-      (emacs-anki--rpc "note_update"
+      (emacs-anki-ir--rpc "note_update"
                        `((noteId . ,note-id)
                          (fields . ((IRPriority . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50"))
                                     (IRInterval . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_INTERVAL") "1.0"))
@@ -198,7 +215,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                    (IRCreated . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_CREATED")
                                      (format-time-string "%Y-%m-%d")))))
          (fields (append fields (or fields-extra nil)))
-         (result (emacs-anki--rpc "note_create"
+         (result (emacs-anki-ir--rpc "note_create"
                                   `((deck . ,emacs-anki-ir-deck)
                                     (notetype . ,emacs-anki-ir-meta-note-type)
                                     (fields . ,fields)
@@ -281,6 +298,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (interactive)
   (when emacs-anki-ir--session
     (user-error "IR session already active. Use Q to quit first"))
+  (setq emacs-anki-ir--meta-model-ensured nil)
   (message "[IR] Building queue...")
   (let ((queue (emacs-anki-ir--build-queue)))
     ;; Apply type filter if requested
@@ -381,11 +399,13 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
                                                (emacs-anki-ir-session-started-at session))))
            (stats (emacs-anki-ir-session-stats session))
            (total (length (emacs-anki-ir-session-queue session))))
-      (message "[IR] Session complete: %d cards in %.0f min | articles:%d extracts:%d clozes:%d"
+      (message "[IR] Session complete: %d cards in %.0f min | read:%d/%d | extracts:%d clozes:%d qas:%d"
                total (/ elapsed 60.0)
                (or (plist-get stats :articles-read) 0)
+               (or (plist-get stats :extracts-read) 0)
                (or (plist-get stats :extracts-made) 0)
-               (or (plist-get stats :clozes-made) 0)))
+               (or (plist-get stats :clozes-made) 0)
+               (or (plist-get stats :qas-made) 0)))
     (setq emacs-anki-ir--session nil)))
 
 ;;; Header line
@@ -451,12 +471,20 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
     ;; Update org state
     (let ((new-interval (emacs-anki-ir-state--record-good)))
       ;; Set due date in Anki
-      (emacs-anki--rpc "cards_set_due_date"
+      (emacs-anki-ir--rpc "cards_set_due_date"
                        `((cardIds . (,(alist-get 'cardId card)))
                          (days . ,(number-to-string (ceiling new-interval))))
                        10))
     ;; Push updated state to Anki meta card fields
     (emacs-anki-ir--push-state-to-anki card)
+    ;; Increment session stats
+    (let ((stats (emacs-anki-ir-session-stats session))
+          (type (alist-get 'irType card)))
+      (cond
+       ((equal type "article")
+        (plist-put stats :articles-read (1+ (or (plist-get stats :articles-read) 0))))
+       ((equal type "extract")
+        (plist-put stats :extracts-read (1+ (or (plist-get stats :extracts-read) 0))))))
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
@@ -466,12 +494,20 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session)))
     (let ((again-days (emacs-anki-ir-state--record-again)))
-      (emacs-anki--rpc "cards_set_due_date"
+      (emacs-anki-ir--rpc "cards_set_due_date"
                        `((cardIds . (,(alist-get 'cardId card)))
                          (days . ,(number-to-string again-days)))
                        10))
     ;; Push updated state to Anki meta card fields
     (emacs-anki-ir--push-state-to-anki card)
+    ;; Increment session stats
+    (let ((stats (emacs-anki-ir-session-stats session))
+          (type (alist-get 'irType card)))
+      (cond
+       ((equal type "article")
+        (plist-put stats :articles-read (1+ (or (plist-get stats :articles-read) 0))))
+       ((equal type "extract")
+        (plist-put stats :extracts-read (1+ (or (plist-get stats :extracts-read) 0))))))
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
@@ -491,7 +527,7 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session)))
     (emacs-anki-ir-state--set-status "done")
-    (emacs-anki--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
+    (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
     ;; Push updated state to Anki meta card fields
     (emacs-anki-ir--push-state-to-anki card)
     (emacs-anki-ir-state--mark-dirty)
@@ -503,7 +539,7 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session)))
     (emacs-anki-ir-state--set-status "dismissed")
-    (emacs-anki--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
+    (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
     ;; Push updated state to Anki meta card fields
     (emacs-anki-ir--push-state-to-anki card)
     (emacs-anki-ir-state--mark-dirty)
@@ -515,10 +551,12 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session))
               (days (read-number "Postpone days: " 30)))
-    (emacs-anki--rpc "cards_set_due_date"
+    (emacs-anki-ir--rpc "cards_set_due_date"
                      `((cardIds . (,(alist-get 'cardId card)))
                        (days . ,(number-to-string days)))
                      10)
+    (emacs-anki-ir--push-state-to-anki card)
+    (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
 ;;;###autoload
@@ -534,16 +572,17 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
     (unless (member status '("done" "dismissed"))
       (user-error "Status is '%s', not done or dismissed" status))
     (let ((card-id (string-to-number ir-id)))
-      (emacs-anki--rpc "cards_unsuspend" `((cardIds . (,card-id))) 10)
+      (emacs-anki-ir--rpc "cards_unsuspend" `((cardIds . (,card-id))) 10)
       ;; Set due to today so it appears in next session
-      (emacs-anki--rpc "cards_set_due_date" `((cardIds . (,card-id)) (days . "0")) 10)
+      (emacs-anki-ir--rpc "cards_set_due_date" `((cardIds . (,card-id)) (days . "0")) 10)
       (emacs-anki-ir-state--set-status "active")
-      ;; Push updated status to Anki
-      (when-let* ((note-id-result (emacs-anki--rpc "browser_search"
-                                                    `((query . ,(format "cid:%d" card-id)))
-                                                    10)))
-        ;; note_update if we can resolve noteId
-        )
+      ;; Push updated status to Anki via push-state-to-anki
+      (when-let* ((card-info (emacs-anki-ir--rpc "browser_card"
+                                                  `((cardId . ,card-id))
+                                                  10))
+                  (_valid (listp card-info))
+                  (note-id (alist-get 'noteId card-info)))
+        (emacs-anki-ir--push-state-to-anki `((noteId . ,note-id))))
       (emacs-anki-ir-state--mark-dirty)
       (message "Reactivated: %s" (org-get-heading t t t t)))))
 
@@ -578,12 +617,12 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (when card-id
             ;; Write back card ID to the extract heading
             (save-excursion
-              (when (org-id-find child-id 'marker)
-                (goto-char (org-id-find child-id 'marker))
+              (when-let* ((marker (org-id-find child-id 'marker)))
+                (goto-char marker)
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID"
                                                (number-to-string card-id))))
             ;; Set initial due date
-            (emacs-anki--rpc "cards_set_due_date"
+            (emacs-anki-ir--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
                                (days . ,(number-to-string (ceiling emacs-anki-ir-extract-initial-interval))))
                              10)))
@@ -592,6 +631,9 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
         ;; Update read-point
         (emacs-anki-ir-backend-set-read-point backend nil)
         (emacs-anki-ir-state--mark-dirty)
+        ;; Increment session stats
+        (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
+          (plist-put stats :extracts-made (1+ (or (plist-get stats :extracts-made) 0))))
         (deactivate-mark)
         (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))))))
 
@@ -610,8 +652,8 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
         (when child-id
           ;; Override priority and interval on the child heading
           (save-excursion
-            (when (org-id-find child-id 'marker)
-              (goto-char (org-id-find child-id 'marker))
+            (when-let* ((marker (org-id-find child-id 'marker)))
+              (goto-char marker)
               (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY"
                                              (number-to-string priority))
               (emacs-anki-ir-state--set-prop "ANKI_IR_INTERVAL"
@@ -632,11 +674,11 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                              (RefSource . ,(or ref-source ""))))))
             (when card-id
               (save-excursion
-                (when (org-id-find child-id 'marker)
-                  (goto-char (org-id-find child-id 'marker))
+                (when-let* ((marker (org-id-find child-id 'marker)))
+                  (goto-char marker)
                   (emacs-anki-ir-state--set-prop "ANKI_IR_ID"
                                                  (number-to-string card-id))))
-              (emacs-anki--rpc "cards_set_due_date"
+              (emacs-anki-ir--rpc "cards_set_due_date"
                                `((cardIds . (,card-id))
                                  (days . ,(number-to-string (ceiling interval))))
                                10)))
@@ -682,6 +724,9 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (insert cloze-text "\n")))
       (emacs-anki-ir-backend-set-read-point backend nil)
       (emacs-anki-ir-state--mark-dirty)
+      ;; Increment session stats
+      (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
+        (plist-put stats :clozes-made (1+ (or (plist-get stats :clozes-made) 0))))
       (deactivate-mark)
       (message "Cloze created for: %s" keyword))))
 
@@ -712,6 +757,9 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (org-end-of-meta-data t)
           (insert "** Front\n" question "\n** Back\n" answer-text "\n")))
       (emacs-anki-ir-state--mark-dirty)
+      ;; Increment session stats
+      (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
+        (plist-put stats :qas-made (1+ (or (plist-get stats :qas-made) 0))))
       (deactivate-mark)
       (message "QA created: %s" (truncate-string-to-width question 40 nil nil "...")))))
 
@@ -831,6 +879,9 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (let* ((current (string-to-number (or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50")))
          (new-val (max 0 (- current emacs-anki-ir-priority-step))))
     (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
+    (when-let* ((card (and emacs-anki-ir--session
+                           (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
+      (setf (alist-get 'irPriority card) new-val))
     (emacs-anki-ir-state--mark-dirty)
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
@@ -841,6 +892,9 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (let* ((current (string-to-number (or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50")))
          (new-val (min 100 (+ current emacs-anki-ir-priority-step))))
     (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
+    (when-let* ((card (and emacs-anki-ir--session
+                           (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
+      (setf (alist-get 'irPriority card) new-val))
     (emacs-anki-ir-state--mark-dirty)
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
@@ -880,7 +934,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                         `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
           (when card-id
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-            (emacs-anki--rpc "cards_set_due_date"
+            (emacs-anki-ir--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
                                (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                              10)))
@@ -914,7 +968,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                         `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
           (when card-id
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-            (emacs-anki--rpc "cards_set_due_date"
+            (emacs-anki-ir--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
                                (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                              10)))
@@ -939,7 +993,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
             (when card-id
               (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-              (emacs-anki--rpc "cards_set_due_date"
+              (emacs-anki-ir--rpc "cards_set_due_date"
                                `((cardIds . (,card-id))
                                  (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                10)))
@@ -961,7 +1015,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                             `((SourcePath . ,rel-path)))))
               (when card-id
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-                (emacs-anki--rpc "cards_set_due_date"
+                (emacs-anki-ir--rpc "cards_set_due_date"
                                  `((cardIds . (,card-id))
                                    (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                  10)))
@@ -988,7 +1042,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                             `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
               (when card-id
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-                (emacs-anki--rpc "cards_set_due_date"
+                (emacs-anki-ir--rpc "cards_set_due_date"
                                  `((cardIds . (,card-id))
                                    (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                  10)))
@@ -1034,7 +1088,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                             (RefSource . ,url)))))
             (when card-id
               (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-              (emacs-anki--rpc "cards_set_due_date"
+              (emacs-anki-ir--rpc "cards_set_due_date"
                                `((cardIds . (,card-id))
                                  (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                10))))
@@ -1055,7 +1109,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                                                       `((SourcePath . ,doc)))))
         (when card-id
           (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-          (emacs-anki--rpc "cards_set_due_date"
+          (emacs-anki-ir--rpc "cards_set_due_date"
                            `((cardIds . (,card-id))
                              (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                            10)))
@@ -1101,7 +1155,7 @@ Reports mismatches: missing meta cards, orphaned properties, field differences."
                      org-items)))))))
     ;; Phase 2: Fetch Anki-side IR cards
     (condition-case err
-        (setq anki-cards (emacs-anki--rpc "browser_search"
+        (setq anki-cards (emacs-anki-ir--rpc "browser_search"
                                           `((query . ,(format "\"deck:%s\"" emacs-anki-ir-deck)))
                                           30))
       (error (push (format "Bridge error: %s" (error-message-string err)) issues)))
