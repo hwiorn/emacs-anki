@@ -4805,11 +4805,7 @@
 ;; Note type specs
 
 (ert-deftest emacs-anki-io-note-type-spec-builtin ()
-  (let ((spec (emacs-anki-io-note-type-spec 'builtin)))
-    (should (equal (alist-get 'name spec) "Image Occlusion"))
-    (should (equal (alist-get 'type spec) "cloze"))
-    (should (member "Occlusion" (alist-get 'fields spec)))
-    (should (member "Image" (alist-get 'fields spec)))))
+  (should-not (emacs-anki-io-note-type-spec 'builtin)))
 
 (ert-deftest emacs-anki-io-note-type-spec-ioe ()
   (let ((spec (emacs-anki-io-note-type-spec 'ioe)))

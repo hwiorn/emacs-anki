@@ -39,6 +39,51 @@
   "Mask stroke width in pixels."
   :type 'integer :group 'emacs-anki)
 
+;;; Image Dimensions
+
+(defun emacs-anki-io--image-dimensions (path)
+  "Get image dimensions (width . height) from file at PATH.
+Works in headless mode by reading file headers or using external tools."
+  (or
+   ;; Try Emacs image-size first (works in GUI)
+   (ignore-errors
+     (let ((size (image-size (create-image path nil nil) t)))
+       (when (and size (> (car size) 0) (> (cdr size) 0))
+         size)))
+   ;; Try reading PNG header (bytes 16-23 of IHDR chunk)
+   (when (string-match-p "\\.png\\'" (downcase path))
+     (ignore-errors
+       (with-temp-buffer
+         (set-buffer-multibyte nil)
+         (insert-file-contents-literally path nil 0 32)
+         (when (>= (buffer-size) 24)
+           (let ((w (+ (ash (char-after 17) 24)
+                       (ash (char-after 18) 16)
+                       (ash (char-after 19) 8)
+                       (char-after 20)))
+                 (h (+ (ash (char-after 21) 24)
+                       (ash (char-after 22) 16)
+                       (ash (char-after 23) 8)
+                       (char-after 24))))
+             (when (and (> w 0) (> h 0) (< w 100000) (< h 100000))
+               (cons w h)))))))
+   ;; Try `file` command as fallback
+   (ignore-errors
+     (let ((output (shell-command-to-string
+                    (format "file -b %s" (shell-quote-argument path)))))
+       (when (string-match "\\([0-9]+\\) *x *\\([0-9]+\\)" output)
+         (cons (string-to-number (match-string 1 output))
+               (string-to-number (match-string 2 output))))))
+   ;; Try `identify` (ImageMagick)
+   (ignore-errors
+     (let ((output (shell-command-to-string
+                    (format "identify -format '%%wx%%h' %s" (shell-quote-argument path)))))
+       (when (string-match "\\([0-9]+\\)x\\([0-9]+\\)" output)
+         (cons (string-to-number (match-string 1 output))
+               (string-to-number (match-string 2 output))))))
+   ;; Final fallback
+   (cons 800 600)))
+
 ;;; UUID Generation
 
 (defun emacs-anki-io--generate-uuid ()
@@ -557,18 +602,8 @@ else { mask.addEventListener('load', loaded); }
 .io-field-descr { font-size: 0.8em; color: #888; }
 #io-revl-btn { margin-top: 0.5em; }"))))
       (_
-       ;; builtin / default
-       (let ((note-name (or name "Image Occlusion")))
-         (list
-          (cons 'name note-name)
-          (cons 'type "cloze")
-          (cons 'fields '("Occlusion" "Image" "Header" "Back Extra" "Comments"))
-          (cons 'templates
-                (list
-                 (list (cons 'name "Cloze")
-                       (cons 'qfmt "{{cloze:Occlusion}}")
-                       (cons 'afmt "{{cloze:Occlusion}}<br>{{Back Extra}}"))))
-          (cons 'css "")))))))
+       ;; builtin: use Anki's native "Image Occlusion" type, no provisioning needed
+       nil))))
 
 ;;; SVG Compositing for Study Rendering
 
@@ -741,7 +776,7 @@ Returns propertized string with image, or nil if rendering not possible."
                    target-idx card-ord))))
         ;; Get image dimensions if not from SVG
         (unless (and img-width img-height)
-          (let ((size (ignore-errors (image-size (create-image image-path nil nil) t))))
+          (let ((size (emacs-anki-io--image-dimensions image-path)))
             (setq img-width (or (and size (car size)) 800)
                   img-height (or (and size (cdr size)) 600))))
         ;; Terminal fallback
@@ -865,7 +900,7 @@ Returns propertized string with image, or nil if rendering not possible."
            (let* ((uuid (emacs-anki-io--generate-uuid))
                   (img-name (file-name-nondirectory image-path))
                   (img-tag (format "<img src=\"%s\">" img-name))
-                  (img-size (ignore-errors (image-size (create-image (expand-file-name image-path) nil nil) t)))
+                  (img-size (emacs-anki-io--image-dimensions (expand-file-name image-path)))
                   (width (or (and img-size (car img-size)) 800))
                   (height (or (and img-size (cdr img-size)) 600))
                   (svgs (emacs-anki-io--generate-mask-svgs masks io-mode uuid width height))
@@ -1011,12 +1046,11 @@ Opens the mask editor.  On finish, creates cards or org heading."
          (emacs-anki--rpc "note_create"
                           `((deck . ,(or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
                             (noteType . "Image Occlusion")
-                            (fields . ,fields)
-                            (noteTypeSpec . ,(emacs-anki-io-note-type-spec 'builtin))))
+                            (fields . ,fields)))
          (message "Created Image Occlusion card with %d masks (built-in format)" (length masks))))
       ('ioe
        (let* ((uuid (emacs-anki-io--generate-uuid))
-              (img-size (ignore-errors (image-size (create-image image-path nil nil) t)))
+              (img-size (emacs-anki-io--image-dimensions image-path))
               (width (or (and img-size (car img-size)) 800))
               (height (or (and img-size (cdr img-size)) 600))
               (svgs (emacs-anki-io--generate-mask-svgs masks mode uuid width height))
