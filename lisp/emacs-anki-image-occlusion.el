@@ -520,7 +520,7 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                  shape-params
                  hideinactive-part)))
      masks
-     "")))
+     "<br>")))
 
 ;;; Note Type Specs
 
