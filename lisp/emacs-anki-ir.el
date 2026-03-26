@@ -328,7 +328,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
       ;; Set due date in Anki
       (emacs-anki--rpc "cards_set_due_date"
                        `((cardIds . (,(alist-get 'cardId card)))
-                         (due . ,(format "+%dd" (ceiling new-interval))))
+                         (days . ,(number-to-string (ceiling new-interval))))
                        10))
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
@@ -341,7 +341,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
     (let ((again-days (emacs-anki-ir-state--record-again)))
       (emacs-anki--rpc "cards_set_due_date"
                        `((cardIds . (,(alist-get 'cardId card)))
-                         (due . ,(format "+%dd" again-days)))
+                         (days . ,(number-to-string again-days)))
                        10))
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
@@ -384,7 +384,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
               (days (read-number "Postpone days: " 30)))
     (emacs-anki--rpc "cards_set_due_date"
                      `((cardIds . (,(alist-get 'cardId card)))
-                       (due . ,(format "+%dd" days)))
+                       (days . ,(number-to-string days)))
                      10)
     (emacs-anki-ir--advance)))
 
@@ -466,7 +466,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                                                  (number-to-string card-id))))
               (emacs-anki--rpc "cards_set_due_date"
                                `((cardIds . (,card-id))
-                                 (due . ,(format "+%dd" (ceiling interval))))
+                                 (days . ,(number-to-string (ceiling interval))))
                                10)))
           (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
           (emacs-anki-ir-backend-set-read-point backend nil)
@@ -709,7 +709,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
             (emacs-anki--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
-                               (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                              10)))
         (save-buffer)
         (message "Imported article: %s" title)))))
@@ -741,7 +741,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
             (emacs-anki--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
-                               (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                              10)))
         (save-buffer)
         (message "Imported buffer: %s" title)))))
@@ -766,7 +766,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
               (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
               (emacs-anki--rpc "cards_set_due_date"
                                `((cardIds . (,card-id))
-                                 (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                                 (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                10)))
           (save-buffer)
           (message "Imported org article: %s" title))))
@@ -788,7 +788,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
                 (emacs-anki--rpc "cards_set_due_date"
                                  `((cardIds . (,card-id))
-                                   (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                                   (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                  10)))
             (save-buffer)
             (message "Imported %s article: %s" ext title)))))
@@ -813,7 +813,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
                 (emacs-anki--rpc "cards_set_due_date"
                                  `((cardIds . (,card-id))
-                                   (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                                   (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                  10)))
             (save-buffer)
             (message "Imported file: %s" title))))))))
@@ -848,7 +848,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
             (emacs-anki--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
-                               (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                              10)))
         (save-buffer)
         (message "Imported URL: %s" title)))))
@@ -869,7 +869,7 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
           (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
           (emacs-anki--rpc "cards_set_due_date"
                            `((cardIds . (,card-id))
-                             (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                             (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                            10)))
       (emacs-anki-ir-state--mark-dirty)
       (message "Registered org-noter article: %s" title))))
