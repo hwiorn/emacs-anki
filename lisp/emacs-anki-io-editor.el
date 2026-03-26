@@ -486,9 +486,11 @@ If ORDINAL is a positive integer, render a number badge on the mask."
                      (vscroll-px (or (window-vscroll win t) 0))
                      (scroll-svg-x (/ hscroll-px sc))
                      (scroll-svg-y (/ vscroll-px sc))
-                     ;; Position minimap at top-left of visible area
-                     (mx (+ scroll-svg-x 10))
-                     (my (+ scroll-svg-y 10))
+                     ;; Position minimap at top-left of visible area, clamped to SVG bounds
+                     (mx (max 0 (min (+ scroll-svg-x 10)
+                                     (- w minimap-w 5))))
+                     (my (max 0 (min (+ scroll-svg-y 10)
+                                     (- h minimap-h 5))))
                      ;; Viewport indicator on minimap
                      (win-w (window-pixel-width win))
                      (win-h (window-pixel-height win))
