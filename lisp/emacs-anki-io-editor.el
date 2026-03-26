@@ -52,9 +52,12 @@
 
 ;;; Coordinate Transform
 
-(defun emacs-anki-io-editor--pixel-to-svg (event)
-  "Convert mouse EVENT to SVG coordinates (x . y)."
-  (let* ((posn (event-start event))
+(defun emacs-anki-io-editor--pixel-to-svg (event &optional use-end)
+  "Convert mouse EVENT to SVG coordinates (x . y).
+When USE-END is non-nil, use `event-end' (for drag release position)."
+  (let* ((posn (if (and use-end (event-end event))
+                   (event-end event)
+                 (event-start event)))
          (xy (posn-x-y posn))
          (px (car xy))
          (py (cdr xy))
@@ -586,7 +589,7 @@ If SELECTED-P, draw with selection highlight."
 (defun emacs-anki-io-editor--mouse-up (event)
   "Handle mouse button release EVENT."
   (interactive "e")
-  (let* ((coord (emacs-anki-io-editor--pixel-to-svg event))
+  (let* ((coord (emacs-anki-io-editor--pixel-to-svg event t))
          (x (car coord))
          (y (cdr coord)))
     (pcase emacs-anki-io-editor--current-tool
