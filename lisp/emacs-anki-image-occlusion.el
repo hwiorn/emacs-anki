@@ -438,10 +438,10 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                          (cy (or (plist-get mask :cy) 0))
                          (rx (or (plist-get mask :rx) 0))
                          (ry (or (plist-get mask :ry) 0))
-                         (left (- cx rx))
-                         (top (- cy ry))
-                         (w (* 2 rx))
-                         (h (* 2 ry)))
+                         (left (truncate (- cx rx)))
+                         (top (truncate (- cy ry)))
+                         (w (truncate (* 2 rx)))
+                         (h (truncate (* 2 ry))))
                     (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
                             left top w h fill)))
                  ('path
