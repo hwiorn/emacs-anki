@@ -77,5 +77,18 @@
       (goto-char (point-min))
       (should (equal (org-entry-get nil "ANKI_IR_READ_POINT") pos)))))
 
+;; Backend loading tests (verify files load without errors)
+(ert-deftest emacs-anki-ir-backend-test-pdf-loads ()
+  "Test PDF backend file loads without errors."
+  (should (require 'emacs-anki-ir-backend-pdf nil t)))
+
+(ert-deftest emacs-anki-ir-backend-test-epub-loads ()
+  "Test EPUB backend file loads without errors."
+  (should (require 'emacs-anki-ir-backend-epub nil t)))
+
+(ert-deftest emacs-anki-ir-backend-test-eww-loads ()
+  "Test EWW backend file loads without errors."
+  (should (require 'emacs-anki-ir-backend-eww nil t)))
+
 (provide 'emacs-anki-ir-backend-test)
 ;;; emacs-anki-ir-backend-test.el ends here
