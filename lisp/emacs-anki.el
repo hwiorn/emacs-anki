@@ -6386,7 +6386,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                            default-note-type
                          note-type-entry))
             (export-html (and (emacs-anki--org-field-format-enabled-p)
-                              (not (eq style 'ovcloze))))
+                              (not (memq style '(ovcloze image-occlusion)))))
             (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
             (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
                                    (emacs-anki--org-overlap-settings-from-entry)))
@@ -6395,7 +6395,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                ('ovcloze (emacs-anki--org-subtree-fields-ovcloze overlap-settings))
                ('overlapper (emacs-anki--org-subtree-fields-overlapper overlap-settings))
                ('lpcg (emacs-anki--org-subtree-fields-lpcg overlap-settings))
-               ('image-occlusion (emacs-anki-io--org-subtree-fields))
+               ('image-occlusion
+                (require 'emacs-anki-image-occlusion)
+                (emacs-anki-io--org-subtree-fields))
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))

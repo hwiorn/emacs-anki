@@ -45,6 +45,8 @@
   "Original mask plist before move.")
 (defvar-local emacs-anki-io-editor--drag-handle nil
   "Handle being dragged for resize, or nil.  One of: nw ne sw se.")
+(defvar-local emacs-anki-io-editor--origin-buffer nil
+  "Buffer from which the editor was opened.")
 
 ;;; Coordinate Transform
 
@@ -121,6 +123,15 @@ Handles M, L commands and basic coordinate pairs."
        (when (and xs ys)
          (let ((min-x (apply #'min xs)) (min-y (apply #'min ys))
                (max-x (apply #'max xs)) (max-y (apply #'max ys)))
+           (list min-x min-y (- max-x min-x) (- max-y min-y))))))
+    ('group
+     (let* ((children (plist-get mask :children))
+            (child-bounds (delq nil (mapcar #'emacs-anki-io-editor--mask-bounds children))))
+       (when child-bounds
+         (let ((min-x (apply #'min (mapcar (lambda (b) (nth 0 b)) child-bounds)))
+               (min-y (apply #'min (mapcar (lambda (b) (nth 1 b)) child-bounds)))
+               (max-x (apply #'max (mapcar (lambda (b) (+ (nth 0 b) (nth 2 b))) child-bounds)))
+               (max-y (apply #'max (mapcar (lambda (b) (+ (nth 1 b) (nth 3 b))) child-bounds))))
            (list min-x min-y (- max-x min-x) (- max-y min-y))))))
     (_ nil)))
 
@@ -223,6 +234,14 @@ Returns mask plist or nil."
                      (max-y (apply #'max (mapcar #'cdr points))))
                  (when (and (>= x min-x) (<= x max-x)
                             (>= y min-y) (<= y max-y))
+                   (setq found mask))))))
+          ('group
+           (let ((bounds (emacs-anki-io-editor--mask-bounds mask)))
+             (when bounds
+               (let ((bx (nth 0 bounds)) (by (nth 1 bounds))
+                     (bw (nth 2 bounds)) (bh (nth 3 bounds)))
+                 (when (and (>= x bx) (<= x (+ bx bw))
+                            (>= y by) (<= y (+ by bh)))
                    (setq found mask)))))))))
     found))
 
@@ -245,7 +264,12 @@ Returns mask plist or nil."
                                        (cons (+ (car p) dx) (+ (cdr p) dy)))
                                      points)))
              (plist-put moved :points new-points)
-             (plist-put moved :d (emacs-anki-io-editor--points-to-svg-d new-points)))))))
+             (plist-put moved :d (emacs-anki-io-editor--points-to-svg-d new-points))))))
+      ('group
+       (plist-put moved :children
+                  (mapcar (lambda (child)
+                            (emacs-anki-io-editor--move-mask child dx dy))
+                          (plist-get moved :children)))))
     moved))
 
 ;;; Undo / Redo
@@ -756,15 +780,32 @@ If SELECTED-P, draw with selection highlight."
       (user-error "No significant masks remain after filtering"))
     (let ((masks filtered)
           (mode emacs-anki-io-editor--mode)
-          (cb emacs-anki-io-editor--callback))
+          (cb emacs-anki-io-editor--callback)
+          (origin emacs-anki-io-editor--origin-buffer))
       (kill-buffer)
-      (when cb (funcall cb masks mode)))))
+      (when cb (funcall cb masks mode))
+      (when (buffer-live-p origin)
+        (pop-to-buffer origin)))))
+
+(defun emacs-anki-io-editor-help ()
+  "Show help for the IO mask editor."
+  (interactive)
+  (message (concat
+            "IO Mask Editor: "
+            "[r]ect [e]llipse [p]ath [s]elect | "
+            "[d]elete [g]roup [l]abel [c]olor [m]ode | "
+            "C-z undo, C-S-z redo | "
+            "+/- zoom, 0 reset | "
+            "C-c C-c finish, C-c C-k cancel")))
 
 (defun emacs-anki-io-editor-cancel ()
   "Cancel editing without saving."
   (interactive)
   (when (yes-or-no-p "Discard masks and cancel? ")
-    (kill-buffer)))
+    (let ((origin emacs-anki-io-editor--origin-buffer))
+      (kill-buffer)
+      (when (buffer-live-p origin)
+        (pop-to-buffer origin)))))
 
 ;;; Keymap
 
@@ -787,11 +828,13 @@ If SELECTED-P, draw with selection highlight."
     (define-key map (kbd "=") #'emacs-anki-io-editor-zoom-in)
     (define-key map (kbd "0") #'emacs-anki-io-editor-zoom-reset)
     (define-key map "c" #'emacs-anki-io-editor-change-color)
+    (define-key map (kbd "?") #'emacs-anki-io-editor-help)
     (define-key map (kbd "C-c C-c") #'emacs-anki-io-editor-finish)
     (define-key map (kbd "C-c C-k") #'emacs-anki-io-editor-cancel)
     (define-key map (kbd "RET") #'emacs-anki-io-editor-close-path)
     (define-key map [down-mouse-1] #'emacs-anki-io-editor--mouse-down)
     (define-key map [mouse-1] #'emacs-anki-io-editor--mouse-up)
+    (define-key map [drag-mouse-1] #'emacs-anki-io-editor--mouse-up)
     (define-key map [double-mouse-1] #'emacs-anki-io-editor--handle-double-click)
     (define-key map [mouse-movement] #'emacs-anki-io-editor--mouse-move)
     map)
@@ -809,12 +852,12 @@ If SELECTED-P, draw with selection highlight."
   (setq-local track-mouse t)
   (setq header-line-format
         '(:eval
-          (format " %s %s %s %s | [d]el [g]roup [l]abel | Mode: %s | C-c C-c finish | C-c C-k cancel"
+          (format " %s %s %s %s | [d]el [g]roup [l]abel [c]olor | [m]ode: %s | undo:C-z redo:C-S-z | zoom:+/-/0 | C-c C-c | C-c C-k | [?]help"
                   (if (eq emacs-anki-io-editor--current-tool 'rect) "[RECT]" " rect ")
                   (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[ELLIPSE]" " ellipse ")
                   (if (eq emacs-anki-io-editor--current-tool 'path) "[PATH]" " path ")
                   (if (eq emacs-anki-io-editor--current-tool 'select) "[SELECT]" " select ")
-                  (if (equal emacs-anki-io-editor--mode "ao") "Hide All (ao)" "Hide One (oa)")))))
+                  (if (equal emacs-anki-io-editor--mode "ao") "Hide All" "Hide One")))))
 
 ;;; Entry Point
 
@@ -828,7 +871,8 @@ CALLBACK is called with (masks mode) on finish."
   (unless (image-type-available-p 'svg)
     (user-error "Cannot open editor: SVG image support not available"))
   ;; Get image dimensions
-  (let* ((img (create-image image-path nil nil))
+  (let* ((origin-buf (current-buffer))
+         (img (create-image image-path nil nil))
          (size (image-size img t))
          (img-w (car size))
          (img-h (cdr size))
@@ -873,7 +917,8 @@ CALLBACK is called with (masks mode) on finish."
             emacs-anki-io-editor--path-points nil
             emacs-anki-io-editor--move-start nil
             emacs-anki-io-editor--move-orig nil
-            emacs-anki-io-editor--drag-handle nil)
+            emacs-anki-io-editor--drag-handle nil
+            emacs-anki-io-editor--origin-buffer origin-buf)
       ;; Create overlay
       (let ((ov (make-overlay (point-min) (point-max) nil t nil)))
         (overlay-put ov 'keymap emacs-anki-io-editor-mode-map)

@@ -921,15 +921,22 @@ Opens the mask editor.  On finish, creates cards or org heading."
                                         (or (file-directory-p f)
                                             (member (downcase (or (file-name-extension f) ""))
                                                     '("png" "jpg" "jpeg" "gif" "bmp" "webp")))))))
-         (in-org (derived-mode-p 'org-mode)))
+         (in-org (derived-mode-p 'org-mode))
+         (origin-buffer (current-buffer))
+         (origin-marker (copy-marker (point))))
     (unless (file-exists-p image-path)
       (user-error "Image file not found: %s" image-path))
     (emacs-anki-io-editor-open
      image-path nil emacs-anki-io-default-mode
      (lambda (masks mode)
        (if in-org
-           (emacs-anki-io--insert-org-heading image-path masks mode)
-         (emacs-anki-io--create-cards-direct image-path masks mode))))))
+           (with-current-buffer (marker-buffer origin-marker)
+             (goto-char origin-marker)
+             (emacs-anki-io--insert-org-heading image-path masks mode))
+         (emacs-anki-io--create-cards-direct image-path masks mode))
+       ;; Return focus to original buffer
+       (when (buffer-live-p origin-buffer)
+         (pop-to-buffer origin-buffer))))))
 
 (defun emacs-anki-io--insert-org-heading (image-path masks mode)
   "Insert an org heading with IO metadata for IMAGE-PATH, MASKS, MODE."
