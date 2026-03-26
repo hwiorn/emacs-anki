@@ -9,12 +9,20 @@
 (require 'emacs-anki-ir-backend)
 
 (defface emacs-anki-ir-epub-highlight-face
-  '((t :background "#ffffcc" :extend t))
+  '((((class color) (background light))
+     :background "#ffffcc" :extend t)
+    (((class color) (background dark))
+     :background "#3a3a00" :extend t)
+    (t :underline t))
   "Face for IR highlighted text in EPUB."
   :group 'emacs-anki-ir)
 
 (defface emacs-anki-ir-epub-ignore-face
-  '((t :foreground "#999999" :strike-through t))
+  '((((class color) (background light))
+     :foreground "#999999" :strike-through t)
+    (((class color) (background dark))
+     :foreground "#666666" :strike-through t)
+    (t :strike-through t))
   "Face for IR ignored text in EPUB."
   :group 'emacs-anki-ir)
 

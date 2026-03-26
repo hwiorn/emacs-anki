@@ -303,7 +303,11 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (user-error "IR session already active. Use Q to quit first"))
   (setq emacs-anki-ir--meta-model-ensured nil)
   (message "[IR] Building queue...")
-  (let ((queue (emacs-anki-ir--build-queue)))
+  (let ((queue (condition-case err
+                   (emacs-anki-ir--build-queue)
+                 (error
+                  (user-error "[IR] Cannot reach Anki: %s. Start bridge with M-x emacs-anki-start"
+                              (error-message-string err))))))
     ;; Apply type filter if requested
     (when type-filter
       (setq queue (cl-remove-if-not
@@ -313,7 +317,14 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (when emacs-anki-ir-session-max-items
       (setq queue (seq-take queue emacs-anki-ir-session-max-items)))
     (if (null queue)
-        (message "[IR] No due cards found.")
+        (message "[IR] No due cards found. Import articles with M-x emacs-anki-ir-import-file")
+      ;; Show queue preview and confirm
+      (let ((article-count (cl-count "article" queue :key (lambda (c) (alist-get 'irType c)) :test #'equal))
+            (extract-count (cl-count "extract" queue :key (lambda (c) (alist-get 'irType c)) :test #'equal))
+            (total (length queue)))
+        (unless (y-or-n-p (format "[IR] %d items due (%d articles, %d extracts). Start session? "
+                                  total article-count extract-count))
+          (user-error "Session cancelled")))
       (setq emacs-anki-ir--session
             (make-emacs-anki-ir-session
              :queue queue
@@ -439,6 +450,10 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
             (goto-char (point-min))
             (special-mode)))
         (pop-to-buffer buf)))
+    ;; Kill IR utility buffers
+    (dolist (buf-name '("*IR Tree*" "*IR Help*" "*IR Info*"))
+      (when-let* ((buf (get-buffer buf-name)))
+        (kill-buffer buf)))
     (setq emacs-anki-ir--session nil)))
 
 ;;; Header line
@@ -454,7 +469,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
            (priority (or (alist-get 'irPriority card) "?"))
            (count (or (alist-get 'irReviewCount card) 0))
            (ref-title (or (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE") "")))
-      (format " [IR] %s %d/%d | P:%s | #%s%s "
+      (format " [IR] %s %d/%d | Pri:%s | Rev:%s%s "
               (capitalize ir-type) idx total priority count
               (if (string-empty-p ref-title) ""
                 (format " | %s" (truncate-string-to-width ref-title 40 nil nil "...")))))))
@@ -492,7 +507,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (define-key map (kbd "C-c n") #'emacs-anki-ir-next)
     (define-key map (kbd "C-c N") #'emacs-anki-ir-previous)
     ;; Quick access
-    (define-key map (kbd ",") #'emacs-anki-ir-menu)
+    (define-key map (kbd "`") #'emacs-anki-ir-menu)
     (define-key map (kbd "C-c i ?") #'emacs-anki-ir-help)
     (define-key map (kbd "C-c Q") #'emacs-anki-ir-quit)
     map))
@@ -568,26 +583,28 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
 (defun emacs-anki-ir-done ()
   "Mark article Done: suspend meta card, preserve children."
   (interactive)
-  (when-let* ((session emacs-anki-ir--session)
-              (card (emacs-anki-ir-session-current-card session)))
-    (emacs-anki-ir-state--set-status "done")
-    (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
-    ;; Push updated state to Anki meta card fields
-    (emacs-anki-ir--push-state-to-anki card)
-    (emacs-anki-ir-state--mark-dirty)
-    (emacs-anki-ir--advance)))
+  (when (y-or-n-p "Mark as Done (suspend card, keep children)? ")
+    (when-let* ((session emacs-anki-ir--session)
+                (card (emacs-anki-ir-session-current-card session)))
+      (emacs-anki-ir-state--set-status "done")
+      (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
+      ;; Push updated state to Anki meta card fields
+      (emacs-anki-ir--push-state-to-anki card)
+      (emacs-anki-ir-state--mark-dirty)
+      (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-dismiss ()
   "Dismiss: suspend meta card, no further value."
   (interactive)
-  (when-let* ((session emacs-anki-ir--session)
-              (card (emacs-anki-ir-session-current-card session)))
-    (emacs-anki-ir-state--set-status "dismissed")
-    (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
-    ;; Push updated state to Anki meta card fields
-    (emacs-anki-ir--push-state-to-anki card)
-    (emacs-anki-ir-state--mark-dirty)
-    (emacs-anki-ir--advance)))
+  (when (y-or-n-p "Dismiss (suspend card, no further value)? ")
+    (when-let* ((session emacs-anki-ir--session)
+                (card (emacs-anki-ir-session-current-card session)))
+      (emacs-anki-ir-state--set-status "dismissed")
+      (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
+      ;; Push updated state to Anki meta card fields
+      (emacs-anki-ir--push-state-to-anki card)
+      (emacs-anki-ir-state--mark-dirty)
+      (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-postpone ()
   "Postpone to future date."
@@ -685,7 +702,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   "Extract with explicit priority and interval."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
-  (let ((priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+  (let ((priority (emacs-anki-ir--read-priority))
         (interval (read-number "Interval (days): " emacs-anki-ir-extract-initial-interval)))
     (when-let* ((session emacs-anki-ir--session)
                 (card (emacs-anki-ir-session-current-card session))
@@ -837,19 +854,21 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (interactive)
   (user-error "Split: not yet implemented"))
 
-(defun emacs-anki-ir-read-point ()
-  "Set read-point at cursor, or jump to existing read-point."
-  (interactive)
+(defun emacs-anki-ir-read-point (force)
+  "Set read-point at cursor, or jump to existing read-point.
+With prefix arg FORCE, always set (update) the read-point."
+  (interactive "P")
   (when-let* ((backend (and emacs-anki-ir--session
                             (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
-    (let ((existing (emacs-anki-ir-backend-get-read-point backend)))
-      (if existing
-          ;; Jump to existing read-point
-          (emacs-anki-ir-backend-open backend (buffer-file-name) existing)
-        ;; Set new read-point
-        (emacs-anki-ir-backend-set-read-point backend nil)
-        (emacs-anki-ir-state--mark-dirty)
-        (message "Read-point set")))))
+    (if (and (not force)
+             (emacs-anki-ir-backend-get-read-point backend))
+        ;; Jump to existing read-point
+        (emacs-anki-ir-backend-open backend (buffer-file-name)
+                                    (emacs-anki-ir-backend-get-read-point backend))
+      ;; Set new/update read-point
+      (emacs-anki-ir-backend-set-read-point backend nil)
+      (emacs-anki-ir-state--mark-dirty)
+      (message "Read-point %s" (if force "updated" "set")))))
 
 (defun emacs-anki-ir-read-point-clear ()
   "Clear read-point."
@@ -887,25 +906,38 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                               (or (plist-get child :priority) "?")))
               (insert (format "   :PROPERTIES:\n   :ID: %s\n   :END:\n"
                               (or (plist-get child :id) ""))))
-            (goto-char (point-min))))
+            (goto-char (point-min))
+            (local-set-key (kbd "q") #'quit-window)))
         (pop-to-buffer buf)))))
 
 (defun emacs-anki-ir-info ()
-  "Display metadata for current article/extract."
+  "Display metadata for current article/extract in a buffer."
   (interactive)
-  (let ((props '("ANKI_IR_TYPE" "ANKI_IR_STATUS" "ANKI_IR_PRIORITY"
-                 "ANKI_IR_INTERVAL" "ANKI_IR_A_FACTOR" "ANKI_IR_REVIEW_COUNT"
-                 "ANKI_IR_REF_TITLE" "ANKI_IR_REF_AUTHOR" "ANKI_IR_REF_SOURCE"
-                 "ANKI_IR_PARENT" "ANKI_IR_ID" "ID")))
-    (message "%s"
-             (mapconcat (lambda (p)
-                          (let ((v (org-entry-get nil p)))
-                            (when v (format "%s: %s" p v))))
-                        props "\n"))))
+  (let* ((props '("ID" "ANKI_IR_ID" "ANKI_IR_TYPE" "ANKI_IR_STATUS"
+                  "ANKI_IR_PRIORITY" "ANKI_IR_INTERVAL" "ANKI_IR_A_FACTOR"
+                  "ANKI_IR_REVIEW_COUNT" "ANKI_IR_REF_TITLE" "ANKI_IR_REF_AUTHOR"
+                  "ANKI_IR_REF_SOURCE" "ANKI_IR_PARENT" "ANKI_IR_SOURCE"
+                  "ANKI_IR_READ_POINT" "ANKI_IR_CREATED"))
+         (heading (org-get-heading t t t t))
+         (buf (get-buffer-create "*IR Info*")))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "IR Metadata: %s\n%s\n\n" heading (make-string 40 ?─)))
+        (dolist (p props)
+          (let ((v (org-entry-get nil p)))
+            (when v
+              (insert (format "%-25s %s\n" (concat p ":") v)))))
+        (insert (format "\n%s\n" (make-string 40 ?─)))
+        (goto-char (point-min))
+        (special-mode)))
+    (pop-to-buffer buf)))
 
 (defun emacs-anki-ir-next ()
-  "Skip to next card without grading."
+  "Skip to next card without grading.
+The current card remains at its Anki due date (will reappear tomorrow)."
   (interactive)
+  (message "[IR] Skipped — card stays due, will reappear next session")
   (emacs-anki-ir--advance))
 
 (defun emacs-anki-ir-previous ()
@@ -915,6 +947,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
     (when (> (emacs-anki-ir-session-current-index session) 0)
       (setf (emacs-anki-ir-session-current-index session)
             (max -1 (- (emacs-anki-ir-session-current-index session) 2)))  ;; -2 because advance will +1, clamped
+      (message "[IR] Going back — note: previous cards may already be graded")
       (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-goto-parent ()
@@ -933,30 +966,16 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
       (user-error "No parent — this is a top-level article"))))
 
 (defun emacs-anki-ir-menu ()
-  "Show IR action menu."
+  "Show IR action menu with all available commands."
   (interactive)
   (let ((key (read-char-choice
               (concat
-               "[IR] "
-               (propertize "e" 'face 'bold) "xtract "
-               (propertize "c" 'face 'bold) "loze "
-               (propertize "q" 'face 'bold) "a "
-               (propertize "h" 'face 'bold) "ighlight "
-               "| "
-               (propertize "g" 'face 'bold) "ood "
-               (propertize "a" 'face 'bold) "gain "
-               (propertize "l" 'face 'bold) "ater "
-               "| "
-               (propertize "D" 'face 'bold) "one "
-               (propertize "d" 'face 'bold) "ismiss "
-               (propertize "p" 'face 'bold) "ostpone "
-               "| "
-               (propertize "+" 'face 'bold) "/"
-               (propertize "-" 'face 'bold) "pri "
-               (propertize "P" 'face 'bold) "arent "
-               (propertize "t" 'face 'bold) "ree "
-               (propertize "Q" 'face 'bold) "uit: ")
-              '(?e ?E ?c ?q ?h ?x ?g ?a ?l ?D ?d ?p ?s ?+ ?- ?r ?R ?o ?P ?t ?i ?n ?N ?Q))))
+               "[IR] e:Extract c:Cloze q:QA h:Highlight x:Ignore\n"
+               "     g:Good a:Again l:Later n:Next N:Prev\n"
+               "     D:Done d:Dismiss p:Postpone +/-:Pri\n"
+               "     r:ReadPt R:ClearPt o:Source P:Parent t:Tree i:Info Q:Quit\n"
+               ">> ")
+              '(?e ?E ?c ?q ?h ?x ?g ?a ?l ?D ?d ?p ?+ ?- ?r ?R ?o ?P ?t ?i ?n ?N ?Q))))
     (pcase key
       (?e (call-interactively #'emacs-anki-ir-extract))
       (?E (call-interactively #'emacs-anki-ir-extract-scheduled))
@@ -970,7 +989,6 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
       (?D (call-interactively #'emacs-anki-ir-done))
       (?d (call-interactively #'emacs-anki-ir-dismiss))
       (?p (call-interactively #'emacs-anki-ir-postpone))
-      (?s (call-interactively #'emacs-anki-ir-split))
       (?+ (call-interactively #'emacs-anki-ir-priority-up))
       (?- (call-interactively #'emacs-anki-ir-priority-down))
       (?r (call-interactively #'emacs-anki-ir-read-point))
@@ -992,7 +1010,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
         (erase-buffer)
         (insert "Incremental Reading — Key Bindings\n")
         (insert (make-string 40 ?─) "\n\n")
-        (insert "Quick menu:    ,         (shows all actions)\n\n")
+        (insert "Quick menu:    `         (shows all actions)\n\n")
         (insert "READING:\n")
         (insert "  C-c i e    Extract region\n")
         (insert "  C-c i E    Extract (with priority/interval)\n")
@@ -1054,6 +1072,13 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
 
+;;; Priority helper
+
+(defun emacs-anki-ir--read-priority ()
+  "Read priority from user with scale explanation."
+  (read-number "Priority (0=highest, 50=medium, 100=lowest): "
+               emacs-anki-ir-default-priority))
+
 ;;; Source integrity
 
 (defun emacs-anki-ir--file-hash (file)
@@ -1075,7 +1100,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
          (title (read-string "Article title: "
                              (truncate-string-to-width
                               (replace-regexp-in-string "\n" " " text) 60 nil nil "...")))
-         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (priority (emacs-anki-ir--read-priority))
          (buf (find-file-noselect emacs-anki-ir-inbox-file)))
     (with-current-buffer buf
       (goto-char (point-max))
@@ -1112,7 +1137,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
          (source-file (buffer-file-name))
          (title (read-string "Article title: " (buffer-name)))
-         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (priority (emacs-anki-ir--read-priority))
          (buf (find-file-noselect emacs-anki-ir-inbox-file)))
     (with-current-buffer buf
       (goto-char (point-max))
@@ -1146,7 +1171,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (let* ((ext (file-name-extension file))
          (title (read-string "Article title: "
                              (file-name-sans-extension (file-name-nondirectory file))))
-         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority)))
+         (priority (emacs-anki-ir--read-priority)))
     (cond
      ;; Org file: add IR properties in-place
      ((equal ext "org")
@@ -1222,15 +1247,18 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   "Import URL as an IR article."
   (interactive "sURL: ")
   (require 'url)
+  (message "[IR] Fetching %s..." url)
   (let* ((response-buf (url-retrieve-synchronously url t))
-         (html (with-current-buffer response-buf
-                 (goto-char (point-min))
-                 (search-forward "\n\n" nil t)
-                 (buffer-substring-no-properties (point) (point-max))))
+         (html (prog1
+                   (with-current-buffer response-buf
+                     (goto-char (point-min))
+                     (search-forward "\n\n" nil t)
+                     (buffer-substring-no-properties (point) (point-max)))
+                 (message "[IR] Fetching %s...done" url)))
          (title (if (string-match "<title>\\([^<]*\\)</title>" html)
                     (match-string 1 html)
                   (read-string "Article title: ")))
-         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (priority (emacs-anki-ir--read-priority))
          (buf (find-file-noselect emacs-anki-ir-inbox-file)))
     (with-current-buffer buf
       (goto-char (point-max))
@@ -1270,7 +1298,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (unless (org-entry-get nil "NOTER_DOCUMENT")
     (user-error "Not an org-noter heading"))
   (let* ((title (org-get-heading t t t t))
-         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (priority (emacs-anki-ir--read-priority))
          (doc (org-entry-get nil "NOTER_DOCUMENT")))
     (let ((org-id (emacs-anki-ir-state--init-article title priority doc nil)))
       (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title

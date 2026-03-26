@@ -10,12 +10,20 @@
 (require 'eww)
 
 (defface emacs-anki-ir-eww-highlight-face
-  '((t :background "#ffffcc" :extend t))
+  '((((class color) (background light))
+     :background "#ffffcc" :extend t)
+    (((class color) (background dark))
+     :background "#3a3a00" :extend t)
+    (t :underline t))
   "Face for IR highlighted text in EWW."
   :group 'emacs-anki-ir)
 
 (defface emacs-anki-ir-eww-ignore-face
-  '((t :foreground "#999999" :strike-through t))
+  '((((class color) (background light))
+     :foreground "#999999" :strike-through t)
+    (((class color) (background dark))
+     :foreground "#666666" :strike-through t)
+    (t :strike-through t))
   "Face for IR ignored text in EWW."
   :group 'emacs-anki-ir)
 

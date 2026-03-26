@@ -100,7 +100,7 @@
       (should (stringp header))
       (should (string-match "Article" header))
       (should (string-match "1/1" header))
-      (should (string-match "P:30" header)))))
+      (should (string-match "Pri:30" header)))))
 
 (ert-deftest emacs-anki-ir-test-extract-action ()
   "Test extract creates child subtree with correct properties."

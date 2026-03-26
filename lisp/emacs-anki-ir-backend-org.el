@@ -13,12 +13,20 @@
 ;;; Faces
 
 (defface emacs-anki-ir-highlight-face
-  '((t :background "#ffffcc" :extend t))
+  '((((class color) (background light))
+     :background "#ffffcc" :extend t)
+    (((class color) (background dark))
+     :background "#3a3a00" :extend t)
+    (t :underline t))
   "Face for IR highlighted text."
   :group 'emacs-anki-ir)
 
 (defface emacs-anki-ir-ignore-face
-  '((t :foreground "#999999" :strike-through t))
+  '((((class color) (background light))
+     :foreground "#999999" :strike-through t)
+    (((class color) (background dark))
+     :foreground "#666666" :strike-through t)
+    (t :strike-through t))
   "Face for IR ignored text."
   :group 'emacs-anki-ir)
 
@@ -122,12 +130,14 @@ Format: anchor1|len,anchor2|len,..."
           (when (and anchor len (> (length anchor) 0))
             (save-excursion
               (goto-char (point-min))
-              (when (search-forward anchor nil t)
-                (let* ((beg (match-beginning 0))
-                       (end (min (+ beg len) (point-max)))
-                       (ov (make-overlay beg end)))
-                  (overlay-put ov 'face face)
-                  (overlay-put ov 'emacs-anki-ir type))))))))))
+              (if (search-forward anchor nil t)
+                  (let* ((beg (match-beginning 0))
+                         (end (min (+ beg len) (point-max)))
+                         (ov (make-overlay beg end)))
+                    (overlay-put ov 'face face)
+                    (overlay-put ov 'emacs-anki-ir type))
+                (message "[IR] Warning: highlight anchor not found: %s..."
+                         (truncate-string-to-width anchor 20 nil nil "..."))))))))))
 
 (defun emacs-anki-ir-backend-org-save-overlays ()
   "Save highlight and ignore overlays to org properties."
