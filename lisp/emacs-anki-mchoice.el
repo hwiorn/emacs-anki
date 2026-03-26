@@ -469,15 +469,17 @@ Handles both [X] and [x] as checked (org-element only recognizes uppercase [X] a
                        (cb-end (org-element-property :contents-end item))
                        ;; org-element in org 9.7 only sets :checkbox to `on' for [X]
                        ;; (uppercase). Detect lowercase [x] via raw text.
+                       ;; Support all bullet types: -, +, *, 1., 1), a., a), A., A)
                        (checked (or (eq checkbox 'on)
                                     (and item-begin
                                          (save-excursion
                                            (goto-char item-begin)
-                                           (looking-at "[ \t]*[-+*][ \t]+\\[x\\]")))))
+                                           (looking-at "[ \t]*\\(?:[-+*]\\|[0-9]+[.)]\\|[a-zA-Z][.)]\\)[ \t]+\\[x\\]")))))
                        (text (when (and cb-begin cb-end)
                                (string-trim
                                 (buffer-substring-no-properties cb-begin cb-end)))))
-                  (when text
+                  ;; Only include items that have a checkbox (on or off)
+                  (when (and text (or checkbox checked))
                     (push text choices)
                     (push (if checked 1 0) answers)))))
             (list :choices (nreverse choices) :answers (nreverse answers))))))))
