@@ -879,6 +879,8 @@ If SELECTED-P, draw with selection highlight."
 MASKS is optional list of existing masks (for re-editing).
 MODE is \"ao\" or \"oa\".
 CALLBACK is called with (masks mode) on finish."
+  (when (or (null image-path) (string-empty-p image-path))
+    (user-error "Cannot open editor: no image path provided"))
   (unless (file-exists-p image-path)
     (user-error "Cannot open editor: image not found: %s" image-path))
   (unless (image-type-available-p 'svg)

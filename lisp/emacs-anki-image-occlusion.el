@@ -1040,13 +1040,23 @@ Reads ANKI_IO_IMAGE and #+begin_io_masks block, opens editor."
   (unless (derived-mode-p 'org-mode)
     (user-error "Must be in org-mode buffer"))
   (org-back-to-heading t)
-  (let* ((image-path (org-entry-get (point) "ANKI_IO_IMAGE" t))
+  (let* ((raw-image-path (org-entry-get (point) "ANKI_IO_IMAGE" t))
+         (image-path
+          (if (or (null raw-image-path) (string-empty-p (string-trim raw-image-path)))
+              ;; Prompt for image path if missing
+              (let ((selected (expand-file-name
+                               (read-file-name "Image file (ANKI_IO_IMAGE is empty): " nil nil t nil
+                                               (lambda (f)
+                                                 (or (file-directory-p f)
+                                                     (member (downcase (or (file-name-extension f) ""))
+                                                             '("png" "jpg" "jpeg" "gif" "bmp" "webp"))))))))
+                (org-entry-put (point) "ANKI_IO_IMAGE" selected)
+                selected)
+            raw-image-path))
          (io-mode (or (org-entry-get (point) "ANKI_IO_MODE" t) emacs-anki-io-default-mode))
          (block-text (emacs-anki-io--read-org-masks-block))
          (masks (and block-text (emacs-anki-io--parse-org-masks-block block-text)))
          (heading-marker (copy-marker (point))))
-    (unless image-path
-      (user-error "No ANKI_IO_IMAGE property found"))
     (unless (file-exists-p (expand-file-name image-path))
       (user-error "Image not found: %s" image-path))
     (emacs-anki-io-editor-open
