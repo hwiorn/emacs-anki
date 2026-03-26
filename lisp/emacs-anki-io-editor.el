@@ -84,6 +84,18 @@ TOOL is \\='rect or \\='ellipse.  X1 Y1 X2 Y2 define the bounding box."
               (mapconcat (lambda (p) (format " L%s,%s" (car p) (cdr p))) rest "")
               " Z"))))
 
+(defun emacs-anki-io-editor--parse-path-d (d-string)
+  "Parse SVG path d attribute into list of (x . y) cons cells.
+Handles M, L commands and basic coordinate pairs."
+  (let ((points nil)
+        (nums (mapcar #'string-to-number
+                      (split-string
+                       (replace-regexp-in-string "[MLZmlz,]" " " (or d-string ""))
+                       "[ \t\n]+" t))))
+    (while (>= (length nums) 2)
+      (push (cons (pop nums) (pop nums)) points))
+    (nreverse points)))
+
 (defun emacs-anki-io-editor--create-path-shape (points)
   "Create a path mask plist from POINTS list of (x . y)."
   (when (>= (length points) 3)
@@ -102,6 +114,14 @@ TOOL is \\='rect or \\='ellipse.  X1 Y1 X2 Y2 define the bounding box."
     ('ellipse (let ((cx (plist-get mask :cx)) (cy (plist-get mask :cy))
                     (rx (plist-get mask :rx)) (ry (plist-get mask :ry)))
                 (list (- cx rx) (- cy ry) (* 2 rx) (* 2 ry))))
+    ('path
+     (let* ((points (plist-get mask :points))
+            (xs (mapcar #'car points))
+            (ys (mapcar #'cdr points)))
+       (when (and xs ys)
+         (let ((min-x (apply #'min xs)) (min-y (apply #'min ys))
+               (max-x (apply #'max xs)) (max-y (apply #'max ys)))
+           (list min-x min-y (- max-x min-x) (- max-y min-y))))))
     (_ nil)))
 
 (defun emacs-anki-io-editor--handle-at (x y)
@@ -147,6 +167,21 @@ Returns one of: nw, ne, sw, se."
       ('ellipse (plist-put (plist-put (plist-put (plist-put (copy-tree mask)
                             :cx (+ nx (/ nw 2.0))) :cy (+ ny (/ nh 2.0)))
                            :rx (/ nw 2.0)) :ry (/ nh 2.0)))
+      ('path
+       (let* ((points (plist-get mask :points))
+              (old-bounds (emacs-anki-io-editor--mask-bounds mask))
+              (ox (nth 0 old-bounds)) (oy (nth 1 old-bounds))
+              (ow (max 1 (nth 2 old-bounds))) (oh (max 1 (nth 3 old-bounds)))
+              (new-points
+               (mapcar (lambda (p)
+                         (cons (+ nx (* (/ (- (car p) ox) (float ow)) nw))
+                               (+ ny (* (/ (- (cdr p) oy) (float oh)) nh))))
+                       points))
+              (new-d (emacs-anki-io-editor--points-to-svg-d new-points))
+              (result (copy-tree mask)))
+         (plist-put result :points new-points)
+         (plist-put result :d new-d)
+         result))
       (_ mask))))
 
 ;;; Hit Testing
@@ -615,9 +650,11 @@ If SELECTED-P, draw with selection highlight."
            (label (read-string (format "Label%s: "
                                        (if current (format " [%s]" current) ""))
                                current)))
-      (when (and label (not (string-empty-p label)))
+      (when label
         (emacs-anki-io-editor--push-undo)
-        (plist-put emacs-anki-io-editor--selected :label label)
+        (if (string-empty-p label)
+            (plist-put emacs-anki-io-editor--selected :label nil)
+          (plist-put emacs-anki-io-editor--selected :label label))
         ;; Replace the mask in the masks list and re-render
         (let ((sel-id (plist-get emacs-anki-io-editor--selected :id)))
           (setq emacs-anki-io-editor--masks
@@ -626,7 +663,7 @@ If SELECTED-P, draw with selection highlight."
                               emacs-anki-io-editor--selected m))
                         emacs-anki-io-editor--masks)))
         (emacs-anki-io-editor--render)
-        (message "Label set: %s" label)))))
+        (message "Label: %s" (or (plist-get emacs-anki-io-editor--selected :label) "(cleared)"))))))
 
 ;;; Group
 
@@ -812,7 +849,15 @@ CALLBACK is called with (masks mode) on finish."
             emacs-anki-io-editor--image-width img-w
             emacs-anki-io-editor--image-height img-h
             emacs-anki-io-editor--scale scale
-            emacs-anki-io-editor--masks (or (copy-tree masks) nil)
+            emacs-anki-io-editor--masks
+            (mapcar (lambda (m)
+                      (if (and (eq (plist-get m :type) 'path)
+                               (plist-get m :d)
+                               (null (plist-get m :points)))
+                          (plist-put (copy-tree m) :points
+                                     (emacs-anki-io-editor--parse-path-d (plist-get m :d)))
+                        m))
+                    (or (copy-tree masks) nil))
             emacs-anki-io-editor--mode (or mode "ao")
             emacs-anki-io-editor--callback callback
             emacs-anki-io-editor--selected nil

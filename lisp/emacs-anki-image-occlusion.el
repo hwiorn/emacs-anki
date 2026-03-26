@@ -43,7 +43,7 @@
 
 (defun emacs-anki-io--generate-uuid ()
   "Generate a unique ID string."
-  (secure-hash 'md5 (format "%s%s%s%s" (emacs-pid) (float-time) (random t) (cl-gensym))))
+  (secure-hash 'md5 (format "%s%s%s%s" (emacs-pid) (float-time) (random most-positive-fixnum) (cl-gensym))))
 
 ;;; Data Model
 
@@ -954,7 +954,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
     (insert ":ANKI_IO_NOTE_IDS:\n")
     (insert ":END:\n\n")
     (insert "#+begin_io_masks\n")
-    (insert (format "(%s)\n" masks-sexp))
+    (insert (format "%s\n" masks-sexp))
     (insert "#+end_io_masks\n")
     (message "Image Occlusion heading created with %d masks" (length masks))))
 
@@ -1054,7 +1054,7 @@ Reads ANKI_IO_IMAGE and #+begin_io_masks block, opens editor."
                      (delete-region block-start block-end)
                      (goto-char block-start)
                      (insert "#+begin_io_masks\n")
-                     (insert (format "(%s)\n"
+                     (insert (format "%s\n"
                                      (mapconcat (lambda (m) (format "%S" m))
                                                 new-masks "\n ")))
                      (insert "#+end_io_masks\n")))))))

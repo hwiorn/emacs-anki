@@ -4896,6 +4896,20 @@
       (should (string-match-p "fill=\"#000\"" orig))
       (should (string-match-p ">A</text>" orig)))))
 
+(ert-deftest emacs-anki-io-editor-parse-path-d ()
+  (let ((points (emacs-anki-io-editor--parse-path-d "M10,20 L30,40 L50,20 Z")))
+    (should (= (length points) 3))
+    (should (equal (car points) '(10 . 20)))
+    (should (equal (cadr points) '(30 . 40)))))
+
+(ert-deftest emacs-anki-io-editor-mask-bounds-path ()
+  (let ((mask '(:type path :points ((10 . 20) (50 . 60) (30 . 10)))))
+    (let ((bounds (emacs-anki-io-editor--mask-bounds mask)))
+      (should (equal (nth 0 bounds) 10))
+      (should (equal (nth 1 bounds) 10))
+      (should (equal (nth 2 bounds) 40))
+      (should (equal (nth 3 bounds) 50)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
