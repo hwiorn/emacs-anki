@@ -39,11 +39,17 @@
   "Mask stroke width in pixels."
   :type 'integer :group 'emacs-anki)
 
+;;; UUID Generation
+
+(defun emacs-anki-io--generate-uuid ()
+  "Generate a unique ID string."
+  (secure-hash 'md5 (format "%s%s%s%s" (emacs-pid) (float-time) (random t) (cl-gensym))))
+
 ;;; Data Model
 
 (cl-defun emacs-anki-io--make-mask-set (&key image-file image-width image-height mode masks)
   "Create an internal mask set structure."
-  (let ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random)))))
+  (let ((uuid (emacs-anki-io--generate-uuid)))
     (list :uuid uuid
           :image-file image-file
           :image-width image-width
@@ -637,8 +643,12 @@ IS-BACK non-nil means answer side."
                                  (emacs-anki-io--mask-to-svg-inline mask fill))))
                            masks)))
            "\n    ")))
-    (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%s\" height=\"%s\">\n  <image xlink:href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g>\n    %s\n  </g>\n</svg>"
-            width height image-uri width height mask-elements)))
+    (let* ((max-w (or (ignore-errors (emacs-anki--image-max-width-pixels)) width))
+           (scale (min 1.0 (/ (float max-w) (float width))))
+           (display-w (round (* width scale)))
+           (display-h (round (* height scale))))
+      (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%d\" height=\"%d\" viewBox=\"0 0 %s %s\">\n  <image xlink:href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g>\n    %s\n  </g>\n</svg>"
+              display-w display-h width height image-uri width height mask-elements))))
 
 ;;; Study rendering helpers
 
@@ -668,7 +678,7 @@ IS-BACK non-nil means answer side."
 (defun emacs-anki-io--render-card (card is-back)
   "Render an Image Occlusion card as composited SVG image.
 Returns propertized string with image, or nil if rendering not possible."
-  (let* ((format (emacs-anki-io--detect-format card))
+  (let* ((fmt (emacs-anki-io--detect-format card))
          (fields (alist-get 'fields card nil nil #'equal))
          (image-html (or (alist-get "Image" fields nil nil #'equal)
                          (alist-get 'Image fields nil nil #'equal)))
@@ -678,7 +688,7 @@ Returns propertized string with image, or nil if rendering not possible."
                           (expand-file-name image-src media-dir))))
     (when (and image-path (file-exists-p image-path))
       (let (masks mode target-idx img-width img-height)
-        (pcase format
+        (pcase fmt
           ('ioe
            (let* ((omask-html (or (alist-get "Original Mask" fields nil nil #'equal)
                                   (alist-get 'Original\ Mask fields nil nil #'equal)))
@@ -710,12 +720,43 @@ Returns propertized string with image, or nil if rendering not possible."
           (let ((size (ignore-errors (image-size (create-image image-path nil nil) t))))
             (setq img-width (or (and size (car size)) 800)
                   img-height (or (and size (cdr size)) 600))))
+        ;; Terminal fallback
+        (unless (display-graphic-p)
+          (cl-return-from emacs-anki-io--render-card
+            (format "[Image Occlusion: %s — card %d/%d (%s mode)]"
+                    (or image-src "image") (or target-idx 1)
+                    (length (or masks '(nil))) (or mode "ao"))))
         (when masks
-          (let ((svg (emacs-anki-io--composite-svg
-                      image-path img-width img-height masks mode target-idx is-back)))
-            (with-temp-buffer
-              (insert svg)
-              (buffer-string))))))))
+          (let* ((svg (emacs-anki-io--composite-svg
+                       image-path img-width img-height masks mode target-idx is-back))
+                 ;; Collect field values for header/footer/extras
+                 (header (or (alist-get "Header" fields nil nil #'equal)
+                             (alist-get 'Header fields nil nil #'equal) ""))
+                 (footer (or (alist-get "Footer" fields nil nil #'equal)
+                             (alist-get 'Footer fields nil nil #'equal) ""))
+                 (back-extra (or (alist-get "Back Extra" fields nil nil #'equal)
+                                 (alist-get 'Back\ Extra fields nil nil #'equal) ""))
+                 (remarks (or (alist-get "Remarks" fields nil nil #'equal) ""))
+                 (sources (or (alist-get "Sources" fields nil nil #'equal) ""))
+                 (extra1 (or (alist-get "Extra 1" fields nil nil #'equal) ""))
+                 (extra2 (or (alist-get "Extra 2" fields nil nil #'equal) ""))
+                 (parts nil))
+            ;; Header
+            (when (and header (not (string-empty-p header)))
+              (push (concat header "\n\n") parts))
+            ;; SVG image
+            (push svg parts)
+            ;; Footer
+            (when (and footer (not (string-empty-p footer)))
+              (push (concat "\n\n" footer) parts))
+            ;; Answer-side extras
+            (when is-back
+              (dolist (pair `(("Remarks" . ,remarks) ("Sources" . ,sources)
+                              ("Extra 1" . ,extra1) ("Extra 2" . ,extra2)
+                              ("Back Extra" . ,back-extra)))
+                (when (and (cdr pair) (not (string-empty-p (cdr pair))))
+                  (push (format "\n\n--- %s ---\n%s" (car pair) (cdr pair)) parts))))
+            (apply #'concat (nreverse parts))))))))
 
 ;;; Org integration helpers
 
@@ -759,7 +800,7 @@ Returns propertized string with image, or nil if rendering not possible."
                (list :fields (list (cons "Occlusion" cloze-text)
                                    (cons "Image" img-tag))))))
           ('ioe
-           (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (float-time) (random t))))
+           (let* ((uuid (emacs-anki-io--generate-uuid))
                   (img-name (file-name-nondirectory image-path))
                   (img-tag (format "<img src=\"%s\">" img-name))
                   (img-size (ignore-errors (image-size (create-image (expand-file-name image-path) nil nil) t)))
@@ -896,7 +937,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
                             (noteTypeSpec . ,(emacs-anki-io-note-type-spec 'builtin))))
          (message "Created Image Occlusion card with %d masks (built-in format)" (length masks))))
       ('ioe
-       (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random))))
+       (let* ((uuid (emacs-anki-io--generate-uuid))
               (img-size (ignore-errors (image-size (create-image image-path nil nil) t)))
               (width (or (and img-size (car img-size)) 800))
               (height (or (and img-size (cdr img-size)) 600))

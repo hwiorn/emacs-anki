@@ -371,20 +371,23 @@ If SELECTED-P, draw with selection highlight."
     (let* ((svg-str (emacs-anki-io-editor--build-svg))
            (scaled-w (round (* emacs-anki-io-editor--image-width
                                emacs-anki-io-editor--scale)))
-           (img (create-image svg-str 'svg t :width scaled-w)))
+           (img (create-image svg-str 'svg t
+                              :width scaled-w
+                              :pointer (pcase emacs-anki-io-editor--current-tool
+                                         ((or 'rect 'ellipse 'path) 'crosshair)
+                                         ('select (if emacs-anki-io-editor--selected 'hand 'arrow))
+                                         (_ 'arrow)))))
       (overlay-put emacs-anki-io-editor--overlay 'display img))
     (emacs-anki-io-editor--update-mode-line)))
 
 (defun emacs-anki-io-editor--update-mode-line ()
   "Update mode-line with tool and mask info."
   (setq mode-line-format
-        (list " "
-              (format "Tool: %s" (symbol-name emacs-anki-io-editor--current-tool))
-              " | "
-              (format "Masks: %d" (length emacs-anki-io-editor--masks))
-              " | "
-              (format "Mode: %s" emacs-anki-io-editor--mode)
-              (when emacs-anki-io-editor--selected " | [Selected]")))
+        (list (format " Tool: %s | Masks: %d | Mode: %s"
+                      (capitalize (symbol-name emacs-anki-io-editor--current-tool))
+                      (length emacs-anki-io-editor--masks)
+                      (if (equal emacs-anki-io-editor--mode "ao")
+                          "Hide All (ao)" "Hide One (oa)"))))
   (force-mode-line-update))
 
 ;;; Tool Switching
@@ -640,7 +643,51 @@ If SELECTED-P, draw with selection highlight."
             (list (list :id id :type 'group :children children)))
       (setq emacs-anki-io-editor--selected nil)
       (emacs-anki-io-editor--render)
-      (message "Grouped %d masks" (length children)))))
+      (message "Grouped %d masks into one group (select individual masks with shift-click in future versions)"
+               (length children)))))
+
+;;; Color Customization
+
+(defun emacs-anki-io-editor-change-color ()
+  "Change fill color of selected mask."
+  (interactive)
+  (if (null emacs-anki-io-editor--selected)
+      (message "No mask selected")
+    (let ((color (read-color "Mask color: " t)))
+      (when color
+        (emacs-anki-io-editor--push-undo)
+        (plist-put emacs-anki-io-editor--selected :fill color)
+        (let ((sel-id (plist-get emacs-anki-io-editor--selected :id)))
+          (setq emacs-anki-io-editor--masks
+                (mapcar (lambda (m)
+                          (if (equal (plist-get m :id) sel-id)
+                              emacs-anki-io-editor--selected m))
+                        emacs-anki-io-editor--masks)))
+        (emacs-anki-io-editor--render)))))
+
+;;; Zoom
+
+(defun emacs-anki-io-editor-zoom-in ()
+  "Zoom in by 10%."
+  (interactive)
+  (setq emacs-anki-io-editor--scale
+        (min 3.0 (* emacs-anki-io-editor--scale 1.1)))
+  (emacs-anki-io-editor--render))
+
+(defun emacs-anki-io-editor-zoom-out ()
+  "Zoom out by 10%."
+  (interactive)
+  (setq emacs-anki-io-editor--scale
+        (max 0.1 (* emacs-anki-io-editor--scale 0.9)))
+  (emacs-anki-io-editor--render))
+
+(defun emacs-anki-io-editor-zoom-reset ()
+  "Reset zoom to fit window."
+  (interactive)
+  (let* ((max-w (round (* (frame-pixel-width) 0.98)))
+         (img-w emacs-anki-io-editor--image-width))
+    (setq emacs-anki-io-editor--scale (min 1.0 (/ (float max-w) (float img-w)))))
+  (emacs-anki-io-editor--render))
 
 ;;; Toggle Mode
 
@@ -698,6 +745,11 @@ If SELECTED-P, draw with selection highlight."
     (define-key map (kbd "C-z") #'emacs-anki-io-editor--undo)
     (define-key map (kbd "C-S-z") #'emacs-anki-io-editor--redo)
     (define-key map (kbd "M-z") #'emacs-anki-io-editor--redo)
+    (define-key map (kbd "+") #'emacs-anki-io-editor-zoom-in)
+    (define-key map (kbd "-") #'emacs-anki-io-editor-zoom-out)
+    (define-key map (kbd "=") #'emacs-anki-io-editor-zoom-in)
+    (define-key map (kbd "0") #'emacs-anki-io-editor-zoom-reset)
+    (define-key map "c" #'emacs-anki-io-editor-change-color)
     (define-key map (kbd "C-c C-c") #'emacs-anki-io-editor-finish)
     (define-key map (kbd "C-c C-k") #'emacs-anki-io-editor-cancel)
     (define-key map (kbd "RET") #'emacs-anki-io-editor-close-path)
@@ -719,7 +771,13 @@ If SELECTED-P, draw with selection highlight."
         truncate-lines t)
   (setq-local track-mouse t)
   (setq header-line-format
-        '(" [r]ect [e]llipse [p]ath [s]elect | [d]elete [g]roup [l]abel | [m]ode | C-c C-c finish | C-c C-k cancel")))
+        '(:eval
+          (format " %s %s %s %s | [d]el [g]roup [l]abel | Mode: %s | C-c C-c finish | C-c C-k cancel"
+                  (if (eq emacs-anki-io-editor--current-tool 'rect) "[RECT]" " rect ")
+                  (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[ELLIPSE]" " ellipse ")
+                  (if (eq emacs-anki-io-editor--current-tool 'path) "[PATH]" " path ")
+                  (if (eq emacs-anki-io-editor--current-tool 'select) "[SELECT]" " select ")
+                  (if (equal emacs-anki-io-editor--mode "ao") "Hide All (ao)" "Hide One (oa)")))))
 
 ;;; Entry Point
 
@@ -743,7 +801,7 @@ CALLBACK is called with (masks mode) on finish."
          (max-w (* max-width-ratio win-pixel-w))
          (scale (min 1.0 (/ (float max-w) (float img-w))))
          ;; Create buffer
-         (buf (get-buffer-create "*IO Mask Editor*")))
+         (buf (get-buffer-create (format "*IO Mask Editor: %s*" (file-name-nondirectory image-path)))))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (erase-buffer)
