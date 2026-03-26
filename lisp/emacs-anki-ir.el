@@ -368,97 +368,291 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                      10)
     (emacs-anki-ir--advance)))
 
-;;; Navigation & utility stubs (to be implemented in Task 7)
+;;; Actions — extract, cloze, QA, highlight, ignore, priority, navigation
 
 (defun emacs-anki-ir-extract ()
-  "Extract region as child. (Not yet implemented.)"
+  "Extract selected region as child extract."
   (interactive)
-  (message "[IR] Extract: not yet implemented"))
+  (unless (use-region-p) (user-error "No region selected"))
+  (when-let* ((session emacs-anki-ir--session)
+              (card (emacs-anki-ir-session-current-card session))
+              (backend (emacs-anki-ir-session-current-backend session))
+              (text (emacs-anki-ir-backend-get-region-text backend))
+              (source-ref (emacs-anki-ir-backend-get-source-ref backend)))
+    ;; Create org extract subtree
+    (let ((child-id (emacs-anki-ir-state--create-extract text (plist-get source-ref :page))))
+      (when child-id
+        ;; Create Anki meta card
+        (let* ((title (truncate-string-to-width
+                       (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
+               (parent-org-id (org-entry-get nil "ID"))
+               (card-id (emacs-anki-ir--create-meta-card
+                         child-id "extract" title
+                         `((ParentOrgID . ,parent-org-id)))))
+          (when card-id
+            ;; Write back card ID to the extract heading
+            (save-excursion
+              (when (org-id-find child-id 'marker)
+                (goto-char (org-id-find child-id 'marker))
+                (emacs-anki-ir-state--set-prop "ANKI_IR_ID"
+                                               (number-to-string card-id))))
+            ;; Set initial due date
+            (emacs-anki--rpc "cards_set_due_date"
+                             `((cardIds . (,card-id))
+                               (due . ,(format "+%dd"
+                                               (ceiling emacs-anki-ir-extract-initial-interval))))
+                             10)))
+        ;; Highlight extracted region in source
+        (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
+        ;; Update read-point
+        (emacs-anki-ir-backend-set-read-point backend nil)
+        (emacs-anki-ir-state--mark-dirty)
+        (deactivate-mark)
+        (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))))))
 
 (defun emacs-anki-ir-extract-scheduled ()
-  "Extract with scheduled review. (Not yet implemented.)"
+  "Extract with explicit priority and interval."
   (interactive)
-  (message "[IR] Extract-scheduled: not yet implemented"))
+  (unless (use-region-p) (user-error "No region selected"))
+  (let ((priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+        (interval (read-number "Interval (days): " emacs-anki-ir-extract-initial-interval)))
+    (when-let* ((session emacs-anki-ir--session)
+                (card (emacs-anki-ir-session-current-card session))
+                (backend (emacs-anki-ir-session-current-backend session))
+                (text (emacs-anki-ir-backend-get-region-text backend))
+                (source-ref (emacs-anki-ir-backend-get-source-ref backend)))
+      (let ((child-id (emacs-anki-ir-state--create-extract text (plist-get source-ref :page))))
+        (when child-id
+          ;; Override priority and interval on the child heading
+          (save-excursion
+            (when (org-id-find child-id 'marker)
+              (goto-char (org-id-find child-id 'marker))
+              (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY"
+                                             (number-to-string priority))
+              (emacs-anki-ir-state--set-prop "ANKI_IR_INTERVAL"
+                                             (number-to-string interval))))
+          ;; Create Anki meta card
+          (let* ((title (truncate-string-to-width
+                         (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
+                 (parent-org-id (org-entry-get nil "ID"))
+                 (card-id (emacs-anki-ir--create-meta-card
+                           child-id "extract" title
+                           `((ParentOrgID . ,parent-org-id)))))
+            (when card-id
+              (save-excursion
+                (when (org-id-find child-id 'marker)
+                  (goto-char (org-id-find child-id 'marker))
+                  (emacs-anki-ir-state--set-prop "ANKI_IR_ID"
+                                                 (number-to-string card-id))))
+              (emacs-anki--rpc "cards_set_due_date"
+                               `((cardIds . (,card-id))
+                                 (due . ,(format "+%dd" (ceiling interval))))
+                               10)))
+          (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
+          (emacs-anki-ir-backend-set-read-point backend nil)
+          (emacs-anki-ir-state--mark-dirty)
+          (deactivate-mark)
+          (message "Scheduled extract created (P:%d I:%.1f): %s"
+                   priority interval
+                   (truncate-string-to-width text 40 nil nil "...")))))))
 
 (defun emacs-anki-ir-cloze ()
-  "Create cloze from region. (Not yet implemented.)"
+  "Create cloze card from selected region."
   (interactive)
-  (message "[IR] Cloze: not yet implemented"))
+  (unless (use-region-p) (user-error "No region selected"))
+  (when-let* ((session emacs-anki-ir--session)
+              (backend (emacs-anki-ir-session-current-backend session))
+              (text (emacs-anki-ir-backend-get-region-text backend)))
+    ;; Prompt for cloze keyword(s) within the text
+    (let* ((keyword (read-string "Cloze keyword (within text): "))
+           (cloze-text (replace-regexp-in-string
+                        (regexp-quote keyword)
+                        (format "{{c1::%s}}" keyword)
+                        text t t))
+           (parent-id (org-entry-get nil "ID"))
+           (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE")))
+      ;; Create cloze subtree under current heading
+      (save-excursion
+        (let ((level (1+ (org-outline-level))))
+          (org-end-of-subtree t t)
+          (unless (bolp) (insert "\n"))
+          (insert (make-string level ?*) " Cloze: "
+                  (truncate-string-to-width keyword 50 nil nil "...") "\n")
+          (forward-line -1)
+          (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+          (org-entry-put nil "ANKI_NOTE_TYPE" "Cloze")
+          (org-entry-put nil "ANKI_TAGS" "ir")
+          (when parent-id
+            (org-entry-put nil "ANKI_IR_FROM" parent-id))
+          (when ref-title
+            (org-entry-put nil "ANKI_IR_REF_TITLE" ref-title))
+          (org-end-of-meta-data t)
+          (insert cloze-text "\n")))
+      (emacs-anki-ir-backend-set-read-point backend nil)
+      (emacs-anki-ir-state--mark-dirty)
+      (deactivate-mark)
+      (message "Cloze created for: %s" keyword))))
 
 (defun emacs-anki-ir-qa ()
-  "Create Q&A card from region. (Not yet implemented.)"
+  "Create Q/A card from selected region."
   (interactive)
-  (message "[IR] Q&A: not yet implemented"))
+  (unless (use-region-p) (user-error "No region selected"))
+  (when-let* ((session emacs-anki-ir--session)
+              (backend (emacs-anki-ir-session-current-backend session))
+              (answer-text (emacs-anki-ir-backend-get-region-text backend)))
+    (let* ((question (read-string "Question: "))
+           (parent-id (org-entry-get nil "ID"))
+           (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE")))
+      (save-excursion
+        (let ((level (1+ (org-outline-level))))
+          (org-end-of-subtree t t)
+          (unless (bolp) (insert "\n"))
+          (insert (make-string level ?*) " QA: "
+                  (truncate-string-to-width question 50 nil nil "...") "\n")
+          (forward-line -1)
+          (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+          (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
+          (org-entry-put nil "ANKI_TAGS" "ir")
+          (when parent-id
+            (org-entry-put nil "ANKI_IR_FROM" parent-id))
+          (when ref-title
+            (org-entry-put nil "ANKI_IR_REF_TITLE" ref-title))
+          (org-end-of-meta-data t)
+          (insert "** Front\n" question "\n** Back\n" answer-text "\n")))
+      (emacs-anki-ir-state--mark-dirty)
+      (deactivate-mark)
+      (message "QA created: %s" (truncate-string-to-width question 40 nil nil "...")))))
 
 (defun emacs-anki-ir-highlight ()
-  "Highlight region. (Not yet implemented.)"
+  "Highlight selected region."
   (interactive)
-  (message "[IR] Highlight: not yet implemented"))
+  (unless (use-region-p) (user-error "No region selected"))
+  (when-let* ((backend (and emacs-anki-ir--session
+                            (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
+    (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
+    (emacs-anki-ir-backend-set-read-point backend nil)
+    (emacs-anki-ir-state--mark-dirty)
+    (deactivate-mark)
+    (message "Highlighted")))
 
 (defun emacs-anki-ir-ignore ()
-  "Mark region as ignored. (Not yet implemented.)"
+  "Mark selected region as ignored."
   (interactive)
-  (message "[IR] Ignore: not yet implemented"))
+  (unless (use-region-p) (user-error "No region selected"))
+  (when-let* ((backend (and emacs-anki-ir--session
+                            (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
+    (emacs-anki-ir-backend-ignore-region backend (region-beginning) (region-end))
+    (deactivate-mark)
+    (message "Ignored")))
 
 (defun emacs-anki-ir-split ()
-  "Split article at point. (Not yet implemented.)"
+  "Split article at delimiter points."
   (interactive)
-  (message "[IR] Split: not yet implemented"))
+  (message "Split: not yet implemented"))
 
 (defun emacs-anki-ir-read-point ()
-  "Set read point at current position. (Not yet implemented.)"
+  "Set read-point at cursor, or jump to existing read-point."
   (interactive)
-  (message "[IR] Read-point: not yet implemented"))
+  (when-let* ((backend (and emacs-anki-ir--session
+                            (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
+    (let ((existing (emacs-anki-ir-backend-get-read-point backend)))
+      (if existing
+          ;; Jump to existing read-point
+          (emacs-anki-ir-backend-open backend (buffer-file-name) existing)
+        ;; Set new read-point
+        (emacs-anki-ir-backend-set-read-point backend nil)
+        (emacs-anki-ir-state--mark-dirty)
+        (message "Read-point set")))))
 
 (defun emacs-anki-ir-read-point-clear ()
-  "Clear read point. (Not yet implemented.)"
+  "Clear read-point."
   (interactive)
-  (message "[IR] Read-point-clear: not yet implemented"))
+  (org-entry-delete nil "ANKI_IR_READ_POINT")
+  (emacs-anki-ir-state--mark-dirty)
+  (message "Read-point cleared"))
 
 (defun emacs-anki-ir-open-source ()
-  "Open original source. (Not yet implemented.)"
+  "Open the original source file."
   (interactive)
-  (message "[IR] Open-source: not yet implemented"))
+  (let ((source (emacs-anki-ir-state--get-prop "ANKI_IR_SOURCE")))
+    (if source
+        (find-file source)
+      (message "No source file linked"))))
 
 (defun emacs-anki-ir-locate-children ()
-  "Show child extracts. (Not yet implemented.)"
+  "Show tree of child extracts/clozes."
   (interactive)
-  (message "[IR] Locate-children: not yet implemented"))
+  (let* ((id (org-entry-get nil "ID"))
+         (children (when id (emacs-anki-ir-state--find-children-in-buffer id))))
+    (if children
+        (message "Children of %s:\n%s"
+                 (org-get-heading t t t t)
+                 (mapconcat (lambda (c)
+                              (format "  [%s] %s (P:%s)"
+                                      (or (plist-get c :type) "?")
+                                      (plist-get c :title)
+                                      (or (plist-get c :priority) "?")))
+                            children "\n"))
+      (message "No children found"))))
 
 (defun emacs-anki-ir-info ()
-  "Show card info. (Not yet implemented.)"
+  "Display metadata for current article/extract."
   (interactive)
-  (message "[IR] Info: not yet implemented"))
+  (let ((props '("ANKI_IR_TYPE" "ANKI_IR_STATUS" "ANKI_IR_PRIORITY"
+                 "ANKI_IR_INTERVAL" "ANKI_IR_A_FACTOR" "ANKI_IR_REVIEW_COUNT"
+                 "ANKI_IR_REF_TITLE" "ANKI_IR_REF_AUTHOR" "ANKI_IR_REF_SOURCE"
+                 "ANKI_IR_PARENT" "ANKI_IR_ID" "ID")))
+    (message "%s"
+             (mapconcat (lambda (p)
+                          (let ((v (org-entry-get nil p)))
+                            (when v (format "%s: %s" p v))))
+                        props "\n"))))
 
 (defun emacs-anki-ir-next ()
-  "Jump to next card without grading. (Not yet implemented.)"
+  "Skip to next card without grading."
   (interactive)
-  (message "[IR] Next: not yet implemented"))
+  (emacs-anki-ir--advance))
 
 (defun emacs-anki-ir-previous ()
-  "Jump to previous card. (Not yet implemented.)"
+  "Go back to previous card."
   (interactive)
-  (message "[IR] Previous: not yet implemented"))
+  (when-let* ((session emacs-anki-ir--session))
+    (when (> (emacs-anki-ir-session-current-index session) 0)
+      (cl-decf (emacs-anki-ir-session-current-index session) 2)  ;; -2 because advance will +1
+      (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-help ()
-  "Show IR keybinding help. (Not yet implemented.)"
+  "Show IR keybinding help."
   (interactive)
-  (message "[IR] Help: not yet implemented"))
+  (message "[e]xtract [c]loze [q]a [h]ighlight [x]ignore | [g]ood [a]gain [l]ater | [D]one [d]ismiss [p]ostpone | [+/-]pri [r]ead-pt [i]nfo [t]ree [o]pen [Q]uit"))
 
 (defun emacs-anki-ir-quit ()
-  "Quit the current IR session."
+  "Quit IR session."
   (interactive)
-  (emacs-anki-ir--end-session))
+  (when (y-or-n-p "Quit IR session? ")
+    (emacs-anki-ir--end-session)))
 
 (defun emacs-anki-ir-priority-up ()
-  "Increase priority (lower number). (Not yet implemented.)"
+  "Increase priority (lower number)."
   (interactive)
-  (message "[IR] Priority-up: not yet implemented"))
+  (let* ((current (string-to-number (or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50")))
+         (new-val (max 0 (- current emacs-anki-ir-priority-step))))
+    (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
+    (emacs-anki-ir-state--mark-dirty)
+    (setq header-line-format (emacs-anki-ir--header-line))
+    (force-mode-line-update)
+    (message "Priority: %d -> %d" current new-val)))
 
 (defun emacs-anki-ir-priority-down ()
-  "Decrease priority (higher number). (Not yet implemented.)"
+  "Decrease priority (higher number)."
   (interactive)
-  (message "[IR] Priority-down: not yet implemented"))
+  (let* ((current (string-to-number (or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50")))
+         (new-val (min 100 (+ current emacs-anki-ir-priority-step))))
+    (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
+    (emacs-anki-ir-state--mark-dirty)
+    (setq header-line-format (emacs-anki-ir--header-line))
+    (force-mode-line-update)
+    (message "Priority: %d -> %d" current new-val)))
 
 (provide 'emacs-anki-ir)
 ;;; emacs-anki-ir.el ends here

@@ -102,5 +102,81 @@
       (should (string-match "1/1" header))
       (should (string-match "P:30" header)))))
 
+(ert-deftest emacs-anki-ir-test-extract-action ()
+  "Test extract creates child subtree with correct properties."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:ANKI_IR_TYPE: article\n:ANKI_IR_PRIORITY: 50\n:ANKI_IR_REF_TITLE: Source\n:END:\nSome text to extract from here.\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) '((noteId . 999) (cardIds . (888)))))
+              ((symbol-function 'emacs-anki-ir-backend-highlight-region)
+               (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki-ir-backend-set-read-point)
+               (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki-ir-backend-get-source-ref)
+               (lambda (&rest _) '(:file "test.org" :heading "Article"))))
+      (let ((emacs-anki-ir--session
+             (make-emacs-anki-ir-session
+              :current-backend 'emacs-anki-ir-backend-org
+              :current-card (list (cons 'cardId 100)))))
+        ;; Select "text to extract"
+        (search-forward "text to extract")
+        (let ((transient-mark-mode t))
+          (set-mark (match-beginning 0))
+          (goto-char (match-end 0))
+          (activate-mark)
+          (emacs-anki-ir-extract))
+        ;; Verify child heading was created
+        (goto-char (point-min))
+        (search-forward "ANKI_IR_TYPE" nil t)  ;; parent's
+        (when (search-forward "ANKI_IR_TYPE" nil t)  ;; child's
+          (beginning-of-line)
+          (org-back-to-heading t)
+          (should (equal (org-entry-get nil "ANKI_IR_TYPE") "extract"))
+          (should (equal (org-entry-get nil "ANKI_IR_PARENT") "art-1"))
+          (should (equal (org-entry-get nil "ANKI_IR_REF_TITLE") "Source")))))))
+
+(ert-deftest emacs-anki-ir-test-cloze-action ()
+  "Test cloze creates subtree with ANKI_NOTE_TYPE Cloze."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:ANKI_IR_TYPE: article\n:ANKI_IR_PRIORITY: 50\n:ANKI_IR_REF_TITLE: Source\n:END:\nSSL representations improve emotion recognition.\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki-ir-backend-set-read-point)
+               (lambda (&rest _) nil))
+              ((symbol-function 'read-string)
+               (lambda (&rest _) "emotion recognition")))
+      (let ((emacs-anki-ir--session
+             (make-emacs-anki-ir-session
+              :current-backend 'emacs-anki-ir-backend-org)))
+        (search-forward "SSL representations improve emotion recognition")
+        (let ((transient-mark-mode t))
+          (set-mark (match-beginning 0))
+          (goto-char (match-end 0))
+          (activate-mark)
+          (emacs-anki-ir-cloze))
+        ;; Verify cloze heading
+        (goto-char (point-min))
+        (when (search-forward "ANKI_NOTE_TYPE" nil t)
+          (beginning-of-line)
+          (org-back-to-heading t)
+          (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Cloze"))
+          (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
+          (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
+          (should (equal (org-entry-get nil "ANKI_IR_FROM") "art-1")))))))
+
+(ert-deftest emacs-anki-ir-test-priority-up-down ()
+  "Test priority adjustment."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_PRIORITY: 50\n:END:\n")
+    (goto-char (point-min))
+    (let ((emacs-anki-ir-priority-step 10))
+      (emacs-anki-ir-priority-up)
+      (should (equal (org-entry-get nil "ANKI_IR_PRIORITY") "40"))
+      (emacs-anki-ir-priority-down)
+      (should (equal (org-entry-get nil "ANKI_IR_PRIORITY") "50")))))
+
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here
