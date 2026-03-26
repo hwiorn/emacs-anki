@@ -1295,6 +1295,26 @@ class Bridge:
                 method(model)
                 return
 
+    def note_type_set_kind(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Set model type (0=basic, 1=cloze, 2=io) for a note type by name."""
+        name = str(args.get("name", "")).strip()
+        kind = int(args.get("kind", 1))
+        if not name:
+            raise ValueError("name is required")
+        col = self._col_obj()
+        model = col.models.by_name(name)
+        if not model:
+            raise ValueError(f"Note type not found: {name}")
+        old_kind = model.get("type", -1)
+        model["type"] = kind
+        from anki.utils import to_json_bytes
+        col._backend.add_or_update_notetype(
+            json=to_json_bytes(model),
+            preserve_usn_and_mtime=False,
+            skip_checks=True,
+        )
+        return {"name": name, "oldKind": old_kind, "newKind": kind}
+
     def note_type_ensure(self, args: dict[str, Any]) -> dict[str, Any]:
         col = self._col_obj()
         spec = self._note_type_spec_from_args(args)
@@ -2010,6 +2030,8 @@ class Bridge:
             return self.browser_search(args)
         if api == "browser_card":
             return self.browser_card(args)
+        if api == "note_type_set_kind":
+            return self.note_type_set_kind(args)
         if api == "note_type_ensure":
             return self.note_type_ensure(args)
         if api == "note_create":
