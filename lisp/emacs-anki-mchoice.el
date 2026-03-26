@@ -33,7 +33,13 @@
      "  padding: 0.4em 0.6em;"
      "  border-radius: 4px;"
      "  border: 1px solid #d1d5db;"
-     "  cursor: default;"
+     "  cursor: pointer;"
+     "  user-select: none;"
+     "  transition: background-color 0.15s;"
+     "}"
+     ""
+     ".mchoice-option:hover {"
+     "  background-color: #f3f4f6;"
      "}"
      ""
      ".mchoice-correct {"
@@ -75,6 +81,10 @@
      ".nightMode .mchoice-option {"
      "  border-color: #4b5563;"
      "  color: #f9fafb;"
+     "}"
+     ""
+     ".nightMode .mchoice-option:hover {"
+     "  background-color: #374151;"
      "}"
      ""
      ".nightMode .mchoice-correct {"
@@ -162,7 +172,7 @@
      "})();"
      ""
      "(function() {"
-     "  var choicesRaw = (document.getElementById('mchoice-choices') || {}).textContent || '';"
+     "  var choicesRaw = (document.getElementById('mchoice-choices') || {}).innerHTML || '';"
      "  var answersRaw = (document.getElementById('mchoice-answers') || {}).textContent || '';"
      "  var settingsRaw = (document.getElementById('mchoice-settings') || {}).textContent || '';"
      "  var container = document.getElementById('mchoice-container');"
@@ -232,10 +242,32 @@
      "    inputEl.style.marginRight = '0.5em';"
      "    var label = document.createElement('span');"
      "    label.innerHTML = choices[origIdx];"
+     "    div.style.cursor = 'pointer';"
      "    div.appendChild(marker);"
      "    div.appendChild(inputEl);"
      "    div.appendChild(label);"
      "    container.appendChild(div);"
+     "    function handleToggle() {"
+     "      if (isSC) {"
+     "        selected = {};"
+     "        selected[origIdx] = true;"
+     "        var allInputs = container.querySelectorAll('input');"
+     "        for (var ai = 0; ai < allInputs.length; ai++) allInputs[ai].checked = false;"
+     "        inputEl.checked = true;"
+     "        saveState();"
+     "        flipCard();"
+     "      } else {"
+     "        inputEl.checked = !inputEl.checked;"
+     "        if (inputEl.checked) { selected[origIdx] = true; }"
+     "        else { delete selected[origIdx]; }"
+     "        saveState();"
+     "      }"
+     "    }"
+     "    div.addEventListener('click', function(e) {"
+     "      if (e.target === inputEl) return;"
+     "      e.preventDefault();"
+     "      handleToggle();"
+     "    });"
      "    inputEl.addEventListener('change', function() {"
      "      if (isSC) {"
      "        selected = {};"
@@ -319,7 +351,7 @@
      "})();"
      ""
      "(function() {"
-     "  var choicesRaw = (document.getElementById('mchoice-choices') || {}).textContent || '';"
+     "  var choicesRaw = (document.getElementById('mchoice-choices') || {}).innerHTML || '';"
      "  var answersRaw = (document.getElementById('mchoice-answers') || {}).textContent || '';"
      "  var container = document.getElementById('mchoice-container');"
      "  var resultDiv = document.getElementById('mchoice-result');"
@@ -539,8 +571,8 @@ Returns plist (:fields ALIST)."
   "Face for correct + not selected (missed) mchoice answers."
   :group 'emacs-anki)
 
-(defvar-local emacs-anki--mchoice-state nil
-  "Buffer-local mchoice selection state.
+(defvar emacs-anki--mchoice-state nil
+  "Global mchoice selection state for the current study session.
 Plist: (:shuffled-items ITEMS :selections SELECTIONS :mode MODE)
 where ITEMS is a list of (text . correct-p) pairs,
 SELECTIONS is a vector of booleans, MODE is `sc' or `mc'.")
@@ -666,25 +698,26 @@ Returns an HTML string."
   "Apply faces to mchoice markers in the current buffer after SHR rendering."
   (save-excursion
     (goto-char (point-min))
-    (while (re-search-forward "^\\(.*\\)$" nil t)
+    (while (not (eobp))
       (let* ((line-start (line-beginning-position))
              (line-end (line-end-position))
              (line-text (buffer-substring-no-properties line-start line-end)))
         (cond
          ((string-match-p "✓ (missed)" line-text)
           (put-text-property line-start line-end 'face 'emacs-anki-mchoice-missed-face))
-         ((string-match-p "^✓" (string-trim line-text))
+         ((string-match-p "\\`[[:space:]]*✓" line-text)
           (put-text-property line-start line-end 'face 'emacs-anki-mchoice-correct-face))
-         ((string-match-p "^✗" (string-trim line-text))
+         ((string-match-p "\\`[[:space:]]*✗" line-text)
           (put-text-property line-start line-end 'face 'emacs-anki-mchoice-wrong-face))
-         ((string-match-p "^\\(Correct!\\|Wrong\\.\\|Correct: [0-9]+%\\)" (string-trim line-text))
+         ((string-match-p "\\`[[:space:]]*\\(Correct!\\|Wrong\\.\\|Correct: [0-9]+%\\)" line-text)
           (let ((face (cond
-                       ((string-match-p "Correct!" (string-trim line-text))
+                       ((string-match-p "Correct!" line-text)
                         'emacs-anki-mchoice-correct-face)
-                       ((string-match-p "Wrong\\." (string-trim line-text))
+                       ((string-match-p "Wrong\\." line-text)
                         'emacs-anki-mchoice-wrong-face)
                        (t 'emacs-anki-mchoice-correct-face))))
-            (put-text-property line-start line-end 'face face))))))))
+            (put-text-property line-start line-end 'face face)))))
+      (forward-line 1))))
 
 ;;; Interactive selection support
 
@@ -698,7 +731,8 @@ Returns an HTML string."
              do (let ((n i))
                   (define-key map (kbd (number-to-string n))
                     (lambda () (interactive) (emacs-anki--mchoice-toggle-index n)))))
-    (define-key map [mouse-1] #'emacs-anki--mchoice-toggle-at-click)
+    (define-key map [down-mouse-1] #'emacs-anki--mchoice-toggle-at-click)
+    (define-key map [mouse-1] #'ignore)
     map)
   "Overlay keymap for mchoice choice lines on the front of the card.")
 
@@ -769,15 +803,16 @@ Returns an HTML string."
                        (line-start (line-beginning-position))
                        (line-end (line-end-position))
                        (line-text (buffer-substring-no-properties line-start line-end)))
-                  ;; Replace marker between [ and ] or the standalone marker char
+                  ;; Replace marker between [ and ] preserving text properties
                   (save-excursion
                     (goto-char line-start)
                     (when (re-search-forward "\\[\\([○●☐☑]\\)\\]" line-end t)
                       (let ((marker-start (match-beginning 1))
-                            (marker-end (match-end 1)))
+                            (marker-end (match-end 1))
+                            (props (text-properties-at line-start)))
                         (delete-region marker-start marker-end)
                         (goto-char marker-start)
-                        (insert new-marker)))))))
+                        (insert (apply #'propertize new-marker props))))))))
             (forward-line 1)))))))
 
 (defun emacs-anki--mchoice-attach-properties ()
@@ -792,7 +827,9 @@ Returns an HTML string."
             (when (string-match "\\[\\([○●☐☑]\\)\\]" line-text)
               (cl-incf idx)
               (put-text-property line-start line-end 'mchoice-index idx)
-              (put-text-property line-start line-end 'keymap emacs-anki--mchoice-front-map))))
+              (put-text-property line-start line-end 'keymap emacs-anki--mchoice-front-map)
+              (put-text-property line-start line-end 'mouse-face 'highlight)
+              (put-text-property line-start line-end 'cursor-sensor-functions nil))))
         (forward-line 1)))))
 
 (defun emacs-anki--mchoice-cleanup ()

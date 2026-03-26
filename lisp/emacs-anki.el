@@ -1547,6 +1547,7 @@ back to vertical for that render."
              :name "emacs-anki-bridge"
              :buffer emacs-anki--proc-buffer
              :command (list emacs-anki-python-command emacs-anki-bridge-script)
+             :connection-type 'pipe
              :coding 'utf-8-unix
              :filter #'emacs-anki--process-filter
              :sentinel #'emacs-anki--process-sentinel)))
@@ -3600,7 +3601,8 @@ This provides a deck-driven custom study workflow."
   (let ((target (or card emacs-anki--study-card)))
     (or (emacs-anki--study-lpcg-family-p target)
         (emacs-anki--study-overlapper-family-p target)
-        (emacs-anki--study-cloze-card-p target))))
+        (emacs-anki--study-cloze-card-p target)
+        (emacs-anki--study-mchoice-family-p target))))
 
 (defun emacs-anki--study-field-keys-lowercase (&optional card)
   (let* ((target (or card emacs-anki--study-card))
@@ -6511,7 +6513,19 @@ When QUERY is non-nil, set the browser query before refreshing."
 (defun emacs-anki--org-strip-note-type-spec (spec)
   (assq-delete-all 'noteTypeSpec (copy-alist spec)))
 
+(defun emacs-anki--org-ensure-note-type-specs (notes)
+  "Ensure all unique noteTypeSpec in NOTES are provisioned via the bridge.
+Calls note_type_ensure RPC once per unique note type name."
+  (let ((seen (make-hash-table :test 'equal)))
+    (dolist (note notes)
+      (let* ((spec (alist-get 'noteTypeSpec note nil nil #'equal))
+             (name (and spec (alist-get 'name spec nil nil #'equal))))
+        (when (and name (not (gethash name seen)))
+          (puthash name t seen)
+          (emacs-anki--rpc "note_type_ensure" `((spec . ,spec)) 30))))))
+
 (defun emacs-anki--org-prepare-note-specs-for-create (notes &optional _ensured-cache)
+  (emacs-anki--org-ensure-note-type-specs notes)
   (mapcar #'emacs-anki--org-strip-note-type-spec notes))
 
 (defun emacs-anki--org-create-notes-individually (notes)

@@ -1098,7 +1098,8 @@ class Bridge:
             raise ValueError("deckId or deck is required")
         deck = col.decks.by_name(deck_name)
         if not deck:
-            raise ValueError(f"Deck not found: {deck_name}")
+            changes = col.decks.add_normal_deck_with_name(deck_name)
+            return int(changes.id)
         return int(deck["id"])
 
     @staticmethod
@@ -1782,7 +1783,7 @@ class Bridge:
 
             full_sync_applied = True
             full_sync_mode_used = resolved_mode
-            output = _msg_to_dict(col.sync_status(auth))
+            output["full_sync_status_after"] = _msg_to_dict(col.sync_status(auth))
             if retry_errors:
                 output["full_sync_retry_errors"] = retry_errors
 

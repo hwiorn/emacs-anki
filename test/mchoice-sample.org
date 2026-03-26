@@ -1,0 +1,54 @@
+#+TITLE: Multiple Choice Test Deck
+
+* Single Choice: What is the capital of France?
+:PROPERTIES:
+:ANKI_DECK: Test::MCQ
+:ANKI_STYLE: mchoice
+:END:
+- [x] Paris
+- [ ] London
+- [ ] Berlin
+- [ ] Madrid
+
+* Multiple Choice: Select all prime numbers
+:PROPERTIES:
+:ANKI_DECK: Test::MCQ
+:ANKI_STYLE: mchoice
+:END:
+- [x] 2
+- [x] 3
+- [ ] 4
+- [x] 5
+- [ ] 6
+
+* Single Choice: Which planet is largest? (no shuffle)
+:PROPERTIES:
+:ANKI_DECK: Test::MCQ
+:ANKI_STYLE: mchoice
+:ANKI_MCHOICE_SHUFFLE: nil
+:END:
+- [x] Jupiter
+- [ ] Saturn
+- [ ] Neptune
+- [ ] Earth
+
+* Multiple Choice: Select all object-oriented languages
+:PROPERTIES:
+:ANKI_DECK: Test::MCQ
+:ANKI_STYLE: mchoice
+:END:
+- [x] Java
+- [x] Python
+- [ ] C
+- [x] Ruby
+- [ ] Haskell
+
+* Single Choice: What does CPU stand for?
+:PROPERTIES:
+:ANKI_DECK: Test::MCQ
+:ANKI_STYLE: mchoice
+:END:
+- [ ] Central Processing Utility
+- [x] Central Processing Unit
+- [ ] Computer Personal Unit
+- [ ] Central Program Utility
