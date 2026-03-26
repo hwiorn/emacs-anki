@@ -469,9 +469,49 @@ If ORDINAL is a positive integer, render a number badge on the mask."
           (push (format "<circle cx=\"%s\" cy=\"%s\" r=\"4\" fill=\"#0066FF\"/>"
                         (car p) (cdr p))
                 ui-parts))))
-    (let ((ui-elements (mapconcat #'identity (nreverse ui-parts) "\n    ")))
-      (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%s\" height=\"%s\">\n  <image xlink:href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g id=\"masks\">\n    %s\n  </g>\n  <g id=\"ui\">\n    %s\n  </g>\n</svg>"
-              w h image-uri w h mask-elements ui-elements))))
+    ;; Minimap: show when zoomed in (scale > initial or > 1.0)
+    (let* ((minimap-w 160)
+           (minimap-h (round (* minimap-w (/ (float h) w))))
+           (mini-scale (/ (float minimap-w) w))
+           (show-minimap (> emacs-anki-io-editor--scale 1.0))
+           (minimap-svg
+            (when show-minimap
+              (let* ((mx (- w minimap-w 10))   ;; position: right margin
+                     (my (- h minimap-h 10))   ;; position: bottom margin
+                     ;; Mask outlines in minimap
+                     (mini-masks
+                      (mapconcat
+                       (lambda (mask)
+                         (let ((bounds (emacs-anki-io-editor--mask-bounds mask)))
+                           (if bounds
+                               (format "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"#FFEBA2\" fill-opacity=\"0.6\" stroke=\"#2D2D2D\" stroke-width=\"1\"/>"
+                                       (* (nth 0 bounds) mini-scale)
+                                       (* (nth 1 bounds) mini-scale)
+                                       (* (nth 2 bounds) mini-scale)
+                                       (* (nth 3 bounds) mini-scale))
+                             "")))
+                       emacs-anki-io-editor--masks "\n")))
+                (format (concat
+                         "<g transform=\"translate(%s,%s)\">"
+                         ;; Background
+                         "<rect width=\"%d\" height=\"%d\" fill=\"#000\" fill-opacity=\"0.3\" stroke=\"#fff\" stroke-width=\"1\" rx=\"3\"/>"
+                         ;; Image thumbnail (just a gray rect as placeholder)
+                         "<rect width=\"%d\" height=\"%d\" fill=\"#888\" fill-opacity=\"0.4\"/>"
+                         ;; Mask outlines
+                         "%s"
+                         ;; "OVERVIEW" label
+                         "<text x=\"%d\" y=\"12\" font-family=\"Arial\" font-size=\"10\" fill=\"#fff\" fill-opacity=\"0.8\">Overview</text>"
+                         "</g>")
+                        mx my
+                        minimap-w minimap-h
+                        minimap-w minimap-h
+                        mini-masks
+                        4)))))
+      (when minimap-svg
+        (push minimap-svg ui-parts))
+      (let ((ui-elements (mapconcat #'identity (nreverse ui-parts) "\n    ")))
+        (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%s\" height=\"%s\">\n  <image xlink:href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g id=\"masks\">\n    %s\n  </g>\n  <g id=\"ui\">\n    %s\n  </g>\n</svg>"
+                w h image-uri w h mask-elements ui-elements)))))
 
 ;;; Render
 
