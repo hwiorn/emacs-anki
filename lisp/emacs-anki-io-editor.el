@@ -345,9 +345,13 @@ If ORDINAL is a positive integer, render a number badge on the mask."
                                      (plist-get mask :children) "\n"))
                       (bounds (emacs-anki-io-editor--mask-bounds mask)))
                  (if bounds
-                     (format "%s\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"none\" stroke=\"#0066FF\" stroke-width=\"2\" stroke-dasharray=\"6,3\"/>"
+                     (format "%s\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\" stroke-dasharray=\"6,3\"/>"
                              children-svg
-                             (nth 0 bounds) (nth 1 bounds) (nth 2 bounds) (nth 3 bounds))
+                             (nth 0 bounds) (nth 1 bounds) (nth 2 bounds) (nth 3 bounds)
+                             (if selected-p "#0066FF" "none")
+                             (if selected-p "0.15" "0")
+                             (if selected-p "#FF6600" "#0066FF")
+                             (if selected-p 4 2))
                    children-svg)))
               (_ "")))
            (label (plist-get mask :label))
@@ -873,6 +877,34 @@ If ORDINAL is a positive integer, render a number badge on the mask."
           (emacs-anki-io-editor--render)
           (message "Cloze order: #%d of %d" (+ idx 2) (length masks)))))))
 
+(defun emacs-anki-io-editor-set-order ()
+  "Set selected mask to a specific cloze order number."
+  (interactive)
+  (if (not emacs-anki-io-editor--selected)
+      (message "No mask selected")
+    (let* ((sel-id (plist-get emacs-anki-io-editor--selected :id))
+           (total (length emacs-anki-io-editor--masks))
+           (cur-idx (cl-position sel-id emacs-anki-io-editor--masks
+                                 :test (lambda (id m) (equal id (plist-get m :id)))))
+           (target (read-number (format "Move to cloze # (1-%d, current: %d): "
+                                        total (1+ (or cur-idx 0))))))
+      (when (and cur-idx (>= target 1) (<= target total)
+                 (/= (1- target) cur-idx))
+        (emacs-anki-io-editor--push-undo)
+        (let* ((masks (copy-sequence emacs-anki-io-editor--masks))
+               (mask (nth cur-idx masks))
+               (new-idx (1- target)))
+          ;; Remove from current position
+          (setq masks (append (cl-subseq masks 0 cur-idx)
+                              (cl-subseq masks (1+ cur-idx))))
+          ;; Insert at new position
+          (setq masks (append (cl-subseq masks 0 new-idx)
+                              (list mask)
+                              (cl-subseq masks new-idx)))
+          (setq emacs-anki-io-editor--masks masks)
+          (emacs-anki-io-editor--render)
+          (message "Cloze order: #%d of %d" target total))))))
+
 ;;; Color Customization
 
 (defun emacs-anki-io-editor-change-color ()
@@ -1000,6 +1032,7 @@ If ORDINAL is a positive integer, render a number badge on the mask."
     (define-key map "u" #'emacs-anki-io-editor-ungroup)
     (define-key map (kbd "[") #'emacs-anki-io-editor-move-back)
     (define-key map (kbd "]") #'emacs-anki-io-editor-move-forward)
+    (define-key map (kbd "#") #'emacs-anki-io-editor-set-order)
     (define-key map "l" #'emacs-anki-io-editor-label)
     (define-key map "m" #'emacs-anki-io-editor-toggle-mode)
     (define-key map (kbd "C-z") #'emacs-anki-io-editor--undo)
