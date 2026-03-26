@@ -3199,7 +3199,9 @@ This provides a deck-driven custom study workflow."
          (from-fields (and (emacs-anki--study-overlapper-family-p target)
                            (emacs-anki--study-render-overlapper-from-fields
                             target
-                            (eq side 'a)))))
+                            (eq side 'a))))
+         (io-from-fields (and (emacs-anki-io--family-p target)
+                              (emacs-anki-io--render-card target (eq side 'a)))))
     (cond
      ((or (string-match-p "id=[\"']ovcloze-original[\"']" raw)
           (string-match-p "id=[\"']ovcloze-settings[\"']" raw))
@@ -3222,6 +3224,8 @@ This provides a deck-driven custom study workflow."
        raw
        target
        (eq side 'a)))
+     (io-from-fields
+      io-from-fields)
      (t raw))))
 
 (defun emacs-anki--sanitize-simple-cloze-overlapper-html (html)
@@ -5942,6 +5946,7 @@ When QUERY is non-nil, set the browser query before refreshing."
       ("ovcloze" 'ovcloze)
       ((or "overlap" "overlapper" "cloze-overlapper" "cloze_overlapper") 'overlapper)
       ((or "lpcg") 'lpcg)
+      ((or "image-occlusion" "io") 'image-occlusion)
       (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
 (defun emacs-anki--org-field-format-enabled-p ()
@@ -6340,6 +6345,9 @@ When QUERY is non-nil, set the browser query before refreshing."
     ('ovcloze emacs-anki-org-ovcloze-note-type)
     ('overlapper emacs-anki-org-overlapper-note-type)
     ('lpcg emacs-anki-org-lpcg-note-type)
+    ('image-occlusion (if (eq emacs-anki-io-default-format 'ioe)
+                          "Image Occlusion Enhanced"
+                        "Image Occlusion"))
     (_ "")))
 
 (defun emacs-anki--org-note-type-spec-for-style (style note-type)
@@ -6350,6 +6358,8 @@ When QUERY is non-nil, set the browser query before refreshing."
      (emacs-anki-cloze-overlapper-note-type-spec note-type))
     ('lpcg
      (emacs-anki-lpcg-note-type-spec note-type))
+    ('image-occlusion
+     (emacs-anki-io-note-type-spec emacs-anki-io-default-format note-type))
     (_ nil)))
 
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
@@ -6375,6 +6385,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                ('ovcloze (emacs-anki--org-subtree-fields-ovcloze overlap-settings))
                ('overlapper (emacs-anki--org-subtree-fields-overlapper overlap-settings))
                ('lpcg (emacs-anki--org-subtree-fields-lpcg overlap-settings))
+               ('image-occlusion (emacs-anki-io--org-subtree-fields))
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))
@@ -6385,8 +6396,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                 ('ovcloze (plist-get style-result :fields))
                 ('overlapper (plist-get style-result :fields))
                 ('lpcg (plist-get style-result :fields))
+                ('image-occlusion (plist-get style-result :fields))
                 (_ (user-error "Unsupported org note style: %s" style))))
-             (note-type-spec (and (memq style '(ovcloze overlapper lpcg))
+             (note-type-spec (and (memq style '(ovcloze overlapper lpcg image-occlusion))
                                   (emacs-anki--org-note-type-spec-for-style style note-type)))
              (spec nil))
       (when (and fields
@@ -7294,6 +7306,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-ovcloze)
 (require 'emacs-anki-cloze-overlapper)
 (require 'emacs-anki-lpcg)
+(require 'emacs-anki-image-occlusion)
 
 (provide 'emacs-anki)
 
