@@ -18,6 +18,26 @@
   "Amount to change priority with +/- keys."
   :type 'integer :group 'emacs-anki-ir)
 
+(defcustom emacs-anki-ir-inbox-file "~/org/ir/inbox.org"
+  "Default article import target file."
+  :type 'file :group 'emacs-anki-ir)
+
+(defcustom emacs-anki-ir-directory "~/org/ir/"
+  "IR files base directory."
+  :type 'directory :group 'emacs-anki-ir)
+
+(defcustom emacs-anki-ir-import-target 'inbox
+  "Import target strategy.
+`inbox' — always append to inbox file.
+`in-place' — add IR properties to current org file."
+  :type '(choice (const :tag "Inbox file" inbox)
+                 (const :tag "In-place" in-place))
+  :group 'emacs-anki-ir)
+
+(defcustom emacs-anki-ir-base-directories '("~/org/" "~/papers/" "~/books/")
+  "Directories to search for source files."
+  :type '(repeat directory) :group 'emacs-anki-ir)
+
 ;;; IR Meta Note Type
 
 (defconst emacs-anki-ir-meta-note-type "IR Meta"
@@ -653,6 +673,206 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
     (setq header-line-format (emacs-anki-ir--header-line))
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
+
+;;; Import pipeline
+
+;;;###autoload
+(defun emacs-anki-ir-import-region ()
+  "Import selected region as a new IR article."
+  (interactive)
+  (unless (use-region-p) (user-error "No region selected"))
+  (let* ((text (buffer-substring-no-properties (region-beginning) (region-end)))
+         (source-file (buffer-file-name))
+         (title (read-string "Article title: "
+                             (truncate-string-to-width
+                              (replace-regexp-in-string "\n" " " text) 60 nil nil "...")))
+         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
+    (with-current-buffer buf
+      (goto-char (point-max))
+      (unless (bolp) (insert "\n"))
+      (insert "* " title "\n")
+      (forward-line -1)
+      ;; Initialize IR properties
+      (let ((org-id (emacs-anki-ir-state--init-article
+                     title priority
+                     (when source-file
+                       (file-relative-name source-file emacs-anki-ir-directory))
+                     nil)))
+        ;; Insert body
+        (org-end-of-meta-data t)
+        (insert text "\n")
+        ;; Create Anki meta card
+        (org-back-to-heading t)
+        (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+          (when card-id
+            (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+            (emacs-anki--rpc "cards_set_due_date"
+                             `((cardIds . (,card-id))
+                               (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                             10)))
+        (save-buffer)
+        (message "Imported article: %s" title)))))
+
+;;;###autoload
+(defun emacs-anki-ir-import-buffer ()
+  "Import current buffer as an IR article."
+  (interactive)
+  (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
+         (source-file (buffer-file-name))
+         (title (read-string "Article title: " (buffer-name)))
+         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
+    (with-current-buffer buf
+      (goto-char (point-max))
+      (unless (bolp) (insert "\n"))
+      (insert "* " title "\n")
+      (forward-line -1)
+      (let ((org-id (emacs-anki-ir-state--init-article
+                     title priority
+                     (when source-file
+                       (file-relative-name source-file emacs-anki-ir-directory))
+                     nil)))
+        (org-end-of-meta-data t)
+        (insert text "\n")
+        (org-back-to-heading t)
+        (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+          (when card-id
+            (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+            (emacs-anki--rpc "cards_set_due_date"
+                             `((cardIds . (,card-id))
+                               (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                             10)))
+        (save-buffer)
+        (message "Imported buffer: %s" title)))))
+
+;;;###autoload
+(defun emacs-anki-ir-import-file (file)
+  "Import FILE as an IR article."
+  (interactive "fImport file: ")
+  (let* ((ext (file-name-extension file))
+         (title (read-string "Article title: "
+                             (file-name-sans-extension (file-name-nondirectory file))))
+         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority)))
+    (cond
+     ;; Org file: add IR properties in-place
+     ((equal ext "org")
+      (with-current-buffer (find-file-noselect file)
+        (goto-char (point-min))
+        (unless (org-at-heading-p) (outline-next-heading))
+        (let ((org-id (emacs-anki-ir-state--init-article title priority nil nil)))
+          (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+            (when card-id
+              (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+              (emacs-anki--rpc "cards_set_due_date"
+                               `((cardIds . (,card-id))
+                                 (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                               10)))
+          (save-buffer)
+          (message "Imported org article: %s" title))))
+     ;; PDF/EPUB: create org-noter heading in inbox
+     ((member ext '("pdf" "epub"))
+      (let ((rel-path (file-relative-name file emacs-anki-ir-directory))
+            (buf (find-file-noselect emacs-anki-ir-inbox-file)))
+        (with-current-buffer buf
+          (goto-char (point-max))
+          (unless (bolp) (insert "\n"))
+          (insert "* " title "\n")
+          (forward-line -1)
+          (let ((org-id (emacs-anki-ir-state--init-article title priority rel-path nil)))
+            (org-entry-put nil "NOTER_DOCUMENT" (expand-file-name file))
+            (let ((card-id (emacs-anki-ir--create-meta-card
+                            org-id "article" title
+                            `((SourcePath . ,rel-path)))))
+              (when card-id
+                (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+                (emacs-anki--rpc "cards_set_due_date"
+                                 `((cardIds . (,card-id))
+                                   (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                                 10)))
+            (save-buffer)
+            (message "Imported %s article: %s" ext title)))))
+     ;; Other: treat as plain text import
+     (t
+      (let ((text (with-temp-buffer (insert-file-contents file) (buffer-string)))
+            (buf (find-file-noselect emacs-anki-ir-inbox-file)))
+        (with-current-buffer buf
+          (goto-char (point-max))
+          (unless (bolp) (insert "\n"))
+          (insert "* " title "\n")
+          (forward-line -1)
+          (let ((org-id (emacs-anki-ir-state--init-article
+                         title priority
+                         (file-relative-name file emacs-anki-ir-directory)
+                         nil)))
+            (org-end-of-meta-data t)
+            (insert text "\n")
+            (org-back-to-heading t)
+            (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+              (when card-id
+                (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+                (emacs-anki--rpc "cards_set_due_date"
+                                 `((cardIds . (,card-id))
+                                   (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                                 10)))
+            (save-buffer)
+            (message "Imported file: %s" title))))))))
+
+;;;###autoload
+(defun emacs-anki-ir-import-url (url)
+  "Import URL as an IR article."
+  (interactive "sURL: ")
+  (require 'url)
+  (let* ((response-buf (url-retrieve-synchronously url t))
+         (html (with-current-buffer response-buf
+                 (goto-char (point-min))
+                 (search-forward "\n\n" nil t)
+                 (buffer-substring-no-properties (point) (point-max))))
+         (title (if (string-match "<title>\\([^<]*\\)</title>" html)
+                    (match-string 1 html)
+                  (read-string "Article title: ")))
+         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
+    (with-current-buffer buf
+      (goto-char (point-max))
+      (unless (bolp) (insert "\n"))
+      (insert "* " title "\n")
+      (forward-line -1)
+      (let ((org-id (emacs-anki-ir-state--init-article title priority nil
+                                                       (list :ref-source url))))
+        (org-end-of-meta-data t)
+        (insert html "\n")
+        (org-back-to-heading t)
+        (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+          (when card-id
+            (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+            (emacs-anki--rpc "cards_set_due_date"
+                             `((cardIds . (,card-id))
+                               (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                             10)))
+        (save-buffer)
+        (message "Imported URL: %s" title)))))
+
+;;;###autoload
+(defun emacs-anki-ir-import-noter ()
+  "Register current org-noter heading as IR article."
+  (interactive)
+  (unless (org-entry-get nil "NOTER_DOCUMENT")
+    (user-error "Not an org-noter heading"))
+  (let* ((title (org-get-heading t t t t))
+         (priority (read-number "Priority (0-100): " emacs-anki-ir-default-priority))
+         (doc (org-entry-get nil "NOTER_DOCUMENT")))
+    (let ((org-id (emacs-anki-ir-state--init-article title priority doc nil)))
+      (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title
+                                                      `((SourcePath . ,doc)))))
+        (when card-id
+          (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+          (emacs-anki--rpc "cards_set_due_date"
+                           `((cardIds . (,card-id))
+                             (due . ,(format "+%dd" (ceiling emacs-anki-ir-initial-interval))))
+                           10)))
+      (emacs-anki-ir-state--mark-dirty)
+      (message "Registered org-noter article: %s" title))))
 
 (provide 'emacs-anki-ir)
 ;;; emacs-anki-ir.el ends here
