@@ -1,0 +1,76 @@
+#+TITLE: Image Occlusion Test Deck
+
+* Image Occlusion: Builtin AO Mode
+:PROPERTIES:
+:ANKI_NOTE_TYPE: Image Occlusion
+:ANKI_DECK: TestImageOcclusion
+:ANKI_STYLE: image-occlusion
+:ANKI_IO_MODE: ao
+:ANKI_IO_FORMAT: builtin
+:ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
+:ANKI_NOTE_ID: 1774515581521
+:END:
+
+#+begin_io_masks
+(:id 1 :type rect :x 240 :y 14 :width 217 :height 123)
+(:id 2 :type rect :x 490 :y 20 :width 135 :height 114)
+(:id 3 :type rect :x 658 :y 14 :width 170 :height 117)
+#+end_io_masks
+
+** Header
+Builtin IO - Hide All Mode Test
+
+** Back Extra
+All three regions are occluded; guess each one individually.
+
+* Image Occlusion: Builtin OA Mode
+:PROPERTIES:
+:ANKI_NOTE_TYPE: Image Occlusion
+:ANKI_DECK: TestImageOcclusion
+:ANKI_STYLE: image-occlusion
+:ANKI_IO_MODE: oa
+:ANKI_IO_FORMAT: builtin
+:ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
+:ANKI_NOTE_ID: 1774515581530
+:END:
+
+#+begin_io_masks
+(:id 1 :type rect :x 864 :y 11 :width 173 :height 117)
+(:id 2 :type ellipse :cx 1142 :cy 70 :rx 66 :ry 67)
+#+end_io_masks
+
+** Header
+Builtin IO - Hide One Mode Test
+
+** Back Extra
+Only the target region is hidden; everything else is visible.
+
+* Image Occlusion: IOE AO Mode
+:PROPERTIES:
+:ANKI_NOTE_TYPE: Image Occlusion Enhanced
+:ANKI_DECK: TestImageOcclusion
+:ANKI_STYLE: image-occlusion
+:ANKI_IO_MODE: ao
+:ANKI_IO_FORMAT: ioe
+:ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
+:ANKI_NOTE_ID: 1774515581573
+:ANKI_IO_NOTE_IDS: 1774515581573,1774515581575,1774515581576
+:END:
+
+#+begin_io_masks
+(:id 1 :type rect :x 100 :y 300 :width 200 :height 150)
+(:id 2 :type rect :x 400 :y 300 :width 200 :height 150)
+(:id 3 :type ellipse :cx 800 :cy 375 :rx 100 :ry 75)
+#+end_io_masks
+
+** Header
+IOE Format - Hide All Mode
+
+** Footer
+Created from emacs-anki org-push
+
+** Remarks
+This tests IOE format with SVG mask files.
+
+** Sources
+emacs-anki Image Occlusion module

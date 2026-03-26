@@ -895,12 +895,16 @@ Returns propertized string with image, or nil if rendering not possible."
              ;; Create all notes
              (let ((result (emacs-anki--rpc "notes_create_batch"
                                             `((notes . ,(vconcat (nreverse notes)))))))
-               ;; Store note IDs
-               (when (and result (listp result))
-                 (let ((ids (mapconcat (lambda (r) (format "%s" (alist-get 'noteId r)))
-                                       result ",")))
-                   (org-entry-put (point) "ANKI_IO_NOTE_IDS" ids)
-                   (org-entry-put (point) "ANKI_NOTE_ID" (format "%s" (alist-get 'noteId (car result)))))))
+               ;; Store note IDs — result is ((count . N) (results ...) ...)
+               (let* ((result-rows (alist-get 'results result))
+                      (note-ids (mapcar (lambda (r)
+                                          (alist-get 'noteId (alist-get 'result r)))
+                                        result-rows)))
+                 (when note-ids
+                   (org-entry-put (point) "ANKI_IO_NOTE_IDS"
+                                  (mapconcat (lambda (id) (format "%s" id)) note-ids ","))
+                   (org-entry-put (point) "ANKI_NOTE_ID"
+                                  (format "%s" (car note-ids))))))
              ;; Return sentinel fields so pipeline doesn't error on nil
              (list :fields (list (cons "_io_handled" "true"))))))))))
 

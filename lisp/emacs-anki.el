@@ -6712,10 +6712,13 @@ With prefix ASYNC, queue it in async chunk worker."
       (if async
           (emacs-anki--org-create-start (list spec))
         (let* ((prepared (car (emacs-anki--org-prepare-note-specs-for-create (list spec))))
-               (result (emacs-anki--rpc "note_create" prepared 60)))
+               (result (emacs-anki--rpc "note_create" prepared 60))
+               (note-id (alist-get 'noteId result nil nil #'equal)))
+          (when (and note-id (numberp note-id) (> note-id 0))
+            (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string note-id)))
           (emacs-anki--mark-dirty 'org-create)
           (message "Created note %s (%s cards)"
-                   (alist-get 'noteId result nil nil #'equal)
+                   note-id
                    (alist-get 'cardsCreated result nil nil #'equal)))))))
 
 (defun emacs-anki-org-push-buffer (&optional async)
