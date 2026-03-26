@@ -4823,6 +4823,25 @@
     (should (equal (plist-get parsed :mode) "ao"))
     (should (= (plist-get parsed :image-width) 1449))))
 
+(ert-deftest emacs-anki-io-editor-mask-bounds-rect ()
+  (let ((bounds (emacs-anki-io-editor--mask-bounds
+                 '(:type rect :x 10 :y 20 :width 100 :height 50))))
+    (should (equal bounds '(10 20 100 50)))))
+
+(ert-deftest emacs-anki-io-editor-mask-bounds-ellipse ()
+  (let ((bounds (emacs-anki-io-editor--mask-bounds
+                 '(:type ellipse :cx 100 :cy 200 :rx 50 :ry 30))))
+    (should (equal bounds '(50 170 100 60)))))
+
+(ert-deftest emacs-anki-io-editor-resize-rect ()
+  "Resize rect via SE handle drag."
+  (let ((mask '(:id 1 :type rect :x 10 :y 20 :width 100 :height 50)))
+    (let ((resized (emacs-anki-io-editor--resize-mask mask 'se 110 70 150 90)))
+      (should (equal (plist-get resized :x) 10))
+      (should (equal (plist-get resized :y) 20))
+      (should (equal (plist-get resized :width) 140))
+      (should (equal (plist-get resized :height) 70)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

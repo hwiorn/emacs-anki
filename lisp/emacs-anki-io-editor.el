@@ -3,6 +3,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'xml)
 
 (declare-function emacs-anki--image-max-width-pixels "emacs-anki" ())
 
@@ -40,6 +41,8 @@
   "Cons (svg-x . svg-y) at move drag start.")
 (defvar-local emacs-anki-io-editor--move-orig nil
   "Original mask plist before move.")
+(defvar-local emacs-anki-io-editor--drag-handle nil
+  "Handle being dragged for resize, or nil.  One of: nw ne sw se.")
 
 ;;; Coordinate Transform
 
@@ -86,6 +89,63 @@ TOOL is \\='rect or \\='ellipse.  X1 Y1 X2 Y2 define the bounding box."
       (cl-incf emacs-anki-io-editor--next-id)
       (list :id id :type 'path :d (emacs-anki-io-editor--points-to-svg-d points)
             :points (copy-tree points)))))
+
+;;; Mask Bounds / Handle Hit-Test / Resize
+
+(defun emacs-anki-io-editor--mask-bounds (mask)
+  "Return bounding box (x y width height) for MASK."
+  (pcase (plist-get mask :type)
+    ('rect (list (plist-get mask :x) (plist-get mask :y)
+                 (plist-get mask :width) (plist-get mask :height)))
+    ('ellipse (let ((cx (plist-get mask :cx)) (cy (plist-get mask :cy))
+                    (rx (plist-get mask :rx)) (ry (plist-get mask :ry)))
+                (list (- cx rx) (- cy ry) (* 2 rx) (* 2 ry))))
+    (_ nil)))
+
+(defun emacs-anki-io-editor--handle-at (x y)
+  "Return handle symbol if (X, Y) is on a selection handle, nil otherwise.
+Returns one of: nw, ne, sw, se."
+  (when emacs-anki-io-editor--selected
+    (let* ((mask emacs-anki-io-editor--selected)
+           (bounds (emacs-anki-io-editor--mask-bounds mask))
+           (bx (nth 0 bounds)) (by (nth 1 bounds))
+           (bw (nth 2 bounds)) (bh (nth 3 bounds))
+           (hs 6)  ;; half handle size in SVG coords
+           (corners `((nw . (,bx . ,by))
+                      (ne . (,(+ bx bw) . ,by))
+                      (sw . (,bx . ,(+ by bh)))
+                      (se . (,(+ bx bw) . ,(+ by bh))))))
+      (when bounds
+        (cl-loop for (name . (cx . cy)) in corners
+                 when (and (<= (abs (- x cx)) hs) (<= (abs (- y cy)) hs))
+                 return name)))))
+
+(defun emacs-anki-io-editor--resize-mask (mask handle _start-x _start-y cur-x cur-y)
+  "Return resized MASK based on HANDLE drag to (CUR-X, CUR-Y)."
+  (let* ((bounds (emacs-anki-io-editor--mask-bounds mask))
+         (bx (nth 0 bounds)) (by (nth 1 bounds))
+         (bw (nth 2 bounds)) (bh (nth 3 bounds))
+         (new-bounds
+          (pcase handle
+            ('nw (let ((nr (+ bx bw)) (nb (+ by bh)))
+                   (list (min cur-x nr) (min cur-y nb)
+                         (abs (- nr cur-x)) (abs (- nb cur-y)))))
+            ('ne (let ((nl bx) (nb (+ by bh)))
+                   (list (min nl cur-x) (min cur-y nb)
+                         (abs (- cur-x nl)) (abs (- nb cur-y)))))
+            ('sw (let ((nr (+ bx bw)) (nt by))
+                   (list (min cur-x nr) (min nt cur-y)
+                         (abs (- nr cur-x)) (abs (- cur-y nt)))))
+            ('se (list bx by (max 1 (- cur-x bx)) (max 1 (- cur-y by))))))
+         (nx (nth 0 new-bounds)) (ny (nth 1 new-bounds))
+         (nw (max 1 (nth 2 new-bounds))) (nh (max 1 (nth 3 new-bounds))))
+    (pcase (plist-get mask :type)
+      ('rect (plist-put (plist-put (plist-put (plist-put (copy-tree mask)
+                         :x nx) :y ny) :width nw) :height nh))
+      ('ellipse (plist-put (plist-put (plist-put (plist-put (copy-tree mask)
+                            :cx (+ nx (/ nw 2.0))) :cy (+ ny (/ nh 2.0)))
+                           :rx (/ nw 2.0)) :ry (/ nh 2.0)))
+      (_ mask))))
 
 ;;; Hit Testing
 
@@ -193,22 +253,32 @@ If SELECTED-P, draw with selection highlight."
         (stroke-w (if selected-p 3
                     (or (bound-and-true-p emacs-anki-io-stroke-width) 3)))
         (opacity (if selected-p "0.7" "0.5")))
-    (pcase (plist-get mask :type)
-      ('rect
-       (format "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
-               (plist-get mask :x) (plist-get mask :y)
-               (plist-get mask :width) (plist-get mask :height)
-               fill opacity stroke stroke-w))
-      ('ellipse
-       (format "<ellipse cx=\"%s\" cy=\"%s\" rx=\"%s\" ry=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
-               (plist-get mask :cx) (plist-get mask :cy)
-               (plist-get mask :rx) (plist-get mask :ry)
-               fill opacity stroke stroke-w))
-      ('path
-       (format "<path d=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
-               (or (plist-get mask :d) "")
-               fill opacity stroke stroke-w))
-      (_ ""))))
+    (let ((shape-svg
+           (pcase (plist-get mask :type)
+             ('rect
+              (format "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+                      (plist-get mask :x) (plist-get mask :y)
+                      (plist-get mask :width) (plist-get mask :height)
+                      fill opacity stroke stroke-w))
+             ('ellipse
+              (format "<ellipse cx=\"%s\" cy=\"%s\" rx=\"%s\" ry=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+                      (plist-get mask :cx) (plist-get mask :cy)
+                      (plist-get mask :rx) (plist-get mask :ry)
+                      fill opacity stroke stroke-w))
+             ('path
+              (format "<path d=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+                      (or (plist-get mask :d) "")
+                      fill opacity stroke stroke-w))
+             (_ "")))
+          (label (plist-get mask :label)))
+      (if label
+          (let* ((bounds (emacs-anki-io-editor--mask-bounds mask))
+                 (tx (if bounds (+ (nth 0 bounds) (/ (nth 2 bounds) 2.0)) 0))
+                 (ty (if bounds (+ (nth 1 bounds) (/ (nth 3 bounds) 2.0)) 0)))
+            (concat shape-svg
+                    (format "\n<text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"14\" fill=\"#000\">%s</text>"
+                            tx ty (xml-escape-string label))))
+        shape-svg))))
 
 (defun emacs-anki-io-editor--selection-handles-svg (mask)
   "Generate SVG selection handles for MASK."
@@ -357,19 +427,28 @@ If SELECTED-P, draw with selection highlight."
        (setq emacs-anki-io-editor--drag-start coord
              emacs-anki-io-editor--drag-shape nil))
       ('select
-       ;; If clicking on selected mask, start move
-       (let ((hit (emacs-anki-io-editor--hit-test x y)))
-         (if (and hit emacs-anki-io-editor--selected
-                  (equal (plist-get hit :id)
-                         (plist-get emacs-anki-io-editor--selected :id)))
-             ;; Start moving selected mask
-             (setq emacs-anki-io-editor--move-start coord
-                   emacs-anki-io-editor--move-orig (copy-tree emacs-anki-io-editor--selected))
-           ;; Select different mask or deselect
-           (setq emacs-anki-io-editor--selected hit
-                 emacs-anki-io-editor--move-start (when hit coord)
-                 emacs-anki-io-editor--move-orig (when hit (copy-tree hit)))
-           (emacs-anki-io-editor--render)))))))
+       ;; Check handles first, then move, then select
+       (let ((handle (emacs-anki-io-editor--handle-at x y)))
+         (if handle
+             ;; Start resize drag
+             (setq emacs-anki-io-editor--drag-handle handle
+                   emacs-anki-io-editor--drag-start coord
+                   emacs-anki-io-editor--move-orig
+                   (copy-tree emacs-anki-io-editor--selected))
+           ;; Not a handle — check for move or selection change
+           (let ((hit (emacs-anki-io-editor--hit-test x y)))
+             (if (and hit emacs-anki-io-editor--selected
+                      (equal (plist-get hit :id)
+                             (plist-get emacs-anki-io-editor--selected :id)))
+                 ;; Start moving selected mask
+                 (setq emacs-anki-io-editor--move-start coord
+                       emacs-anki-io-editor--move-orig
+                       (copy-tree emacs-anki-io-editor--selected))
+               ;; Select different mask or deselect
+               (setq emacs-anki-io-editor--selected hit
+                     emacs-anki-io-editor--move-start (when hit coord)
+                     emacs-anki-io-editor--move-orig (when hit (copy-tree hit)))
+               (emacs-anki-io-editor--render)))))))))
 
 (defun emacs-anki-io-editor--mouse-move (event)
   "Handle mouse movement EVENT during drag."
@@ -387,9 +466,28 @@ If SELECTED-P, draw with selection highlight."
                   emacs-anki-io-editor--current-tool x1 y1 x y))
            (emacs-anki-io-editor--render))))
       ('select
-       (when (and emacs-anki-io-editor--move-start
-                  emacs-anki-io-editor--selected
-                  emacs-anki-io-editor--move-orig)
+       (cond
+        ;; Resize drag
+        ((and emacs-anki-io-editor--drag-handle
+              emacs-anki-io-editor--selected
+              emacs-anki-io-editor--move-orig)
+         (let* ((resized (emacs-anki-io-editor--resize-mask
+                          emacs-anki-io-editor--move-orig
+                          emacs-anki-io-editor--drag-handle
+                          (car emacs-anki-io-editor--drag-start)
+                          (cdr emacs-anki-io-editor--drag-start)
+                          x y))
+                (sel-id (plist-get emacs-anki-io-editor--selected :id)))
+           (setq emacs-anki-io-editor--masks
+                 (mapcar (lambda (m)
+                           (if (equal (plist-get m :id) sel-id) resized m))
+                         emacs-anki-io-editor--masks))
+           (setq emacs-anki-io-editor--selected resized)
+           (emacs-anki-io-editor--render)))
+        ;; Move drag
+        ((and emacs-anki-io-editor--move-start
+              emacs-anki-io-editor--selected
+              emacs-anki-io-editor--move-orig)
          (let* ((dx (- x (car emacs-anki-io-editor--move-start)))
                 (dy (- y (cdr emacs-anki-io-editor--move-start)))
                 (moved (emacs-anki-io-editor--move-mask
@@ -401,7 +499,7 @@ If SELECTED-P, draw with selection highlight."
                            (if (equal (plist-get m :id) sel-id) moved m))
                          emacs-anki-io-editor--masks))
            (setq emacs-anki-io-editor--selected moved)
-           (emacs-anki-io-editor--render)))))))
+           (emacs-anki-io-editor--render))))))))
 
 (defun emacs-anki-io-editor--mouse-up (event)
   "Handle mouse button release EVENT."
@@ -429,6 +527,12 @@ If SELECTED-P, draw with selection highlight."
        (push (cons x y) emacs-anki-io-editor--path-points)
        (emacs-anki-io-editor--render))
       ('select
+       ;; End resize drag
+       (when emacs-anki-io-editor--drag-handle
+         (emacs-anki-io-editor--push-undo)
+         (setq emacs-anki-io-editor--drag-handle nil
+               emacs-anki-io-editor--drag-start nil
+               emacs-anki-io-editor--move-orig nil))
        ;; End move: commit position
        (when (and emacs-anki-io-editor--move-start
                   emacs-anki-io-editor--move-orig
@@ -445,6 +549,16 @@ If SELECTED-P, draw with selection highlight."
          (setq emacs-anki-io-editor--selected
                (emacs-anki-io-editor--hit-test x y))
          (emacs-anki-io-editor--render))))))
+
+;;; Double-Click Handler
+
+(defun emacs-anki-io-editor--handle-double-click (event)
+  "Handle double-click EVENT.  In path mode, close the path."
+  (interactive "e")
+  (when (and (eq emacs-anki-io-editor--current-tool 'path)
+             emacs-anki-io-editor--path-points
+             (>= (length emacs-anki-io-editor--path-points) 2))
+    (emacs-anki-io-editor-close-path)))
 
 ;;; Path Close
 
@@ -562,6 +676,7 @@ If SELECTED-P, draw with selection highlight."
     (define-key map (kbd "RET") #'emacs-anki-io-editor-close-path)
     (define-key map [down-mouse-1] #'emacs-anki-io-editor--mouse-down)
     (define-key map [mouse-1] #'emacs-anki-io-editor--mouse-up)
+    (define-key map [double-mouse-1] #'emacs-anki-io-editor--handle-double-click)
     (define-key map [mouse-movement] #'emacs-anki-io-editor--mouse-move)
     map)
   "Keymap for `emacs-anki-io-editor-mode'.")
@@ -627,7 +742,8 @@ CALLBACK is called with (masks mode) on finish."
             emacs-anki-io-editor--drag-shape nil
             emacs-anki-io-editor--path-points nil
             emacs-anki-io-editor--move-start nil
-            emacs-anki-io-editor--move-orig nil)
+            emacs-anki-io-editor--move-orig nil
+            emacs-anki-io-editor--drag-handle nil)
       ;; Create overlay
       (let ((ov (make-overlay (point-min) (point-max) nil t nil)))
         (overlay-put ov 'keymap emacs-anki-io-editor-mode-map)
