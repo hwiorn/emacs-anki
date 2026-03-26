@@ -386,7 +386,7 @@ Returns plist (:uuid :mode :image-width :image-height :masks)."
 
 (defun emacs-anki-io--wrap-svg (width height body)
   "Wrap mask elements in IOE-compatible SVG."
-  (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\"><g><title>Masks</title>%s</g></svg>"
+  (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\">\n <!-- Created with emacs-anki Image Occlusion -->\n <g>\n  <title>Labels</title>\n </g>\n <g>\n  <title>Masks</title>\n%s\n </g>\n</svg>"
           width height body))
 
 (defun emacs-anki-io--generate-mask-svgs (masks mode uuid width height)
@@ -520,7 +520,7 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                  shape-params
                  hideinactive-part)))
      masks
-     " ")))
+     "")))
 
 ;;; Note Type Specs
 
