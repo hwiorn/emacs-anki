@@ -49,7 +49,9 @@ Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'."
   `((name . ,emacs-anki-ir-meta-note-type)
     (type . "basic")
     (fields . ("IRType" "Title" "OrgID" "SourcePath" "SourceHash"
-               "ParentOrgID" "RefTitle" "RefAuthor" "RefSource"))
+               "ParentOrgID" "RefTitle" "RefAuthor" "RefSource"
+               "Content" "IRPriority" "IRInterval" "IRAFactor"
+               "IRReviewCount" "IRStatus" "IRReadPoint" "IRCreated"))
     (templates . (((name . "Card 1")
                    (qfmt . "<div class='ir-meta'>
 <span class='ir-type'>{{IRType}}</span>
@@ -75,16 +77,115 @@ Uses `note_type_ensure' with spec wrapper, matching existing ovcloze pattern."
                    `((spec . ,(emacs-anki-ir--meta-model-spec)))
                    20))
 
+;;; Sync: push org state to Anki, pull Anki state to org
+
+(defun emacs-anki-ir--push-state-to-anki (card)
+  "Push current org heading's IR state to the Anki meta card fields.
+CARD is the card alist with at minimum 'noteId."
+  (let ((note-id (alist-get 'noteId card)))
+    (when note-id
+      (emacs-anki--rpc "note_update"
+                       `((noteId . ,note-id)
+                         (fields . ((IRPriority . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50"))
+                                    (IRInterval . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_INTERVAL") "1.0"))
+                                    (IRAFactor . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_A_FACTOR") "2.0"))
+                                    (IRReviewCount . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_REVIEW_COUNT") "0"))
+                                    (IRStatus . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_STATUS") "active"))
+                                    (IRReadPoint . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_READ_POINT") "")))))
+                       10))))
+
+(defun emacs-anki-ir--pull-or-create-org-heading (card)
+  "Ensure org heading exists for CARD, creating from Anki fields if needed.
+Returns the org-id, or nil if failed."
+  (let* ((fields (alist-get 'fields card))
+         (org-id (alist-get 'OrgID fields))
+         (marker (org-id-find org-id 'marker)))
+    (if marker
+        ;; Org heading exists — update from Anki (Anki is authority)
+        (progn
+          (with-current-buffer (marker-buffer marker)
+            (goto-char marker)
+            (emacs-anki-ir--update-org-from-anki-fields fields))
+          org-id)
+      ;; Org heading not found — create from Anki fields
+      (emacs-anki-ir--create-org-from-anki card))))
+
+(defun emacs-anki-ir--update-org-from-anki-fields (fields)
+  "Update current org heading's IR properties from Anki FIELDS alist."
+  (let ((props '(("ANKI_IR_PRIORITY" . "IRPriority")
+                 ("ANKI_IR_INTERVAL" . "IRInterval")
+                 ("ANKI_IR_A_FACTOR" . "IRAFactor")
+                 ("ANKI_IR_REVIEW_COUNT" . "IRReviewCount")
+                 ("ANKI_IR_STATUS" . "IRStatus")
+                 ("ANKI_IR_READ_POINT" . "IRReadPoint"))))
+    (dolist (prop props)
+      (let ((val (alist-get (intern (cdr prop)) fields)))
+        (when (and val (not (string-empty-p val)))
+          (org-entry-put nil (car prop) val))))))
+
+(defun emacs-anki-ir--create-org-from-anki (card)
+  "Create org heading from Anki meta card CARD data.
+Returns org-id of created heading."
+  (let* ((fields (alist-get 'fields card))
+         (ir-type (alist-get 'IRType fields))
+         (title (alist-get 'Title fields))
+         (org-id (alist-get 'OrgID fields))
+         (content (alist-get 'Content fields))
+         (card-id (alist-get 'cardId card))
+         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
+    (with-current-buffer buf
+      (goto-char (point-max))
+      (unless (bolp) (insert "\n"))
+      (insert "* " (or title "Untitled") "\n")
+      (forward-line -1)
+      ;; Set org-id to match Anki's OrgID
+      (org-entry-put nil "ID" org-id)
+      ;; Set all IR properties from Anki fields
+      (org-entry-put nil "ANKI_IR_TYPE" (or ir-type "article"))
+      (org-entry-put nil "ANKI_IR_ID" (number-to-string card-id))
+      (emacs-anki-ir--update-org-from-anki-fields fields)
+      ;; Set reference fields
+      (let ((ref-title (alist-get 'RefTitle fields))
+            (ref-author (alist-get 'RefAuthor fields))
+            (ref-source (alist-get 'RefSource fields))
+            (source-path (alist-get 'SourcePath fields)))
+        (when (and ref-title (not (string-empty-p ref-title)))
+          (org-entry-put nil "ANKI_IR_REF_TITLE" ref-title))
+        (when (and ref-author (not (string-empty-p ref-author)))
+          (org-entry-put nil "ANKI_IR_REF_AUTHOR" ref-author))
+        (when (and ref-source (not (string-empty-p ref-source)))
+          (org-entry-put nil "ANKI_IR_REF_SOURCE" ref-source))
+        (when (and source-path (not (string-empty-p source-path)))
+          (org-entry-put nil "ANKI_IR_SOURCE" source-path)
+          (org-entry-put nil "NOTER_DOCUMENT" source-path)))
+      ;; Insert content body if present
+      (org-end-of-meta-data t)
+      (when (and content (not (string-empty-p content)))
+        (insert "#+BEGIN_QUOTE\n" content "\n#+END_QUOTE\n"))
+      (save-buffer)
+      org-id)))
+
 ;;; Meta card creation helper
 
 (defun emacs-anki-ir--create-meta-card (org-id ir-type title &optional fields-extra)
   "Create an IR meta card in Anki and return the card ID.
+Stores all scheduling state in Anki fields for multi-device sync.
 ORG-ID is the org-id UUID. IR-TYPE is \"article\" or \"extract\".
 TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fields."
   (emacs-anki-ir--ensure-meta-model)
   (let* ((fields `((IRType . ,ir-type)
                    (Title . ,title)
-                   (OrgID . ,org-id)))
+                   (OrgID . ,org-id)
+                   (IRPriority . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY")
+                                      (number-to-string emacs-anki-ir-default-priority)))
+                   (IRInterval . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_INTERVAL")
+                                      (number-to-string emacs-anki-ir-initial-interval)))
+                   (IRAFactor . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_A_FACTOR")
+                                     (number-to-string emacs-anki-ir-default-a-factor)))
+                   (IRReviewCount . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_REVIEW_COUNT") "0"))
+                   (IRStatus . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_STATUS") "active"))
+                   (IRCreated . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_CREATED")
+                                     (format-time-string "%Y-%m-%d")))))
          (fields (append fields (or fields-extra nil)))
          (result (emacs-anki--rpc "note_create"
                                   `((deck . ,emacs-anki-ir-deck)
@@ -135,46 +236,29 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                         (string< ta tb)))))))))))
 
 (defun emacs-anki-ir--build-queue ()
-  "Fetch due cards, enrich meta cards with org data, sort, return queue."
+  "Fetch due cards, enrich meta cards from Anki fields, sort, return queue.
+Reads priority and metadata from Anki card fields directly — no org-id-find
+needed. Org headings are created/updated later in `--present-card'."
   (let ((raw-cards (emacs-anki-ir--fetch-due-cards))
         enriched)
     (dolist (card raw-cards)
       (if (eq (emacs-anki-ir--classify-card card) 'content)
           (push card enriched)
-        ;; Meta card: resolve OrgID from fields
+        ;; Meta card: enrich from Anki fields directly
         (let* ((fields (alist-get 'fields card))
                (org-id (alist-get 'OrgID fields)))
           (if (not org-id)
               (message "[IR] Skipping card %s: no OrgID" (alist-get 'cardId card))
-            (let ((loc (org-id-find org-id)))
-              (if (not loc)
-                  (message "[IR] Skipping card %s: org-id %s not found" (alist-get 'cardId card) org-id)
-                ;; Enrich card with org data
-                (let* ((file (car loc))
-                       (pos (cdr loc))
-                       (priority emacs-anki-ir-default-priority)
-                       (ir-type "article")
-                       (ir-created "")
-                       (review-count 0))
-                  (with-current-buffer (find-file-noselect file)
-                    (save-excursion
-                      (goto-char pos)
-                      (let ((p (org-entry-get nil "ANKI_IR_PRIORITY")))
-                        (when p (setq priority (string-to-number p))))
-                      (let ((t_ (org-entry-get nil "ANKI_IR_TYPE")))
-                        (when t_ (setq ir-type t_)))
-                      (let ((c (org-entry-get nil "ANKI_IR_CREATED")))
-                        (when c (setq ir-created c)))
-                      (let ((r (org-entry-get nil "ANKI_IR_REVIEW_COUNT")))
-                        (when r (setq review-count (string-to-number r))))))
-                  (let ((enriched-card (copy-alist card)))
-                    (push (cons 'irPriority priority) enriched-card)
-                    (push (cons 'irType ir-type) enriched-card)
-                    (push (cons 'irCreated ir-created) enriched-card)
-                    (push (cons 'irOrgFile file) enriched-card)
-                    (push (cons 'irOrgPoint pos) enriched-card)
-                    (push (cons 'irReviewCount review-count) enriched-card)
-                    (push enriched-card enriched)))))))))
+            (let* ((ir-priority (string-to-number (or (alist-get 'IRPriority fields) "50")))
+                   (ir-type (or (alist-get 'IRType fields) "article"))
+                   (ir-created (or (alist-get 'IRCreated fields) ""))
+                   (ir-review-count (string-to-number (or (alist-get 'IRReviewCount fields) "0")))
+                   (enriched-card (copy-alist card)))
+              (push (cons 'irPriority ir-priority) enriched-card)
+              (push (cons 'irType ir-type) enriched-card)
+              (push (cons 'irCreated ir-created) enriched-card)
+              (push (cons 'irReviewCount ir-review-count) enriched-card)
+              (push enriched-card enriched))))))
     (emacs-anki-ir--sort-queue (nreverse enriched))))
 
 ;;; Session lifecycle
@@ -222,23 +306,27 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
           (emacs-anki-ir--end-session))))))
 
 (defun emacs-anki-ir--present-card (card)
-  "Present CARD: open source for meta cards, skip content cards for now."
+  "Present CARD: pull/create org heading for meta cards, skip content cards.
+On presentation, Anki fields are pulled to org (Anki is authority)."
   (let ((session emacs-anki-ir--session))
     (setf (emacs-anki-ir-session-current-card session) card)
     (if (eq (emacs-anki-ir--classify-card card) 'meta)
-        ;; Meta card: open the org source and enable reading mode
-        (let ((file (alist-get 'irOrgFile card))
-              (pos (alist-get 'irOrgPoint card)))
-          (if (and file pos)
-              (progn
-                (let ((buf (find-file-noselect file)))
-                  (setf (emacs-anki-ir-session-current-buffer session) buf)
-                  (switch-to-buffer buf)
-                  (goto-char pos)
-                  (org-show-entry)
-                  (recenter 0)
-                  (emacs-anki-ir-reading-mode 1)))
-            (message "[IR] Meta card missing org location, skipping")
+        ;; Meta card: pull from Anki, then open org heading
+        (let ((org-id (emacs-anki-ir--pull-or-create-org-heading card)))
+          (if org-id
+              (let ((marker (org-id-find org-id 'marker)))
+                (if marker
+                    (progn
+                      (let ((buf (marker-buffer marker)))
+                        (setf (emacs-anki-ir-session-current-buffer session) buf)
+                        (switch-to-buffer buf)
+                        (goto-char marker)
+                        (org-show-entry)
+                        (recenter 0)
+                        (emacs-anki-ir-reading-mode 1)))
+                  (message "[IR] Meta card org heading not found after pull, skipping")
+                  (emacs-anki-ir--advance)))
+            (message "[IR] Meta card failed to pull/create org heading, skipping")
             (emacs-anki-ir--advance)))
       ;; Content card: skip for now
       (message "[IR] Content card — will be reviewed after reading phase")
@@ -330,6 +418,8 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                        `((cardIds . (,(alist-get 'cardId card)))
                          (days . ,(number-to-string (ceiling new-interval))))
                        10))
+    ;; Push updated state to Anki meta card fields
+    (emacs-anki-ir--push-state-to-anki card)
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
@@ -343,6 +433,8 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
                        `((cardIds . (,(alist-get 'cardId card)))
                          (days . ,(number-to-string again-days)))
                        10))
+    ;; Push updated state to Anki meta card fields
+    (emacs-anki-ir--push-state-to-anki card)
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
@@ -363,6 +455,8 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
               (card (emacs-anki-ir-session-current-card session)))
     (emacs-anki-ir-state--set-status "done")
     (emacs-anki--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
+    ;; Push updated state to Anki meta card fields
+    (emacs-anki-ir--push-state-to-anki card)
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
@@ -373,6 +467,8 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
               (card (emacs-anki-ir-session-current-card session)))
     (emacs-anki-ir-state--set-status "dismissed")
     (emacs-anki--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
+    ;; Push updated state to Anki meta card fields
+    (emacs-anki-ir--push-state-to-anki card)
     (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
@@ -406,9 +502,16 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
         (let* ((title (truncate-string-to-width
                        (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
                (parent-org-id (org-entry-get nil "ID"))
+               (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE"))
+               (ref-author (emacs-anki-ir-state--get-prop "ANKI_IR_REF_AUTHOR"))
+               (ref-source (emacs-anki-ir-state--get-prop "ANKI_IR_REF_SOURCE"))
                (card-id (emacs-anki-ir--create-meta-card
                          child-id "extract" title
-                         `((ParentOrgID . ,parent-org-id)))))
+                         `((ParentOrgID . ,parent-org-id)
+                           (Content . ,text)
+                           (RefTitle . ,(or ref-title ""))
+                           (RefAuthor . ,(or ref-author ""))
+                           (RefSource . ,(or ref-source ""))))))
           (when card-id
             ;; Write back card ID to the extract heading
             (save-excursion
@@ -455,9 +558,16 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
           (let* ((title (truncate-string-to-width
                          (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
                  (parent-org-id (org-entry-get nil "ID"))
+                 (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE"))
+                 (ref-author (emacs-anki-ir-state--get-prop "ANKI_IR_REF_AUTHOR"))
+                 (ref-source (emacs-anki-ir-state--get-prop "ANKI_IR_REF_SOURCE"))
                  (card-id (emacs-anki-ir--create-meta-card
                            child-id "extract" title
-                           `((ParentOrgID . ,parent-org-id)))))
+                           `((ParentOrgID . ,parent-org-id)
+                             (Content . ,text)
+                             (RefTitle . ,(or ref-title ""))
+                             (RefAuthor . ,(or ref-author ""))
+                             (RefSource . ,(or ref-source ""))))))
             (when card-id
               (save-excursion
                 (when (org-id-find child-id 'marker)
@@ -704,7 +814,9 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
         (insert text "\n")
         ;; Create Anki meta card
         (org-back-to-heading t)
-        (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+        (let ((card-id (emacs-anki-ir--create-meta-card
+                        org-id "article" title
+                        `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
           (when card-id
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
             (emacs-anki--rpc "cards_set_due_date"
@@ -736,7 +848,9 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
         (org-end-of-meta-data t)
         (insert text "\n")
         (org-back-to-heading t)
-        (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+        (let ((card-id (emacs-anki-ir--create-meta-card
+                        org-id "article" title
+                        `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
           (when card-id
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
             (emacs-anki--rpc "cards_set_due_date"
@@ -808,7 +922,9 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
             (org-end-of-meta-data t)
             (insert text "\n")
             (org-back-to-heading t)
-            (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+            (let ((card-id (emacs-anki-ir--create-meta-card
+                            org-id "article" title
+                            `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
               (when card-id
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
                 (emacs-anki--rpc "cards_set_due_date"
@@ -843,7 +959,10 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
         (org-end-of-meta-data t)
         (insert html "\n")
         (org-back-to-heading t)
-        (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+        (let ((card-id (emacs-anki-ir--create-meta-card
+                        org-id "article" title
+                        `((Content . ,(truncate-string-to-width html 5000 nil nil "..."))
+                          (RefSource . ,url)))))
           (when card-id
             (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
             (emacs-anki--rpc "cards_set_due_date"
