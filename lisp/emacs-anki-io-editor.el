@@ -161,20 +161,24 @@ Returns mask plist or nil."
 (defun emacs-anki-io-editor--undo ()
   "Restore previous masks state."
   (interactive)
-  (when emacs-anki-io-editor--undo-stack
-    (push (copy-tree emacs-anki-io-editor--masks) emacs-anki-io-editor--redo-stack)
-    (setq emacs-anki-io-editor--masks (pop emacs-anki-io-editor--undo-stack))
-    (setq emacs-anki-io-editor--selected nil)
-    (emacs-anki-io-editor--render)))
+  (if emacs-anki-io-editor--undo-stack
+      (progn
+        (push (copy-tree emacs-anki-io-editor--masks) emacs-anki-io-editor--redo-stack)
+        (setq emacs-anki-io-editor--masks (pop emacs-anki-io-editor--undo-stack))
+        (setq emacs-anki-io-editor--selected nil)
+        (emacs-anki-io-editor--render))
+    (message "Nothing to undo")))
 
 (defun emacs-anki-io-editor--redo ()
   "Redo previously undone action."
   (interactive)
-  (when emacs-anki-io-editor--redo-stack
-    (push (copy-tree emacs-anki-io-editor--masks) emacs-anki-io-editor--undo-stack)
-    (setq emacs-anki-io-editor--masks (pop emacs-anki-io-editor--redo-stack))
-    (setq emacs-anki-io-editor--selected nil)
-    (emacs-anki-io-editor--render)))
+  (if emacs-anki-io-editor--redo-stack
+      (progn
+        (push (copy-tree emacs-anki-io-editor--masks) emacs-anki-io-editor--undo-stack)
+        (setq emacs-anki-io-editor--masks (pop emacs-anki-io-editor--redo-stack))
+        (setq emacs-anki-io-editor--selected nil)
+        (emacs-anki-io-editor--render))
+    (message "Nothing to redo")))
 
 ;;; SVG Building
 
@@ -494,16 +498,19 @@ If SELECTED-P, draw with selection highlight."
 ;;; Group
 
 (defun emacs-anki-io-editor-group ()
-  "Group all masks (assign same ordinal for card generation)."
+  "Group all masks into a single group mask."
   (interactive)
   (if (< (length emacs-anki-io-editor--masks) 2)
       (message "Need at least 2 masks to group")
     (emacs-anki-io-editor--push-undo)
-    (let ((group-id emacs-anki-io-editor--next-id))
+    (let ((id emacs-anki-io-editor--next-id)
+          (children (copy-tree emacs-anki-io-editor--masks)))
       (cl-incf emacs-anki-io-editor--next-id)
-      (dolist (mask emacs-anki-io-editor--masks)
-        (plist-put mask :group group-id)))
-    (message "All masks grouped")))
+      (setq emacs-anki-io-editor--masks
+            (list (list :id id :type 'group :children children)))
+      (setq emacs-anki-io-editor--selected nil)
+      (emacs-anki-io-editor--render)
+      (message "Grouped %d masks" (length children)))))
 
 ;;; Toggle Mode
 

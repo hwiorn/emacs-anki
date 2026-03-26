@@ -4796,15 +4796,12 @@
   "Verify org heading generation produces valid structure."
   (with-temp-buffer
     (org-mode)
-    (insert "* Parent\n")
-    (goto-char (point-min))
-    (org-back-to-heading t)
-    ;; This tests the heading content generation without the interactive parts
     (let ((masks '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50)
                    (:id 2 :type ellipse :cx 300 :cy 200 :rx 50 :ry 30))))
-      (goto-char (point-max))
       (emacs-anki-io--insert-org-heading "/tmp/test.png" masks "ao")
       (goto-char (point-min))
+      (should (search-forward "ANKI_NOTE_TYPE:" nil t))
+      (should (search-forward "ANKI_DECK:" nil t))
       (should (search-forward "ANKI_STYLE: image-occlusion" nil t))
       (should (search-forward "ANKI_IO_MODE: ao" nil t))
       (should (search-forward "ANKI_IO_IMAGE: /tmp/test.png" nil t))

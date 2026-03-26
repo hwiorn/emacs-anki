@@ -354,11 +354,12 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
 
 (defun emacs-anki-io--generate-builtin-cloze (masks mode)
   "Generate Anki built-in IO cloze text from mask list."
-  (let ((oa-p (equal mode "oa")))
+  (let ((oa-p (equal mode "oa"))
+        (ordinal 0))
     (mapconcat
      (lambda (mask)
-       (let* ((ordinal (or (plist-get mask :ordinal) 1))
-              (type (plist-get mask :type))
+       (cl-incf ordinal)
+       (let* ((type (plist-get mask :type))
               (fill (or (plist-get mask :fill) emacs-anki-io-mask-fill))
               (shape-params
                (pcase type
@@ -664,13 +665,40 @@ Returns propertized string with image, or nil if rendering not possible."
                    (list (cons "Occlusion" cloze-text)
                          (cons "Image" img-tag))))
                 ('ioe
-                 ;; IOE returns multiple notes - for now, return first note's fields
-                 ;; Full IOE multi-note support requires notes_create_batch integration
                  (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random))))
                         (img-name (file-name-nondirectory image-path))
-                        (img-tag (format "<img src=\"%s\">" img-name)))
-                   (list (cons "ID" (format "%s-%s-1" uuid io-mode))
-                         (cons "Image" img-tag))))))))))
+                        (img-tag (format "<img src=\"%s\">" img-name))
+                        (img-size (ignore-errors
+                                    (image-size (create-image (expand-file-name image-path) nil nil) t)))
+                        (width (or (and img-size (car img-size)) 800))
+                        (height (or (and img-size (cdr img-size)) 600))
+                        (svgs (emacs-anki-io--generate-mask-svgs masks io-mode uuid width height))
+                        (svg-files nil)
+                        (note-fields nil))
+                   (dolist (entry svgs)
+                     (let ((idx (car entry))
+                           (data (cdr entry)))
+                       (push `((name . ,(format "%s-%s-%d-Q.svg" uuid io-mode idx))
+                               (data . ,(plist-get data :question)))
+                             svg-files)
+                       (push `((name . ,(format "%s-%s-%d-A.svg" uuid io-mode idx))
+                               (data . ,(plist-get data :answer)))
+                             svg-files)))
+                   (push `((name . ,(format "%s-%s-O.svg" uuid io-mode))
+                           (data . ,(plist-get (cdr (car svgs)) :original)))
+                         svg-files)
+                   (dolist (entry svgs)
+                     (let ((idx (car entry)))
+                       (push (list (cons "ID" (format "%s-%s-%d" uuid io-mode idx))
+                                   (cons "Image" img-tag)
+                                   (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
+                                   (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
+                                   (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode)))
+                             note-fields)))
+                   (list :fields (nreverse note-fields)
+                         :io-multi-note t
+                         :io-svg-files (nreverse svg-files)
+                         :io-image-path image-path)))))))))
 
 ;;; Interactive Commands
 
@@ -703,15 +731,18 @@ Opens the mask editor.  On finish, creates cards or org heading."
   "Insert an org heading with IO metadata for IMAGE-PATH, MASKS, MODE."
   (let* ((img-name (file-name-nondirectory image-path))
          (format-name (if (eq emacs-anki-io-default-format 'ioe) "ioe" "builtin"))
-         (masks-sexp (mapconcat
-                      (lambda (m) (format "%S" m))
-                      masks "\n ")))
-    (org-back-to-heading t)
-    ;; Insert at the end of current subtree or at point
-    (goto-char (point))
+         (note-type (if (eq emacs-anki-io-default-format 'ioe)
+                        "Image Occlusion Enhanced"
+                      "Image Occlusion"))
+         (deck (or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
+         (masks-sexp (mapconcat (lambda (m) (format "%S" m)) masks "\n ")))
+    (goto-char (point-max))
+    (unless (bolp) (insert "\n"))
     (insert (format "* Image Occlusion: %s\n" (file-name-sans-extension img-name)))
     (insert ":PROPERTIES:\n")
-    (insert (format ":ANKI_STYLE: image-occlusion\n"))
+    (insert (format ":ANKI_NOTE_TYPE: %s\n" note-type))
+    (insert (format ":ANKI_DECK: %s\n" deck))
+    (insert ":ANKI_STYLE: image-occlusion\n")
     (insert (format ":ANKI_IO_MODE: %s\n" mode))
     (insert (format ":ANKI_IO_FORMAT: %s\n" format-name))
     (insert (format ":ANKI_IO_IMAGE: %s\n" image-path))
