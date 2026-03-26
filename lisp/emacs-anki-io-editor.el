@@ -472,15 +472,33 @@ If ORDINAL is a positive integer, render a number badge on the mask."
                         (car p) (cdr p))
                 ui-parts))))
     ;; Minimap: always show in top-left so it's visible when zoomed
+    ;; Minimap: positioned at current scroll offset so it's always visible
     (let* ((minimap-w 160)
            (minimap-h (round (* minimap-w (/ (float h) w))))
            (mini-scale (/ (float minimap-w) w))
-           (zoomed-p (> emacs-anki-io-editor--scale
-                        (* emacs-anki-io-editor--initial-scale 1.05)))
+           (sc emacs-anki-io-editor--scale)
+           (zoomed-p (> sc (* emacs-anki-io-editor--initial-scale 1.05)))
            (minimap-svg
             (when zoomed-p
-              (let* ((mx 10)   ;; position: top-left
-                     (my 10)
+              ;; Compute scroll offset in SVG coordinates
+              (let* ((win (selected-window))
+                     (hscroll-px (* (window-hscroll win) (frame-char-width)))
+                     (vscroll-px (or (window-vscroll win t) 0))
+                     (scroll-svg-x (/ hscroll-px sc))
+                     (scroll-svg-y (/ vscroll-px sc))
+                     ;; Position minimap at top-left of visible area
+                     (mx (+ scroll-svg-x 10))
+                     (my (+ scroll-svg-y 10))
+                     ;; Viewport indicator on minimap
+                     (win-w (window-pixel-width win))
+                     (win-h (window-pixel-height win))
+                     (vp-x (* (/ scroll-svg-x (float w)) minimap-w))
+                     (vp-y (* (/ scroll-svg-y (float h)) minimap-h))
+                     (vp-w (* (/ (/ win-w sc) (float w)) minimap-w))
+                     (vp-h (* (/ (/ win-h sc) (float h)) minimap-h))
+                     ;; Clamp viewport rect
+                     (vp-w (min vp-w minimap-w))
+                     (vp-h (min vp-h minimap-h))
                      ;; Mask outlines in minimap
                      (mini-masks
                       (mapconcat
@@ -496,19 +514,22 @@ If ORDINAL is a positive integer, render a number badge on the mask."
                        emacs-anki-io-editor--masks "\n")))
                 (format (concat
                          "<g transform=\"translate(%s,%s)\">"
-                         ;; Background
-                         "<rect width=\"%d\" height=\"%d\" fill=\"#000\" fill-opacity=\"0.3\" stroke=\"#fff\" stroke-width=\"1\" rx=\"3\"/>"
-                         ;; Image thumbnail (just a gray rect as placeholder)
-                         "<rect width=\"%d\" height=\"%d\" fill=\"#888\" fill-opacity=\"0.4\"/>"
+                         ;; Background with border
+                         "<rect width=\"%d\" height=\"%d\" fill=\"#000\" fill-opacity=\"0.5\" stroke=\"#fff\" stroke-width=\"1.5\" rx=\"3\"/>"
+                         ;; Image area
+                         "<rect width=\"%d\" height=\"%d\" fill=\"#666\" fill-opacity=\"0.4\"/>"
                          ;; Mask outlines
                          "%s"
-                         ;; "OVERVIEW" label
-                         "<text x=\"%d\" y=\"12\" font-family=\"Arial\" font-size=\"10\" fill=\"#fff\" fill-opacity=\"0.8\">Overview</text>"
+                         ;; Viewport indicator
+                         "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"#fff\" fill-opacity=\"0.2\" stroke=\"#FF6600\" stroke-width=\"2\"/>"
+                         ;; Label
+                         "<text x=\"%d\" y=\"12\" font-family=\"Arial\" font-size=\"10\" fill=\"#fff\">Overview</text>"
                          "</g>")
                         mx my
                         minimap-w minimap-h
                         minimap-w minimap-h
                         mini-masks
+                        vp-x vp-y vp-w vp-h
                         4)))))
       (when minimap-svg
         (push minimap-svg ui-parts))
@@ -599,11 +620,16 @@ If ORDINAL is a positive integer, render a number badge on the mask."
 The returned values are 0.0-1.0 relative positions within the minimap."
   (let* ((w emacs-anki-io-editor--image-width)
          (h emacs-anki-io-editor--image-height)
+         (sc emacs-anki-io-editor--scale)
          (minimap-w 160)
          (minimap-h (round (* minimap-w (/ (float h) w))))
-         (mx 10) (my 10)
-         (zoomed-p (> emacs-anki-io-editor--scale
-                      (* emacs-anki-io-editor--initial-scale 1.05))))
+         (zoomed-p (> sc (* emacs-anki-io-editor--initial-scale 1.05)))
+         ;; Compute current minimap position (same as in build-svg)
+         (win (selected-window))
+         (hscroll-px (* (window-hscroll win) (frame-char-width)))
+         (vscroll-px (or (window-vscroll win t) 0))
+         (mx (+ (/ hscroll-px sc) 10))
+         (my (+ (/ vscroll-px sc) 10)))
     (when (and zoomed-p
                (>= svg-x mx) (<= svg-x (+ mx minimap-w))
                (>= svg-y my) (<= svg-y (+ my minimap-h)))
@@ -1147,6 +1173,14 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
         cursor-type nil
         truncate-lines t)
   (setq-local track-mouse t)
+  ;; Re-render minimap on scroll so it stays in viewport
+  (add-hook 'window-scroll-functions
+            (lambda (_win _pos)
+              (when (and emacs-anki-io-editor--overlay
+                         (> emacs-anki-io-editor--scale
+                            (* emacs-anki-io-editor--initial-scale 1.05)))
+                (emacs-anki-io-editor--render)))
+            nil t)
   (setq header-line-format
         '(:eval
           (if emacs-anki-io-editor--group-pending
