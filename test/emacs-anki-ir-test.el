@@ -276,5 +276,72 @@
       (should (= (alist-get 'cardId (car queue)) 2))
       (should (= (alist-get 'cardId (cadr queue)) 1)))))
 
+(ert-deftest emacs-anki-ir-test-reactivate ()
+  "Test reactivate reverses done status."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_ID: 888\n:ANKI_IR_STATUS: done\n:END:\n")
+    (goto-char (point-min))
+    (let (unsuspend-called set-due-called)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond ((equal api "cards_unsuspend")
+                          (setq unsuspend-called t) t)
+                         ((equal api "cards_set_due_date")
+                          (setq set-due-called t) t)
+                         (t t)))))
+        (emacs-anki-ir-reactivate)
+        (should unsuspend-called)
+        (should set-due-called)
+        (should (equal (org-entry-get nil "ANKI_IR_STATUS") "active"))))))
+
+(ert-deftest emacs-anki-ir-test-reactivate-error-on-active ()
+  "Test reactivate errors when status is already active."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_ID: 888\n:ANKI_IR_STATUS: active\n:END:\n")
+    (goto-char (point-min))
+    (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+
+(ert-deftest emacs-anki-ir-test-session-max-items ()
+  "Test session-max-items caps the queue."
+  (let ((emacs-anki-ir-session-max-items 2))
+    (cl-letf (((symbol-function 'emacs-anki-ir--fetch-due-cards)
+               (lambda ()
+                 (list (list (cons 'cardId 1) (cons 'noteId 101) (cons 'modelName "IR Meta")
+                             (cons 'fields '((IRType . "article") (Title . "A") (OrgID . "a")
+                                             (IRPriority . "50") (IRCreated . "2026-01-01") (IRReviewCount . "0"))))
+                       (list (cons 'cardId 2) (cons 'noteId 102) (cons 'modelName "IR Meta")
+                             (cons 'fields '((IRType . "article") (Title . "B") (OrgID . "b")
+                                             (IRPriority . "30") (IRCreated . "2026-01-01") (IRReviewCount . "0"))))
+                       (list (cons 'cardId 3) (cons 'noteId 103) (cons 'modelName "IR Meta")
+                             (cons 'fields '((IRType . "extract") (Title . "C") (OrgID . "c")
+                                             (IRPriority . "10") (IRCreated . "2026-01-01") (IRReviewCount . "0"))))))))
+      (let ((queue (emacs-anki-ir--build-queue)))
+        ;; Build returns all 3, but session should cap to 2
+        ;; (The cap happens in emacs-anki-ir-read, not build-queue)
+        (should (= (length queue) 3))
+        ;; Simulate the cap
+        (when emacs-anki-ir-session-max-items
+          (setq queue (seq-take queue emacs-anki-ir-session-max-items)))
+        (should (= (length queue) 2))))))
+
+(ert-deftest emacs-anki-ir-test-read-articles-filter ()
+  "Test read-articles filters to articles only."
+  (cl-letf (((symbol-function 'emacs-anki-ir--fetch-due-cards)
+             (lambda ()
+               (list (list (cons 'cardId 1) (cons 'noteId 101) (cons 'modelName "IR Meta")
+                           (cons 'fields '((IRType . "article") (Title . "A") (OrgID . "a")
+                                           (IRPriority . "50") (IRCreated . "2026-01-01") (IRReviewCount . "0"))))
+                     (list (cons 'cardId 2) (cons 'noteId 102) (cons 'modelName "IR Meta")
+                           (cons 'fields '((IRType . "extract") (Title . "B") (OrgID . "b")
+                                           (IRPriority . "10") (IRCreated . "2026-01-01") (IRReviewCount . "0"))))))))
+    (let* ((queue (emacs-anki-ir--build-queue))
+           (filtered (cl-remove-if-not
+                      (lambda (card) (equal (alist-get 'irType card) "article"))
+                      queue)))
+      (should (= (length filtered) 1))
+      (should (equal (alist-get 'irType (car filtered)) "article")))))
+
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here

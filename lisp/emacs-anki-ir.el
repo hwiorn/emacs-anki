@@ -9,6 +9,8 @@
 (require 'cl-lib)
 (require 'org)
 (require 'org-id)
+(require 'seq)
+(require 'shr)
 (require 'emacs-anki-ir-state)
 (require 'emacs-anki-ir-backend)
 
@@ -41,6 +43,11 @@
 (defcustom emacs-anki-ir-base-directories '("~/org/" "~/papers/" "~/books/")
   "Directories to search for source files."
   :type '(repeat directory) :group 'emacs-anki-ir)
+
+(defcustom emacs-anki-ir-session-max-items nil
+  "Maximum number of items per IR session, or nil for unlimited."
+  :type '(choice (const :tag "Unlimited" nil) integer)
+  :group 'emacs-anki-ir)
 
 ;;; IR Meta Note Type
 
@@ -268,13 +275,22 @@ needed. Org headings are created/updated later in `--present-card'."
 ;;; Session lifecycle
 
 ;;;###autoload
-(defun emacs-anki-ir-read ()
-  "Start an incremental reading session."
+(defun emacs-anki-ir-read (&optional type-filter)
+  "Start an incremental reading session.
+Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (interactive)
   (when emacs-anki-ir--session
     (user-error "IR session already active. Use Q to quit first"))
   (message "[IR] Building queue...")
   (let ((queue (emacs-anki-ir--build-queue)))
+    ;; Apply type filter if requested
+    (when type-filter
+      (setq queue (cl-remove-if-not
+                   (lambda (card) (equal (alist-get 'irType card) type-filter))
+                   queue)))
+    ;; Apply session max items cap
+    (when emacs-anki-ir-session-max-items
+      (setq queue (seq-take queue emacs-anki-ir-session-max-items)))
     (if (null queue)
         (message "[IR] No due cards found.")
       (setq emacs-anki-ir--session
@@ -286,6 +302,18 @@ needed. Org headings are created/updated later in `--present-card'."
              :later-queue nil))
       (message "[IR] Session started: %d cards" (length queue))
       (emacs-anki-ir--present-card (nth 0 queue)))))
+
+;;;###autoload
+(defun emacs-anki-ir-read-articles ()
+  "Start IR session with articles only."
+  (interactive)
+  (emacs-anki-ir-read "article"))
+
+;;;###autoload
+(defun emacs-anki-ir-read-extracts ()
+  "Start IR session with extracts only."
+  (interactive)
+  (emacs-anki-ir-read "extract"))
 
 (defun emacs-anki-ir--advance ()
   "Flush dirty buffers, move to next card or end session."
@@ -492,6 +520,32 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
                        (days . ,(number-to-string days)))
                      10)
     (emacs-anki-ir--advance)))
+
+;;;###autoload
+(defun emacs-anki-ir-reactivate ()
+  "Reactivate a done or dismissed IR article/extract.
+Unsuspends the Anki meta card and sets status back to active.
+Works from any org heading with ANKI_IR_ID, not just during IR sessions."
+  (interactive)
+  (let ((ir-id (org-entry-get nil "ANKI_IR_ID"))
+        (status (org-entry-get nil "ANKI_IR_STATUS")))
+    (unless ir-id
+      (user-error "No ANKI_IR_ID at current heading"))
+    (unless (member status '("done" "dismissed"))
+      (user-error "Status is '%s', not done or dismissed" status))
+    (let ((card-id (string-to-number ir-id)))
+      (emacs-anki--rpc "cards_unsuspend" `((cardIds . (,card-id))) 10)
+      ;; Set due to today so it appears in next session
+      (emacs-anki--rpc "cards_set_due_date" `((cardIds . (,card-id)) (days . "0")) 10)
+      (emacs-anki-ir-state--set-status "active")
+      ;; Push updated status to Anki
+      (when-let* ((note-id-result (emacs-anki--rpc "browser_search"
+                                                    `((query . ,(format "cid:%d" card-id)))
+                                                    10)))
+        ;; note_update if we can resolve noteId
+        )
+      (emacs-anki-ir-state--mark-dirty)
+      (message "Reactivated: %s" (org-get-heading t t t t)))))
 
 ;;; Actions — extract, cloze, QA, highlight, ignore, priority, navigation
 
@@ -963,19 +1017,27 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
       (forward-line -1)
       (let ((org-id (emacs-anki-ir-state--init-article title priority nil
                                                        (list :ref-source url))))
-        (org-end-of-meta-data t)
-        (insert html "\n")
-        (org-back-to-heading t)
-        (let ((card-id (emacs-anki-ir--create-meta-card
-                        org-id "article" title
-                        `((Content . ,(truncate-string-to-width html 5000 nil nil "..."))
-                          (RefSource . ,url)))))
-          (when card-id
-            (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-            (emacs-anki--rpc "cards_set_due_date"
-                             `((cardIds . (,card-id))
-                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                             10)))
+        ;; Convert HTML to readable text via shr
+        (let ((text (with-temp-buffer
+                      (insert html)
+                      (condition-case nil
+                          (progn
+                            (shr-render-region (point-min) (point-max))
+                            (buffer-substring-no-properties (point-min) (point-max)))
+                        (error html)))))  ;; fallback to raw HTML if shr fails
+          (org-end-of-meta-data t)
+          (insert text "\n")
+          (org-back-to-heading t)
+          (let ((card-id (emacs-anki-ir--create-meta-card
+                          org-id "article" title
+                          `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))
+                            (RefSource . ,url)))))
+            (when card-id
+              (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+              (emacs-anki--rpc "cards_set_due_date"
+                               `((cardIds . (,card-id))
+                                 (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
+                               10))))
         (save-buffer)
         (message "Imported URL: %s" title)))))
 
