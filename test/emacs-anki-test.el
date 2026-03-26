@@ -4663,6 +4663,53 @@
     (should (string-match-p "{{c1::image-occlusion:rect:" regen))
     (should (string-match-p "{{c2::image-occlusion:rect:" regen))))
 
+;; Note type specs
+
+(ert-deftest emacs-anki-io-note-type-spec-builtin ()
+  (let ((spec (emacs-anki-io-note-type-spec 'builtin)))
+    (should (equal (alist-get 'name spec) "Image Occlusion"))
+    (should (equal (alist-get 'type spec) "cloze"))
+    (should (member "Occlusion" (alist-get 'fields spec)))
+    (should (member "Image" (alist-get 'fields spec)))))
+
+(ert-deftest emacs-anki-io-note-type-spec-ioe ()
+  (let ((spec (emacs-anki-io-note-type-spec 'ioe)))
+    (should (equal (alist-get 'name spec) "Image Occlusion Enhanced"))
+    (should (equal (alist-get 'type spec) "basic"))
+    (should (member "Question Mask" (alist-get 'fields spec)))
+    (should (member "Answer Mask" (alist-get 'fields spec)))
+    (should (= (length (alist-get 'fields spec)) 11))))
+
+;; SVG compositing
+
+(ert-deftest emacs-anki-io-composite-svg-question-ao ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "ao" 1 nil)))
+    (should (string-match-p "file:///tmp/test.png" svg))
+    (should (string-match-p "#FF7E7E" svg))
+    (should (string-match-p "#FFEBA2" svg))))
+
+(ert-deftest emacs-anki-io-composite-svg-answer-ao ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "ao" 1 t)))
+    (should-not (string-match-p "x=\"10\"" svg))
+    (should (string-match-p "x=\"200\"" svg))))
+
+(ert-deftest emacs-anki-io-composite-svg-question-oa ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "oa" 1 nil)))
+    (should (string-match-p "x=\"10\"" svg))
+    (should-not (string-match-p "x=\"200\"" svg))))
+
+(ert-deftest emacs-anki-io-composite-svg-answer-oa ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "oa" 1 t)))
+    (should-not (string-match-p "<rect" svg))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

@@ -391,6 +391,168 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
      masks
      " ")))
 
+;;; Note Type Specs
+
+(defun emacs-anki-io-note-type-spec (&optional format name)
+  "Return note type spec for Image Occlusion.
+FORMAT is \\='builtin (default) or \\='ioe.  NAME overrides the default name."
+  (let ((fmt (or format emacs-anki-io-default-format)))
+    (pcase fmt
+      ('ioe
+       (let ((note-name (or name "Image Occlusion Enhanced")))
+         (list
+          (cons 'name note-name)
+          (cons 'type "basic")
+          (cons 'fields '("ID" "Header" "Image" "Question Mask" "Footer"
+                          "Remarks" "Sources" "Extra 1" "Extra 2"
+                          "Answer Mask" "Original Mask"))
+          (cons 'templates
+                (list
+                 (list (cons 'name "Forward")
+                       (cons 'qfmt
+"{{#Image}}
+<div id=\"io-header\">{{Header}}</div>
+<div id=\"io-wrapper\">
+  <div id=\"io-overlay\">{{Question Mask}}</div>
+  <div id=\"io-original\">{{Image}}</div>
+</div>
+<div id=\"io-footer\">{{Footer}}</div>
+<script>
+aFade = 50, qFade = 0;
+var mask = document.querySelector('#io-overlay>img');
+function loaded() {
+    var original = document.querySelector('#io-original');
+    original.style.visibility = \"visible\";
+}
+if (mask === null || mask.complete) { loaded(); }
+else { mask.addEventListener('load', loaded); }
+</script>
+{{/Image}}")
+                       (cons 'afmt
+"{{#Image}}
+<div id=\"io-header\">{{Header}}</div>
+<div id=\"io-wrapper\">
+  <div id=\"io-overlay\">{{Answer Mask}}</div>
+  <div id=\"io-original\">{{Image}}</div>
+</div>
+{{#Footer}}<div id=\"io-footer\">{{Footer}}</div>{{/Footer}}
+<button id=\"io-revl-btn\" onclick=\"toggle();\">Toggle Masks</button>
+<div id=\"io-extra-wrapper\">
+  <div id=\"io-extra\">
+    {{#Remarks}}<div class=\"io-extra-entry\"><div class=\"io-field-descr\">Remarks</div>{{Remarks}}</div>{{/Remarks}}
+    {{#Sources}}<div class=\"io-extra-entry\"><div class=\"io-field-descr\">Sources</div>{{Sources}}</div>{{/Sources}}
+    {{#Extra 1}}<div class=\"io-extra-entry\"><div class=\"io-field-descr\">Extra 1</div>{{Extra 1}}</div>{{/Extra 1}}
+    {{#Extra 2}}<div class=\"io-extra-entry\"><div class=\"io-field-descr\">Extra 2</div>{{Extra 2}}</div>{{/Extra 2}}
+  </div>
+</div>
+<script>
+var toggle = function() {
+  var amask = document.getElementById('io-overlay');
+  if (amask.style.display === 'block' || amask.style.display === '')
+    amask.style.display = 'none';
+  else
+    amask.style.display = 'block'
+}
+aFade = 50, qFade = 0;
+var mask = document.querySelector('#io-overlay>img');
+function loaded() {
+    var original = document.querySelector('#io-original');
+    original.style.visibility = \"visible\";
+}
+if (mask === null || mask.complete) { loaded(); }
+else { mask.addEventListener('load', loaded); }
+</script>
+{{/Image}}"))))
+          (cons 'css
+"#io-wrapper { position: relative; }
+#io-overlay { position: absolute; top: 0; left: 0; z-index: 3; }
+#io-original { position: relative; z-index: 2; visibility: hidden; }
+.io-extra-entry { margin-top: 0.5em; }
+.io-field-descr { font-size: 0.8em; color: #888; }
+#io-revl-btn { margin-top: 0.5em; }"))))
+      (_
+       ;; builtin / default
+       (let ((note-name (or name "Image Occlusion")))
+         (list
+          (cons 'name note-name)
+          (cons 'type "cloze")
+          (cons 'fields '("Occlusion" "Image" "Header" "Back Extra" "Comments"))
+          (cons 'templates
+                (list
+                 (list (cons 'name "Cloze")
+                       (cons 'qfmt "{{cloze:Occlusion}}")
+                       (cons 'afmt "{{cloze:Occlusion}}<br>{{Back Extra}}"))))
+          (cons 'css "")))))))
+
+;;; SVG Compositing for Study Rendering
+
+(defun emacs-anki-io--include-mask-p (mode idx target-idx is-back)
+  "Return non-nil if mask IDX should be included.
+ao mode: question=all, answer=all except target.
+oa mode: question=target only, answer=none."
+  (pcase mode
+    ("ao"
+     (if is-back
+         (not (= idx target-idx))
+       t))
+    ("oa"
+     (if is-back
+         nil
+       (= idx target-idx)))
+    (_ t)))
+
+(defun emacs-anki-io--mask-fill-for (mode idx target-idx is-back)
+  "Return fill color for mask IDX.
+Target mask on question side = red, everything else = yellow."
+  (if (and (not is-back) (= idx target-idx))
+      emacs-anki-io-question-fill
+    emacs-anki-io-mask-fill))
+
+(defun emacs-anki-io--mask-to-svg-inline (mask fill)
+  "Convert mask plist to SVG element string with given FILL color."
+  (let ((stroke emacs-anki-io-stroke-color)
+        (stroke-w emacs-anki-io-stroke-width))
+    (pcase (plist-get mask :type)
+      ('rect
+       (format "<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+               (plist-get mask :x)
+               (plist-get mask :y)
+               (plist-get mask :width)
+               (plist-get mask :height)
+               fill stroke stroke-w))
+      ('ellipse
+       (format "<ellipse cx=\"%s\" cy=\"%s\" rx=\"%s\" ry=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+               (plist-get mask :cx)
+               (plist-get mask :cy)
+               (plist-get mask :rx)
+               (plist-get mask :ry)
+               fill stroke stroke-w))
+      ('path
+       (format "<path d=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+               (or (plist-get mask :d) "")
+               fill stroke stroke-w))
+      (_ nil))))
+
+(defun emacs-anki-io--composite-svg (image-path width height masks mode target-idx is-back)
+  "Composite original image + masks into a single SVG string.
+IMAGE-PATH is absolute path.  TARGET-IDX is 1-based questioned mask index.
+IS-BACK non-nil means answer side."
+  (let* ((image-uri (concat "file://" image-path))
+         (mask-elements
+          (mapconcat
+           #'identity
+           (delq nil
+                 (let ((idx 0))
+                   (mapcar (lambda (mask)
+                             (cl-incf idx)
+                             (when (emacs-anki-io--include-mask-p mode idx target-idx is-back)
+                               (let ((fill (emacs-anki-io--mask-fill-for mode idx target-idx is-back)))
+                                 (emacs-anki-io--mask-to-svg-inline mask fill))))
+                           masks)))
+           "\n    ")))
+    (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\">\n  <image href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g>\n    %s\n  </g>\n</svg>"
+            width height image-uri width height mask-elements)))
+
 (provide 'emacs-anki-image-occlusion)
 
 ;;; emacs-anki-image-occlusion.el ends here
