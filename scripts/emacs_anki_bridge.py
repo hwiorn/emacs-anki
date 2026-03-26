@@ -532,6 +532,7 @@ class Bridge:
             "cardId": int(card.id),
             "noteId": int(card.nid),
             "deckId": int(card.did),
+            "ord": int(getattr(card, "ord", 0)),
             "cardType": card_type,
             "clozeIndex": cloze_index,
             "noteType": note_type_name,
