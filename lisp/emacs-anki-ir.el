@@ -315,12 +315,12 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
       (setq emacs-anki-ir--session
             (make-emacs-anki-ir-session
              :queue queue
-             :current-index 0
+             :current-index -1
              :started-at (current-time)
              :stats (list :articles-read 0 :extracts-read 0 :extracts-made 0 :clozes-made 0 :qas-made 0)
              :later-queue nil))
       (message "[IR] Session started: %d cards" (length queue))
-      (emacs-anki-ir--present-card (nth 0 queue)))))
+      (emacs-anki-ir--advance))))
 
 ;;;###autoload
 (defun emacs-anki-ir-read-articles ()
@@ -335,73 +335,78 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (emacs-anki-ir-read "extract"))
 
 (defun emacs-anki-ir--advance ()
-  "Flush dirty buffers, move to next card or end session."
+  "Advance to next card in queue. Skips content cards."
   (emacs-anki-ir-state--flush)
-  (let* ((session emacs-anki-ir--session)
-         (next-idx (1+ (emacs-anki-ir-session-current-index session)))
-         (queue (emacs-anki-ir-session-queue session)))
-    (if (< next-idx (length queue))
-        (progn
-          (setf (emacs-anki-ir-session-current-index session) next-idx)
-          (emacs-anki-ir--present-card (nth next-idx queue)))
-      ;; Main queue exhausted — check later-queue
-      (let ((later (emacs-anki-ir-session-later-queue session)))
-        (if later
-            (progn
-              (setf (emacs-anki-ir-session-queue session) (nreverse later))
-              (setf (emacs-anki-ir-session-later-queue session) nil)
-              (setf (emacs-anki-ir-session-current-index session) 0)
-              (message "[IR] Processing deferred cards...")
-              (emacs-anki-ir--present-card
-               (nth 0 (emacs-anki-ir-session-queue session))))
-          (emacs-anki-ir--end-session))))))
+  (when-let* ((session emacs-anki-ir--session))
+    (let* ((idx (1+ (emacs-anki-ir-session-current-index session)))
+           (queue (emacs-anki-ir-session-queue session)))
+      ;; Skip content cards iteratively
+      (while (and (< idx (length queue))
+                  (eq (emacs-anki-ir--classify-card (nth idx queue)) 'content))
+        (message "[IR] Skipping content card %d/%d — review via M-x emacs-anki-study"
+                 (1+ idx) (length queue))
+        (cl-incf idx))
+      (if (< idx (length queue))
+          (progn
+            (setf (emacs-anki-ir-session-current-index session) idx)
+            (emacs-anki-ir--present-card (nth idx queue)))
+        ;; Queue exhausted — check later-queue
+        (let ((later (emacs-anki-ir-session-later-queue session)))
+          (if later
+              (progn
+                (setf (emacs-anki-ir-session-queue session) (nreverse later)
+                      (emacs-anki-ir-session-later-queue session) nil
+                      (emacs-anki-ir-session-current-index session) -1)
+                (message "[IR] Processing %d deferred cards" (length (emacs-anki-ir-session-queue session)))
+                (emacs-anki-ir--advance))
+            (emacs-anki-ir--end-session)))))))
 
 (defun emacs-anki-ir--present-card (card)
-  "Present CARD: pull/create org heading for meta cards, skip content cards.
-On presentation, Anki fields are pulled to org (Anki is authority)."
+  "Present CARD: pull/create org heading for meta cards."
   (let ((session emacs-anki-ir--session))
     (setf (emacs-anki-ir-session-current-card session) card)
-    (if (eq (emacs-anki-ir--classify-card card) 'meta)
-        ;; Meta card: pull from Anki, then open org heading
-        (let ((org-id (emacs-anki-ir--pull-or-create-org-heading card)))
-          (if org-id
-              (let ((marker (org-id-find org-id 'marker)))
-                (if marker
-                    (progn
-                      (let ((buf (marker-buffer marker)))
-                        (setf (emacs-anki-ir-session-current-buffer session) buf)
-                        (switch-to-buffer buf)
-                        (goto-char marker)
-                        (org-show-entry)
-                        (recenter 0)
-                        ;; Set backend for current buffer's major-mode
-                        (setf (emacs-anki-ir-session-current-backend session)
-                              (emacs-anki-ir-backend--current))
-                        (emacs-anki-ir-reading-mode 1)
-                        (setq header-line-format
-                              '(:eval (emacs-anki-ir--header-line)))))
-                  (message "[IR] Meta card org heading not found after pull, skipping")
-                  (emacs-anki-ir--advance)))
-            (message "[IR] Meta card failed to pull/create org heading, skipping")
-            (emacs-anki-ir--advance)))
-      ;; Content card: skip for now
-      (message "[IR] Content card — will be reviewed after reading phase")
-      (emacs-anki-ir--advance))))
+    ;; Disable reading-mode in previous buffer before switching
+    (when-let* ((prev-buf (emacs-anki-ir-session-current-buffer session)))
+      (when (buffer-live-p prev-buf)
+        (with-current-buffer prev-buf
+          (when emacs-anki-ir-reading-mode
+            (emacs-anki-ir-reading-mode -1)))))
+    ;; Only meta cards reach here (content cards filtered by --advance)
+    (let ((org-id (emacs-anki-ir--pull-or-create-org-heading card)))
+      (if org-id
+          (let ((marker (org-id-find org-id 'marker)))
+            (if marker
+                (let ((buf (marker-buffer marker)))
+                  (setf (emacs-anki-ir-session-current-buffer session) buf)
+                  (switch-to-buffer buf)
+                  (goto-char marker)
+                  (org-show-entry)
+                  (recenter 0)
+                  (setf (emacs-anki-ir-session-current-backend session)
+                        (emacs-anki-ir-backend--current))
+                  (emacs-anki-ir-reading-mode 1)
+                  (setq header-line-format
+                        '(:eval (emacs-anki-ir--header-line))))
+              (message "[IR] Org heading not found after pull, skipping")
+              (emacs-anki-ir--advance)))
+        (message "[IR] Failed to pull/create org heading, skipping")
+        (emacs-anki-ir--advance)))))
 
 (defun emacs-anki-ir--end-session ()
   "Display statistics, flush buffers, clear session."
   (when emacs-anki-ir--session
-    ;; Disable reading mode in current buffer if active
-    (when emacs-anki-ir-reading-mode
-      (emacs-anki-ir-reading-mode -1))
+    ;; Disable reading mode in current buffer tracked by session
+    (when-let* ((buf (emacs-anki-ir-session-current-buffer emacs-anki-ir--session)))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (when emacs-anki-ir-reading-mode
+            (emacs-anki-ir-reading-mode -1)))))
     (emacs-anki-ir-state--flush)
     (let* ((session emacs-anki-ir--session)
-           (elapsed (float-time (time-subtract (current-time)
-                                               (emacs-anki-ir-session-started-at session))))
-           (stats (emacs-anki-ir-session-stats session))
-           (total (length (emacs-anki-ir-session-queue session))))
-      (message "[IR] Session complete: %d cards in %.0f min | read:%d/%d | extracts:%d clozes:%d qas:%d"
-               total (/ elapsed 60.0)
+           (started (emacs-anki-ir-session-started-at session))
+           (stats (emacs-anki-ir-session-stats session)))
+      (message "[IR] Session complete (%s) — Read: %d articles, %d extracts | Created: %d extracts, %d clozes, %d QAs"
+               (format-time-string "%M:%S" (time-subtract (current-time) started))
                (or (plist-get stats :articles-read) 0)
                (or (plist-get stats :extracts-read) 0)
                (or (plist-get stats :extracts-made) 0)
@@ -900,6 +905,15 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
 
+;;; Source integrity
+
+(defun emacs-anki-ir--file-hash (file)
+  "Compute SHA-256 hash of FILE for content verification."
+  (when (and file (file-exists-p file))
+    (with-temp-buffer
+      (insert-file-contents-literally file)
+      (secure-hash 'sha256 (current-buffer)))))
+
 ;;; Import pipeline
 
 ;;;###autoload
@@ -1003,6 +1017,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
      ;; PDF/EPUB: create org-noter heading in inbox
      ((member ext '("pdf" "epub"))
       (let ((rel-path (file-relative-name file emacs-anki-ir-directory))
+            (hash (emacs-anki-ir--file-hash file))
             (buf (find-file-noselect emacs-anki-ir-inbox-file)))
         (with-current-buffer buf
           (goto-char (point-max))
@@ -1011,9 +1026,12 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (forward-line -1)
           (let ((org-id (emacs-anki-ir-state--init-article title priority rel-path nil)))
             (org-entry-put nil "NOTER_DOCUMENT" (expand-file-name file))
+            (when hash
+              (org-entry-put nil "ANKI_IR_SOURCE_HASH" hash))
             (let ((card-id (emacs-anki-ir--create-meta-card
                             org-id "article" title
-                            `((SourcePath . ,rel-path)))))
+                            `((SourcePath . ,rel-path)
+                              (SourceHash . ,(or hash ""))))))
               (when card-id
                 (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
                 (emacs-anki-ir--rpc "cards_set_due_date"
