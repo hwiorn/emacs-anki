@@ -8,7 +8,7 @@
 :ANKI_IO_MODE: ao
 :ANKI_IO_FORMAT: builtin
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774515581521
+:ANKI_NOTE_ID: 1774524422923
 :END:
 
 #+begin_io_masks
@@ -31,7 +31,7 @@ All three regions are occluded; guess each one individually.
 :ANKI_IO_MODE: oa
 :ANKI_IO_FORMAT: builtin
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774515581530
+:ANKI_NOTE_ID: 1774524422927
 :END:
 
 #+begin_io_masks
@@ -53,8 +53,8 @@ Only the target region is hidden; everything else is visible.
 :ANKI_IO_MODE: ao
 :ANKI_IO_FORMAT: ioe
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774515581573
-:ANKI_IO_NOTE_IDS: 1774515581573,1774515581575,1774515581576
+:ANKI_NOTE_ID: 1774524422991
+:ANKI_IO_NOTE_IDS: 1774524422991,1774524422992,1774524422993
 :END:
 
 #+begin_io_masks
@@ -74,3 +74,30 @@ This tests IOE format with SVG mask files.
 
 ** Sources
 emacs-anki Image Occlusion module
+
+* Image Occlusion: IOE OA Mode
+:PROPERTIES:
+:ANKI_NOTE_TYPE: Image Occlusion Enhanced
+:ANKI_DECK: TestImageOcclusion
+:ANKI_STYLE: image-occlusion
+:ANKI_IO_MODE: oa
+:ANKI_IO_FORMAT: ioe
+:ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
+:ANKI_NOTE_ID: 1774525861644
+:ANKI_IO_NOTE_IDS: 1774525861644,1774525861646,1774525861647
+:END:
+
+#+begin_io_masks
+(:id 1 :type rect :x 240 :y 14 :width 217 :height 123)
+(:id 2 :type ellipse :cx 560 :cy 77 :rx 67 :ry 57)
+(:id 3 :type rect :x 658 :y 14 :width 170 :height 117)
+#+end_io_masks
+
+** Header
+IOE Format - Hide One Mode
+
+** Footer
+Only the target region is hidden
+
+** Remarks
+Testing IOE with oa (hide-one) mode
