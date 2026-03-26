@@ -7295,6 +7295,13 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-cloze-overlapper)
 (require 'emacs-anki-lpcg)
 
+;;;###autoload
+(defun emacs-anki-ir--fetch-due-cards ()
+  "Fetch all due cards from the IR deck via bridge."
+  (emacs-anki--rpc "ir_due_cards"
+                   `((deck . ,(or (bound-and-true-p emacs-anki-ir-deck) "IR")))
+                   30))
+
 (provide 'emacs-anki)
 
 ;;; emacs-anki.el ends here
