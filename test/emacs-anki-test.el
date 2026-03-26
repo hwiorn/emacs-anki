@@ -4732,6 +4732,65 @@
       (should (eq (plist-get (car result) :type) 'rect))
       (should (equal (plist-get (cadr result) :label) "hint")))))
 
+;;; IO Editor tests
+
+(ert-deftest emacs-anki-io-editor-create-rect ()
+  (let ((mask (emacs-anki-io-editor--create-shape 'rect 10 20 110 70)))
+    (should (equal (plist-get mask :type) 'rect))
+    (should (equal (plist-get mask :x) 10))
+    (should (equal (plist-get mask :y) 20))
+    (should (equal (plist-get mask :width) 100))
+    (should (equal (plist-get mask :height) 50))))
+
+(ert-deftest emacs-anki-io-editor-create-ellipse ()
+  (let ((mask (emacs-anki-io-editor--create-shape 'ellipse 100 200 260 280)))
+    (should (equal (plist-get mask :type) 'ellipse))
+    (should (equal (plist-get mask :cx) 180.0))
+    (should (equal (plist-get mask :cy) 240.0))
+    (should (equal (plist-get mask :rx) 80.0))
+    (should (equal (plist-get mask :ry) 40.0))))
+
+(ert-deftest emacs-anki-io-editor-path-points-to-d ()
+  (let ((d (emacs-anki-io-editor--points-to-svg-d '((10 . 20) (30 . 40) (50 . 20)))))
+    (should (equal d "M10,20 L30,40 L50,20 Z"))))
+
+(ert-deftest emacs-anki-io-editor-hit-test-rect ()
+  (let ((emacs-anki-io-editor--masks
+         '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50)
+           (:id 2 :type rect :x 200 :y 30 :width 80 :height 40))))
+    (should (equal (plist-get (emacs-anki-io-editor--hit-test 50 40) :id) 1))
+    (should (equal (plist-get (emacs-anki-io-editor--hit-test 220 50) :id) 2))
+    (should-not (emacs-anki-io-editor--hit-test 500 500))))
+
+(ert-deftest emacs-anki-io-editor-move-mask ()
+  (let ((moved (emacs-anki-io-editor--move-mask
+                '(:id 1 :type rect :x 10 :y 20 :width 100 :height 50) 5 -3)))
+    (should (equal (plist-get moved :x) 15))
+    (should (equal (plist-get moved :y) 17))))
+
+(ert-deftest emacs-anki-io-editor-undo-redo ()
+  (with-temp-buffer
+    (let ((emacs-anki-io-editor--masks nil)
+          (emacs-anki-io-editor--undo-stack nil)
+          (emacs-anki-io-editor--redo-stack nil)
+          (emacs-anki-io-editor--overlay nil)
+          (emacs-anki-io-editor--selected nil))
+      ;; Stub render to avoid needing overlay
+      (cl-letf (((symbol-function 'emacs-anki-io-editor--render) #'ignore))
+        (emacs-anki-io-editor--push-undo)
+        (push '(:id 1 :type rect :x 0 :y 0 :width 10 :height 10)
+              emacs-anki-io-editor--masks)
+        (should (= (length emacs-anki-io-editor--masks) 1))
+        (emacs-anki-io-editor--undo)
+        (should (= (length emacs-anki-io-editor--masks) 0))
+        (emacs-anki-io-editor--redo)
+        (should (= (length emacs-anki-io-editor--masks) 1))))))
+
+(ert-deftest emacs-anki-io-editor-finish-rejects-empty ()
+  (with-temp-buffer
+    (let ((emacs-anki-io-editor--masks nil))
+      (should-error (emacs-anki-io-editor-finish) :type 'user-error))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
