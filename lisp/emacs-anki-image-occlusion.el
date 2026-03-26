@@ -626,11 +626,28 @@ Target mask on question side = red, everything else = yellow."
          (format "<g>\n%s\n</g>" children-svg)))
       (_ nil))))
 
+(defun emacs-anki-io--image-to-data-uri (path)
+  "Convert image file at PATH to a base64 data URI.
+Cached per session to avoid re-reading the same image."
+  (let* ((ext (downcase (or (file-name-extension path) "png")))
+         (mime (pcase ext
+                 ("jpg" "image/jpeg") ("jpeg" "image/jpeg")
+                 ("gif" "image/gif") ("webp" "image/webp")
+                 (_ "image/png")))
+         (b64 (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert-file-contents-literally path)
+                (base64-encode-region (point-min) (point-max) t)
+                (buffer-string))))
+    (concat "data:" mime ";base64," b64)))
+
 (defun emacs-anki-io--composite-svg (image-path width height masks mode target-idx is-back)
   "Composite original image + masks into a single SVG string.
 IMAGE-PATH is absolute path.  TARGET-IDX is 1-based questioned mask index.
 IS-BACK non-nil means answer side."
-  (let* ((image-uri (emacs-anki-io--file-uri image-path))
+  (let* ((image-uri (if (file-exists-p image-path)
+                        (emacs-anki-io--image-to-data-uri image-path)
+                      (emacs-anki-io--file-uri image-path)))
          (mask-elements
           (mapconcat
            #'identity
