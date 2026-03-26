@@ -514,7 +514,7 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                             min-x min-y (- max-x min-x) (- max-y min-y) fill)))
                  (_ (format "fill=%s" fill))))
               (hideinactive-part (if oa-p ":hideinactive=0" "")))
-         (format "{{c%d::image-occlusion:%s:%s%s}}"
+         (format "{{c%d::image-occlusion:%s:%s:oi=1%s}}"
                  ordinal
                  (symbol-name type)
                  shape-params
@@ -534,7 +534,7 @@ FORMAT is \\='builtin (default) or \\='ioe.  NAME overrides the default name."
          (list
           (cons 'name note-name)
           (cons 'type "basic")
-          (cons 'fields '("ID" "Header" "Image" "Question Mask" "Footer"
+          (cons 'fields '("ID (hidden)" "Header" "Image" "Question Mask" "Footer"
                           "Remarks" "Sources" "Extra 1" "Extra 2"
                           "Answer Mask" "Original Mask"))
           (cons 'templates
@@ -936,13 +936,13 @@ Returns propertized string with image, or nil if rendering not possible."
              ;; Write SVGs to media
              (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat (nreverse svg-files)))))
              ;; Build notes — include sub-heading fields (Header, Footer, Remarks, etc.)
-             (let ((ioe-reserved '("ID" "Image" "Question Mask" "Answer Mask" "Original Mask")))
+             (let ((ioe-reserved '("ID (hidden)" "Image" "Question Mask" "Answer Mask" "Original Mask")))
                (dolist (entry svgs)
                  (let ((idx (car entry)))
                    (push `((deck . ,deck)
                            (noteType . "Image Occlusion Enhanced")
                            (fields . ,(append
-                                       (list (cons "ID" (format "%s-%s-%d" uuid io-mode idx))
+                                       (list (cons "ID (hidden)" (format "%s-%s-%d" uuid io-mode idx))
                                              (cons "Image" img-tag)
                                              (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
                                              (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
@@ -1075,7 +1075,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
          ;; Create notes
          (dolist (entry svgs)
            (let* ((idx (car entry))
-                  (fields `(("ID" . ,(format "%s-%s-%d" uuid mode idx))
+                  (fields `(("ID (hidden)" . ,(format "%s-%s-%d" uuid mode idx))
                             ("Image" . ,(format "<img src=\"%s\">" img-name))
                             ("Question Mask" . ,(format "<img src=\"%s-%s-%d-Q.svg\">" uuid mode idx))
                             ("Answer Mask" . ,(format "<img src=\"%s-%s-%d-A.svg\">" uuid mode idx))

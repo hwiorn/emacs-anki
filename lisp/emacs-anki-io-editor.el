@@ -53,6 +53,8 @@
   "Buffer from which the editor was opened.")
 (defvar-local emacs-anki-io-editor--group-pending nil
   "Mask plist waiting to be grouped with another, or nil.")
+(defvar-local emacs-anki-io-editor--translucent nil
+  "When non-nil, masks are rendered semi-transparent to see underlying image.")
 
 ;;; Coordinate Transform
 
@@ -323,7 +325,10 @@ If ORDINAL is a positive integer, render a number badge on the mask."
                   (or (bound-and-true-p emacs-anki-io-stroke-color) "#2D2D2D")))
         (stroke-w (if selected-p 3
                     (or (bound-and-true-p emacs-anki-io-stroke-width) 3)))
-        (opacity (if selected-p "0.7" "0.5")))
+        (opacity (cond
+                  (emacs-anki-io-editor--translucent "0.2")
+                  (selected-p "0.7")
+                  (t "0.5"))))
     (let* ((shape-svg
             (pcase (plist-get mask :type)
               ('rect
@@ -1068,6 +1073,14 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
   (emacs-anki-io-editor--render)
   (message "Mode: %s" emacs-anki-io-editor--mode))
 
+(defun emacs-anki-io-editor-toggle-translucent ()
+  "Toggle mask translucency to see underlying image."
+  (interactive)
+  (setq emacs-anki-io-editor--translucent
+        (not emacs-anki-io-editor--translucent))
+  (emacs-anki-io-editor--render)
+  (message "Masks: %s" (if emacs-anki-io-editor--translucent "translucent" "opaque")))
+
 ;;; Finish / Cancel
 
 (defun emacs-anki-io-editor-finish ()
@@ -1145,6 +1158,7 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
     (define-key map (kbd "#") #'emacs-anki-io-editor-set-order)
     (define-key map "l" #'emacs-anki-io-editor-label)
     (define-key map "m" #'emacs-anki-io-editor-toggle-mode)
+    (define-key map "t" #'emacs-anki-io-editor-toggle-translucent)
     (define-key map (kbd "C-z") #'emacs-anki-io-editor--undo)
     (define-key map (kbd "C-S-z") #'emacs-anki-io-editor--redo)
     (define-key map (kbd "M-z") #'emacs-anki-io-editor--redo)
@@ -1188,12 +1202,13 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
           (if emacs-anki-io-editor--group-pending
               (format " ** GROUP MODE (%d selected) ** | click masks to add/remove | [g] or RET to confirm | [g] with <2 to cancel"
                       (length emacs-anki-io-editor--group-pending))
-            (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [/]cloze# C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
+            (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [t]ranslucent: %s | [/]cloze# C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
                     (if (eq emacs-anki-io-editor--current-tool 'rect) "[R]ect" " [r]ect")
                     (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[E]llipse" " [e]llipse")
                     (if (eq emacs-anki-io-editor--current-tool 'path) "[P]ath" " [p]ath")
                     (if (eq emacs-anki-io-editor--current-tool 'select) "[S]elect" " [s]elect")
-                    (if (equal emacs-anki-io-editor--mode "ao") "Hide All" "Hide One"))))))
+                    (if (equal emacs-anki-io-editor--mode "ao") "Hide All" "Hide One")
+                    (if emacs-anki-io-editor--translucent "on" "off"))))))
 
 ;;; Entry Point
 
