@@ -1043,11 +1043,17 @@ Opens the mask editor.  On finish, creates cards or org heading."
        (let* ((cloze (emacs-anki-io--generate-builtin-cloze masks mode))
               (fields `(("Occlusion" . ,cloze)
                         ("Image" . ,(format "<img src=\"%s\">" img-name)))))
-         (emacs-anki--rpc "note_create"
-                          `((deck . ,(or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
-                            (noteType . "Image Occlusion")
-                            (fields . ,fields)))
-         (message "Created Image Occlusion card with %d masks (built-in format)" (length masks))))
+         (condition-case err
+             (progn
+               (emacs-anki--rpc "note_create"
+                                `((deck . ,(or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
+                                  (noteType . "Image Occlusion")
+                                  (fields . ,fields)))
+               (message "Created Image Occlusion card with %d masks (built-in format)" (length masks)))
+           (error
+            (if (string-match-p "Note type not found" (format "%s" err))
+                (user-error "Anki에 'Image Occlusion' 노트타입이 없습니다. Anki에서 먼저 IO 카드를 1개 생성해주세요 (Add → Image Occlusion)")
+              (signal (car err) (cdr err)))))))
       ('ioe
        (let* ((uuid (emacs-anki-io--generate-uuid))
               (img-size (emacs-anki-io--image-dimensions image-path))
