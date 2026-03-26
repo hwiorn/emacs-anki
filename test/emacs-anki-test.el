@@ -4710,6 +4710,28 @@
          (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "oa" 1 t)))
     (should-not (string-match-p "<rect" svg))))
 
+;; Format detection
+(ert-deftest emacs-anki-io-family-p-detects-io ()
+  (should (emacs-anki-io--family-p '((noteType . "Image Occlusion Enhanced"))))
+  (should (emacs-anki-io--family-p '((noteType . "Image Occlusion"))))
+  (should-not (emacs-anki-io--family-p '((noteType . "Basic")))))
+
+(ert-deftest emacs-anki-io-detect-format ()
+  (should (eq (emacs-anki-io--detect-format '((noteType . "Image Occlusion Enhanced"))) 'ioe))
+  (should (eq (emacs-anki-io--detect-format '((noteType . "Image Occlusion"))) 'builtin)))
+
+(ert-deftest emacs-anki-io-extract-img-src ()
+  (should (equal (emacs-anki-io--extract-img-src "<img src=\"test.png\" />") "test.png"))
+  (should-not (emacs-anki-io--extract-img-src nil)))
+
+;; Org mask block parsing
+(ert-deftest emacs-anki-io-parse-org-masks-block ()
+  (let ((block "(:id 1 :type rect :x 10 :y 20 :width 100 :height 50)\n (:id 2 :type ellipse :cx 500 :cy 400 :rx 80 :ry 40 :label \"hint\")"))
+    (let ((result (emacs-anki-io--parse-org-masks-block block)))
+      (should (= (length result) 2))
+      (should (eq (plist-get (car result) :type) 'rect))
+      (should (equal (plist-get (cadr result) :label) "hint")))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

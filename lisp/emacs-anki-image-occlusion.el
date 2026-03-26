@@ -553,6 +553,125 @@ IS-BACK non-nil means answer side."
     (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\">\n  <image href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g>\n    %s\n  </g>\n</svg>"
             width height image-uri width height mask-elements)))
 
+;;; Study rendering helpers
+
+(declare-function org-back-to-heading "org" (&optional invisible-ok))
+(declare-function org-entry-get "org" (pom property &optional inherit literal-nil))
+(declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
+
+(defvar emacs-anki--study-card)
+
+(defun emacs-anki-io--family-p (&optional card)
+  "Return non-nil if CARD is an Image Occlusion card."
+  (let* ((target (or card (bound-and-true-p emacs-anki--study-card)))
+         (note-type (downcase (format "%s" (or (alist-get 'noteType target nil nil #'equal) "")))))
+    (or (string-match-p "image occlusion" note-type)
+        (string-match-p "image.occlusion" note-type))))
+
+(defun emacs-anki-io--detect-format (card)
+  "Detect whether CARD uses IOE or built-in IO format."
+  (let ((note-type (downcase (format "%s" (or (alist-get 'noteType card nil nil #'equal) "")))))
+    (if (string-match-p "enhanced" note-type) 'ioe 'builtin)))
+
+(defun emacs-anki-io--extract-img-src (html)
+  "Extract src attribute from an <img> HTML string."
+  (when (and html (string-match "src=[\"']\\([^\"']+\\)[\"']" html))
+    (match-string 1 html)))
+
+(defun emacs-anki-io--render-card (card is-back)
+  "Render an Image Occlusion card as composited SVG image.
+Returns propertized string with image, or nil if rendering not possible."
+  (let* ((format (emacs-anki-io--detect-format card))
+         (fields (alist-get 'fields card nil nil #'equal))
+         (image-html (or (alist-get "Image" fields nil nil #'equal)
+                         (alist-get 'Image fields nil nil #'equal)))
+         (image-src (emacs-anki-io--extract-img-src image-html))
+         (media-dir (emacs-anki--media-dir))
+         (image-path (and image-src media-dir
+                          (expand-file-name image-src media-dir))))
+    (when (and image-path (file-exists-p image-path))
+      (let (masks mode target-idx img-width img-height)
+        (pcase format
+          ('ioe
+           (let* ((qmask-html (or (alist-get "Question Mask" fields nil nil #'equal)
+                                  (alist-get 'Question\ Mask fields nil nil #'equal)))
+                  (qmask-src (emacs-anki-io--extract-img-src qmask-html))
+                  (qmask-path (and qmask-src media-dir
+                                   (expand-file-name qmask-src media-dir))))
+             (when (and qmask-path (file-exists-p qmask-path))
+               (let* ((svg-str (with-temp-buffer
+                                 (insert-file-contents qmask-path)
+                                 (buffer-string)))
+                      (parsed (emacs-anki-io--parse-ioe-svg svg-str)))
+                 (setq masks (plist-get parsed :masks)
+                       mode (plist-get parsed :mode)
+                       img-width (plist-get parsed :image-width)
+                       img-height (plist-get parsed :image-height)
+                       target-idx 1)))))  ;; IOE Q SVGs already encode which is target
+          ('builtin
+           (let* ((occlusion (or (alist-get "Occlusion" fields nil nil #'equal)
+                                 (alist-get 'Occlusion fields nil nil #'equal)))
+                  (parsed (emacs-anki-io--parse-builtin-cloze (or occlusion "")))
+                  (card-ord (1+ (or (alist-get 'ord card nil nil #'equal) 0))))
+             (setq masks (plist-get parsed :masks)
+                   mode (plist-get parsed :mode)
+                   target-idx card-ord))))
+        ;; Get image dimensions if not from SVG
+        (unless (and img-width img-height)
+          (let ((size (ignore-errors (image-size (create-image image-path nil nil) t))))
+            (setq img-width (or (and size (car size)) 800)
+                  img-height (or (and size (cdr size)) 600))))
+        (when masks
+          (let ((svg (emacs-anki-io--composite-svg
+                      image-path img-width img-height masks mode target-idx is-back)))
+            (with-temp-buffer
+              (insert svg)
+              (buffer-string))))))))
+
+;;; Org integration helpers
+
+(defun emacs-anki-io--parse-org-masks-block (block-text)
+  "Parse s-expression masks from org #+begin_io_masks block."
+  (car (read-from-string (concat "(" (string-trim block-text) ")"))))
+
+(defun emacs-anki-io--read-org-masks-block ()
+  "Read the #+begin_io_masks block from current org subtree."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (org-end-of-subtree t t) (point))))
+      (when (re-search-forward "#\\+begin_io_masks" end t)
+        (let ((start (1+ (line-end-position))))
+          (when (re-search-forward "#\\+end_io_masks" end t)
+            (let ((block-end (line-beginning-position)))
+              (buffer-substring-no-properties start block-end))))))))
+
+(defun emacs-anki-io--org-subtree-fields (&optional _settings)
+  "Generate fields from an IO org heading."
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((image-path (org-entry-get (point) "ANKI_IO_IMAGE" t))
+           (io-mode (or (org-entry-get (point) "ANKI_IO_MODE" t) emacs-anki-io-default-mode))
+           (io-format (let ((raw (org-entry-get (point) "ANKI_IO_FORMAT" t)))
+                        (if (and raw (string= (downcase raw) "ioe")) 'ioe 'builtin)))
+           (block-text (emacs-anki-io--read-org-masks-block))
+           (masks (and block-text (emacs-anki-io--parse-org-masks-block block-text))))
+      (when (and image-path masks)
+        (list :fields
+              (pcase io-format
+                ('builtin
+                 (let ((cloze-text (emacs-anki-io--generate-builtin-cloze masks io-mode))
+                       (img-tag (format "<img src=\"%s\">" (file-name-nondirectory image-path))))
+                   (list (cons "Occlusion" cloze-text)
+                         (cons "Image" img-tag))))
+                ('ioe
+                 ;; IOE returns multiple notes - for now, return first note's fields
+                 ;; Full IOE multi-note support requires notes_create_batch integration
+                 (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random))))
+                        (img-name (file-name-nondirectory image-path))
+                        (img-tag (format "<img src=\"%s\">" img-name)))
+                   (list (cons "ID" (format "%s-%s-1" uuid io-mode))
+                         (cons "Image" img-tag))))))))))
+
 (provide 'emacs-anki-image-occlusion)
 
 ;;; emacs-anki-image-occlusion.el ends here
