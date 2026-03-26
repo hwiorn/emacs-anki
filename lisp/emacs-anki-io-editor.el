@@ -18,6 +18,8 @@
 
 (defvar-local emacs-anki-io-editor--overlay nil)
 (defvar-local emacs-anki-io-editor--image-path nil)
+(defvar-local emacs-anki-io-editor--image-data-uri nil
+  "Base64 data URI of the background image for SVG embedding.")
 (defvar-local emacs-anki-io-editor--image-width nil)
 (defvar-local emacs-anki-io-editor--image-height nil)
 (defvar-local emacs-anki-io-editor--masks nil
@@ -382,7 +384,8 @@ If SELECTED-P, draw with selection highlight."
   "Build complete SVG string for display."
   (let* ((w emacs-anki-io-editor--image-width)
          (h emacs-anki-io-editor--image-height)
-         (image-uri (emacs-anki-io--file-uri emacs-anki-io-editor--image-path))
+         (image-uri (or emacs-anki-io-editor--image-data-uri
+                       (emacs-anki-io--file-uri emacs-anki-io-editor--image-path)))
          ;; Mask elements
          (mask-elements
           (mapconcat
@@ -889,6 +892,21 @@ CALLBACK is called with (masks mode) on finish."
         (insert " \n"))
       (emacs-anki-io-editor-mode)
       ;; Set buffer-local variables
+      ;; Pre-load image as base64 data URI (librsvg blocks file:// from in-memory SVGs)
+      (setq emacs-anki-io-editor--image-data-uri
+            (let* ((ext (downcase (or (file-name-extension image-path) "png")))
+                   (mime (pcase ext
+                           ("jpg" "image/jpeg")
+                           ("jpeg" "image/jpeg")
+                           ("gif" "image/gif")
+                           ("webp" "image/webp")
+                           (_ "image/png")))
+                   (b64 (with-temp-buffer
+                          (set-buffer-multibyte nil)
+                          (insert-file-contents-literally image-path)
+                          (base64-encode-region (point-min) (point-max) t)
+                          (buffer-string))))
+              (concat "data:" mime ";base64," b64)))
       (setq emacs-anki-io-editor--image-path (expand-file-name image-path)
             emacs-anki-io-editor--image-width img-w
             emacs-anki-io-editor--image-height img-h
