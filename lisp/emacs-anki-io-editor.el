@@ -6,6 +6,8 @@
 (require 'xml)
 
 (declare-function emacs-anki--image-max-width-pixels "emacs-anki" ())
+(declare-function emacs-anki-io--file-uri "emacs-anki-image-occlusion" (path))
+(declare-function emacs-anki-io--mask-significant-p "emacs-anki-image-occlusion" (mask canvas-width canvas-height))
 
 (defvar emacs-anki-io-mask-fill)
 (defvar emacs-anki-io-stroke-color)
@@ -269,6 +271,11 @@ If SELECTED-P, draw with selection highlight."
               (format "<path d=\"%s\" fill=\"%s\" fill-opacity=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
                       (or (plist-get mask :d) "")
                       fill opacity stroke stroke-w))
+             ('group
+              (mapconcat
+               (lambda (child)
+                 (emacs-anki-io-editor--mask-to-svg child))
+               (plist-get mask :children) "\n"))
              (_ "")))
           (label (plist-get mask :label)))
       (if label
@@ -316,7 +323,7 @@ If SELECTED-P, draw with selection highlight."
   "Build complete SVG string for display."
   (let* ((w emacs-anki-io-editor--image-width)
          (h emacs-anki-io-editor--image-height)
-         (image-uri (concat "file://" emacs-anki-io-editor--image-path))
+         (image-uri (emacs-anki-io--file-uri emacs-anki-io-editor--image-path))
          ;; Mask elements
          (mask-elements
           (mapconcat
@@ -652,11 +659,22 @@ If SELECTED-P, draw with selection highlight."
   (interactive)
   (unless emacs-anki-io-editor--masks
     (user-error "No masks drawn. Create at least one mask"))
-  (let ((masks emacs-anki-io-editor--masks)
-        (mode emacs-anki-io-editor--mode)
-        (cb emacs-anki-io-editor--callback))
-    (kill-buffer)
-    (when cb (funcall cb masks mode))))
+  (let* ((raw-masks emacs-anki-io-editor--masks)
+         (filtered (cl-remove-if-not
+                    (lambda (m) (emacs-anki-io--mask-significant-p
+                                 m emacs-anki-io-editor--image-width
+                                 emacs-anki-io-editor--image-height))
+                    raw-masks))
+         (n-removed (- (length raw-masks) (length filtered))))
+    (when (> n-removed 0)
+      (message "Filtered %d insignificant masks" n-removed))
+    (unless filtered
+      (user-error "No significant masks remain after filtering"))
+    (let ((masks filtered)
+          (mode emacs-anki-io-editor--mode)
+          (cb emacs-anki-io-editor--callback))
+      (kill-buffer)
+      (when cb (funcall cb masks mode)))))
 
 (defun emacs-anki-io-editor-cancel ()
   "Cancel editing without saving."

@@ -65,6 +65,39 @@
             (_ (1+ threshold)))))  ;; unknown types always pass
     (> mask-area threshold)))
 
+(defun emacs-anki-io--mask-bounding-box (mask)
+  "Return (min-x min-y max-x max-y) bounding box for MASK."
+  (pcase (plist-get mask :type)
+    ('rect (list (plist-get mask :x) (plist-get mask :y)
+                 (+ (plist-get mask :x) (plist-get mask :width))
+                 (+ (plist-get mask :y) (plist-get mask :height))))
+    ('ellipse (list (- (plist-get mask :cx) (plist-get mask :rx))
+                    (- (plist-get mask :cy) (plist-get mask :ry))
+                    (+ (plist-get mask :cx) (plist-get mask :rx))
+                    (+ (plist-get mask :cy) (plist-get mask :ry))))
+    ('group
+     (let* ((children (plist-get mask :children))
+            (bounds (mapcar #'emacs-anki-io--mask-bounding-box children)))
+       (if bounds
+           (list (apply #'min (mapcar #'car bounds))
+                 (apply #'min (mapcar #'cadr bounds))
+                 (apply #'max (mapcar #'caddr bounds))
+                 (apply #'max (mapcar #'cadddr bounds)))
+         (list 0 0 0 0))))
+    (_ (list 0 0 0 0))))
+
+(defun emacs-anki-io--file-uri (path)
+  "Convert absolute file PATH to a file:// URI with proper encoding."
+  (concat "file://"
+          (mapconcat (lambda (c)
+                       (if (or (and (>= c ?a) (<= c ?z))
+                               (and (>= c ?A) (<= c ?Z))
+                               (and (>= c ?0) (<= c ?9))
+                               (memq c '(?/ ?. ?- ?_ ?~)))
+                           (char-to-string c)
+                         (format "%%%02X" c)))
+                     path "")))
+
 ;;; IOE SVG Parser
 
 (defun emacs-anki-io--parse-svg-element (node tag ordinal)
@@ -278,7 +311,27 @@ Returns plist (:uuid :mode :image-width :image-height :masks)."
                id
                (or (plist-get mask :d) "")
                effective-fill stroke stroke-w))
+      ('group
+       (let ((children-svg
+              (mapconcat
+               (lambda (child)
+                 (emacs-anki-io--mask-to-svg-element child uuid mode idx fill))
+               (plist-get mask :children) "\n")))
+         (format "  <g id=\"%s\">\n%s\n  </g>" id children-svg)))
       (_ nil))))
+
+(defun emacs-anki-io--mask-to-svg-element-with-label (mask uuid mode idx &optional fill)
+  "Generate SVG for MASK, including label text if present."
+  (let ((svg (emacs-anki-io--mask-to-svg-element mask uuid mode idx fill))
+        (label (plist-get mask :label)))
+    (if (and svg label (not (string-empty-p label)))
+        (let* ((bounds (emacs-anki-io--mask-bounding-box mask))
+               (tx (/ (+ (nth 0 bounds) (nth 2 bounds)) 2.0))
+               (ty (/ (+ (nth 1 bounds) (nth 3 bounds)) 2.0)))
+          (concat svg
+                  (format "\n  <text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"24\" fill=\"#000\">%s</text>"
+                          tx ty label)))
+      svg)))
 
 (defun emacs-anki-io--wrap-svg (width height body)
   "Wrap mask elements in IOE-compatible SVG."
@@ -288,7 +341,10 @@ Returns plist (:uuid :mode :image-width :image-height :masks)."
 (defun emacs-anki-io--generate-mask-svgs (masks mode uuid width height)
   "Generate IOE O/Q/A SVG data for each mask.
 Returns alist ((idx . (:original str :question str :answer str)) ...)."
-  (let ((result nil))
+  (let* ((masks (cl-remove-if-not
+                 (lambda (m) (emacs-anki-io--mask-significant-p m width height))
+                 masks))
+         (result nil))
     (dotimes (i (length masks))
       (let* ((idx (1+ i))
              (target (nth i masks))
@@ -299,7 +355,7 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                (delq nil
                      (mapcar (lambda (m)
                                (let ((j (1+ (cl-position m masks :test #'eq))))
-                                 (emacs-anki-io--mask-to-svg-element
+                                 (emacs-anki-io--mask-to-svg-element-with-label
                                   m uuid mode j emacs-anki-io-mask-fill)))
                              masks))
                ""))
@@ -316,12 +372,12 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                                          (fill (if (eq m target)
                                                    emacs-anki-io-question-fill
                                                  emacs-anki-io-mask-fill)))
-                                    (emacs-anki-io--mask-to-svg-element m uuid mode j fill)))
+                                    (emacs-anki-io--mask-to-svg-element-with-label m uuid mode j fill)))
                                 masks))
                   ""))
                 ("oa"
                  ;; Only target mask present (in red)
-                 (let ((elem (emacs-anki-io--mask-to-svg-element
+                 (let ((elem (emacs-anki-io--mask-to-svg-element-with-label
                               target uuid mode idx emacs-anki-io-question-fill)))
                    (or elem "")))
                 (_ "")))
@@ -335,7 +391,7 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                         (mapcar (lambda (m)
                                   (unless (eq m target)
                                     (let ((j (1+ (cl-position m masks :test #'eq))))
-                                      (emacs-anki-io--mask-to-svg-element
+                                      (emacs-anki-io--mask-to-svg-element-with-label
                                        m uuid mode j emacs-anki-io-mask-fill))))
                                 masks))
                   ""))
@@ -382,6 +438,29 @@ Returns alist ((idx . (:original str :question str :answer str)) ...)."
                          (h (* 2 ry)))
                     (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
                             left top w h fill)))
+                 ('path
+                  ;; Convert path to bounding-box rect
+                  (let* ((d-str (or (plist-get mask :d) ""))
+                         (nums (mapcar #'string-to-number
+                                       (split-string (replace-regexp-in-string "[^0-9.,-]" " " d-str) "[ ,]+" t)))
+                         (xs (cl-loop for i from 0 below (length nums) by 2 collect (nth i nums)))
+                         (ys (cl-loop for i from 1 below (length nums) by 2 collect (nth i nums)))
+                         (min-x (or (and xs (apply #'min xs)) 0))
+                         (min-y (or (and ys (apply #'min ys)) 0))
+                         (max-x (or (and xs (apply #'max xs)) 0))
+                         (max-y (or (and ys (apply #'max ys)) 0)))
+                    (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
+                            min-x min-y (- max-x min-x) (- max-y min-y) fill)))
+                 ('group
+                  ;; Groups not supported in built-in format - use bounding box
+                  (let* ((children (plist-get mask :children))
+                         (bounds (mapcar #'emacs-anki-io--mask-bounding-box children))
+                         (min-x (apply #'min (mapcar #'car bounds)))
+                         (min-y (apply #'min (mapcar #'cadr bounds)))
+                         (max-x (apply #'max (mapcar #'caddr bounds)))
+                         (max-y (apply #'max (mapcar #'cadddr bounds))))
+                    (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
+                            min-x min-y (- max-x min-x) (- max-y min-y) fill)))
                  (_ (format "fill=%s" fill))))
               (hideinactive-part (if oa-p ":hideinactive=0" "")))
          (format "{{c%d::image-occlusion:%s:%s%s}}"
@@ -532,13 +611,20 @@ Target mask on question side = red, everything else = yellow."
        (format "<path d=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
                (or (plist-get mask :d) "")
                fill stroke stroke-w))
+      ('group
+       (let ((children-svg
+              (mapconcat
+               (lambda (child)
+                 (emacs-anki-io--mask-to-svg-inline child fill))
+               (plist-get mask :children) "\n")))
+         (format "<g>\n%s\n</g>" children-svg)))
       (_ nil))))
 
 (defun emacs-anki-io--composite-svg (image-path width height masks mode target-idx is-back)
   "Composite original image + masks into a single SVG string.
 IMAGE-PATH is absolute path.  TARGET-IDX is 1-based questioned mask index.
 IS-BACK non-nil means answer side."
-  (let* ((image-uri (concat "file://" image-path))
+  (let* ((image-uri (emacs-anki-io--file-uri image-path))
          (mask-elements
           (mapconcat
            #'identity
@@ -699,6 +785,15 @@ Returns propertized string with image, or nil if rendering not possible."
                          (data . ,(plist-get data :answer))) svg-files)))
              (push `((name . ,(format "%s-%s-O.svg" uuid io-mode))
                      (data . ,(plist-get (cdr (car svgs)) :original))) svg-files)
+             ;; Delete old notes if re-pushing
+             (let ((old-ids-raw (org-entry-get (point) "ANKI_IO_NOTE_IDS" nil)))
+               (when (and old-ids-raw (not (string-empty-p old-ids-raw)))
+                 (let ((old-ids (mapcar #'string-to-number
+                                        (split-string old-ids-raw "," t))))
+                   (when old-ids
+                     (ignore-errors
+                       (emacs-anki--rpc "notes_delete"
+                                        `((noteIds . ,(vconcat old-ids)))))))))
              ;; Write SVGs to media
              (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat (nreverse svg-files)))))
              ;; Build notes

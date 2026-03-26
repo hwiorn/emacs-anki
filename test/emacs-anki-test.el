@@ -4842,6 +4842,60 @@
       (should (equal (plist-get resized :width) 140))
       (should (equal (plist-get resized :height) 70)))))
 
+(ert-deftest emacs-anki-io-file-uri-encodes-spaces ()
+  (should (equal (emacs-anki-io--file-uri "/path/with spaces/img.png")
+                 "file:///path/with%20spaces/img.png"))
+  (should (equal (emacs-anki-io--file-uri "/simple/path.png")
+                 "file:///simple/path.png")))
+
+(ert-deftest emacs-anki-io-mask-bounding-box-rect ()
+  (should (equal (emacs-anki-io--mask-bounding-box
+                  '(:type rect :x 10 :y 20 :width 100 :height 50))
+                 '(10 20 110 70))))
+
+(ert-deftest emacs-anki-io-mask-bounding-box-ellipse ()
+  (should (equal (emacs-anki-io--mask-bounding-box
+                  '(:type ellipse :cx 100 :cy 200 :rx 50 :ry 30))
+                 '(50 170 150 230))))
+
+(ert-deftest emacs-anki-io-mask-bounding-box-group ()
+  (let ((box (emacs-anki-io--mask-bounding-box
+              '(:type group :children
+                ((:type rect :x 10 :y 20 :width 100 :height 50)
+                 (:type rect :x 200 :y 30 :width 80 :height 40))))))
+    (should (equal (nth 0 box) 10))
+    (should (equal (nth 1 box) 20))
+    (should (equal (nth 2 box) 280))
+    (should (equal (nth 3 box) 70))))
+
+(ert-deftest emacs-anki-io-group-svg-generation ()
+  (let* ((masks '((:id 1 :type group :children
+                   ((:type rect :x 10 :y 20 :width 100 :height 50)
+                    (:type rect :x 200 :y 30 :width 80 :height 40)))))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "grptest" 800 600)))
+    ;; Should not be empty
+    (should svgs)
+    ;; Original SVG should contain <g> group
+    (let ((orig (plist-get (cdr (car svgs)) :original)))
+      (should (string-match-p "<g id=" orig)))))
+
+(ert-deftest emacs-anki-io-builtin-cloze-path-conversion ()
+  "Path masks should produce bounding-box rect params in built-in cloze."
+  (let* ((masks '((:type path :d "M10,20 L110,20 L110,70 L10,70 Z" :fill "#FFEBA2")))
+         (cloze (emacs-anki-io--generate-builtin-cloze masks "ao")))
+    (should (string-match-p "left=" cloze))
+    (should (string-match-p "width=" cloze))))
+
+(ert-deftest emacs-anki-io-label-preservation ()
+  "Labels should appear as <text> elements with fill #000."
+  (let* ((masks '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50 :label "A")))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "lbltest" 800 600)))
+    (should svgs)
+    (let ((orig (plist-get (cdr (car svgs)) :original)))
+      (should (string-match-p "<text" orig))
+      (should (string-match-p "fill=\"#000\"" orig))
+      (should (string-match-p ">A</text>" orig)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
