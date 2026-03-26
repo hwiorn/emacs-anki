@@ -178,5 +178,20 @@
       (emacs-anki-ir-priority-down)
       (should (equal (org-entry-get nil "ANKI_IR_PRIORITY") "50")))))
 
+(ert-deftest emacs-anki-ir-test-collect-ir-files ()
+  "Test IR file collection."
+  (let* ((dir (make-temp-file "ir-dir" t))
+         (f1 (expand-file-name "test1.org" dir))
+         (f2 (expand-file-name "test2.org" dir))
+         (emacs-anki-ir-inbox-file f1)
+         (emacs-anki-ir-directory dir))
+    (unwind-protect
+        (progn
+          (with-temp-file f1 (insert ""))
+          (with-temp-file f2 (insert ""))
+          (let ((files (emacs-anki-ir--collect-ir-files)))
+            (should (>= (length files) 2))))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here

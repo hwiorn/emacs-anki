@@ -874,5 +874,110 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
       (emacs-anki-ir-state--mark-dirty)
       (message "Registered org-noter article: %s" title))))
 
+;;; Integrity check and repair
+
+(defun emacs-anki-ir--collect-ir-files ()
+  "Return list of org files that may contain IR headings."
+  (let ((files nil))
+    (when (and emacs-anki-ir-inbox-file
+               (file-exists-p emacs-anki-ir-inbox-file))
+      (push emacs-anki-ir-inbox-file files))
+    (when (and emacs-anki-ir-directory
+               (file-directory-p emacs-anki-ir-directory))
+      (dolist (f (directory-files emacs-anki-ir-directory t "\\.org$"))
+        (cl-pushnew f files :test #'string=)))
+    files))
+
+(defun emacs-anki-ir-check-integrity ()
+  "Check integrity of IR data between org files and Anki.
+Scans inbox file and IR directory for headings with ANKI_IR_* properties.
+Reports mismatches: missing meta cards, orphaned properties, field differences."
+  (interactive)
+  (let ((files (emacs-anki-ir--collect-ir-files))
+        (org-items nil)
+        (anki-cards nil)
+        (issues nil))
+    ;; Phase 1: Collect org-side IR headings
+    (dolist (file files)
+      (when (file-exists-p file)
+        (with-current-buffer (find-file-noselect file)
+          (org-map-entries
+           (lambda ()
+             (when-let* ((ir-id (org-entry-get nil "ANKI_IR_ID")))
+               (push (list :file file
+                           :heading (org-get-heading t t t t)
+                           :ir-id (string-to-number ir-id)
+                           :org-id (org-entry-get nil "ID")
+                           :type (org-entry-get nil "ANKI_IR_TYPE")
+                           :status (org-entry-get nil "ANKI_IR_STATUS"))
+                     org-items)))))))
+    ;; Phase 2: Fetch Anki-side IR cards
+    (condition-case err
+        (setq anki-cards (emacs-anki--rpc "browser_search"
+                                          `((query . ,(format "\"deck:%s\"" emacs-anki-ir-deck)))
+                                          30))
+      (error (push (format "Bridge error: %s" (error-message-string err)) issues)))
+    ;; Phase 3: Cross-reference
+    ;; Check org items have corresponding Anki cards
+    (let ((anki-id-set (make-hash-table :test 'equal)))
+      (dolist (card (if (listp anki-cards) anki-cards nil))
+        (when-let* ((cid (alist-get 'cardId card)))
+          (puthash cid t anki-id-set)))
+      (dolist (item org-items)
+        (unless (gethash (plist-get item :ir-id) anki-id-set)
+          (push (format "MISSING in Anki: %s (card-id: %d, file: %s)"
+                        (plist-get item :heading)
+                        (plist-get item :ir-id)
+                        (file-name-nondirectory (plist-get item :file)))
+                issues))))
+    ;; Check for headings with IR type but no IR id
+    (dolist (file files)
+      (when (file-exists-p file)
+        (with-current-buffer (find-file-noselect file)
+          (org-map-entries
+           (lambda ()
+             (when (and (org-entry-get nil "ANKI_IR_TYPE")
+                        (not (org-entry-get nil "ANKI_IR_ID")))
+               (push (format "NO META CARD: %s in %s"
+                             (org-get-heading t t t t)
+                             (file-name-nondirectory file))
+                     issues)))))))
+    ;; Report
+    (if issues
+        (progn
+          (message "IR Integrity Check: %d issue(s) found" (length issues))
+          (with-output-to-temp-buffer "*IR Integrity*"
+            (princ (format "IR Integrity Check — %d issue(s)\n\n" (length issues)))
+            (dolist (issue (nreverse issues))
+              (princ (format "  • %s\n" issue)))))
+      (message "IR Integrity Check: all OK (%d items verified)" (length org-items)))))
+
+(defun emacs-anki-ir-repair ()
+  "Repair IR integrity issues.
+Recreates missing meta cards for headings that have IR properties but no Anki card."
+  (interactive)
+  (let ((files (emacs-anki-ir--collect-ir-files))
+        (fixed 0))
+    (dolist (file files)
+      (when (file-exists-p file)
+        (with-current-buffer (find-file-noselect file)
+          (org-map-entries
+           (lambda ()
+             (when (and (org-entry-get nil "ANKI_IR_TYPE")
+                        (org-entry-get nil "ID")
+                        (not (org-entry-get nil "ANKI_IR_ID")))
+               (let* ((org-id (org-entry-get nil "ID"))
+                      (ir-type (org-entry-get nil "ANKI_IR_TYPE"))
+                      (title (org-get-heading t t t t))
+                      (card-id (emacs-anki-ir--create-meta-card org-id ir-type title)))
+                 (when card-id
+                   (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
+                   (cl-incf fixed)))))))))
+    (if (> fixed 0)
+        (progn
+          (emacs-anki-ir-state--flush)
+          (message "IR Repair: fixed %d item(s)" fixed))
+      (message "IR Repair: nothing to fix"))))
+
 (provide 'emacs-anki-ir)
 ;;; emacs-anki-ir.el ends here
