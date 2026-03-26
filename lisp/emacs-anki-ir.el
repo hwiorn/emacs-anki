@@ -7,6 +7,10 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'org)
+(require 'org-id)
+(require 'emacs-anki-ir-state)
+(require 'emacs-anki-ir-backend)
 
 ;;; Configuration
 
@@ -323,7 +327,12 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
                         (goto-char marker)
                         (org-show-entry)
                         (recenter 0)
-                        (emacs-anki-ir-reading-mode 1)))
+                        ;; Set backend for current buffer's major-mode
+                        (setf (emacs-anki-ir-session-current-backend session)
+                              (emacs-anki-ir-backend--current))
+                        (emacs-anki-ir-reading-mode 1)
+                        (setq header-line-format
+                              '(:eval (emacs-anki-ir--header-line)))))
                   (message "[IR] Meta card org heading not found after pull, skipping")
                   (emacs-anki-ir--advance)))
             (message "[IR] Meta card failed to pull/create org heading, skipping")
@@ -401,7 +410,7 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
   :lighter " IR"
   :keymap emacs-anki-ir-reading-mode-map
   (if emacs-anki-ir-reading-mode
-      (setq header-line-format (emacs-anki-ir--header-line))
+      (setq header-line-format '(:eval (emacs-anki-ir--header-line)))
     (setq header-line-format nil)))
 
 ;;; Grading
@@ -522,8 +531,7 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
             ;; Set initial due date
             (emacs-anki--rpc "cards_set_due_date"
                              `((cardIds . (,card-id))
-                               (due . ,(format "+%dd"
-                                               (ceiling emacs-anki-ir-extract-initial-interval))))
+                               (days . ,(number-to-string (ceiling emacs-anki-ir-extract-initial-interval))))
                              10)))
         ;; Highlight extracted region in source
         (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
@@ -678,7 +686,7 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
 (defun emacs-anki-ir-split ()
   "Split article at delimiter points."
   (interactive)
-  (message "Split: not yet implemented"))
+  (user-error "Split: not yet implemented"))
 
 (defun emacs-anki-ir-read-point ()
   "Set read-point at cursor, or jump to existing read-point."
@@ -748,7 +756,8 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
   (interactive)
   (when-let* ((session emacs-anki-ir--session))
     (when (> (emacs-anki-ir-session-current-index session) 0)
-      (cl-decf (emacs-anki-ir-session-current-index session) 2)  ;; -2 because advance will +1
+      (setf (emacs-anki-ir-session-current-index session)
+            (max -1 (- (emacs-anki-ir-session-current-index session) 2)))  ;; -2 because advance will +1, clamped
       (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-help ()
@@ -769,7 +778,6 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
          (new-val (max 0 (- current emacs-anki-ir-priority-step))))
     (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
     (emacs-anki-ir-state--mark-dirty)
-    (setq header-line-format (emacs-anki-ir--header-line))
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
 
@@ -780,7 +788,6 @@ On presentation, Anki fields are pulled to org (Anki is authority)."
          (new-val (min 100 (+ current emacs-anki-ir-priority-step))))
     (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
     (emacs-anki-ir-state--mark-dirty)
-    (setq header-line-format (emacs-anki-ir--header-line))
     (force-mode-line-update)
     (message "Priority: %d -> %d" current new-val)))
 
