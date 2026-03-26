@@ -1677,5 +1677,37 @@ class BridgeMediaWriteBatchTests(unittest.TestCase):
         self.assertEqual(result["written"], 1)
 
 
+class BridgeNotesDeleteTests(unittest.TestCase):
+    def test_notes_delete_requires_note_ids(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: None
+        with self.assertRaisesRegex(ValueError, "noteIds list is required"):
+            bridge.notes_delete({"noteIds": []})
+
+    def test_notes_delete_calls_remove_notes(self):
+        class _FakeCol:
+            def __init__(self):
+                self.removed = None
+
+            def remove_notes(self, ids):
+                self.removed = list(ids)
+
+        col = _FakeCol()
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: col
+
+        result = bridge.notes_delete({"noteIds": [101, 102, 103]})
+        self.assertEqual(result["deleted"], 3)
+        self.assertEqual(col.removed, [101, 102, 103])
+
+    def test_dispatch_routes_notes_delete(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.notes_delete = lambda args: {"deleted": len(args["noteIds"])}
+
+        result = bridge.dispatch("notes_delete", {"noteIds": [1, 2]})
+        self.assertEqual(result["deleted"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

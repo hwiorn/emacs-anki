@@ -675,7 +675,7 @@ IS-BACK non-nil means answer side."
   (when (and html (string-match "src=[\"']\\([^\"']+\\)[\"']" html))
     (match-string 1 html)))
 
-(defun emacs-anki-io--render-card (card is-back)
+(cl-defun emacs-anki-io--render-card (card is-back)
   "Render an Image Occlusion card as composited SVG image.
 Returns propertized string with image, or nil if rendering not possible."
   (let* ((fmt (emacs-anki-io--detect-format card))
@@ -740,25 +740,59 @@ Returns propertized string with image, or nil if rendering not possible."
                  (sources (or (alist-get "Sources" fields nil nil #'equal) ""))
                  (extra1 (or (alist-get "Extra 1" fields nil nil #'equal) ""))
                  (extra2 (or (alist-get "Extra 2" fields nil nil #'equal) ""))
-                 (parts nil))
-            ;; Header
-            (when (and header (not (string-empty-p header)))
-              (push (concat header "\n\n") parts))
-            ;; SVG image
-            (push svg parts)
-            ;; Footer
-            (when (and footer (not (string-empty-p footer)))
-              (push (concat "\n\n" footer) parts))
-            ;; Answer-side extras
-            (when is-back
-              (dolist (pair `(("Remarks" . ,remarks) ("Sources" . ,sources)
-                              ("Extra 1" . ,extra1) ("Extra 2" . ,extra2)
-                              ("Back Extra" . ,back-extra)))
-                (when (and (cdr pair) (not (string-empty-p (cdr pair))))
-                  (push (format "\n\n--- %s ---\n%s" (car pair) (cdr pair)) parts))))
-            (apply #'concat (nreverse parts))))))))
+                 (result
+                  (with-temp-buffer
+                    ;; Header
+                    (when (and header (not (string-empty-p header)))
+                      (insert header "\n\n"))
+                    ;; SVG image — use create-image so the string carries the display property
+                    (let ((img (create-image svg 'svg t
+                                            :width (min (or (ignore-errors
+                                                              (emacs-anki--image-max-width-pixels))
+                                                            img-width)
+                                                        img-width))))
+                      (insert-image img "[Image Occlusion]"))
+                    (insert "\n")
+                    ;; Footer
+                    (when (and footer (not (string-empty-p footer)))
+                      (insert "\n" footer))
+                    ;; Answer-side extras
+                    (when is-back
+                      (dolist (pair `(("Remarks" . ,remarks) ("Sources" . ,sources)
+                                      ("Extra 1" . ,extra1) ("Extra 2" . ,extra2)
+                                      ("Back Extra" . ,back-extra)))
+                        (when (and (cdr pair) (not (string-empty-p (cdr pair))))
+                          (insert (format "\n\n--- %s ---\n%s" (car pair) (cdr pair))))))
+                    (buffer-string))))
+            ;; Mark as pre-rendered so insert-rendered-html bypasses shr
+            (propertize result 'emacs-anki-io-rendered t)))))))
 
 ;;; Org integration helpers
+
+(declare-function org-map-entries "org" (func &optional match scope &rest skip))
+(declare-function org-outline-level "org" ())
+(declare-function org-get-heading "org" (&optional no-tags no-todo no-priority no-comment))
+(declare-function org-end-of-meta-data "org" (&optional full))
+
+(defun emacs-anki-io--read-org-sub-fields ()
+  "Read child headings as field name-value pairs from current IO heading."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((base-level (org-outline-level))
+          fields)
+      (org-map-entries
+       (lambda ()
+         (when (= (org-outline-level) (1+ base-level))
+           (let* ((name (string-trim (org-get-heading t t t t)))
+                  (value (save-excursion
+                           (org-end-of-meta-data t)
+                           (let ((start (point))
+                                 (end (save-excursion (org-end-of-subtree t t) (point))))
+                             (string-trim-right (buffer-substring-no-properties start end))))))
+             (when (and (not (string-empty-p name)) (not (string-empty-p value)))
+               (push (cons name value) fields)))))
+       nil 'tree)
+      (nreverse fields))))
 
 (defun emacs-anki-io--parse-org-masks-block (block-text)
   "Parse s-expression masks from org #+begin_io_masks block."
@@ -789,7 +823,8 @@ Returns propertized string with image, or nil if rendering not possible."
         (pcase io-format
           ('builtin
            (let* ((img-name (file-name-nondirectory image-path))
-                  (media-dir (emacs-anki--media-dir)))
+                  (media-dir (emacs-anki--media-dir))
+                  (sub-fields (emacs-anki-io--read-org-sub-fields)))
              ;; Copy image to media
              (when media-dir
                (let ((dest (expand-file-name img-name media-dir)))
@@ -797,8 +832,11 @@ Returns propertized string with image, or nil if rendering not possible."
                    (copy-file (expand-file-name image-path) dest t))))
              (let ((cloze-text (emacs-anki-io--generate-builtin-cloze masks io-mode))
                    (img-tag (format "<img src=\"%s\">" img-name)))
-               (list :fields (list (cons "Occlusion" cloze-text)
-                                   (cons "Image" img-tag))))))
+               (list :fields (append (list (cons "Occlusion" cloze-text)
+                                           (cons "Image" img-tag))
+                                     ;; Include Header, Back Extra, etc. from sub-headings
+                                     (cl-remove-if (lambda (f) (member (car f) '("Occlusion" "Image")))
+                                                   sub-fields))))))
           ('ioe
            (let* ((uuid (emacs-anki-io--generate-uuid))
                   (img-name (file-name-nondirectory image-path))
@@ -811,7 +849,8 @@ Returns propertized string with image, or nil if rendering not possible."
                   (notes nil)
                   (media-dir (emacs-anki--media-dir))
                   (deck (or (org-entry-get (point) "ANKI_DECK" t) "Default"))
-                  (note-type-spec (emacs-anki-io-note-type-spec 'ioe)))
+                  (note-type-spec (emacs-anki-io-note-type-spec 'ioe))
+                  (sub-fields (emacs-anki-io--read-org-sub-fields)))
              ;; Copy image to media
              (when media-dir
                (let ((dest (expand-file-name img-name media-dir)))
@@ -837,18 +876,22 @@ Returns propertized string with image, or nil if rendering not possible."
                                         `((noteIds . ,(vconcat old-ids)))))))))
              ;; Write SVGs to media
              (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat (nreverse svg-files)))))
-             ;; Build notes
-             (dolist (entry svgs)
-               (let ((idx (car entry)))
-                 (push `((deck . ,deck)
-                         (noteType . "Image Occlusion Enhanced")
-                         (fields . ,(list (cons "ID" (format "%s-%s-%d" uuid io-mode idx))
-                                          (cons "Image" img-tag)
-                                          (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
-                                          (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
-                                          (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode))))
-                         (noteTypeSpec . ,note-type-spec))
-                       notes)))
+             ;; Build notes — include sub-heading fields (Header, Footer, Remarks, etc.)
+             (let ((ioe-reserved '("ID" "Image" "Question Mask" "Answer Mask" "Original Mask")))
+               (dolist (entry svgs)
+                 (let ((idx (car entry)))
+                   (push `((deck . ,deck)
+                           (noteType . "Image Occlusion Enhanced")
+                           (fields . ,(append
+                                       (list (cons "ID" (format "%s-%s-%d" uuid io-mode idx))
+                                             (cons "Image" img-tag)
+                                             (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
+                                             (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
+                                             (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode)))
+                                       (cl-remove-if (lambda (f) (member (car f) ioe-reserved))
+                                                     sub-fields)))
+                           (noteTypeSpec . ,note-type-spec))
+                         notes))))
              ;; Create all notes
              (let ((result (emacs-anki--rpc "notes_create_batch"
                                             `((notes . ,(vconcat (nreverse notes)))))))
@@ -858,8 +901,8 @@ Returns propertized string with image, or nil if rendering not possible."
                                        result ",")))
                    (org-entry-put (point) "ANKI_IO_NOTE_IDS" ids)
                    (org-entry-put (point) "ANKI_NOTE_ID" (format "%s" (alist-get 'noteId (car result)))))))
-             ;; Return nil to skip standard pipeline
-             nil)))))))
+             ;; Return sentinel fields so pipeline doesn't error on nil
+             (list :fields (list (cons "_io_handled" "true"))))))))))
 
 ;;; Interactive Commands
 

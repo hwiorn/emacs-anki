@@ -1620,6 +1620,14 @@ class Bridge:
         col.update_note(note)
         return True
 
+    def notes_delete(self, args: dict[str, Any]) -> dict[str, Any]:
+        note_ids = args.get("noteIds", [])
+        if not note_ids:
+            raise ValueError("noteIds list is required")
+        col = self._col_obj()
+        col.remove_notes(note_ids)
+        return {"deleted": len(note_ids)}
+
     def media_import(self, args: dict[str, Any]) -> dict[str, Any]:
         path_raw = str(args.get("path", "")).strip()
         if not path_raw:
@@ -2010,6 +2018,8 @@ class Bridge:
             return self.notes_update_batch(args)
         if api == "note_update":
             return self.note_update(args)
+        if api == "notes_delete":
+            return self.notes_delete(args)
         if api == "media_import":
             return self.media_import(args)
         if api == "media_export":
