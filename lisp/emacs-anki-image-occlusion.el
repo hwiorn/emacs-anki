@@ -1,0 +1,396 @@
+;;; emacs-anki-image-occlusion.el --- Image Occlusion support -*- lexical-binding: t; -*-
+;; Author: emacs-anki contributors
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'dom)
+
+(declare-function emacs-anki--media-dir "emacs-anki" ())
+(declare-function emacs-anki--media-file-path "emacs-anki" (filename))
+(declare-function emacs-anki--media-base-url "emacs-anki" ())
+(declare-function emacs-anki--rpc "emacs-anki" (method &optional args timeout))
+(declare-function emacs-anki--image-max-width-pixels "emacs-anki" ())
+(declare-function emacs-anki-io-editor-open "emacs-anki-io-editor"
+  (image-path &optional masks mode callback))
+
+(defcustom emacs-anki-io-default-format 'builtin
+  "IO card creation format."
+  :type '(choice (const builtin) (const ioe))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-io-default-mode "ao"
+  "IO card generation mode."
+  :type '(choice (const "ao") (const "oa"))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-io-mask-fill "#FFEBA2"
+  "Default mask fill color."
+  :type 'string :group 'emacs-anki)
+
+(defcustom emacs-anki-io-question-fill "#FF7E7E"
+  "Question target mask fill color."
+  :type 'string :group 'emacs-anki)
+
+(defcustom emacs-anki-io-stroke-color "#2D2D2D"
+  "Mask stroke color."
+  :type 'string :group 'emacs-anki)
+
+(defcustom emacs-anki-io-stroke-width 3
+  "Mask stroke width in pixels."
+  :type 'integer :group 'emacs-anki)
+
+;;; Data Model
+
+(cl-defun emacs-anki-io--make-mask-set (&key image-file image-width image-height mode masks)
+  "Create an internal mask set structure."
+  (let ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random)))))
+    (list :uuid uuid
+          :image-file image-file
+          :image-width image-width
+          :image-height image-height
+          :mode (or mode emacs-anki-io-default-mode)
+          :masks masks)))
+
+(defun emacs-anki-io--mask-significant-p (mask canvas-width canvas-height)
+  "Return non-nil if MASK area exceeds 0.01% of canvas."
+  (let* ((canvas-area (* canvas-width canvas-height))
+         (threshold (* canvas-area 0.0001))
+         (mask-area
+          (pcase (plist-get mask :type)
+            ('rect (* (or (plist-get mask :width) 0)
+                      (or (plist-get mask :height) 0)))
+            ('ellipse (* float-pi
+                        (or (plist-get mask :rx) 0)
+                        (or (plist-get mask :ry) 0)))
+            (_ threshold))))
+    (> mask-area threshold)))
+
+;;; IOE SVG Parser
+
+(defun emacs-anki-io--parse-svg-element (node tag ordinal)
+  "Parse SVG element NODE into mask plist. Handles rect, ellipse, path, g (group)."
+  (pcase tag
+    ('rect
+     (let ((x (string-to-number (or (dom-attr node 'x) "0")))
+           (y (string-to-number (or (dom-attr node 'y) "0")))
+           (w (string-to-number (or (dom-attr node 'width) "0")))
+           (h (string-to-number (or (dom-attr node 'height) "0")))
+           (id (dom-attr node 'id))
+           (fill (dom-attr node 'fill))
+           (stroke (dom-attr node 'stroke)))
+       (list :type 'rect
+             :id id
+             :ordinal ordinal
+             :x x :y y
+             :width w :height h
+             :fill fill
+             :stroke stroke)))
+    ('ellipse
+     (let ((cx (string-to-number (or (dom-attr node 'cx) "0")))
+           (cy (string-to-number (or (dom-attr node 'cy) "0")))
+           (rx (string-to-number (or (dom-attr node 'rx) "0")))
+           (ry (string-to-number (or (dom-attr node 'ry) "0")))
+           (id (dom-attr node 'id))
+           (fill (dom-attr node 'fill))
+           (stroke (dom-attr node 'stroke)))
+       (list :type 'ellipse
+             :id id
+             :ordinal ordinal
+             :cx cx :cy cy
+             :rx rx :ry ry
+             :fill fill
+             :stroke stroke)))
+    ('path
+     (let ((d (dom-attr node 'd))
+           (id (dom-attr node 'id))
+           (fill (dom-attr node 'fill))
+           (stroke (dom-attr node 'stroke)))
+       (list :type 'path
+             :id id
+             :ordinal ordinal
+             :d d
+             :fill fill
+             :stroke stroke)))
+    ('g
+     ;; group: recurse into children
+     (let ((children (dom-children node))
+           (idx 0)
+           result)
+       (dolist (child children)
+         (when (listp child)
+           (let ((child-tag (dom-tag child)))
+             (when (memq child-tag '(rect ellipse path))
+               (let ((parsed (emacs-anki-io--parse-svg-element child child-tag (+ ordinal idx))))
+                 (when parsed
+                   (push parsed result)
+                   (cl-incf idx)))))))
+       (nreverse result)))
+    (_ nil)))
+
+(defun emacs-anki-io--parse-ioe-svg (svg-string)
+  "Parse IOE Original SVG string into internal representation.
+Returns plist (:uuid :mode :image-width :image-height :masks)."
+  (with-temp-buffer
+    (insert svg-string)
+    (let* ((dom (libxml-parse-xml-region (point-min) (point-max)))
+           (svg (if (eq (dom-tag dom) 'svg) dom
+                  (car (dom-by-tag dom 'svg))))
+           (width (string-to-number (or (dom-attr svg 'width) "0")))
+           (height (string-to-number (or (dom-attr svg 'height) "0")))
+           ;; masks layer is the LAST <g> child
+           (g-children (cl-remove-if-not
+                        (lambda (n) (and (listp n) (eq (dom-tag n) 'g)))
+                        (dom-children svg)))
+           (masks-g (car (last g-children)))
+           (mask-nodes (when masks-g
+                         (cl-remove-if-not
+                          (lambda (n) (and (listp n)
+                                          (memq (dom-tag n) '(rect ellipse path g))))
+                          (dom-children masks-g))))
+           uuid mode masks ordinal)
+      ;; Extract uuid and mode from the first shape's ID: {uuid}-{mode}-{ordinal}
+      (setq ordinal 1)
+      (dolist (node mask-nodes)
+        (let* ((tag (dom-tag node))
+               (parsed (emacs-anki-io--parse-svg-element node tag ordinal)))
+          (when parsed
+            ;; For groups, parsed is a list of masks
+            (if (and (listp parsed) (listp (car parsed)))
+                (dolist (m parsed)
+                  (push m masks)
+                  (cl-incf ordinal))
+              (push parsed masks)
+              (cl-incf ordinal)))))
+      (setq masks (nreverse masks))
+      ;; Extract uuid and mode from first mask's :id
+      (when masks
+        (let* ((first-id (plist-get (car masks) :id))
+               (parts (when first-id (split-string first-id "-"))))
+          ;; ID format: {uuid-part1}-{uuid-part2}-...-{mode}-{ordinal}
+          ;; uuid is md5 (32 hex chars), mode is "ao" or "oa", ordinal is number
+          ;; So last two parts are mode and ordinal, rest is uuid
+          (when (and parts (>= (length parts) 3))
+            (setq mode (nth (- (length parts) 2) parts))
+            ;; uuid is everything except last two parts
+            (setq uuid (mapconcat #'identity
+                                  (cl-subseq parts 0 (- (length parts) 2))
+                                  "-")))))
+      (list :uuid uuid
+            :mode (or mode emacs-anki-io-default-mode)
+            :image-width width
+            :image-height height
+            :masks masks))))
+
+;;; Built-in IO Cloze Parser
+
+(defun emacs-anki-io--parse-builtin-cloze (cloze-string)
+  "Parse Anki built-in IO cloze text into list of mask plists."
+  (let ((masks nil)
+        (pos 0)
+        (mode "ao"))
+    ;; Find all {{cN::image-occlusion:...}} tokens
+    (while (string-match "{{c\\([0-9]+\\)::\\(image-occlusion:[^}]*\\)}}" cloze-string pos)
+      (let* ((ordinal (string-to-number (match-string 1 cloze-string)))
+             (content (match-string 2 cloze-string))
+             (next-pos (match-end 0))  ;; save before inner string-match overwrites
+             ;; content = "image-occlusion:shape:key=val:key=val..."
+             (parts (split-string content ":"))
+             ;; parts[0] = "image-occlusion", parts[1] = shape type, rest = key=val pairs
+             (shape-type (when (>= (length parts) 2) (nth 1 parts)))
+             (params (when (>= (length parts) 3) (cddr parts)))
+             (param-alist nil))
+        ;; Parse key=value pairs
+        (dolist (kv params)
+          (when (string-match "\\([^=]+\\)=\\(.*\\)" kv)
+            (push (cons (match-string 1 kv) (match-string 2 kv)) param-alist)))
+        ;; Detect oa mode: hideinactive=0 means oa
+        (when (equal (cdr (assoc "hideinactive" param-alist)) "0")
+          (setq mode "oa"))
+        ;; Build mask plist
+        (let* ((shape (intern (or shape-type "rect")))
+               (mask
+                (pcase shape
+                  ('rect
+                   (let ((x (string-to-number (or (cdr (assoc "left" param-alist)) "0")))
+                         (y (string-to-number (or (cdr (assoc "top" param-alist)) "0")))
+                         (w (string-to-number (or (cdr (assoc "width" param-alist)) "0")))
+                         (h (string-to-number (or (cdr (assoc "height" param-alist)) "0")))
+                         (fill (cdr (assoc "fill" param-alist))))
+                     (list :type 'rect
+                           :ordinal ordinal
+                           :x x :y y
+                           :width w :height h
+                           :fill fill)))
+                  ('ellipse
+                   ;; built-in IO uses left/top/width/height bounding box for ellipse
+                   (let* ((left (string-to-number (or (cdr (assoc "left" param-alist)) "0")))
+                          (top (string-to-number (or (cdr (assoc "top" param-alist)) "0")))
+                          (w (string-to-number (or (cdr (assoc "width" param-alist)) "0")))
+                          (h (string-to-number (or (cdr (assoc "height" param-alist)) "0")))
+                          (fill (cdr (assoc "fill" param-alist)))
+                          (cx (+ left (/ w 2.0)))
+                          (cy (+ top (/ h 2.0)))
+                          (rx (/ w 2.0))
+                          (ry (/ h 2.0)))
+                     (list :type 'ellipse
+                           :ordinal ordinal
+                           :cx cx :cy cy
+                           :rx rx :ry ry
+                           :fill fill)))
+                  (_
+                   (list :type shape
+                         :ordinal ordinal)))))
+          (when mask
+            (push mask masks)))
+        (setq pos next-pos)))
+    (list :mode mode
+          :masks (nreverse masks))))
+
+;;; IOE SVG Generator
+
+(defun emacs-anki-io--mask-to-svg-element (mask uuid mode idx &optional fill)
+  "Convert mask plist to SVG element string."
+  (let* ((id (format "%s-%s-%d" uuid mode idx))
+         (effective-fill (or fill
+                             (plist-get mask :fill)
+                             emacs-anki-io-mask-fill))
+         (stroke (or (plist-get mask :stroke) emacs-anki-io-stroke-color))
+         (stroke-w emacs-anki-io-stroke-width))
+    (pcase (plist-get mask :type)
+      ('rect
+       (format "<rect id=\"%s\" x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+               id
+               (plist-get mask :x)
+               (plist-get mask :y)
+               (plist-get mask :width)
+               (plist-get mask :height)
+               effective-fill stroke stroke-w))
+      ('ellipse
+       (format "<ellipse id=\"%s\" cx=\"%s\" cy=\"%s\" rx=\"%s\" ry=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+               id
+               (plist-get mask :cx)
+               (plist-get mask :cy)
+               (plist-get mask :rx)
+               (plist-get mask :ry)
+               effective-fill stroke stroke-w))
+      ('path
+       (format "<path id=\"%s\" d=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%d\"/>"
+               id
+               (or (plist-get mask :d) "")
+               effective-fill stroke stroke-w))
+      (_ nil))))
+
+(defun emacs-anki-io--wrap-svg (width height body)
+  "Wrap mask elements in IOE-compatible SVG."
+  (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\"><g><title>Masks</title>%s</g></svg>"
+          width height body))
+
+(defun emacs-anki-io--generate-mask-svgs (masks mode uuid width height)
+  "Generate IOE O/Q/A SVG data for each mask.
+Returns alist ((idx . (:original str :question str :answer str)) ...)."
+  (let ((result nil))
+    (dotimes (i (length masks))
+      (let* ((idx (1+ i))
+             (target (nth i masks))
+             ;; Original: all masks in default fill
+             (original-body
+              (mapconcat
+               #'identity
+               (delq nil
+                     (mapcar (lambda (m)
+                               (let ((j (1+ (cl-position m masks :test #'eq))))
+                                 (emacs-anki-io--mask-to-svg-element
+                                  m uuid mode j emacs-anki-io-mask-fill)))
+                             masks))
+               ""))
+             ;; Question and answer depend on mode
+             (question-body
+              (pcase mode
+                ("ao"
+                 ;; All masks: target in red, others in yellow
+                 (mapconcat
+                  #'identity
+                  (delq nil
+                        (mapcar (lambda (m)
+                                  (let* ((j (1+ (cl-position m masks :test #'eq)))
+                                         (fill (if (eq m target)
+                                                   emacs-anki-io-question-fill
+                                                 emacs-anki-io-mask-fill)))
+                                    (emacs-anki-io--mask-to-svg-element m uuid mode j fill)))
+                                masks))
+                  ""))
+                ("oa"
+                 ;; Only target mask present (in red)
+                 (let ((elem (emacs-anki-io--mask-to-svg-element
+                              target uuid mode idx emacs-anki-io-question-fill)))
+                   (or elem "")))
+                (_ "")))
+             (answer-body
+              (pcase mode
+                ("ao"
+                 ;; Target mask removed, others retained
+                 (mapconcat
+                  #'identity
+                  (delq nil
+                        (mapcar (lambda (m)
+                                  (unless (eq m target)
+                                    (let ((j (1+ (cl-position m masks :test #'eq))))
+                                      (emacs-anki-io--mask-to-svg-element
+                                       m uuid mode j emacs-anki-io-mask-fill))))
+                                masks))
+                  ""))
+                ("oa"
+                 ;; All masks removed (empty)
+                 "")
+                (_ ""))))
+        (push (cons idx
+                    (list :original (emacs-anki-io--wrap-svg width height original-body)
+                          :question (emacs-anki-io--wrap-svg width height question-body)
+                          :answer (emacs-anki-io--wrap-svg width height answer-body)))
+              result)))
+    (nreverse result)))
+
+;;; Built-in IO Cloze Generator
+
+(defun emacs-anki-io--generate-builtin-cloze (masks mode)
+  "Generate Anki built-in IO cloze text from mask list."
+  (let ((oa-p (equal mode "oa")))
+    (mapconcat
+     (lambda (mask)
+       (let* ((ordinal (or (plist-get mask :ordinal) 1))
+              (type (plist-get mask :type))
+              (fill (or (plist-get mask :fill) emacs-anki-io-mask-fill))
+              (shape-params
+               (pcase type
+                 ('rect
+                  (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
+                          (plist-get mask :x)
+                          (plist-get mask :y)
+                          (plist-get mask :width)
+                          (plist-get mask :height)
+                          fill))
+                 ('ellipse
+                  ;; Convert cx/cy/rx/ry back to left/top/width/height bounding box
+                  (let* ((cx (or (plist-get mask :cx) 0))
+                         (cy (or (plist-get mask :cy) 0))
+                         (rx (or (plist-get mask :rx) 0))
+                         (ry (or (plist-get mask :ry) 0))
+                         (left (- cx rx))
+                         (top (- cy ry))
+                         (w (* 2 rx))
+                         (h (* 2 ry)))
+                    (format "left=%s:top=%s:width=%s:height=%s:fill=%s"
+                            left top w h fill)))
+                 (_ (format "fill=%s" fill))))
+              (hideinactive-part (if oa-p ":hideinactive=0" "")))
+         (format "{{c%d::image-occlusion:%s:%s%s}}"
+                 ordinal
+                 (symbol-name type)
+                 shape-params
+                 hideinactive-part)))
+     masks
+     " ")))
+
+(provide 'emacs-anki-image-occlusion)
+
+;;; emacs-anki-image-occlusion.el ends here
