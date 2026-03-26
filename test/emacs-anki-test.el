@@ -4791,6 +4791,41 @@
     (let ((emacs-anki-io-editor--masks nil))
       (should-error (emacs-anki-io-editor-finish) :type 'user-error))))
 
+;; Integration: org heading generation
+(ert-deftest emacs-anki-io-insert-org-heading ()
+  "Verify org heading generation produces valid structure."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Parent\n")
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    ;; This tests the heading content generation without the interactive parts
+    (let ((masks '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50)
+                   (:id 2 :type ellipse :cx 300 :cy 200 :rx 50 :ry 30))))
+      (goto-char (point-max))
+      (emacs-anki-io--insert-org-heading "/tmp/test.png" masks "ao")
+      (goto-char (point-min))
+      (should (search-forward "ANKI_STYLE: image-occlusion" nil t))
+      (should (search-forward "ANKI_IO_MODE: ao" nil t))
+      (should (search-forward "ANKI_IO_IMAGE: /tmp/test.png" nil t))
+      (should (search-forward "#+begin_io_masks" nil t))
+      (should (search-forward ":type rect" nil t)))))
+
+;; Full round-trip: IOE parse -> generate -> parse
+(ert-deftest emacs-anki-io-full-ioe-round-trip ()
+  "Full round-trip: masks -> SVG -> parse -> verify."
+  (let* ((masks '((:id 1 :type rect :x 240.8 :y 14.2 :width 217.6 :height 123.5)
+                  (:id 2 :type ellipse :cx 500 :cy 400 :rx 80 :ry 40)))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "roundtrip" 1449 674))
+         (orig-svg (plist-get (cdr (car svgs)) :original))
+         (parsed (emacs-anki-io--parse-ioe-svg orig-svg))
+         (parsed-masks (plist-get parsed :masks)))
+    (should (= (length parsed-masks) 2))
+    (should (eq (plist-get (car parsed-masks) :type) 'rect))
+    (should (eq (plist-get (cadr parsed-masks) :type) 'ellipse))
+    (should (equal (plist-get parsed :mode) "ao"))
+    (should (= (plist-get parsed :image-width) 1449))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

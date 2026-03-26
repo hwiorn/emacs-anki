@@ -672,6 +672,159 @@ Returns propertized string with image, or nil if rendering not possible."
                    (list (cons "ID" (format "%s-%s-1" uuid io-mode))
                          (cons "Image" img-tag))))))))))
 
+;;; Interactive Commands
+
+(declare-function org-mode "org" ())
+(declare-function org-entry-put "org" (pom property value))
+
+;;;###autoload
+(defun emacs-anki-image-occlusion-create ()
+  "Create Image Occlusion cards from an image file.
+Opens the mask editor.  On finish, creates cards or org heading."
+  (interactive)
+  (require 'emacs-anki-io-editor)
+  (let* ((image-path (expand-file-name
+                      (read-file-name "Image file: " nil nil t nil
+                                      (lambda (f)
+                                        (or (file-directory-p f)
+                                            (member (downcase (or (file-name-extension f) ""))
+                                                    '("png" "jpg" "jpeg" "gif" "bmp" "webp")))))))
+         (in-org (derived-mode-p 'org-mode)))
+    (unless (file-exists-p image-path)
+      (user-error "Image file not found: %s" image-path))
+    (emacs-anki-io-editor-open
+     image-path nil emacs-anki-io-default-mode
+     (lambda (masks mode)
+       (if in-org
+           (emacs-anki-io--insert-org-heading image-path masks mode)
+         (emacs-anki-io--create-cards-direct image-path masks mode))))))
+
+(defun emacs-anki-io--insert-org-heading (image-path masks mode)
+  "Insert an org heading with IO metadata for IMAGE-PATH, MASKS, MODE."
+  (let* ((img-name (file-name-nondirectory image-path))
+         (format-name (if (eq emacs-anki-io-default-format 'ioe) "ioe" "builtin"))
+         (masks-sexp (mapconcat
+                      (lambda (m) (format "%S" m))
+                      masks "\n ")))
+    (org-back-to-heading t)
+    ;; Insert at the end of current subtree or at point
+    (goto-char (point))
+    (insert (format "* Image Occlusion: %s\n" (file-name-sans-extension img-name)))
+    (insert ":PROPERTIES:\n")
+    (insert (format ":ANKI_STYLE: image-occlusion\n"))
+    (insert (format ":ANKI_IO_MODE: %s\n" mode))
+    (insert (format ":ANKI_IO_FORMAT: %s\n" format-name))
+    (insert (format ":ANKI_IO_IMAGE: %s\n" image-path))
+    (insert ":ANKI_NOTE_ID:\n")
+    (insert ":ANKI_IO_NOTE_IDS:\n")
+    (insert ":END:\n\n")
+    (insert "#+begin_io_masks\n")
+    (insert (format "(%s)\n" masks-sexp))
+    (insert "#+end_io_masks\n")
+    (message "Image Occlusion heading created with %d masks" (length masks))))
+
+(defun emacs-anki-io--create-cards-direct (image-path masks mode)
+  "Create IO cards directly via bridge RPC."
+  (let* ((format emacs-anki-io-default-format)
+         (img-name (file-name-nondirectory image-path))
+         (media-dir (emacs-anki--media-dir)))
+    ;; Copy image to media
+    (when media-dir
+      (let ((dest (expand-file-name img-name media-dir)))
+        (unless (file-exists-p dest)
+          (copy-file image-path dest t))))
+    (pcase format
+      ('builtin
+       (let* ((cloze (emacs-anki-io--generate-builtin-cloze masks mode))
+              (fields `(("Occlusion" . ,cloze)
+                        ("Image" . ,(format "<img src=\"%s\">" img-name)))))
+         (emacs-anki--rpc "note_create"
+                          `((deck . ,(or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
+                            (noteType . "Image Occlusion")
+                            (fields . ,fields)
+                            (noteTypeSpec . ,(emacs-anki-io-note-type-spec 'builtin))))
+         (message "Created Image Occlusion card with %d masks (built-in format)" (length masks))))
+      ('ioe
+       (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random))))
+              (img-size (ignore-errors (image-size (create-image image-path nil nil) t)))
+              (width (or (and img-size (car img-size)) 800))
+              (height (or (and img-size (cdr img-size)) 600))
+              (svgs (emacs-anki-io--generate-mask-svgs masks mode uuid width height))
+              (svg-files nil)
+              (notes nil))
+         ;; Collect SVG files
+         (dolist (entry svgs)
+           (let ((idx (car entry))
+                 (data (cdr entry)))
+             (push `((name . ,(format "%s-%s-%d-Q.svg" uuid mode idx))
+                     (data . ,(plist-get data :question)))
+                   svg-files)
+             (push `((name . ,(format "%s-%s-%d-A.svg" uuid mode idx))
+                     (data . ,(plist-get data :answer)))
+                   svg-files)))
+         ;; Add original SVG (shared)
+         (push `((name . ,(format "%s-%s-O.svg" uuid mode))
+                 (data . ,(plist-get (cdr (car svgs)) :original)))
+               svg-files)
+         ;; Write SVG files to media
+         (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat svg-files))))
+         ;; Create notes
+         (dolist (entry svgs)
+           (let* ((idx (car entry))
+                  (fields `(("ID" . ,(format "%s-%s-%d" uuid mode idx))
+                            ("Image" . ,(format "<img src=\"%s\">" img-name))
+                            ("Question Mask" . ,(format "<img src=\"%s-%s-%d-Q.svg\">" uuid mode idx))
+                            ("Answer Mask" . ,(format "<img src=\"%s-%s-%d-A.svg\">" uuid mode idx))
+                            ("Original Mask" . ,(format "<img src=\"%s-%s-O.svg\">" uuid mode)))))
+             (push `((deck . ,(or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
+                     (noteType . "Image Occlusion Enhanced")
+                     (fields . ,fields)
+                     (noteTypeSpec . ,(emacs-anki-io-note-type-spec 'ioe)))
+                   notes)))
+         (emacs-anki--rpc "notes_create_batch" `((notes . ,(vconcat (nreverse notes)))))
+         (message "Created %d Image Occlusion cards (IOE format)" (length svgs)))))))
+
+;;;###autoload
+(defun emacs-anki-image-occlusion-edit ()
+  "Re-edit masks for the IO heading at point.
+Reads ANKI_IO_IMAGE and #+begin_io_masks block, opens editor."
+  (interactive)
+  (require 'org)
+  (require 'emacs-anki-io-editor)
+  (unless (derived-mode-p 'org-mode)
+    (user-error "Must be in org-mode buffer"))
+  (org-back-to-heading t)
+  (let* ((image-path (org-entry-get (point) "ANKI_IO_IMAGE" t))
+         (io-mode (or (org-entry-get (point) "ANKI_IO_MODE" t) emacs-anki-io-default-mode))
+         (block-text (emacs-anki-io--read-org-masks-block))
+         (masks (and block-text (emacs-anki-io--parse-org-masks-block block-text)))
+         (heading-pos (point)))
+    (unless image-path
+      (user-error "No ANKI_IO_IMAGE property found"))
+    (unless (file-exists-p (expand-file-name image-path))
+      (user-error "Image not found: %s" image-path))
+    (emacs-anki-io-editor-open
+     (expand-file-name image-path) masks io-mode
+     (lambda (new-masks new-mode)
+       (with-current-buffer (marker-buffer (copy-marker heading-pos))
+         (goto-char heading-pos)
+         (org-entry-put (point) "ANKI_IO_MODE" new-mode)
+         ;; Replace the #+begin_io_masks block
+         (save-excursion
+           (let ((end (save-excursion (org-end-of-subtree t t) (point))))
+             (when (re-search-forward "#\\+begin_io_masks" end t)
+               (let ((block-start (line-beginning-position)))
+                 (when (re-search-forward "#\\+end_io_masks" end t)
+                   (let ((block-end (1+ (line-end-position))))
+                     (delete-region block-start block-end)
+                     (goto-char block-start)
+                     (insert "#+begin_io_masks\n")
+                     (insert (format "(%s)\n"
+                                     (mapconcat (lambda (m) (format "%S" m))
+                                                new-masks "\n ")))
+                     (insert "#+end_io_masks\n")))))))
+         (message "Updated IO masks: %d masks, mode=%s" (length new-masks) new-mode))))))
+
 (provide 'emacs-anki-image-occlusion)
 
 ;;; emacs-anki-image-occlusion.el ends here
