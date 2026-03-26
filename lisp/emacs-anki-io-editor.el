@@ -352,7 +352,7 @@ If SELECTED-P, draw with selection highlight."
                         (car p) (cdr p))
                 ui-parts))))
     (let ((ui-elements (mapconcat #'identity (nreverse ui-parts) "\n    ")))
-      (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%s\" height=\"%s\">\n  <image href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g id=\"masks\">\n    %s\n  </g>\n  <g id=\"ui\">\n    %s\n  </g>\n</svg>"
+      (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%s\" height=\"%s\">\n  <image xlink:href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g id=\"masks\">\n    %s\n  </g>\n  <g id=\"ui\">\n    %s\n  </g>\n</svg>"
               w h image-uri w h mask-elements ui-elements))))
 
 ;;; Render
@@ -523,8 +523,9 @@ If SELECTED-P, draw with selection highlight."
                  emacs-anki-io-editor--drag-shape nil)
            (emacs-anki-io-editor--render))))
       ('path
-       ;; Add point
-       (push (cons x y) emacs-anki-io-editor--path-points)
+       ;; Add point (append to maintain drawing order)
+       (setq emacs-anki-io-editor--path-points
+             (append emacs-anki-io-editor--path-points (list (cons x y))))
        (emacs-anki-io-editor--render))
       ('select
        ;; End resize drag
@@ -557,7 +558,7 @@ If SELECTED-P, draw with selection highlight."
   (interactive "e")
   (when (and (eq emacs-anki-io-editor--current-tool 'path)
              emacs-anki-io-editor--path-points
-             (>= (length emacs-anki-io-editor--path-points) 2))
+             (>= (length emacs-anki-io-editor--path-points) 3))
     (emacs-anki-io-editor-close-path)))
 
 ;;; Path Close
@@ -567,7 +568,7 @@ If SELECTED-P, draw with selection highlight."
   (interactive)
   (when (and (eq emacs-anki-io-editor--current-tool 'path)
              emacs-anki-io-editor--path-points)
-    (let ((points (nreverse emacs-anki-io-editor--path-points)))
+    (let ((points emacs-anki-io-editor--path-points))
       (if (< (length points) 3)
           (message "Need at least 3 points for a path")
         (let ((shape (emacs-anki-io-editor--create-path-shape points)))
@@ -607,6 +608,14 @@ If SELECTED-P, draw with selection highlight."
       (when (and label (not (string-empty-p label)))
         (emacs-anki-io-editor--push-undo)
         (plist-put emacs-anki-io-editor--selected :label label)
+        ;; Replace the mask in the masks list and re-render
+        (let ((sel-id (plist-get emacs-anki-io-editor--selected :id)))
+          (setq emacs-anki-io-editor--masks
+                (mapcar (lambda (m)
+                          (if (equal (plist-get m :id) sel-id)
+                              emacs-anki-io-editor--selected m))
+                        emacs-anki-io-editor--masks)))
+        (emacs-anki-io-editor--render)
         (message "Label set: %s" label)))))
 
 ;;; Group

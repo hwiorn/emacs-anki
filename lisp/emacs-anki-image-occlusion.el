@@ -62,7 +62,7 @@
             ('ellipse (* float-pi
                         (or (plist-get mask :rx) 0)
                         (or (plist-get mask :ry) 0)))
-            (_ threshold))))
+            (_ (1+ threshold)))))  ;; unknown types always pass
     (> mask-area threshold)))
 
 ;;; IOE SVG Parser
@@ -551,7 +551,7 @@ IS-BACK non-nil means answer side."
                                  (emacs-anki-io--mask-to-svg-inline mask fill))))
                            masks)))
            "\n    ")))
-    (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\">\n  <image href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g>\n    %s\n  </g>\n</svg>"
+    (format "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"%s\" height=\"%s\">\n  <image xlink:href=\"%s\" width=\"%s\" height=\"%s\"/>\n  <g>\n    %s\n  </g>\n</svg>"
             width height image-uri width height mask-elements)))
 
 ;;; Study rendering helpers
@@ -594,21 +594,23 @@ Returns propertized string with image, or nil if rendering not possible."
       (let (masks mode target-idx img-width img-height)
         (pcase format
           ('ioe
-           (let* ((qmask-html (or (alist-get "Question Mask" fields nil nil #'equal)
-                                  (alist-get 'Question\ Mask fields nil nil #'equal)))
-                  (qmask-src (emacs-anki-io--extract-img-src qmask-html))
-                  (qmask-path (and qmask-src media-dir
-                                   (expand-file-name qmask-src media-dir))))
-             (when (and qmask-path (file-exists-p qmask-path))
+           (let* ((omask-html (or (alist-get "Original Mask" fields nil nil #'equal)
+                                  (alist-get 'Original\ Mask fields nil nil #'equal)))
+                  (omask-src (emacs-anki-io--extract-img-src omask-html))
+                  (omask-path (and omask-src media-dir
+                                   (expand-file-name omask-src media-dir))))
+             (when (and omask-path (file-exists-p omask-path))
                (let* ((svg-str (with-temp-buffer
-                                 (insert-file-contents qmask-path)
+                                 (insert-file-contents omask-path)
                                  (buffer-string)))
-                      (parsed (emacs-anki-io--parse-ioe-svg svg-str)))
+                      (parsed (emacs-anki-io--parse-ioe-svg svg-str))
+                      ;; Determine target from card ordinal
+                      (card-ord (1+ (or (alist-get 'ord card nil nil #'equal) 0))))
                  (setq masks (plist-get parsed :masks)
                        mode (plist-get parsed :mode)
                        img-width (plist-get parsed :image-width)
                        img-height (plist-get parsed :image-height)
-                       target-idx 1)))))  ;; IOE Q SVGs already encode which is target
+                       target-idx card-ord)))))
           ('builtin
            (let* ((occlusion (or (alist-get "Occlusion" fields nil nil #'equal)
                                  (alist-get 'Occlusion fields nil nil #'equal)))
@@ -657,48 +659,71 @@ Returns propertized string with image, or nil if rendering not possible."
            (block-text (emacs-anki-io--read-org-masks-block))
            (masks (and block-text (emacs-anki-io--parse-org-masks-block block-text))))
       (when (and image-path masks)
-        (list :fields
-              (pcase io-format
-                ('builtin
-                 (let ((cloze-text (emacs-anki-io--generate-builtin-cloze masks io-mode))
-                       (img-tag (format "<img src=\"%s\">" (file-name-nondirectory image-path))))
-                   (list (cons "Occlusion" cloze-text)
-                         (cons "Image" img-tag))))
-                ('ioe
-                 (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (current-time) (random))))
-                        (img-name (file-name-nondirectory image-path))
-                        (img-tag (format "<img src=\"%s\">" img-name))
-                        (img-size (ignore-errors
-                                    (image-size (create-image (expand-file-name image-path) nil nil) t)))
-                        (width (or (and img-size (car img-size)) 800))
-                        (height (or (and img-size (cdr img-size)) 600))
-                        (svgs (emacs-anki-io--generate-mask-svgs masks io-mode uuid width height))
-                        (svg-files nil)
-                        (note-fields nil))
-                   (dolist (entry svgs)
-                     (let ((idx (car entry))
-                           (data (cdr entry)))
-                       (push `((name . ,(format "%s-%s-%d-Q.svg" uuid io-mode idx))
-                               (data . ,(plist-get data :question)))
-                             svg-files)
-                       (push `((name . ,(format "%s-%s-%d-A.svg" uuid io-mode idx))
-                               (data . ,(plist-get data :answer)))
-                             svg-files)))
-                   (push `((name . ,(format "%s-%s-O.svg" uuid io-mode))
-                           (data . ,(plist-get (cdr (car svgs)) :original)))
-                         svg-files)
-                   (dolist (entry svgs)
-                     (let ((idx (car entry)))
-                       (push (list (cons "ID" (format "%s-%s-%d" uuid io-mode idx))
-                                   (cons "Image" img-tag)
-                                   (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
-                                   (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
-                                   (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode)))
-                             note-fields)))
-                   (list :fields (nreverse note-fields)
-                         :io-multi-note t
-                         :io-svg-files (nreverse svg-files)
-                         :io-image-path image-path)))))))))
+        (pcase io-format
+          ('builtin
+           (let* ((img-name (file-name-nondirectory image-path))
+                  (media-dir (emacs-anki--media-dir)))
+             ;; Copy image to media
+             (when media-dir
+               (let ((dest (expand-file-name img-name media-dir)))
+                 (unless (file-exists-p dest)
+                   (copy-file (expand-file-name image-path) dest t))))
+             (let ((cloze-text (emacs-anki-io--generate-builtin-cloze masks io-mode))
+                   (img-tag (format "<img src=\"%s\">" img-name)))
+               (list :fields (list (cons "Occlusion" cloze-text)
+                                   (cons "Image" img-tag))))))
+          ('ioe
+           (let* ((uuid (secure-hash 'md5 (format "%s%s%s" (emacs-pid) (float-time) (random t))))
+                  (img-name (file-name-nondirectory image-path))
+                  (img-tag (format "<img src=\"%s\">" img-name))
+                  (img-size (ignore-errors (image-size (create-image (expand-file-name image-path) nil nil) t)))
+                  (width (or (and img-size (car img-size)) 800))
+                  (height (or (and img-size (cdr img-size)) 600))
+                  (svgs (emacs-anki-io--generate-mask-svgs masks io-mode uuid width height))
+                  (svg-files nil)
+                  (notes nil)
+                  (media-dir (emacs-anki--media-dir))
+                  (deck (or (org-entry-get (point) "ANKI_DECK" t) "Default"))
+                  (note-type-spec (emacs-anki-io-note-type-spec 'ioe)))
+             ;; Copy image to media
+             (when media-dir
+               (let ((dest (expand-file-name img-name media-dir)))
+                 (unless (file-exists-p dest)
+                   (copy-file (expand-file-name image-path) dest t))))
+             ;; Collect SVG files
+             (dolist (entry svgs)
+               (let ((idx (car entry)) (data (cdr entry)))
+                 (push `((name . ,(format "%s-%s-%d-Q.svg" uuid io-mode idx))
+                         (data . ,(plist-get data :question))) svg-files)
+                 (push `((name . ,(format "%s-%s-%d-A.svg" uuid io-mode idx))
+                         (data . ,(plist-get data :answer))) svg-files)))
+             (push `((name . ,(format "%s-%s-O.svg" uuid io-mode))
+                     (data . ,(plist-get (cdr (car svgs)) :original))) svg-files)
+             ;; Write SVGs to media
+             (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat (nreverse svg-files)))))
+             ;; Build notes
+             (dolist (entry svgs)
+               (let ((idx (car entry)))
+                 (push `((deck . ,deck)
+                         (noteType . "Image Occlusion Enhanced")
+                         (fields . ,(list (cons "ID" (format "%s-%s-%d" uuid io-mode idx))
+                                          (cons "Image" img-tag)
+                                          (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
+                                          (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
+                                          (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode))))
+                         (noteTypeSpec . ,note-type-spec))
+                       notes)))
+             ;; Create all notes
+             (let ((result (emacs-anki--rpc "notes_create_batch"
+                                            `((notes . ,(vconcat (nreverse notes)))))))
+               ;; Store note IDs
+               (when (and result (listp result))
+                 (let ((ids (mapconcat (lambda (r) (format "%s" (alist-get 'noteId r)))
+                                       result ",")))
+                   (org-entry-put (point) "ANKI_IO_NOTE_IDS" ids)
+                   (org-entry-put (point) "ANKI_NOTE_ID" (format "%s" (alist-get 'noteId (car result)))))))
+             ;; Return nil to skip standard pipeline
+             nil)))))))
 
 ;;; Interactive Commands
 
@@ -829,7 +854,7 @@ Reads ANKI_IO_IMAGE and #+begin_io_masks block, opens editor."
          (io-mode (or (org-entry-get (point) "ANKI_IO_MODE" t) emacs-anki-io-default-mode))
          (block-text (emacs-anki-io--read-org-masks-block))
          (masks (and block-text (emacs-anki-io--parse-org-masks-block block-text)))
-         (heading-pos (point)))
+         (heading-marker (copy-marker (point))))
     (unless image-path
       (user-error "No ANKI_IO_IMAGE property found"))
     (unless (file-exists-p (expand-file-name image-path))
@@ -837,8 +862,8 @@ Reads ANKI_IO_IMAGE and #+begin_io_masks block, opens editor."
     (emacs-anki-io-editor-open
      (expand-file-name image-path) masks io-mode
      (lambda (new-masks new-mode)
-       (with-current-buffer (marker-buffer (copy-marker heading-pos))
-         (goto-char heading-pos)
+       (with-current-buffer (marker-buffer heading-marker)
+         (goto-char heading-marker)
          (org-entry-put (point) "ANKI_IO_MODE" new-mode)
          ;; Replace the #+begin_io_masks block
          (save-excursion
