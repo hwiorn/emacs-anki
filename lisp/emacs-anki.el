@@ -1482,12 +1482,18 @@ back to vertical for that render."
     (insert "\n")))
 
 (defun emacs-anki--insert-html-section-with-media (html card side &optional audio-html)
-  (let* ((clean-html (emacs-anki--strip-media-tokens html))
-         (audio-files (emacs-anki--audio-files-for-side (or audio-html html) card side))
+  (let* ((io-rendered (and (stringp html)
+                           (get-text-property 0 'emacs-anki-io-rendered html)))
+         (clean-html (if io-rendered html (emacs-anki--strip-media-tokens html)))
+         (audio-files (unless io-rendered
+                        (emacs-anki--audio-files-for-side (or audio-html html) card side)))
          (label (if (eq side 'q) "Q" "A")))
-    (emacs-anki--insert-rendered-html clean-html)
+    (if io-rendered
+        (insert clean-html)
+      (emacs-anki--insert-rendered-html clean-html))
     (insert "\n")
-    (emacs-anki--insert-audio-buttons audio-files label)))
+    (when audio-files
+      (emacs-anki--insert-audio-buttons audio-files label))))
 
 (defun emacs-anki--process-filter (_proc chunk)
   (setq emacs-anki--read-buffer (concat emacs-anki--read-buffer chunk))
