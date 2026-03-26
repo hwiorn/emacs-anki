@@ -779,12 +779,29 @@ Returns propertized string with image, or nil if rendering not possible."
           (let ((size (emacs-anki-io--image-dimensions image-path)))
             (setq img-width (or (and size (car size)) 800)
                   img-height (or (and size (cdr size)) 600))))
-        ;; Terminal fallback
+        ;; Terminal fallback — include text fields
         (unless (display-graphic-p)
-          (cl-return-from emacs-anki-io--render-card
-            (format "[Image Occlusion: %s — card %d/%d (%s mode)]"
-                    (or image-src "image") (or target-idx 1)
-                    (length (or masks '(nil))) (or mode "ao"))))
+          (let* ((header (or (alist-get 'Header fields) ""))
+                 (footer (or (alist-get 'Footer fields) ""))
+                 (back-extra (or (alist-get 'Back\ Extra fields) ""))
+                 (remarks (or (alist-get 'Remarks fields) ""))
+                 (sources (or (alist-get 'Sources fields) ""))
+                 (parts nil))
+            (when (not (string-empty-p header))
+              (push (concat header "\n") parts))
+            (push (format "[Image Occlusion: %s — card %d/%d (%s mode)]"
+                          (or image-src "image") (or target-idx 1)
+                          (length (or masks '(nil))) (or mode "ao"))
+                  parts)
+            (when (not (string-empty-p footer))
+              (push (concat "\n" footer) parts))
+            (when is-back
+              (dolist (pair `(("Remarks" . ,remarks) ("Sources" . ,sources)
+                              ("Back Extra" . ,back-extra)))
+                (when (not (string-empty-p (cdr pair)))
+                  (push (format "\n--- %s ---\n%s" (car pair) (cdr pair)) parts))))
+            (cl-return-from emacs-anki-io--render-card
+              (mapconcat #'identity (nreverse parts) "\n"))))
         (when masks
           (let* ((svg (emacs-anki-io--composite-svg
                        image-path img-width img-height masks mode target-idx is-back))
