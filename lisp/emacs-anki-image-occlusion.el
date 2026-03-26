@@ -738,8 +738,8 @@ Returns propertized string with image, or nil if rendering not possible."
           (let ((size (emacs-anki-io--image-dimensions image-path)))
             (setq img-width (or (and size (car size)) 800)
                   img-height (or (and size (cdr size)) 600))))
-        ;; Terminal fallback — include text fields
-        (unless (display-graphic-p)
+        ;; Terminal fallback — only when SVG rendering is unavailable
+        (unless (image-type-available-p 'svg)
           (let* ((header (or (alist-get 'Header fields) ""))
                  (footer (or (alist-get 'Footer fields) ""))
                  (back-extra (or (alist-get 'Back\ Extra fields) ""))
