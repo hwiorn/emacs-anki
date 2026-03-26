@@ -352,7 +352,7 @@ If ORDINAL is a positive integer, render a number badge on the mask."
               (_ "")))
            (label (plist-get mask :label))
            (bounds (emacs-anki-io-editor--mask-bounds mask))
-           ;; Group-pending highlight: blue dashed border
+           ;; Group-pending highlight: blue translucent overlay + "G" badge
            (shape-svg
             (let ((in-group-pending
                    (and emacs-anki-io-editor--group-pending
@@ -361,10 +361,15 @@ If ORDINAL is a positive integer, render a number badge on the mask."
                                  :test (lambda (id m)
                                          (equal id (plist-get m :id)))))))
               (if (and in-group-pending bounds)
-                  (concat shape-svg
-                          (format "\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"none\" stroke=\"#0066FF\" stroke-width=\"3\" stroke-dasharray=\"8,4\"/>"
-                                  (nth 0 bounds) (nth 1 bounds)
-                                  (nth 2 bounds) (nth 3 bounds)))
+                  (let ((bx (nth 0 bounds)) (by (nth 1 bounds))
+                        (bw (nth 2 bounds)) (bh (nth 3 bounds)))
+                    (concat shape-svg
+                            ;; Semi-transparent blue overlay
+                            (format "\n<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" fill=\"#0066FF\" fill-opacity=\"0.25\" stroke=\"#0066FF\" stroke-width=\"3\" stroke-dasharray=\"8,4\"/>"
+                                    bx by bw bh)
+                            ;; "G" badge in top-left corner
+                            (format "\n<circle cx=\"%s\" cy=\"%s\" r=\"10\" fill=\"#0066FF\"/><text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"12\" font-weight=\"bold\" fill=\"white\">G</text>"
+                                    (+ bx 12) (+ by 12) (+ bx 12) (+ by 12))))
                 shape-svg)))
            ;; Label text
            (shape-svg
@@ -1029,12 +1034,15 @@ If ORDINAL is a positive integer, render a number badge on the mask."
   (setq-local track-mouse t)
   (setq header-line-format
         '(:eval
-          (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [/]order(cloze#) C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
-                  (if (eq emacs-anki-io-editor--current-tool 'rect) "[R]ect" " [r]ect")
-                  (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[E]llipse" " [e]llipse")
-                  (if (eq emacs-anki-io-editor--current-tool 'path) "[P]ath" " [p]ath")
-                  (if (eq emacs-anki-io-editor--current-tool 'select) "[S]elect" " [s]elect")
-                  (if (equal emacs-anki-io-editor--mode "ao") "Hide All" "Hide One")))))
+          (if emacs-anki-io-editor--group-pending
+              (format " ** GROUP MODE (%d selected) ** | click masks to add/remove | [g] or RET to confirm | [g] with <2 to cancel"
+                      (length emacs-anki-io-editor--group-pending))
+            (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [/]cloze# C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
+                    (if (eq emacs-anki-io-editor--current-tool 'rect) "[R]ect" " [r]ect")
+                    (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[E]llipse" " [e]llipse")
+                    (if (eq emacs-anki-io-editor--current-tool 'path) "[P]ath" " [p]ath")
+                    (if (eq emacs-anki-io-editor--current-tool 'select) "[S]elect" " [s]elect")
+                    (if (equal emacs-anki-io-editor--mode "ao") "Hide All" "Hide One"))))))
 
 ;;; Entry Point
 
