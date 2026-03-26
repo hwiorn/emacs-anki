@@ -54,5 +54,53 @@
                t)))
     (should (emacs-anki-ir--ensure-meta-model))))
 
+(ert-deftest emacs-anki-ir-test-queue-sort ()
+  "Test queue sorting by priority."
+  (let ((cards
+         (list (list (cons 'cardId 1) (cons 'irPriority 50) (cons 'irType "article") (cons 'irCreated "2026-01-01"))
+               (list (cons 'cardId 2) (cons 'irPriority 10) (cons 'irType "extract") (cons 'irCreated "2026-01-01"))
+               (list (cons 'cardId 3) (cons 'irPriority 30) (cons 'irType "article") (cons 'irCreated "2026-01-01")))))
+    (let ((sorted (emacs-anki-ir--sort-queue cards)))
+      (should (= (alist-get 'cardId (nth 0 sorted)) 2))  ;; P:10
+      (should (= (alist-get 'cardId (nth 1 sorted)) 3))  ;; P:30
+      (should (= (alist-get 'cardId (nth 2 sorted)) 1)))));; P:50
+
+(ert-deftest emacs-anki-ir-test-classify-card ()
+  "Test card type classification: meta vs content."
+  (should (eq (emacs-anki-ir--classify-card
+               (list (cons 'modelName "IR Meta")))
+              'meta))
+  (should (eq (emacs-anki-ir--classify-card
+               (list (cons 'modelName "Cloze")))
+              'content))
+  (should (eq (emacs-anki-ir--classify-card
+               (list (cons 'modelName "Basic")))
+              'content)))
+
+(ert-deftest emacs-anki-ir-test-session-struct ()
+  "Test session struct creation."
+  (let ((session (make-emacs-anki-ir-session
+                  :queue '(a b c)
+                  :current-index 0
+                  :started-at (current-time)
+                  :stats '(:articles-read 0 :extracts-made 0 :clozes-made 0)
+                  :later-queue nil)))
+    (should (= (length (emacs-anki-ir-session-queue session)) 3))
+    (should (= (emacs-anki-ir-session-current-index session) 0))
+    (should (null (emacs-anki-ir-session-later-queue session)))))
+
+(ert-deftest emacs-anki-ir-test-header-line ()
+  "Test header line format."
+  (let ((emacs-anki-ir--session
+         (make-emacs-anki-ir-session
+          :queue (list (list (cons 'irType "article") (cons 'irPriority 30) (cons 'irReviewCount 2)))
+          :current-index 0
+          :current-card (list (cons 'irType "article") (cons 'irPriority 30) (cons 'irReviewCount 2)))))
+    (let ((header (emacs-anki-ir--header-line)))
+      (should (stringp header))
+      (should (string-match "Article" header))
+      (should (string-match "1/1" header))
+      (should (string-match "P:30" header)))))
+
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here
