@@ -2618,6 +2618,7 @@ This provides a deck-driven custom study workflow."
     (define-key map (kbd "O") #'emacs-anki-decks-filtered-order-labels)
     (define-key map (kbd "+") #'emacs-anki-decks-expand-all)
     (define-key map (kbd "-") #'emacs-anki-decks-collapse-all)
+    (define-key map (kbd "I") #'emacs-anki-ir-read)
     map))
 
 (defvar emacs-anki-deck-mode-map
@@ -7294,6 +7295,14 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-ovcloze)
 (require 'emacs-anki-cloze-overlapper)
 (require 'emacs-anki-lpcg)
+
+;; Incremental Reading
+;;;###autoload (autoload 'emacs-anki-ir-read "emacs-anki-ir" "Start IR reading session." t)
+;;;###autoload (autoload 'emacs-anki-ir-import-file "emacs-anki-ir" "Import file as IR article." t)
+;;;###autoload (autoload 'emacs-anki-ir-import-url "emacs-anki-ir" "Import URL as IR article." t)
+;;;###autoload (autoload 'emacs-anki-ir-import-region "emacs-anki-ir" "Import region as IR article." t)
+;;;###autoload (autoload 'emacs-anki-ir-import-buffer "emacs-anki-ir" "Import buffer as IR article." t)
+;;;###autoload (autoload 'emacs-anki-ir-import-noter "emacs-anki-ir" "Register org-noter heading as IR article." t)
 
 ;;;###autoload
 (defun emacs-anki-ir--fetch-due-cards ()
