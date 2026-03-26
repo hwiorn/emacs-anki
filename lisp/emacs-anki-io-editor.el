@@ -594,12 +594,51 @@ If ORDINAL is a positive integer, render a number badge on the mask."
 
 ;;; Mouse Event Handlers
 
-(defun emacs-anki-io-editor--mouse-down (event)
+(defun emacs-anki-io-editor--minimap-click-p (svg-x svg-y)
+  "Return (rel-x . rel-y) if SVG-X SVG-Y is within the minimap, nil otherwise.
+The returned values are 0.0-1.0 relative positions within the minimap."
+  (let* ((w emacs-anki-io-editor--image-width)
+         (h emacs-anki-io-editor--image-height)
+         (minimap-w 160)
+         (minimap-h (round (* minimap-w (/ (float h) w))))
+         (mx 10) (my 10)
+         (zoomed-p (> emacs-anki-io-editor--scale
+                      (* emacs-anki-io-editor--initial-scale 1.05))))
+    (when (and zoomed-p
+               (>= svg-x mx) (<= svg-x (+ mx minimap-w))
+               (>= svg-y my) (<= svg-y (+ my minimap-h)))
+      (cons (/ (- svg-x mx) (float minimap-w))
+            (/ (- svg-y my) (float minimap-h))))))
+
+(defun emacs-anki-io-editor--scroll-to (rel-x rel-y)
+  "Scroll the editor view so that relative position (REL-X REL-Y) is centered.
+REL-X and REL-Y are 0.0-1.0 fractions of the full image."
+  (let* ((scale emacs-anki-io-editor--scale)
+         (img-w emacs-anki-io-editor--image-width)
+         (img-h emacs-anki-io-editor--image-height)
+         (pixel-x (* rel-x img-w scale))
+         (pixel-y (* rel-y img-h scale))
+         (win (selected-window))
+         (win-w (window-pixel-width win))
+         (win-h (window-pixel-height win))
+         ;; Target: center the clicked point in the window
+         (target-hscroll (max 0 (round (/ (- pixel-x (/ win-w 2.0))
+                                          (frame-char-width)))))
+         (target-vscroll (max 0 (round (- pixel-y (/ win-h 2.0))))))
+    (set-window-hscroll win target-hscroll)
+    (set-window-vscroll win target-vscroll t)))
+
+(cl-defun emacs-anki-io-editor--mouse-down (event)
   "Handle mouse button press EVENT."
   (interactive "e")
   (let* ((coord (emacs-anki-io-editor--pixel-to-svg event))
          (x (car coord))
-         (y (cdr coord)))
+         (y (cdr coord))
+         ;; Check minimap click first
+         (minimap-rel (emacs-anki-io-editor--minimap-click-p x y)))
+    (when minimap-rel
+      (emacs-anki-io-editor--scroll-to (car minimap-rel) (cdr minimap-rel))
+      (cl-return-from emacs-anki-io-editor--mouse-down))
     (pcase emacs-anki-io-editor--current-tool
       ((or 'rect 'ellipse)
        (setq emacs-anki-io-editor--drag-start coord
