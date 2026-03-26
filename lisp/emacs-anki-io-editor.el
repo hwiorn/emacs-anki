@@ -454,37 +454,47 @@ If SELECTED-P, draw with selection highlight."
 
 ;;; Tool Switching
 
+(defun emacs-anki-io-editor--clear-tool-state ()
+  "Clear all transient tool state for clean tool switching."
+  (setq emacs-anki-io-editor--drag-start nil
+        emacs-anki-io-editor--drag-shape nil
+        emacs-anki-io-editor--drag-handle nil
+        emacs-anki-io-editor--path-points nil
+        emacs-anki-io-editor--move-start nil
+        emacs-anki-io-editor--move-orig nil
+        emacs-anki-io-editor--selected nil))
+
 (defun emacs-anki-io-editor-tool-rect ()
   "Switch to rect drawing tool."
   (interactive)
-  (setq emacs-anki-io-editor--current-tool 'rect
-        emacs-anki-io-editor--path-points nil)
+  (emacs-anki-io-editor--clear-tool-state)
+  (setq emacs-anki-io-editor--current-tool 'rect)
   (emacs-anki-io-editor--render)
-  (message "Tool: rect"))
+  (message "Tool: [r]ect — drag to draw"))
 
 (defun emacs-anki-io-editor-tool-ellipse ()
   "Switch to ellipse drawing tool."
   (interactive)
-  (setq emacs-anki-io-editor--current-tool 'ellipse
-        emacs-anki-io-editor--path-points nil)
+  (emacs-anki-io-editor--clear-tool-state)
+  (setq emacs-anki-io-editor--current-tool 'ellipse)
   (emacs-anki-io-editor--render)
-  (message "Tool: ellipse"))
+  (message "Tool: [e]llipse — drag to draw"))
 
 (defun emacs-anki-io-editor-tool-path ()
   "Switch to path drawing tool."
   (interactive)
-  (setq emacs-anki-io-editor--current-tool 'path
-        emacs-anki-io-editor--path-points nil)
+  (emacs-anki-io-editor--clear-tool-state)
+  (setq emacs-anki-io-editor--current-tool 'path)
   (emacs-anki-io-editor--render)
-  (message "Tool: path (click to add points, RET to close)"))
+  (message "Tool: [p]ath — click to add points, RET or double-click to close"))
 
 (defun emacs-anki-io-editor-tool-select ()
   "Switch to select tool."
   (interactive)
-  (setq emacs-anki-io-editor--current-tool 'select
-        emacs-anki-io-editor--path-points nil)
+  (emacs-anki-io-editor--clear-tool-state)
+  (setq emacs-anki-io-editor--current-tool 'select)
   (emacs-anki-io-editor--render)
-  (message "Tool: select"))
+  (message "Tool: [s]elect — click to select, drag to move/resize"))
 
 ;;; Mouse Event Handlers
 
@@ -855,11 +865,11 @@ If SELECTED-P, draw with selection highlight."
   (setq-local track-mouse t)
   (setq header-line-format
         '(:eval
-          (format " %s %s %s %s | [d]el [g]roup [l]abel [c]olor | [m]ode: %s | undo:C-z redo:C-S-z | zoom:+/-/0 | C-c C-c | C-c C-k | [?]help"
-                  (if (eq emacs-anki-io-editor--current-tool 'rect) "[RECT]" " rect ")
-                  (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[ELLIPSE]" " ellipse ")
-                  (if (eq emacs-anki-io-editor--current-tool 'path) "[PATH]" " path ")
-                  (if (eq emacs-anki-io-editor--current-tool 'select) "[SELECT]" " select ")
+          (format " %s %s %s %s | [d]el [g]roup [l]abel [c]olor | [m]ode: %s | C-z/C-S-z | +/-/0 | C-c C-c | C-c C-k | [?]"
+                  (if (eq emacs-anki-io-editor--current-tool 'rect) "[R]ect" " [r]ect")
+                  (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[E]llipse" " [e]llipse")
+                  (if (eq emacs-anki-io-editor--current-tool 'path) "[P]ath" " [p]ath")
+                  (if (eq emacs-anki-io-editor--current-tool 'select) "[S]elect" " [s]elect")
                   (if (equal emacs-anki-io-editor--mode "ao") "Hide All" "Hide One")))))
 
 ;;; Entry Point
