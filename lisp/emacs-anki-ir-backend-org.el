@@ -91,5 +91,63 @@ Writes to ANKI_IR_READ_POINT org property."
           (push (point) points))))
     (nreverse points)))
 
+;;; Overlay persistence
+
+(defun emacs-anki-ir-backend-org--serialize-overlays (type)
+  "Serialize overlays of TYPE (highlight or ignore) to property string.
+Format: anchor1|len,anchor2|len,..."
+  (let ((ovs (cl-remove-if-not
+              (lambda (ov) (eq (overlay-get ov 'emacs-anki-ir) type))
+              (overlays-in (point-min) (point-max))))
+        parts)
+    (dolist (ov ovs)
+      (let* ((beg (overlay-start ov))
+             (end (overlay-end ov))
+             (len (- end beg))
+             (anchor-len (min 30 len))
+             (anchor (replace-regexp-in-string
+                      "\n" " "
+                      (buffer-substring-no-properties beg (+ beg anchor-len)))))
+        (push (format "%s|%d" anchor len) parts)))
+    (when parts (string-join (nreverse parts) ","))))
+
+(defun emacs-anki-ir-backend-org--restore-overlays (prop-value type face)
+  "Restore overlays from PROP-VALUE string for TYPE with FACE."
+  (when (and prop-value (not (string-empty-p prop-value)))
+    (let ((entries (split-string prop-value ",")))
+      (dolist (entry entries)
+        (let* ((parts (split-string entry "|"))
+               (anchor (car parts))
+               (len (when (cadr parts) (string-to-number (cadr parts)))))
+          (when (and anchor len (> (length anchor) 0))
+            (save-excursion
+              (goto-char (point-min))
+              (when (search-forward anchor nil t)
+                (let* ((beg (match-beginning 0))
+                       (end (min (+ beg len) (point-max)))
+                       (ov (make-overlay beg end)))
+                  (overlay-put ov 'face face)
+                  (overlay-put ov 'emacs-anki-ir type))))))))))
+
+(defun emacs-anki-ir-backend-org-save-overlays ()
+  "Save highlight and ignore overlays to org properties."
+  (let ((highlights (emacs-anki-ir-backend-org--serialize-overlays 'highlight))
+        (ignores (emacs-anki-ir-backend-org--serialize-overlays 'ignore)))
+    (if highlights
+        (org-entry-put nil "ANKI_IR_HIGHLIGHTS" highlights)
+      (org-entry-delete nil "ANKI_IR_HIGHLIGHTS"))
+    (if ignores
+        (org-entry-put nil "ANKI_IR_IGNORES" ignores)
+      (org-entry-delete nil "ANKI_IR_IGNORES"))))
+
+(defun emacs-anki-ir-backend-org-restore-overlays ()
+  "Restore highlight and ignore overlays from org properties."
+  (let ((highlights (org-entry-get nil "ANKI_IR_HIGHLIGHTS"))
+        (ignores (org-entry-get nil "ANKI_IR_IGNORES")))
+    (emacs-anki-ir-backend-org--restore-overlays
+     highlights 'highlight 'emacs-anki-ir-highlight-face)
+    (emacs-anki-ir-backend-org--restore-overlays
+     ignores 'ignore 'emacs-anki-ir-ignore-face)))
+
 (provide 'emacs-anki-ir-backend-org)
 ;;; emacs-anki-ir-backend-org.el ends here

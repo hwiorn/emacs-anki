@@ -13,6 +13,7 @@
 (require 'shr)
 (require 'emacs-anki-ir-state)
 (require 'emacs-anki-ir-backend)
+(require 'emacs-anki-ir-backend-org)
 
 ;;; RPC wrapper
 
@@ -236,7 +237,8 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
   current-buffer     ;; source buffer
   started-at         ;; time
   stats              ;; plist (:articles-read :extracts-made :clozes-made ...)
-  later-queue)       ;; cards deferred with "later today"
+  later-queue        ;; cards deferred with "later today"
+  window-config)     ;; saved window configuration
 
 (defvar emacs-anki-ir--session nil "Current IR session.")
 
@@ -318,7 +320,8 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
              :current-index -1
              :started-at (current-time)
              :stats (list :articles-read 0 :extracts-read 0 :extracts-made 0 :clozes-made 0 :qas-made 0)
-             :later-queue nil))
+             :later-queue nil
+             :window-config (current-window-configuration)))
       (message "[IR] Session started: %d cards" (length queue))
       (emacs-anki-ir--advance))))
 
@@ -380,10 +383,18 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
                   (setf (emacs-anki-ir-session-current-buffer session) buf)
                   (switch-to-buffer buf)
                   (goto-char marker)
-                  (org-show-entry)
+                  (org-show-subtree)
                   (recenter 0)
                   (setf (emacs-anki-ir-session-current-backend session)
                         (emacs-anki-ir-backend--current))
+                  ;; Restore read-point if one exists
+                  (when-let* ((read-point (emacs-anki-ir-backend-get-read-point
+                                           (emacs-anki-ir-session-current-backend session))))
+                    (emacs-anki-ir-backend-open
+                     (emacs-anki-ir-session-current-backend session)
+                     (buffer-file-name) read-point))
+                  ;; Restore highlight/ignore overlays
+                  (emacs-anki-ir-backend-org-restore-overlays)
                   (emacs-anki-ir-reading-mode 1)
                   (setq header-line-format
                         '(:eval (emacs-anki-ir--header-line))))
@@ -393,7 +404,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
         (emacs-anki-ir--advance)))))
 
 (defun emacs-anki-ir--end-session ()
-  "Display statistics, flush buffers, clear session."
+  "Display statistics buffer, flush buffers, restore window config, clear session."
   (when emacs-anki-ir--session
     ;; Disable reading mode in current buffer tracked by session
     (when-let* ((buf (emacs-anki-ir-session-current-buffer emacs-anki-ir--session)))
@@ -404,14 +415,30 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (emacs-anki-ir-state--flush)
     (let* ((session emacs-anki-ir--session)
            (started (emacs-anki-ir-session-started-at session))
-           (stats (emacs-anki-ir-session-stats session)))
-      (message "[IR] Session complete (%s) — Read: %d articles, %d extracts | Created: %d extracts, %d clozes, %d QAs"
-               (format-time-string "%M:%S" (time-subtract (current-time) started))
-               (or (plist-get stats :articles-read) 0)
-               (or (plist-get stats :extracts-read) 0)
-               (or (plist-get stats :extracts-made) 0)
-               (or (plist-get stats :clozes-made) 0)
-               (or (plist-get stats :qas-made) 0)))
+           (stats (emacs-anki-ir-session-stats session))
+           (elapsed (float-time (time-subtract (current-time) started)))
+           (mins (floor (/ elapsed 60)))
+           (secs (floor (mod elapsed 60))))
+      ;; Restore window configuration
+      (when-let* ((wc (emacs-anki-ir-session-window-config session)))
+        (set-window-configuration wc))
+      ;; Show statistics buffer
+      (let ((buf (get-buffer-create "*IR Session*")))
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (format "IR Session Complete\n%s\n\n" (make-string 40 ?─)))
+            (insert (format "Duration:        %d:%02d\n" mins secs))
+            (insert (format "Articles read:   %d\n" (or (plist-get stats :articles-read) 0)))
+            (insert (format "Extracts read:   %d\n" (or (plist-get stats :extracts-read) 0)))
+            (insert (format "Extracts made:   %d\n" (or (plist-get stats :extracts-made) 0)))
+            (insert (format "Clozes made:     %d\n" (or (plist-get stats :clozes-made) 0)))
+            (insert (format "QAs made:        %d\n" (or (plist-get stats :qas-made) 0)))
+            (insert (format "\n%s\n" (make-string 40 ?─)))
+            (insert "\nNext: M-x emacs-anki-ir-read to continue\n")
+            (goto-char (point-min))
+            (special-mode)))
+        (pop-to-buffer buf)))
     (setq emacs-anki-ir--session nil)))
 
 ;;; Header line
@@ -425,38 +452,49 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
            (total (length (emacs-anki-ir-session-queue session)))
            (ir-type (or (alist-get 'irType card) "?"))
            (priority (or (alist-get 'irPriority card) "?"))
-           (count (or (alist-get 'irReviewCount card) 0)))
-      (format " [IR] %s %d/%d | P:%s | Read #%s "
-              (capitalize ir-type) idx total priority count))))
+           (count (or (alist-get 'irReviewCount card) 0))
+           (ref-title (or (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE") "")))
+      (format " [IR] %s %d/%d | P:%s | #%s%s "
+              (capitalize ir-type) idx total priority count
+              (if (string-empty-p ref-title) ""
+                (format " | %s" (truncate-string-to-width ref-title 40 nil nil "...")))))))
 
 ;;; Reading minor mode
 
 (defvar emacs-anki-ir-reading-mode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "e") #'emacs-anki-ir-extract)
-    (define-key map (kbd "E") #'emacs-anki-ir-extract-scheduled)
-    (define-key map (kbd "c") #'emacs-anki-ir-cloze)
-    (define-key map (kbd "q") #'emacs-anki-ir-qa)
-    (define-key map (kbd "h") #'emacs-anki-ir-highlight)
-    (define-key map (kbd "x") #'emacs-anki-ir-ignore)
-    (define-key map (kbd "g") #'emacs-anki-ir-good)
-    (define-key map (kbd "a") #'emacs-anki-ir-again)
-    (define-key map (kbd "l") #'emacs-anki-ir-later-today)
-    (define-key map (kbd "D") #'emacs-anki-ir-done)
-    (define-key map (kbd "d") #'emacs-anki-ir-dismiss)
-    (define-key map (kbd "p") #'emacs-anki-ir-postpone)
-    (define-key map (kbd "s") #'emacs-anki-ir-split)
-    (define-key map (kbd "+") #'emacs-anki-ir-priority-up)
-    (define-key map (kbd "-") #'emacs-anki-ir-priority-down)
-    (define-key map (kbd "r") #'emacs-anki-ir-read-point)
-    (define-key map (kbd "R") #'emacs-anki-ir-read-point-clear)
-    (define-key map (kbd "o") #'emacs-anki-ir-open-source)
-    (define-key map (kbd "t") #'emacs-anki-ir-locate-children)
-    (define-key map (kbd "i") #'emacs-anki-ir-info)
-    (define-key map (kbd "n") #'emacs-anki-ir-next)
-    (define-key map (kbd "N") #'emacs-anki-ir-previous)
-    (define-key map (kbd "?") #'emacs-anki-ir-help)
-    (define-key map (kbd "Q") #'emacs-anki-ir-quit)
+    ;; Primary actions via C-c i prefix
+    (define-key map (kbd "C-c i e") #'emacs-anki-ir-extract)
+    (define-key map (kbd "C-c i E") #'emacs-anki-ir-extract-scheduled)
+    (define-key map (kbd "C-c i c") #'emacs-anki-ir-cloze)
+    (define-key map (kbd "C-c i q") #'emacs-anki-ir-qa)
+    (define-key map (kbd "C-c i h") #'emacs-anki-ir-highlight)
+    (define-key map (kbd "C-c i x") #'emacs-anki-ir-ignore)
+    ;; Grading — frequent, use C-c + single key
+    (define-key map (kbd "C-c g") #'emacs-anki-ir-good)
+    (define-key map (kbd "C-c a") #'emacs-anki-ir-again)
+    (define-key map (kbd "C-c l") #'emacs-anki-ir-later-today)
+    ;; Lifecycle
+    (define-key map (kbd "C-c i D") #'emacs-anki-ir-done)
+    (define-key map (kbd "C-c i d") #'emacs-anki-ir-dismiss)
+    (define-key map (kbd "C-c i p") #'emacs-anki-ir-postpone)
+    (define-key map (kbd "C-c i s") #'emacs-anki-ir-split)
+    ;; Priority
+    (define-key map (kbd "C-c i +") #'emacs-anki-ir-priority-up)
+    (define-key map (kbd "C-c i -") #'emacs-anki-ir-priority-down)
+    ;; Navigation
+    (define-key map (kbd "C-c i r") #'emacs-anki-ir-read-point)
+    (define-key map (kbd "C-c i R") #'emacs-anki-ir-read-point-clear)
+    (define-key map (kbd "C-c i o") #'emacs-anki-ir-open-source)
+    (define-key map (kbd "C-c i P") #'emacs-anki-ir-goto-parent)
+    (define-key map (kbd "C-c i t") #'emacs-anki-ir-locate-children)
+    (define-key map (kbd "C-c i i") #'emacs-anki-ir-info)
+    (define-key map (kbd "C-c n") #'emacs-anki-ir-next)
+    (define-key map (kbd "C-c N") #'emacs-anki-ir-previous)
+    ;; Quick access
+    (define-key map (kbd ",") #'emacs-anki-ir-menu)
+    (define-key map (kbd "C-c i ?") #'emacs-anki-ir-help)
+    (define-key map (kbd "C-c Q") #'emacs-anki-ir-quit)
     map))
 
 (define-minor-mode emacs-anki-ir-reading-mode
@@ -777,6 +815,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                             (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
     (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
     (emacs-anki-ir-backend-set-read-point backend nil)
+    (emacs-anki-ir-backend-org-save-overlays)
     (emacs-anki-ir-state--mark-dirty)
     (deactivate-mark)
     (message "Highlighted")))
@@ -788,6 +827,8 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
   (when-let* ((backend (and emacs-anki-ir--session
                             (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
     (emacs-anki-ir-backend-ignore-region backend (region-beginning) (region-end))
+    (emacs-anki-ir-backend-org-save-overlays)
+    (emacs-anki-ir-state--mark-dirty)
     (deactivate-mark)
     (message "Ignored")))
 
@@ -826,20 +867,28 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
       (message "No source file linked"))))
 
 (defun emacs-anki-ir-locate-children ()
-  "Show tree of child extracts/clozes."
+  "Display tree of child extracts/clozes in a dedicated buffer."
   (interactive)
   (let* ((id (org-entry-get nil "ID"))
+         (title (org-get-heading t t t t))
          (children (when id (emacs-anki-ir-state--find-children-in-buffer id))))
-    (if children
-        (message "Children of %s:\n%s"
-                 (org-get-heading t t t t)
-                 (mapconcat (lambda (c)
-                              (format "  [%s] %s (P:%s)"
-                                      (or (plist-get c :type) "?")
-                                      (plist-get c :title)
-                                      (or (plist-get c :priority) "?")))
-                            children "\n"))
-      (message "No children found"))))
+    (if (not children)
+        (message "No children found")
+      (let ((buf (get-buffer-create "*IR Tree*")))
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (org-mode)
+            (insert (format "* Children of: %s\n\n" title))
+            (dolist (child children)
+              (insert (format "** [%s] %s (P:%s)\n"
+                              (or (plist-get child :type) "?")
+                              (plist-get child :title)
+                              (or (plist-get child :priority) "?")))
+              (insert (format "   :PROPERTIES:\n   :ID: %s\n   :END:\n"
+                              (or (plist-get child :id) ""))))
+            (goto-char (point-min))))
+        (pop-to-buffer buf)))))
 
 (defun emacs-anki-ir-info ()
   "Display metadata for current article/extract."
@@ -868,10 +917,110 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
             (max -1 (- (emacs-anki-ir-session-current-index session) 2)))  ;; -2 because advance will +1, clamped
       (emacs-anki-ir--advance))))
 
-(defun emacs-anki-ir-help ()
-  "Show IR keybinding help."
+(defun emacs-anki-ir-goto-parent ()
+  "Navigate to parent article/extract."
   (interactive)
-  (message "[e]xtract [c]loze [q]a [h]ighlight [x]ignore | [g]ood [a]gain [l]ater | [D]one [d]ismiss [p]ostpone | [+/-]pri [r]ead-pt [i]nfo [t]ree [o]pen [Q]uit"))
+  (let ((parent-id (emacs-anki-ir-state--get-prop "ANKI_IR_PARENT")))
+    (if parent-id
+        (let ((marker (org-id-find parent-id 'marker)))
+          (if marker
+              (progn
+                (switch-to-buffer (marker-buffer marker))
+                (goto-char marker)
+                (org-show-subtree)
+                (recenter))
+            (user-error "Parent heading not found (ID: %s)" parent-id)))
+      (user-error "No parent — this is a top-level article"))))
+
+(defun emacs-anki-ir-menu ()
+  "Show IR action menu."
+  (interactive)
+  (let ((key (read-char-choice
+              (concat
+               "[IR] "
+               (propertize "e" 'face 'bold) "xtract "
+               (propertize "c" 'face 'bold) "loze "
+               (propertize "q" 'face 'bold) "a "
+               (propertize "h" 'face 'bold) "ighlight "
+               "| "
+               (propertize "g" 'face 'bold) "ood "
+               (propertize "a" 'face 'bold) "gain "
+               (propertize "l" 'face 'bold) "ater "
+               "| "
+               (propertize "D" 'face 'bold) "one "
+               (propertize "d" 'face 'bold) "ismiss "
+               (propertize "p" 'face 'bold) "ostpone "
+               "| "
+               (propertize "+" 'face 'bold) "/"
+               (propertize "-" 'face 'bold) "pri "
+               (propertize "P" 'face 'bold) "arent "
+               (propertize "t" 'face 'bold) "ree "
+               (propertize "Q" 'face 'bold) "uit: ")
+              '(?e ?E ?c ?q ?h ?x ?g ?a ?l ?D ?d ?p ?s ?+ ?- ?r ?R ?o ?P ?t ?i ?n ?N ?Q))))
+    (pcase key
+      (?e (call-interactively #'emacs-anki-ir-extract))
+      (?E (call-interactively #'emacs-anki-ir-extract-scheduled))
+      (?c (call-interactively #'emacs-anki-ir-cloze))
+      (?q (call-interactively #'emacs-anki-ir-qa))
+      (?h (call-interactively #'emacs-anki-ir-highlight))
+      (?x (call-interactively #'emacs-anki-ir-ignore))
+      (?g (call-interactively #'emacs-anki-ir-good))
+      (?a (call-interactively #'emacs-anki-ir-again))
+      (?l (call-interactively #'emacs-anki-ir-later-today))
+      (?D (call-interactively #'emacs-anki-ir-done))
+      (?d (call-interactively #'emacs-anki-ir-dismiss))
+      (?p (call-interactively #'emacs-anki-ir-postpone))
+      (?s (call-interactively #'emacs-anki-ir-split))
+      (?+ (call-interactively #'emacs-anki-ir-priority-up))
+      (?- (call-interactively #'emacs-anki-ir-priority-down))
+      (?r (call-interactively #'emacs-anki-ir-read-point))
+      (?R (call-interactively #'emacs-anki-ir-read-point-clear))
+      (?o (call-interactively #'emacs-anki-ir-open-source))
+      (?P (call-interactively #'emacs-anki-ir-goto-parent))
+      (?t (call-interactively #'emacs-anki-ir-locate-children))
+      (?i (call-interactively #'emacs-anki-ir-info))
+      (?n (call-interactively #'emacs-anki-ir-next))
+      (?N (call-interactively #'emacs-anki-ir-previous))
+      (?Q (call-interactively #'emacs-anki-ir-quit)))))
+
+(defun emacs-anki-ir-help ()
+  "Show IR keybinding help in a buffer."
+  (interactive)
+  (let ((buf (get-buffer-create "*IR Help*")))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert "Incremental Reading — Key Bindings\n")
+        (insert (make-string 40 ?─) "\n\n")
+        (insert "Quick menu:    ,         (shows all actions)\n\n")
+        (insert "READING:\n")
+        (insert "  C-c i e    Extract region\n")
+        (insert "  C-c i E    Extract (with priority/interval)\n")
+        (insert "  C-c i c    Cloze from region\n")
+        (insert "  C-c i q    Q/A from region\n")
+        (insert "  C-c i h    Highlight region\n")
+        (insert "  C-c i x    Ignore region\n\n")
+        (insert "GRADING:\n")
+        (insert "  C-c g      Good (next card)\n")
+        (insert "  C-c a      Again (soon)\n")
+        (insert "  C-c l      Later today\n\n")
+        (insert "LIFECYCLE:\n")
+        (insert "  C-c i D    Done (keep children)\n")
+        (insert "  C-c i d    Dismiss\n")
+        (insert "  C-c i p    Postpone\n")
+        (insert "  C-c i +/-  Priority up/down\n\n")
+        (insert "NAVIGATION:\n")
+        (insert "  C-c i r    Set/jump read-point\n")
+        (insert "  C-c i R    Clear read-point\n")
+        (insert "  C-c i P    Go to parent\n")
+        (insert "  C-c i t    Show children tree\n")
+        (insert "  C-c i o    Open source file\n")
+        (insert "  C-c i i    Show metadata\n")
+        (insert "  C-c n/N    Next/Previous card\n")
+        (insert "  C-c Q      Quit session\n")
+        (goto-char (point-min))
+        (special-mode)))
+    (pop-to-buffer buf)))
 
 (defun emacs-anki-ir-quit ()
   "Quit IR session."
