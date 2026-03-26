@@ -35,6 +35,11 @@
 (declare-function emacs-anki--mchoice-cleanup "emacs-anki-mchoice" ())
 (declare-function emacs-anki--mchoice-attach-properties "emacs-anki-mchoice" ())
 (declare-function emacs-anki--mchoice-apply-faces "emacs-anki-mchoice" ())
+(declare-function emacs-anki-io--family-p "emacs-anki-image-occlusion" (&optional card))
+(declare-function emacs-anki-io--render-card "emacs-anki-image-occlusion" (card is-back))
+(declare-function emacs-anki-io-note-type-spec "emacs-anki-image-occlusion" (&optional format name))
+(declare-function emacs-anki-io--org-subtree-fields "emacs-anki-image-occlusion" (&optional settings))
+(defvar emacs-anki-io-default-format)
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
@@ -3250,7 +3255,9 @@ This provides a deck-driven custom study workflow."
          (mchoice-from-fields (and (emacs-anki--study-mchoice-family-p target)
                                    (emacs-anki--study-render-mchoice-from-fields
                                     target
-                                    (eq side 'a)))))
+                                    (eq side 'a))))
+         (io-from-fields (and (emacs-anki-io--family-p target)
+                              (emacs-anki-io--render-card target (eq side 'a)))))
     (cond
      ((or (string-match-p "id=[\"']ovcloze-original[\"']" raw)
           (string-match-p "id=[\"']ovcloze-settings[\"']" raw))
@@ -3275,6 +3282,8 @@ This provides a deck-driven custom study workflow."
        raw
        target
        (eq side 'a)))
+     (io-from-fields
+      io-from-fields)
      (t raw))))
 
 (defun emacs-anki--sanitize-simple-cloze-overlapper-html (html)
@@ -3300,35 +3309,39 @@ This provides a deck-driven custom study workflow."
     value))
 
 (defun emacs-anki--insert-rendered-html (html)
-  (let* ((raw-source (or html ""))
-         (raw (if (emacs-anki--script-template-html-p raw-source)
-                  (emacs-anki--sanitize-script-template-html raw-source)
-                raw-source))
-         (start (point))
-         (media-base (emacs-anki--media-base-url))
-         (shr-base (or media-base shr-base))
-         (shr-width (max 20
-                         (or emacs-anki--render-max-width-chars
-                             (and (window-live-p emacs-anki--render-window)
-                                  (window-body-width emacs-anki--render-window t))
-                             80)))
-         (fill-column shr-width)
-         (shr-use-fonts emacs-anki--render-use-fonts)
-         (shr-use-colors t)
-         (shr-inhibit-images nil)
-         (emacs-anki--shr-default-tag-img (symbol-function 'shr-tag-img)))
-    (insert raw)
-    (let ((end (point)))
-      (condition-case _
-          (let ((dom (libxml-parse-html-region start end)))
-            (delete-region start end)
-            (goto-char start)
-            (cl-letf (((symbol-function 'shr-tag-img) #'emacs-anki--shr-tag-img))
-              (shr-insert-document dom)))
-        (error
-         (delete-region start end)
-         (goto-char start)
-         (insert raw))))))
+  (let ((raw-source (or html "")))
+    ;; IO render path returns propertized text with embedded images;
+    ;; insert directly without passing through shr which strips text properties.
+    (if (get-text-property 0 'emacs-anki-io-rendered raw-source)
+        (insert raw-source)
+      (let* ((raw (if (emacs-anki--script-template-html-p raw-source)
+                      (emacs-anki--sanitize-script-template-html raw-source)
+                    raw-source))
+             (start (point))
+             (media-base (emacs-anki--media-base-url))
+             (shr-base (or media-base shr-base))
+             (shr-width (max 20
+                             (or emacs-anki--render-max-width-chars
+                                 (and (window-live-p emacs-anki--render-window)
+                                      (window-body-width emacs-anki--render-window t))
+                                 80)))
+             (fill-column shr-width)
+             (shr-use-fonts emacs-anki--render-use-fonts)
+             (shr-use-colors t)
+             (shr-inhibit-images nil)
+             (emacs-anki--shr-default-tag-img (symbol-function 'shr-tag-img)))
+        (insert raw)
+        (let ((end (point)))
+          (condition-case _
+              (let ((dom (libxml-parse-html-region start end)))
+                (delete-region start end)
+                (goto-char start)
+                (cl-letf (((symbol-function 'shr-tag-img) #'emacs-anki--shr-tag-img))
+                  (shr-insert-document dom)))
+            (error
+             (delete-region start end)
+             (goto-char start)
+             (insert raw))))))))
 
 (defun emacs-anki--xwidget-runtime-available-p ()
   (and (display-graphic-p)
@@ -3601,6 +3614,7 @@ This provides a deck-driven custom study workflow."
   (let ((target (or card emacs-anki--study-card)))
     (or (emacs-anki--study-lpcg-family-p target)
         (emacs-anki--study-overlapper-family-p target)
+        (emacs-anki-io--family-p target)
         (emacs-anki--study-cloze-card-p target)
         (emacs-anki--study-mchoice-family-p target))))
 
@@ -6004,6 +6018,7 @@ When QUERY is non-nil, set the browser query before refreshing."
       ((or "overlap" "overlapper" "cloze-overlapper" "cloze_overlapper") 'overlapper)
       ((or "lpcg") 'lpcg)
       ((or "mchoice" "mc" "multiple-choice") 'mchoice)
+      ((or "image-occlusion" "io") 'image-occlusion)
       (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
 (defun emacs-anki--org-field-format-enabled-p ()
@@ -6403,6 +6418,9 @@ When QUERY is non-nil, set the browser query before refreshing."
     ('overlapper emacs-anki-org-overlapper-note-type)
     ('lpcg emacs-anki-org-lpcg-note-type)
     ('mchoice emacs-anki-org-mchoice-note-type)
+    ('image-occlusion (if (eq emacs-anki-io-default-format 'ioe)
+                          "Image Occlusion Enhanced"
+                        "Image Occlusion"))
     (_ "")))
 
 (defun emacs-anki--org-note-type-spec-for-style (style note-type)
@@ -6415,6 +6433,8 @@ When QUERY is non-nil, set the browser query before refreshing."
      (emacs-anki-lpcg-note-type-spec note-type))
     ('mchoice
      (emacs-anki-mchoice-note-type-spec note-type))
+    ('image-occlusion
+     (emacs-anki-io-note-type-spec emacs-anki-io-default-format note-type))
     (_ nil)))
 
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
@@ -6431,7 +6451,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                            default-note-type
                          note-type-entry))
             (export-html (and (emacs-anki--org-field-format-enabled-p)
-                              (not (memq style '(ovcloze mchoice)))))
+                              (not (memq style '(ovcloze mchoice image-occlusion)))))
             (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
             (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
                                    (emacs-anki--org-overlap-settings-from-entry)))
@@ -6441,6 +6461,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                ('overlapper (emacs-anki--org-subtree-fields-overlapper overlap-settings))
                ('lpcg (emacs-anki--org-subtree-fields-lpcg overlap-settings))
                ('mchoice (emacs-anki--org-subtree-fields-mchoice))
+               ('image-occlusion
+                (require 'emacs-anki-image-occlusion)
+                (emacs-anki-io--org-subtree-fields))
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))
@@ -6452,8 +6475,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                 ('overlapper (plist-get style-result :fields))
                 ('lpcg (plist-get style-result :fields))
                 ('mchoice (plist-get style-result :fields))
+                ('image-occlusion (plist-get style-result :fields))
                 (_ (user-error "Unsupported org note style: %s" style))))
-             (note-type-spec (and (memq style '(ovcloze overlapper lpcg mchoice))
+             (note-type-spec (and (memq style '(ovcloze overlapper lpcg mchoice image-occlusion))
                                   (emacs-anki--org-note-type-spec-for-style style note-type)))
              (spec nil))
       (when (and fields
@@ -6526,7 +6550,12 @@ Calls note_type_ensure RPC once per unique note type name."
 
 (defun emacs-anki--org-prepare-note-specs-for-create (notes &optional _ensured-cache)
   (emacs-anki--org-ensure-note-type-specs notes)
-  (mapcar #'emacs-anki--org-strip-note-type-spec notes))
+  ;; Filter out IO-handled specs (IOE path already created notes via RPC)
+  (mapcar #'emacs-anki--org-strip-note-type-spec
+          (cl-remove-if (lambda (spec)
+                          (assoc "_io_handled"
+                                 (alist-get 'fields spec nil nil #'equal)))
+                        notes)))
 
 (defun emacs-anki--org-create-notes-individually (notes)
   (let ((created 0)
@@ -6675,14 +6704,19 @@ With prefix ASYNC, queue it in async chunk worker."
   (interactive "P")
   (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
          (spec (car (emacs-anki--org-collect-note-specs 'subtree))))
-    (if async
-        (emacs-anki--org-create-start (list spec))
-      (let* ((prepared (car (emacs-anki--org-prepare-note-specs-for-create (list spec))))
-             (result (emacs-anki--rpc "note_create" prepared 60)))
-        (emacs-anki--mark-dirty 'org-create)
-        (message "Created note %s (%s cards)"
-                 (alist-get 'noteId result nil nil #'equal)
-                 (alist-get 'cardsCreated result nil nil #'equal))))))
+    ;; Skip RPC if IO already handled creation (IOE path)
+    (if (assoc "_io_handled" (alist-get 'fields spec nil nil #'equal))
+        (progn
+          (emacs-anki--mark-dirty 'org-create)
+          (message "Image Occlusion Enhanced notes created via IO pipeline"))
+      (if async
+          (emacs-anki--org-create-start (list spec))
+        (let* ((prepared (car (emacs-anki--org-prepare-note-specs-for-create (list spec))))
+               (result (emacs-anki--rpc "note_create" prepared 60)))
+          (emacs-anki--mark-dirty 'org-create)
+          (message "Created note %s (%s cards)"
+                   (alist-get 'noteId result nil nil #'equal)
+                   (alist-get 'cardsCreated result nil nil #'equal)))))))
 
 (defun emacs-anki-org-push-buffer (&optional async)
   "Create Anki notes from all note-like headings in current org buffer.
@@ -7374,6 +7408,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-cloze-overlapper)
 (require 'emacs-anki-lpcg)
 (require 'emacs-anki-mchoice)
+(require 'emacs-anki-image-occlusion)
 
 (provide 'emacs-anki)
 

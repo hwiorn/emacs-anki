@@ -1603,5 +1603,111 @@ class BridgeSyncWorkerErrorTests(unittest.TestCase):
         self.assertIn("Traceback (most recent call last):", polled["traceback"])
 
 
+class BridgeMediaWriteBatchTests(unittest.TestCase):
+    def _bridge_with_media(self, media):
+        class _FakeCol:
+            def __init__(self, media_obj):
+                self.media = media_obj
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol(media)
+        return bridge
+
+    def test_write_multiple_files_returns_correct_count(self):
+        written_files = {}
+
+        class _FakeMedia:
+            def write_data(self, name, data):
+                written_files[name] = data
+
+        bridge = self._bridge_with_media(_FakeMedia())
+        result = bridge.media_write_batch({
+            "files": [
+                {"name": "mask1.svg", "data": "<svg/>"},
+                {"name": "mask2.svg", "data": "<svg>x</svg>"},
+            ]
+        })
+
+        self.assertEqual(result["written"], 2)
+        self.assertIn("mask1.svg", written_files)
+        self.assertIn("mask2.svg", written_files)
+        self.assertEqual(written_files["mask1.svg"], b"<svg/>")
+
+    def test_path_traversal_is_rejected(self):
+        class _FakeMedia:
+            def write_data(self, name, data):
+                pass
+
+        bridge = self._bridge_with_media(_FakeMedia())
+        with self.assertRaisesRegex(ValueError, "path separators"):
+            bridge.media_write_batch({
+                "files": [{"name": "../evil.svg", "data": "<svg/>"}]
+            })
+
+    def test_empty_files_list_raises(self):
+        bridge = Bridge.__new__(Bridge)
+        with self.assertRaisesRegex(ValueError, "files list is required"):
+            bridge.media_write_batch({"files": []})
+
+    def test_missing_name_raises(self):
+        class _FakeMedia:
+            def write_data(self, name, data):
+                pass
+
+        class _FakeCol:
+            def __init__(self):
+                self.media = _FakeMedia()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+        with self.assertRaisesRegex(ValueError, "requires a 'name'"):
+            bridge.media_write_batch({
+                "files": [{"name": "", "data": "<svg/>"}]
+            })
+
+    def test_dispatch_routes_media_write_batch(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.media_write_batch = lambda args: {"written": len(args["files"])}
+
+        result = bridge.dispatch("media_write_batch", {
+            "files": [{"name": "a.svg", "data": "<svg/>"}]
+        })
+
+        self.assertEqual(result["written"], 1)
+
+
+class BridgeNotesDeleteTests(unittest.TestCase):
+    def test_notes_delete_requires_note_ids(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: None
+        with self.assertRaisesRegex(ValueError, "noteIds list is required"):
+            bridge.notes_delete({"noteIds": []})
+
+    def test_notes_delete_calls_remove_notes(self):
+        class _FakeCol:
+            def __init__(self):
+                self.removed = None
+
+            def remove_notes(self, ids):
+                self.removed = list(ids)
+
+        col = _FakeCol()
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: col
+
+        result = bridge.notes_delete({"noteIds": [101, 102, 103]})
+        self.assertEqual(result["deleted"], 3)
+        self.assertEqual(col.removed, [101, 102, 103])
+
+    def test_dispatch_routes_notes_delete(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.notes_delete = lambda args: {"deleted": len(args["noteIds"])}
+
+        result = bridge.dispatch("notes_delete", {"noteIds": [1, 2]})
+        self.assertEqual(result["deleted"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

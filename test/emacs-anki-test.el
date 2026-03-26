@@ -4593,6 +4593,462 @@
     (should (= (length (cdr (assoc 'fields spec))) 7))
     (should (= (length (cdr (assoc 'templates spec))) 1))))
 
+;;; Image Occlusion tests
+
+(require 'emacs-anki-image-occlusion)
+
+;; Data model
+
+(ert-deftest emacs-anki-io-make-mask-set-creates-structure ()
+  "make-mask-set returns a plist with required keys."
+  (let ((ms (emacs-anki-io--make-mask-set
+             :image-file "test.png"
+             :image-width 800
+             :image-height 600
+             :mode "ao"
+             :masks '())))
+    (should (stringp (plist-get ms :uuid)))
+    (should (> (length (plist-get ms :uuid)) 0))
+    (should (equal (plist-get ms :image-file) "test.png"))
+    (should (equal (plist-get ms :image-width) 800))
+    (should (equal (plist-get ms :image-height) 600))
+    (should (equal (plist-get ms :mode) "ao"))
+    (should (equal (plist-get ms :masks) '()))))
+
+(ert-deftest emacs-anki-io-mask-area-filters-tiny-shapes ()
+  "mask-significant-p rejects tiny shapes and accepts large ones."
+  (let ((large-rect (list :type 'rect :width 200 :height 100))
+        (tiny-rect (list :type 'rect :width 1 :height 1))
+        (large-ellipse (list :type 'ellipse :rx 80 :ry 40))
+        (tiny-ellipse (list :type 'ellipse :rx 1 :ry 1)))
+    ;; canvas 1000x1000 = 1,000,000; threshold = 100
+    (should (emacs-anki-io--mask-significant-p large-rect 1000 1000))
+    (should-not (emacs-anki-io--mask-significant-p tiny-rect 1000 1000))
+    (should (emacs-anki-io--mask-significant-p large-ellipse 1000 1000))
+    (should-not (emacs-anki-io--mask-significant-p tiny-ellipse 1000 1000))))
+
+;; IOE parser
+
+(defvar emacs-anki-io--test-svg-rects
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1449\" height=\"674\">
+  <g><title>Labels</title></g>
+  <g><title>Masks</title>
+    <rect id=\"abc123-ao-1\" x=\"240\" y=\"14\" width=\"217\" height=\"123\" fill=\"#FFEBA2\" stroke=\"#2D2D2D\"/>
+    <rect id=\"abc123-ao-2\" x=\"100\" y=\"50\" width=\"80\" height=\"60\" fill=\"#FFEBA2\" stroke=\"#2D2D2D\"/>
+  </g>
+</svg>")
+
+(defvar emacs-anki-io--test-svg-ellipses
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"600\">
+  <g><title>Labels</title></g>
+  <g><title>Masks</title>
+    <ellipse id=\"def456-oa-1\" cx=\"500\" cy=\"400\" rx=\"80\" ry=\"40\" fill=\"#FFEBA2\"/>
+  </g>
+</svg>")
+
+(ert-deftest emacs-anki-io-parse-ioe-svg-extracts-rects ()
+  "parse-ioe-svg extracts rect masks with correct geometry."
+  (let* ((result (emacs-anki-io--parse-ioe-svg emacs-anki-io--test-svg-rects))
+         (masks (plist-get result :masks)))
+    (should (equal (plist-get result :image-width) 1449))
+    (should (equal (plist-get result :image-height) 674))
+    (should (= (length masks) 2))
+    (let ((m1 (car masks)))
+      (should (eq (plist-get m1 :type) 'rect))
+      (should (equal (plist-get m1 :x) 240))
+      (should (equal (plist-get m1 :y) 14))
+      (should (equal (plist-get m1 :width) 217))
+      (should (equal (plist-get m1 :height) 123)))))
+
+(ert-deftest emacs-anki-io-parse-ioe-svg-extracts-ellipses ()
+  "parse-ioe-svg extracts ellipse masks with correct geometry."
+  (let* ((result (emacs-anki-io--parse-ioe-svg emacs-anki-io--test-svg-ellipses))
+         (masks (plist-get result :masks)))
+    (should (= (length masks) 1))
+    (let ((m1 (car masks)))
+      (should (eq (plist-get m1 :type) 'ellipse))
+      (should (equal (plist-get m1 :cx) 500))
+      (should (equal (plist-get m1 :cy) 400))
+      (should (equal (plist-get m1 :rx) 80))
+      (should (equal (plist-get m1 :ry) 40)))))
+
+;; Built-in parser
+
+(ert-deftest emacs-anki-io-parse-builtin-cloze-extracts-rects ()
+  "parse-builtin-cloze extracts rect mask geometry."
+  (let* ((cloze "{{c1::image-occlusion:rect:left=240.8:top=14.2:width=217.6:height=123.5:fill=#ffeba2}}")
+         (result (emacs-anki-io--parse-builtin-cloze cloze))
+         (masks (plist-get result :masks)))
+    (should (= (length masks) 1))
+    (let ((m (car masks)))
+      (should (eq (plist-get m :type) 'rect))
+      (should (equal (plist-get m :ordinal) 1))
+      (should (> (plist-get m :width) 0))
+      (should (> (plist-get m :height) 0)))))
+
+(ert-deftest emacs-anki-io-parse-builtin-cloze-detects-oa-mode ()
+  "parse-builtin-cloze detects oa mode from hideinactive=0."
+  (let* ((cloze "{{c1::image-occlusion:rect:left=10:top=10:width=50:height=50:fill=#ffeba2:hideinactive=0}}")
+         (result (emacs-anki-io--parse-builtin-cloze cloze)))
+    (should (equal (plist-get result :mode) "oa"))))
+
+(ert-deftest emacs-anki-io-parse-builtin-cloze-handles-ellipse ()
+  "parse-builtin-cloze converts ellipse bounding box to cx/cy/rx/ry."
+  (let* ((cloze "{{c1::image-occlusion:ellipse:left=420:top=360:width=160:height=80:fill=#ffeba2}}")
+         (result (emacs-anki-io--parse-builtin-cloze cloze))
+         (masks (plist-get result :masks)))
+    (should (= (length masks) 1))
+    (let ((m (car masks)))
+      (should (eq (plist-get m :type) 'ellipse))
+      ;; cx = left + width/2 = 420 + 80 = 500
+      (should (= (plist-get m :cx) 500.0))
+      ;; cy = top + height/2 = 360 + 40 = 400
+      (should (= (plist-get m :cy) 400.0))
+      (should (= (plist-get m :rx) 80.0))
+      (should (= (plist-get m :ry) 40.0)))))
+
+;; IOE SVG generator
+
+(ert-deftest emacs-anki-io-generate-mask-svgs-ao-mode ()
+  "generate-mask-svgs ao: question has all masks, answer removes target."
+  (let* ((masks (list (list :type 'rect :ordinal 1 :x 10 :y 10 :width 100 :height 50
+                            :fill "#FFEBA2" :stroke "#2D2D2D")
+                      (list :type 'rect :ordinal 2 :x 200 :y 10 :width 80 :height 50
+                            :fill "#FFEBA2" :stroke "#2D2D2D")))
+         (result (emacs-anki-io--generate-mask-svgs masks "ao" "testuuid" 800 600)))
+    (should (= (length result) 2))
+    ;; For mask index 1 (first mask is the target)
+    (let* ((entry1 (cdr (assoc 1 result)))
+           (q1 (plist-get entry1 :question))
+           (a1 (plist-get entry1 :answer)))
+      ;; Question should contain question fill color for target
+      (should (string-match-p "#FF7E7E" q1))
+      ;; Question should contain both rects
+      (should (string-match-p "<rect" q1))
+      ;; Answer should not contain the target rect id
+      (should (string-match-p "<rect" a1))
+      ;; Answer should contain second mask but not first (target removed)
+      (should (string-match-p "testuuid-ao-2" a1))
+      (should-not (string-match-p "testuuid-ao-1" a1)))))
+
+(ert-deftest emacs-anki-io-generate-mask-svgs-oa-mode ()
+  "generate-mask-svgs oa: question has only target, answer is empty."
+  (let* ((masks (list (list :type 'rect :ordinal 1 :x 10 :y 10 :width 100 :height 50
+                            :fill "#FFEBA2" :stroke "#2D2D2D")
+                      (list :type 'rect :ordinal 2 :x 200 :y 10 :width 80 :height 50
+                            :fill "#FFEBA2" :stroke "#2D2D2D")))
+         (result (emacs-anki-io--generate-mask-svgs masks "oa" "testuuid" 800 600)))
+    (should (= (length result) 2))
+    (let* ((entry1 (cdr (assoc 1 result)))
+           (q1 (plist-get entry1 :question))
+           (a1 (plist-get entry1 :answer)))
+      ;; Question: only target (in red)
+      (should (string-match-p "#FF7E7E" q1))
+      (should (string-match-p "testuuid-oa-1" q1))
+      (should-not (string-match-p "testuuid-oa-2" q1))
+      ;; Answer: empty masks group
+      (should-not (string-match-p "<rect" a1)))))
+
+;; Built-in cloze generator
+
+(ert-deftest emacs-anki-io-generate-builtin-cloze-ao-mode ()
+  "generate-builtin-cloze ao mode produces correct cloze tokens."
+  (let* ((masks (list (list :type 'rect :ordinal 1
+                            :x 240 :y 14 :width 217 :height 123
+                            :fill "#FFEBA2")))
+         (cloze (emacs-anki-io--generate-builtin-cloze masks "ao")))
+    (should (string-match-p "{{c1::image-occlusion:rect:" cloze))
+    (should (string-match-p "left=240" cloze))
+    (should (string-match-p "width=217" cloze))
+    (should-not (string-match-p "hideinactive" cloze))))
+
+(ert-deftest emacs-anki-io-generate-builtin-cloze-oa-mode ()
+  "generate-builtin-cloze oa mode adds hideinactive=0."
+  (let* ((masks (list (list :type 'rect :ordinal 1
+                            :x 10 :y 10 :width 50 :height 50
+                            :fill "#FFEBA2")))
+         (cloze (emacs-anki-io--generate-builtin-cloze masks "oa")))
+    (should (string-match-p "hideinactive=0" cloze))))
+
+;; Round-trips
+
+(ert-deftest emacs-anki-io-ioe-round-trip ()
+  "IOE SVG parse then generate preserves mask count and geometry."
+  (let* ((svg emacs-anki-io--test-svg-rects)
+         (parsed (emacs-anki-io--parse-ioe-svg svg))
+         (masks (plist-get parsed :masks))
+         (mode (or (plist-get parsed :mode) "ao"))
+         (uuid (or (plist-get parsed :uuid) "testid"))
+         (w (plist-get parsed :image-width))
+         (h (plist-get parsed :image-height))
+         (svgs (emacs-anki-io--generate-mask-svgs masks mode uuid w h)))
+    (should (= (length svgs) (length masks)))
+    ;; Each entry has :original :question :answer
+    (dolist (entry svgs)
+      (let ((data (cdr entry)))
+        (should (stringp (plist-get data :original)))
+        (should (stringp (plist-get data :question)))
+        (should (stringp (plist-get data :answer)))))))
+
+(ert-deftest emacs-anki-io-builtin-round-trip ()
+  "Built-in cloze parse then generate preserves mask count."
+  (let* ((cloze (concat "{{c1::image-occlusion:rect:left=240:top=14:width=217:height=123:fill=#ffeba2}}"
+                        "{{c2::image-occlusion:rect:left=100:top=50:width=80:height=60:fill=#ffeba2}}"))
+         (parsed (emacs-anki-io--parse-builtin-cloze cloze))
+         (masks (plist-get parsed :masks))
+         (mode (plist-get parsed :mode))
+         (regen (emacs-anki-io--generate-builtin-cloze masks mode)))
+    (should (= (length masks) 2))
+    (should (string-match-p "{{c1::image-occlusion:rect:" regen))
+    (should (string-match-p "{{c2::image-occlusion:rect:" regen))))
+
+;; Note type specs
+
+(ert-deftest emacs-anki-io-note-type-spec-builtin ()
+  (let ((spec (emacs-anki-io-note-type-spec 'builtin)))
+    (should (equal (alist-get 'name spec) "Image Occlusion"))
+    (should (equal (alist-get 'type spec) "cloze"))
+    (should (member "Occlusion" (alist-get 'fields spec)))
+    (should (member "Image" (alist-get 'fields spec)))))
+
+(ert-deftest emacs-anki-io-note-type-spec-ioe ()
+  (let ((spec (emacs-anki-io-note-type-spec 'ioe)))
+    (should (equal (alist-get 'name spec) "Image Occlusion Enhanced"))
+    (should (equal (alist-get 'type spec) "basic"))
+    (should (member "Question Mask" (alist-get 'fields spec)))
+    (should (member "Answer Mask" (alist-get 'fields spec)))
+    (should (= (length (alist-get 'fields spec)) 11))))
+
+;; SVG compositing
+
+(ert-deftest emacs-anki-io-composite-svg-question-ao ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "ao" 1 nil)))
+    (should (string-match-p "file:///tmp/test.png" svg))
+    (should (string-match-p "#FF7E7E" svg))
+    (should (string-match-p "#FFEBA2" svg))))
+
+(ert-deftest emacs-anki-io-composite-svg-answer-ao ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "ao" 1 t)))
+    (should-not (string-match-p "x=\"10\"" svg))
+    (should (string-match-p "x=\"200\"" svg))))
+
+(ert-deftest emacs-anki-io-composite-svg-question-oa ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "oa" 1 nil)))
+    (should (string-match-p "x=\"10\"" svg))
+    (should-not (string-match-p "x=\"200\"" svg))))
+
+(ert-deftest emacs-anki-io-composite-svg-answer-oa ()
+  (let* ((masks '((:type rect :x 10 :y 20 :width 100 :height 50)
+                  (:type rect :x 200 :y 30 :width 80 :height 40)))
+         (svg (emacs-anki-io--composite-svg "/tmp/test.png" 800 600 masks "oa" 1 t)))
+    (should-not (string-match-p "<rect" svg))))
+
+;; Format detection
+(ert-deftest emacs-anki-io-family-p-detects-io ()
+  (should (emacs-anki-io--family-p '((noteType . "Image Occlusion Enhanced"))))
+  (should (emacs-anki-io--family-p '((noteType . "Image Occlusion"))))
+  (should-not (emacs-anki-io--family-p '((noteType . "Basic")))))
+
+(ert-deftest emacs-anki-io-detect-format ()
+  (should (eq (emacs-anki-io--detect-format '((noteType . "Image Occlusion Enhanced"))) 'ioe))
+  (should (eq (emacs-anki-io--detect-format '((noteType . "Image Occlusion"))) 'builtin)))
+
+(ert-deftest emacs-anki-io-extract-img-src ()
+  (should (equal (emacs-anki-io--extract-img-src "<img src=\"test.png\" />") "test.png"))
+  (should-not (emacs-anki-io--extract-img-src nil)))
+
+;; Org mask block parsing
+(ert-deftest emacs-anki-io-parse-org-masks-block ()
+  (let ((block "(:id 1 :type rect :x 10 :y 20 :width 100 :height 50)\n (:id 2 :type ellipse :cx 500 :cy 400 :rx 80 :ry 40 :label \"hint\")"))
+    (let ((result (emacs-anki-io--parse-org-masks-block block)))
+      (should (= (length result) 2))
+      (should (eq (plist-get (car result) :type) 'rect))
+      (should (equal (plist-get (cadr result) :label) "hint")))))
+
+;;; IO Editor tests
+
+(ert-deftest emacs-anki-io-editor-create-rect ()
+  (let ((mask (emacs-anki-io-editor--create-shape 'rect 10 20 110 70)))
+    (should (equal (plist-get mask :type) 'rect))
+    (should (equal (plist-get mask :x) 10))
+    (should (equal (plist-get mask :y) 20))
+    (should (equal (plist-get mask :width) 100))
+    (should (equal (plist-get mask :height) 50))))
+
+(ert-deftest emacs-anki-io-editor-create-ellipse ()
+  (let ((mask (emacs-anki-io-editor--create-shape 'ellipse 100 200 260 280)))
+    (should (equal (plist-get mask :type) 'ellipse))
+    (should (equal (plist-get mask :cx) 180.0))
+    (should (equal (plist-get mask :cy) 240.0))
+    (should (equal (plist-get mask :rx) 80.0))
+    (should (equal (plist-get mask :ry) 40.0))))
+
+(ert-deftest emacs-anki-io-editor-path-points-to-d ()
+  (let ((d (emacs-anki-io-editor--points-to-svg-d '((10 . 20) (30 . 40) (50 . 20)))))
+    (should (equal d "M10,20 L30,40 L50,20 Z"))))
+
+(ert-deftest emacs-anki-io-editor-hit-test-rect ()
+  (let ((emacs-anki-io-editor--masks
+         '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50)
+           (:id 2 :type rect :x 200 :y 30 :width 80 :height 40))))
+    (should (equal (plist-get (emacs-anki-io-editor--hit-test 50 40) :id) 1))
+    (should (equal (plist-get (emacs-anki-io-editor--hit-test 220 50) :id) 2))
+    (should-not (emacs-anki-io-editor--hit-test 500 500))))
+
+(ert-deftest emacs-anki-io-editor-move-mask ()
+  (let ((moved (emacs-anki-io-editor--move-mask
+                '(:id 1 :type rect :x 10 :y 20 :width 100 :height 50) 5 -3)))
+    (should (equal (plist-get moved :x) 15))
+    (should (equal (plist-get moved :y) 17))))
+
+(ert-deftest emacs-anki-io-editor-undo-redo ()
+  (with-temp-buffer
+    (let ((emacs-anki-io-editor--masks nil)
+          (emacs-anki-io-editor--undo-stack nil)
+          (emacs-anki-io-editor--redo-stack nil)
+          (emacs-anki-io-editor--overlay nil)
+          (emacs-anki-io-editor--selected nil))
+      ;; Stub render to avoid needing overlay
+      (cl-letf (((symbol-function 'emacs-anki-io-editor--render) #'ignore))
+        (emacs-anki-io-editor--push-undo)
+        (push '(:id 1 :type rect :x 0 :y 0 :width 10 :height 10)
+              emacs-anki-io-editor--masks)
+        (should (= (length emacs-anki-io-editor--masks) 1))
+        (emacs-anki-io-editor--undo)
+        (should (= (length emacs-anki-io-editor--masks) 0))
+        (emacs-anki-io-editor--redo)
+        (should (= (length emacs-anki-io-editor--masks) 1))))))
+
+(ert-deftest emacs-anki-io-editor-finish-rejects-empty ()
+  (with-temp-buffer
+    (let ((emacs-anki-io-editor--masks nil))
+      (should-error (emacs-anki-io-editor-finish) :type 'user-error))))
+
+;; Integration: org heading generation
+(ert-deftest emacs-anki-io-insert-org-heading ()
+  "Verify org heading generation produces valid structure."
+  (with-temp-buffer
+    (org-mode)
+    (let ((masks '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50)
+                   (:id 2 :type ellipse :cx 300 :cy 200 :rx 50 :ry 30))))
+      (emacs-anki-io--insert-org-heading "/tmp/test.png" masks "ao")
+      (goto-char (point-min))
+      (should (search-forward "ANKI_NOTE_TYPE:" nil t))
+      (should (search-forward "ANKI_DECK:" nil t))
+      (should (search-forward "ANKI_STYLE: image-occlusion" nil t))
+      (should (search-forward "ANKI_IO_MODE: ao" nil t))
+      (should (search-forward "ANKI_IO_IMAGE: /tmp/test.png" nil t))
+      (should (search-forward "#+begin_io_masks" nil t))
+      (should (search-forward ":type rect" nil t)))))
+
+;; Full round-trip: IOE parse -> generate -> parse
+(ert-deftest emacs-anki-io-full-ioe-round-trip ()
+  "Full round-trip: masks -> SVG -> parse -> verify."
+  (let* ((masks '((:id 1 :type rect :x 240.8 :y 14.2 :width 217.6 :height 123.5)
+                  (:id 2 :type ellipse :cx 500 :cy 400 :rx 80 :ry 40)))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "roundtrip" 1449 674))
+         (orig-svg (plist-get (cdr (car svgs)) :original))
+         (parsed (emacs-anki-io--parse-ioe-svg orig-svg))
+         (parsed-masks (plist-get parsed :masks)))
+    (should (= (length parsed-masks) 2))
+    (should (eq (plist-get (car parsed-masks) :type) 'rect))
+    (should (eq (plist-get (cadr parsed-masks) :type) 'ellipse))
+    (should (equal (plist-get parsed :mode) "ao"))
+    (should (= (plist-get parsed :image-width) 1449))))
+
+(ert-deftest emacs-anki-io-editor-mask-bounds-rect ()
+  (let ((bounds (emacs-anki-io-editor--mask-bounds
+                 '(:type rect :x 10 :y 20 :width 100 :height 50))))
+    (should (equal bounds '(10 20 100 50)))))
+
+(ert-deftest emacs-anki-io-editor-mask-bounds-ellipse ()
+  (let ((bounds (emacs-anki-io-editor--mask-bounds
+                 '(:type ellipse :cx 100 :cy 200 :rx 50 :ry 30))))
+    (should (equal bounds '(50 170 100 60)))))
+
+(ert-deftest emacs-anki-io-editor-resize-rect ()
+  "Resize rect via SE handle drag."
+  (let ((mask '(:id 1 :type rect :x 10 :y 20 :width 100 :height 50)))
+    (let ((resized (emacs-anki-io-editor--resize-mask mask 'se 110 70 150 90)))
+      (should (equal (plist-get resized :x) 10))
+      (should (equal (plist-get resized :y) 20))
+      (should (equal (plist-get resized :width) 140))
+      (should (equal (plist-get resized :height) 70)))))
+
+(ert-deftest emacs-anki-io-file-uri-encodes-spaces ()
+  (should (equal (emacs-anki-io--file-uri "/path/with spaces/img.png")
+                 "file:///path/with%20spaces/img.png"))
+  (should (equal (emacs-anki-io--file-uri "/simple/path.png")
+                 "file:///simple/path.png")))
+
+(ert-deftest emacs-anki-io-mask-bounding-box-rect ()
+  (should (equal (emacs-anki-io--mask-bounding-box
+                  '(:type rect :x 10 :y 20 :width 100 :height 50))
+                 '(10 20 110 70))))
+
+(ert-deftest emacs-anki-io-mask-bounding-box-ellipse ()
+  (should (equal (emacs-anki-io--mask-bounding-box
+                  '(:type ellipse :cx 100 :cy 200 :rx 50 :ry 30))
+                 '(50 170 150 230))))
+
+(ert-deftest emacs-anki-io-mask-bounding-box-group ()
+  (let ((box (emacs-anki-io--mask-bounding-box
+              '(:type group :children
+                ((:type rect :x 10 :y 20 :width 100 :height 50)
+                 (:type rect :x 200 :y 30 :width 80 :height 40))))))
+    (should (equal (nth 0 box) 10))
+    (should (equal (nth 1 box) 20))
+    (should (equal (nth 2 box) 280))
+    (should (equal (nth 3 box) 70))))
+
+(ert-deftest emacs-anki-io-group-svg-generation ()
+  (let* ((masks '((:id 1 :type group :children
+                   ((:type rect :x 10 :y 20 :width 100 :height 50)
+                    (:type rect :x 200 :y 30 :width 80 :height 40)))))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "grptest" 800 600)))
+    ;; Should not be empty
+    (should svgs)
+    ;; Original SVG should contain <g> group
+    (let ((orig (plist-get (cdr (car svgs)) :original)))
+      (should (string-match-p "<g id=" orig)))))
+
+(ert-deftest emacs-anki-io-builtin-cloze-path-conversion ()
+  "Path masks should produce bounding-box rect params in built-in cloze."
+  (let* ((masks '((:type path :d "M10,20 L110,20 L110,70 L10,70 Z" :fill "#FFEBA2")))
+         (cloze (emacs-anki-io--generate-builtin-cloze masks "ao")))
+    (should (string-match-p "left=" cloze))
+    (should (string-match-p "width=" cloze))))
+
+(ert-deftest emacs-anki-io-label-preservation ()
+  "Labels should appear as <text> elements with fill #000."
+  (let* ((masks '((:id 1 :type rect :x 10 :y 20 :width 100 :height 50 :label "A")))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "lbltest" 800 600)))
+    (should svgs)
+    (let ((orig (plist-get (cdr (car svgs)) :original)))
+      (should (string-match-p "<text" orig))
+      (should (string-match-p "fill=\"#000\"" orig))
+      (should (string-match-p ">A</text>" orig)))))
+
+(ert-deftest emacs-anki-io-editor-parse-path-d ()
+  (let ((points (emacs-anki-io-editor--parse-path-d "M10,20 L30,40 L50,20 Z")))
+    (should (= (length points) 3))
+    (should (equal (car points) '(10 . 20)))
+    (should (equal (cadr points) '(30 . 40)))))
+
+(ert-deftest emacs-anki-io-editor-mask-bounds-path ()
+  (let ((mask '(:type path :points ((10 . 20) (50 . 60) (30 . 10)))))
+    (let ((bounds (emacs-anki-io-editor--mask-bounds mask)))
+      (should (equal (nth 0 bounds) 10))
+      (should (equal (nth 1 bounds) 10))
+      (should (equal (nth 2 bounds) 40))
+      (should (equal (nth 3 bounds) 50)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
