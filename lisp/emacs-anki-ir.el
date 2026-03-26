@@ -166,8 +166,9 @@ Returns org-id of created heading."
       (unless (bolp) (insert "\n"))
       (insert "* " (or title "Untitled") "\n")
       (forward-line -1)
-      ;; Set org-id to match Anki's OrgID
+      ;; Set org-id to match Anki's OrgID and register in org-id-locations
       (org-entry-put nil "ID" org-id)
+      (org-id-add-location org-id (buffer-file-name))
       ;; Set all IR properties from Anki fields
       (org-entry-put nil "ANKI_IR_TYPE" (or ir-type "article"))
       (org-entry-put nil "ANKI_IR_ID" (number-to-string card-id))
@@ -316,7 +317,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
              :queue queue
              :current-index 0
              :started-at (current-time)
-             :stats '(:articles-read 0 :extracts-made 0 :clozes-made 0)
+             :stats (list :articles-read 0 :extracts-read 0 :extracts-made 0 :clozes-made 0 :qas-made 0)
              :later-queue nil))
       (message "[IR] Session started: %d cards" (length queue))
       (emacs-anki-ir--present-card (nth 0 queue)))))
