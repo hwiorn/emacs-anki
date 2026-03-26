@@ -39,6 +39,8 @@
   "Preview shape plist during drag.")
 (defvar-local emacs-anki-io-editor--scale 1.0
   "Display scale factor.")
+(defvar-local emacs-anki-io-editor--initial-scale 1.0
+  "Initial scale factor computed to fit window.")
 (defvar-local emacs-anki-io-editor--path-points nil
   "List of (x . y) points for path tool.")
 (defvar-local emacs-anki-io-editor--move-start nil
@@ -469,15 +471,16 @@ If ORDINAL is a positive integer, render a number badge on the mask."
           (push (format "<circle cx=\"%s\" cy=\"%s\" r=\"4\" fill=\"#0066FF\"/>"
                         (car p) (cdr p))
                 ui-parts))))
-    ;; Minimap: show when zoomed in (scale > initial or > 1.0)
+    ;; Minimap: always show in top-left so it's visible when zoomed
     (let* ((minimap-w 160)
            (minimap-h (round (* minimap-w (/ (float h) w))))
            (mini-scale (/ (float minimap-w) w))
-           (show-minimap (> emacs-anki-io-editor--scale 1.0))
+           (zoomed-p (> emacs-anki-io-editor--scale
+                        (* emacs-anki-io-editor--initial-scale 1.05)))
            (minimap-svg
-            (when show-minimap
-              (let* ((mx (- w minimap-w 10))   ;; position: right margin
-                     (my (- h minimap-h 10))   ;; position: bottom margin
+            (when zoomed-p
+              (let* ((mx 10)   ;; position: top-left
+                     (my 10)
                      ;; Mask outlines in minimap
                      (mini-masks
                       (mapconcat
@@ -1168,6 +1171,7 @@ CALLBACK is called with (masks mode) on finish."
             emacs-anki-io-editor--image-width img-w
             emacs-anki-io-editor--image-height img-h
             emacs-anki-io-editor--scale scale
+            emacs-anki-io-editor--initial-scale scale
             emacs-anki-io-editor--masks
             (mapcar (lambda (m)
                       (if (and (eq (plist-get m :type) 'path)
