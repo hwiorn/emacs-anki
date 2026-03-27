@@ -4,7 +4,10 @@
       "command": "npx",
       "args": [
         "-y", "@keegancsmith/emacs-mcp-server"
-      ]
+      ],
+      "env": {
+        "EMACS_SOCKET_NAME": "/home/timlee/.config/doom/lisp/emacs-anki/.run/vanilla-server/emacs-anki-vanilla"
+      }
     }
   }
 }

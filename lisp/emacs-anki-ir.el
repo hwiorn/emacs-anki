@@ -1351,9 +1351,10 @@ Reports mismatches: missing meta cards, orphaned properties, field differences."
                      org-items)))))))
     ;; Phase 2: Fetch Anki-side IR cards
     (condition-case err
-        (setq anki-cards (emacs-anki-ir--rpc "browser_search"
-                                          `((query . ,(format "\"deck:%s\"" emacs-anki-ir-deck)))
-                                          30))
+        (setq anki-cards (alist-get 'rows
+                                    (emacs-anki-ir--rpc "browser_search"
+                                                     `((query . ,(format "\"deck:%s\"" emacs-anki-ir-deck)))
+                                                     30)))
       (error (push (format "Bridge error: %s" (error-message-string err)) issues)))
     ;; Phase 3: Cross-reference
     ;; Check org items have corresponding Anki cards

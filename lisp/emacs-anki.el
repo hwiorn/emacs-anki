@@ -7421,15 +7421,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-image-occlusion)
 
 ;; Incremental Reading
-;;;###autoload (autoload 'emacs-anki-ir-read "emacs-anki-ir" "Start IR reading session." t)
-;;;###autoload (autoload 'emacs-anki-ir-import-file "emacs-anki-ir" "Import file as IR article." t)
-;;;###autoload (autoload 'emacs-anki-ir-import-url "emacs-anki-ir" "Import URL as IR article." t)
-;;;###autoload (autoload 'emacs-anki-ir-import-region "emacs-anki-ir" "Import region as IR article." t)
-;;;###autoload (autoload 'emacs-anki-ir-import-buffer "emacs-anki-ir" "Import buffer as IR article." t)
-;;;###autoload (autoload 'emacs-anki-ir-import-noter "emacs-anki-ir" "Register org-noter heading as IR article." t)
-;;;###autoload (autoload 'emacs-anki-ir-reactivate "emacs-anki-ir" "Reactivate done/dismissed IR item." t)
-;;;###autoload (autoload 'emacs-anki-ir-read-articles "emacs-anki-ir" "Start IR session with articles only." t)
-;;;###autoload (autoload 'emacs-anki-ir-read-extracts "emacs-anki-ir" "Start IR session with extracts only." t)
+(require 'emacs-anki-ir)
 
 ;;;###autoload
 (defun emacs-anki-ir--fetch-due-cards ()
