@@ -8,6 +8,11 @@
 
 (require 'emacs-anki-ir-backend)
 
+;; Forward declarations to avoid free-variable warnings
+(defvar emacs-anki-ir--session)
+(declare-function emacs-anki-ir-session-current-card "emacs-anki-ir-state")
+(declare-function emacs-anki-ir--rpc "emacs-anki-ir")
+
 (defface emacs-anki-ir-epub-highlight-face
   '((((class color) (background light))
      :background "#ffffcc" :extend t)
@@ -71,12 +76,29 @@
     ov))
 
 (cl-defmethod emacs-anki-ir-backend-set-read-point ((_backend (eql emacs-anki-ir-backend-epub)) position)
-  "Set read-point for EPUB."
-  (or position (emacs-anki-ir-backend-get-position 'emacs-anki-ir-backend-epub)))
+  "Set read-point for EPUB. Stored in IR Meta card."
+  (let ((pos (or position (emacs-anki-ir-backend-get-position 'emacs-anki-ir-backend-epub))))
+    (when (and (bound-and-true-p emacs-anki-ir--session)
+               (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+      (let ((note-id (alist-get 'noteId
+                       (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
+        (when note-id
+          (condition-case nil
+              (emacs-anki-ir--rpc "note_update"
+                               `((noteId . ,note-id)
+                                 (fields . ((IRReadPoint . ,pos))))
+                               10)
+            (error nil)))))
+    pos))
 
 (cl-defmethod emacs-anki-ir-backend-get-read-point ((_backend (eql emacs-anki-ir-backend-epub)))
-  "Get read-point for EPUB."
-  nil)
+  "Get read-point from IR Meta card fields."
+  (when (and (bound-and-true-p emacs-anki-ir--session)
+             (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+    (let* ((fields (alist-get 'fields
+                     (emacs-anki-ir-session-current-card emacs-anki-ir--session)))
+           (rp (alist-get 'IRReadPoint fields)))
+      (when (and rp (not (string-empty-p rp))) rp))))
 
 (cl-defmethod emacs-anki-ir-backend-split-points ((_backend (eql emacs-anki-ir-backend-epub)))
   "Return chapter indices as split points."

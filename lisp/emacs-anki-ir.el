@@ -338,6 +338,14 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   "Return non-nil if PATH is a PDF file."
   (and path (equal (file-name-extension path) "pdf")))
 
+(defun emacs-anki-ir--epub-source-p (path)
+  "Return non-nil if PATH is an EPUB file."
+  (and path (equal (file-name-extension path) "epub")))
+
+(defun emacs-anki-ir--non-org-source-p (path)
+  "Return non-nil if PATH is a non-org source file (PDF, EPUB, etc.)."
+  (and path (member (file-name-extension path) '("pdf" "epub"))))
+
 (defun emacs-anki-ir--notes-buffer ()
   "Return the org notes buffer for the current IR session card.
 For PDF sources, this is the per-article org file.  For org sources, it's the source itself."
@@ -348,18 +356,18 @@ For PDF sources, this is the per-article org file.  For org sources, it's the so
         (when-let* ((marker (org-id-find org-id 'marker)))
           (marker-buffer marker))))))
 
-(defun emacs-anki-ir--open-pdf-side-by-side (pdf-path card)
-  "Open PDF-PATH alongside the org notes buffer.
+(defun emacs-anki-ir--open-source-side-by-side (source-path card)
+  "Open SOURCE-PATH (PDF, EPUB, etc.) alongside the org notes buffer.
 Splits the main editing area (preserving side windows like the sidebar)
-to produce a 3-pane layout: sidebar | PDF | org notes."
+to produce a 3-pane layout: sidebar | source | org notes."
   (let ((org-buf (current-buffer))
         (read-point (alist-get 'IRReadPoint (alist-get 'fields card))))
-    ;; Use the current window (showing org notes) for PDF, then split right
+    ;; Use the current window (showing org notes) for source, then split right
     ;; for org notes.  Do NOT call delete-other-windows — that would destroy
     ;; the sidebar side-window.
-    (find-file pdf-path)
-    (let ((pdf-buf (current-buffer)))
-      ;; Navigate to read-point page
+    (find-file source-path)
+    (let ((source-buf (current-buffer)))
+      ;; Navigate to read-point page (PDF only)
       (when (and read-point (not (string-empty-p read-point))
                  (fboundp 'pdf-view-goto-page))
         (let ((page (string-to-number (car (split-string read-point "|")))))
@@ -368,8 +376,13 @@ to produce a 3-pane layout: sidebar | PDF | org notes."
       ;; such as the IR sidebar are untouched)
       (let ((org-win (split-window-right)))
         (set-window-buffer org-win org-buf)
-        ;; Keep focus on PDF for reading
-        (select-window (get-buffer-window pdf-buf))))))
+        ;; Keep focus on source for reading
+        (select-window (get-buffer-window source-buf))))))
+
+(defun emacs-anki-ir--open-pdf-side-by-side (pdf-path card)
+  "Open PDF-PATH alongside the org notes buffer.
+Alias for `emacs-anki-ir--open-source-side-by-side' for backward compatibility."
+  (emacs-anki-ir--open-source-side-by-side pdf-path card))
 
 ;;; Present card (Task 4: simplified -- just open org heading, no property pulls)
 
@@ -404,10 +417,10 @@ All scheduling state is read from the card alist, not org properties."
                (buffer-file-name) read-point))
             ;; Restore highlight/ignore overlays
             (emacs-anki-ir-backend-org-restore-overlays)
-            ;; Open PDF source in side window if applicable
+            ;; Open source file (PDF, EPUB, etc.) in side window if applicable
             (let ((source (emacs-anki-ir--source-path-from-card card)))
-              (when (emacs-anki-ir--pdf-source-p source)
-                (emacs-anki-ir--open-pdf-side-by-side source card)))
+              (when (emacs-anki-ir--non-org-source-p source)
+                (emacs-anki-ir--open-source-side-by-side source card)))
             (emacs-anki-ir-reading-mode 1)
             (setq header-line-format
                   '(:eval (emacs-anki-ir--header-line))))

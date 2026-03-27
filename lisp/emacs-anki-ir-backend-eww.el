@@ -9,6 +9,11 @@
 (require 'emacs-anki-ir-backend)
 (require 'eww)
 
+;; Forward declarations to avoid free-variable warnings
+(defvar emacs-anki-ir--session)
+(declare-function emacs-anki-ir-session-current-card "emacs-anki-ir-state")
+(declare-function emacs-anki-ir--rpc "emacs-anki-ir")
+
 (defface emacs-anki-ir-eww-highlight-face
   '((((class color) (background light))
      :background "#ffffcc" :extend t)
@@ -73,12 +78,29 @@
     ov))
 
 (cl-defmethod emacs-anki-ir-backend-set-read-point ((_backend (eql emacs-anki-ir-backend-eww)) position)
-  "Set read-point for EWW."
-  (or position (emacs-anki-ir-backend-get-position 'emacs-anki-ir-backend-eww)))
+  "Set read-point for EWW. Stored in IR Meta card."
+  (let ((pos (or position (emacs-anki-ir-backend-get-position 'emacs-anki-ir-backend-eww))))
+    (when (and (bound-and-true-p emacs-anki-ir--session)
+               (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+      (let ((note-id (alist-get 'noteId
+                       (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
+        (when note-id
+          (condition-case nil
+              (emacs-anki-ir--rpc "note_update"
+                               `((noteId . ,note-id)
+                                 (fields . ((IRReadPoint . ,pos))))
+                               10)
+            (error nil)))))
+    pos))
 
 (cl-defmethod emacs-anki-ir-backend-get-read-point ((_backend (eql emacs-anki-ir-backend-eww)))
-  "Get read-point for EWW."
-  nil)
+  "Get read-point from IR Meta card fields."
+  (when (and (bound-and-true-p emacs-anki-ir--session)
+             (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+    (let* ((fields (alist-get 'fields
+                     (emacs-anki-ir-session-current-card emacs-anki-ir--session)))
+           (rp (alist-get 'IRReadPoint fields)))
+      (when (and rp (not (string-empty-p rp))) rp))))
 
 (cl-defmethod emacs-anki-ir-backend-split-points ((_backend (eql emacs-anki-ir-backend-eww)))
   "Return positions of horizontal rules as split points."
