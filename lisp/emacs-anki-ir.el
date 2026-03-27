@@ -1,8 +1,14 @@
 ;;; emacs-anki-ir.el --- Incremental reading for emacs-anki -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; SuperMemo-grade incremental reading where Org stores content/metadata
-;; and Anki serves as an invisible SRS scheduling engine.
+;; SuperMemo-grade incremental reading with a 2-layer architecture:
+;; - Content layer: Org headings synced to Anki via existing emacs-anki push/pull
+;; - Scheduling layer: Anki IR Meta cards (invisible to user, SRS + tree only)
+;;
+;; v2: Zero ANKI_IR_* org properties.  Extracts/clozes use only standard
+;; emacs-anki properties: ID, ANKI_NOTE_ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS.
+;; SRS state lives ONLY in Anki IR Meta cards.  Grading updates Anki via RPC,
+;; never writes org properties.  Per-article file organization.
 
 ;;; Code:
 
@@ -36,21 +42,10 @@ Returns result on success, nil on error (with user message)."
   "Amount to change priority with +/- keys."
   :type 'integer :group 'emacs-anki-ir)
 
-(defcustom emacs-anki-ir-inbox-file "~/org/ir/inbox.org"
-  "Default article import target file."
-  :type 'file :group 'emacs-anki-ir)
-
 (defcustom emacs-anki-ir-directory "~/org/ir/"
-  "IR files base directory."
+  "IR files base directory.
+Each imported article creates a separate .org file here."
   :type 'directory :group 'emacs-anki-ir)
-
-(defcustom emacs-anki-ir-import-target 'inbox
-  "Import target strategy.
-`inbox' — always append to inbox file.
-`in-place' — add IR properties to current org file."
-  :type '(choice (const :tag "Inbox file" inbox)
-                 (const :tag "In-place" in-place))
-  :group 'emacs-anki-ir)
 
 (defcustom emacs-anki-ir-base-directories '("~/org/" "~/papers/" "~/books/")
   "Directories to search for source files."
@@ -106,116 +101,33 @@ Caches result to avoid redundant RPC calls within a session."
     (setq emacs-anki-ir--meta-model-ensured t))
   t)
 
-;;; Sync: push org state to Anki, pull Anki state to org
+;;; Slug helper (Task 1)
 
-(defun emacs-anki-ir--push-state-to-anki (card)
-  "Push current org heading's IR state to the Anki meta card fields.
-CARD is the card alist with at minimum 'noteId."
-  (let ((note-id (alist-get 'noteId card)))
-    (when note-id
-      (emacs-anki-ir--rpc "note_update"
-                       `((noteId . ,note-id)
-                         (fields . ((IRPriority . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50"))
-                                    (IRInterval . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_INTERVAL") "1.0"))
-                                    (IRAFactor . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_A_FACTOR") "2.0"))
-                                    (IRReviewCount . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_REVIEW_COUNT") "0"))
-                                    (IRStatus . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_STATUS") "active"))
-                                    (IRReadPoint . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_READ_POINT") "")))))
-                       10))))
-
-(defun emacs-anki-ir--pull-or-create-org-heading (card)
-  "Ensure org heading exists for CARD, creating from Anki fields if needed.
-Returns the org-id, or nil if failed."
-  (let* ((fields (alist-get 'fields card))
-         (org-id (alist-get 'OrgID fields))
-         (marker (org-id-find org-id 'marker)))
-    (if marker
-        ;; Org heading exists — update from Anki (Anki is authority)
-        (progn
-          (with-current-buffer (marker-buffer marker)
-            (goto-char marker)
-            (emacs-anki-ir--update-org-from-anki-fields fields))
-          org-id)
-      ;; Org heading not found — create from Anki fields
-      (emacs-anki-ir--create-org-from-anki card))))
-
-(defun emacs-anki-ir--update-org-from-anki-fields (fields)
-  "Update current org heading's IR properties from Anki FIELDS alist."
-  (let ((props '(("ANKI_IR_PRIORITY" . "IRPriority")
-                 ("ANKI_IR_INTERVAL" . "IRInterval")
-                 ("ANKI_IR_A_FACTOR" . "IRAFactor")
-                 ("ANKI_IR_REVIEW_COUNT" . "IRReviewCount")
-                 ("ANKI_IR_STATUS" . "IRStatus")
-                 ("ANKI_IR_READ_POINT" . "IRReadPoint"))))
-    (dolist (prop props)
-      (let ((val (alist-get (intern (cdr prop)) fields)))
-        (when (and val (not (string-empty-p val)))
-          (org-entry-put nil (car prop) val))))))
-
-(defun emacs-anki-ir--create-org-from-anki (card)
-  "Create org heading from Anki meta card CARD data.
-Returns org-id of created heading."
-  (let* ((fields (alist-get 'fields card))
-         (ir-type (alist-get 'IRType fields))
-         (title (alist-get 'Title fields))
-         (org-id (alist-get 'OrgID fields))
-         (content (alist-get 'Content fields))
-         (card-id (alist-get 'cardId card))
-         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
-    (with-current-buffer buf
-      (goto-char (point-max))
-      (unless (bolp) (insert "\n"))
-      (insert "* " (or title "Untitled") "\n")
-      (forward-line -1)
-      ;; Set org-id to match Anki's OrgID and register in org-id-locations
-      (org-entry-put nil "ID" org-id)
-      (org-id-add-location org-id (buffer-file-name))
-      ;; Set all IR properties from Anki fields
-      (org-entry-put nil "ANKI_IR_TYPE" (or ir-type "article"))
-      (org-entry-put nil "ANKI_IR_ID" (number-to-string card-id))
-      (emacs-anki-ir--update-org-from-anki-fields fields)
-      ;; Set reference fields
-      (let ((ref-title (alist-get 'RefTitle fields))
-            (ref-author (alist-get 'RefAuthor fields))
-            (ref-source (alist-get 'RefSource fields))
-            (source-path (alist-get 'SourcePath fields)))
-        (when (and ref-title (not (string-empty-p ref-title)))
-          (org-entry-put nil "ANKI_IR_REF_TITLE" ref-title))
-        (when (and ref-author (not (string-empty-p ref-author)))
-          (org-entry-put nil "ANKI_IR_REF_AUTHOR" ref-author))
-        (when (and ref-source (not (string-empty-p ref-source)))
-          (org-entry-put nil "ANKI_IR_REF_SOURCE" ref-source))
-        (when (and source-path (not (string-empty-p source-path)))
-          (org-entry-put nil "ANKI_IR_SOURCE" source-path)
-          (org-entry-put nil "NOTER_DOCUMENT" source-path)))
-      ;; Insert content body if present
-      (org-end-of-meta-data t)
-      (when (and content (not (string-empty-p content)))
-        (insert "#+BEGIN_QUOTE\n" content "\n#+END_QUOTE\n"))
-      (save-buffer)
-      org-id)))
+(defun emacs-anki-ir--title-to-slug (title)
+  "Convert TITLE to a filesystem-safe slug.
+Downcases, replaces non-alphanumeric runs with hyphens, trims, truncates to 60."
+  (let ((slug (downcase title)))
+    (setq slug (replace-regexp-in-string "[^a-z0-9]+" "-" slug))
+    (setq slug (replace-regexp-in-string "^-+\\|-+$" "" slug))
+    (truncate-string-to-width slug 60 nil nil "")))
 
 ;;; Meta card creation helper
 
 (defun emacs-anki-ir--create-meta-card (org-id ir-type title &optional fields-extra)
   "Create an IR meta card in Anki and return the card ID.
-Stores all scheduling state in Anki fields for multi-device sync.
-ORG-ID is the org-id UUID. IR-TYPE is \"article\" or \"extract\".
-TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fields."
+Stores all scheduling state in Anki fields.
+ORG-ID is the org-id UUID.  IR-TYPE is \"article\" or \"extract\".
+TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fields."
   (emacs-anki-ir--ensure-meta-model)
   (let* ((fields `((IRType . ,ir-type)
                    (Title . ,title)
                    (OrgID . ,org-id)
-                   (IRPriority . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY")
-                                      (number-to-string emacs-anki-ir-default-priority)))
-                   (IRInterval . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_INTERVAL")
-                                      (number-to-string emacs-anki-ir-initial-interval)))
-                   (IRAFactor . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_A_FACTOR")
-                                     (number-to-string emacs-anki-ir-default-a-factor)))
-                   (IRReviewCount . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_REVIEW_COUNT") "0"))
-                   (IRStatus . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_STATUS") "active"))
-                   (IRCreated . ,(or (emacs-anki-ir-state--get-prop "ANKI_IR_CREATED")
-                                     (format-time-string "%Y-%m-%d")))))
+                   (IRPriority . ,(number-to-string emacs-anki-ir-default-priority))
+                   (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
+                   (IRAFactor . ,(number-to-string emacs-anki-ir-default-a-factor))
+                   (IRReviewCount . "0")
+                   (IRStatus . "active")
+                   (IRCreated . ,(format-time-string "%Y-%m-%d"))))
          (fields (append fields (or fields-extra nil)))
          (result (emacs-anki-ir--rpc "note_create"
                                   `((deck . ,emacs-anki-ir-deck)
@@ -226,6 +138,42 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
     ;; Extract card ID from result (note_create returns noteId + cardIds)
     (let ((card-ids (alist-get 'cardIds result)))
       (when card-ids (car card-ids)))))
+
+;;; Card field helpers (v2: read scheduling state from card alist)
+
+(defun emacs-anki-ir--card-field (card field-name)
+  "Get FIELD-NAME string value from CARD's fields alist."
+  (let ((fields (alist-get 'fields card)))
+    (alist-get (intern field-name) fields)))
+
+(defun emacs-anki-ir--card-interval (card)
+  "Get current interval from CARD as float."
+  (let ((val (emacs-anki-ir--card-field card "IRInterval")))
+    (if (and val (not (string-empty-p val)))
+        (string-to-number val)
+      emacs-anki-ir-initial-interval)))
+
+(defun emacs-anki-ir--card-a-factor (card)
+  "Get current A-factor from CARD as float."
+  (let ((val (emacs-anki-ir--card-field card "IRAFactor")))
+    (if (and val (not (string-empty-p val)))
+        (string-to-number val)
+      emacs-anki-ir-default-a-factor)))
+
+(defun emacs-anki-ir--card-review-count (card)
+  "Get review count from CARD as integer."
+  (let ((val (emacs-anki-ir--card-field card "IRReviewCount")))
+    (if (and val (not (string-empty-p val)))
+        (string-to-number val)
+      0)))
+
+(defun emacs-anki-ir--card-note-id (card)
+  "Get noteId from CARD."
+  (alist-get 'noteId card))
+
+(defun emacs-anki-ir--card-org-id (card)
+  "Get OrgID from CARD's fields."
+  (emacs-anki-ir--card-field card "OrgID"))
 
 ;;; Session
 
@@ -268,8 +216,8 @@ TITLE is the display title. FIELDS-EXTRA is an optional alist of additional fiel
 
 (defun emacs-anki-ir--build-queue ()
   "Fetch due cards, enrich meta cards from Anki fields, sort, return queue.
-Reads priority and metadata from Anki card fields directly — no org-id-find
-needed. Org headings are created/updated later in `--present-card'."
+Reads priority and metadata from Anki card fields directly -- no org-id-find
+needed.  Org headings are opened later in `--present-card'."
   (let ((raw-cards (emacs-anki-ir--fetch-due-cards))
         enriched)
     (dolist (card raw-cards)
@@ -351,15 +299,14 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (emacs-anki-ir-read "extract"))
 
 (defun emacs-anki-ir--advance ()
-  "Advance to next card in queue. Skips content cards."
-  (emacs-anki-ir-state--flush)
+  "Advance to next card in queue.  Skips content cards."
   (when-let* ((session emacs-anki-ir--session))
     (let* ((idx (1+ (emacs-anki-ir-session-current-index session)))
            (queue (emacs-anki-ir-session-queue session)))
       ;; Skip content cards iteratively
       (while (and (< idx (length queue))
                   (eq (emacs-anki-ir--classify-card (nth idx queue)) 'content))
-        (message "[IR] Skipping content card %d/%d — review via M-x emacs-anki-study"
+        (message "[IR] Skipping content card %d/%d -- review via M-x emacs-anki-study"
                  (1+ idx) (length queue))
         (cl-incf idx))
       (if (< idx (length queue))
@@ -368,7 +315,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
             (emacs-anki-ir--present-card (nth idx queue))
             (when (require 'emacs-anki-ir-dashboard nil t)
               (emacs-anki-ir-dashboard-sidebar-refresh)))
-        ;; Queue exhausted — check later-queue
+        ;; Queue exhausted -- check later-queue
         (let ((later (emacs-anki-ir-session-later-queue session)))
           (if later
               (progn
@@ -379,8 +326,11 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
                 (emacs-anki-ir--advance))
             (emacs-anki-ir--end-session)))))))
 
+;;; Present card (Task 4: simplified -- just open org heading, no property pulls)
+
 (defun emacs-anki-ir--present-card (card)
-  "Present CARD: pull/create org heading for meta cards."
+  "Present CARD: find org heading via OrgID and open it.
+All scheduling state is read from the card alist, not org properties."
   (let ((session emacs-anki-ir--session))
     (setf (emacs-anki-ir-session-current-card session) card)
     ;; Disable reading-mode in previous buffer before switching
@@ -389,37 +339,34 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
         (with-current-buffer prev-buf
           (when emacs-anki-ir-reading-mode
             (emacs-anki-ir-reading-mode -1)))))
-    ;; Only meta cards reach here (content cards filtered by --advance)
-    (let ((org-id (emacs-anki-ir--pull-or-create-org-heading card)))
-      (if org-id
-          (let ((marker (org-id-find org-id 'marker)))
-            (if marker
-                (let ((buf (marker-buffer marker)))
-                  (setf (emacs-anki-ir-session-current-buffer session) buf)
-                  (switch-to-buffer buf)
-                  (goto-char marker)
-                  (org-show-subtree)
-                  (recenter 0)
-                  (setf (emacs-anki-ir-session-current-backend session)
-                        (emacs-anki-ir-backend--current))
-                  ;; Restore read-point if one exists
-                  (when-let* ((read-point (emacs-anki-ir-backend-get-read-point
-                                           (emacs-anki-ir-session-current-backend session))))
-                    (emacs-anki-ir-backend-open
-                     (emacs-anki-ir-session-current-backend session)
-                     (buffer-file-name) read-point))
-                  ;; Restore highlight/ignore overlays
-                  (emacs-anki-ir-backend-org-restore-overlays)
-                  (emacs-anki-ir-reading-mode 1)
-                  (setq header-line-format
-                        '(:eval (emacs-anki-ir--header-line))))
-              (message "[IR] Org heading not found after pull, skipping")
-              (emacs-anki-ir--advance)))
-        (message "[IR] Failed to pull/create org heading, skipping")
+    ;; Find org heading by OrgID from card fields
+    (let* ((org-id (emacs-anki-ir--card-org-id card))
+           (marker (when org-id (org-id-find org-id 'marker))))
+      (if marker
+          (let ((buf (marker-buffer marker)))
+            (setf (emacs-anki-ir-session-current-buffer session) buf)
+            (switch-to-buffer buf)
+            (goto-char marker)
+            (org-show-subtree)
+            (recenter 0)
+            (setf (emacs-anki-ir-session-current-backend session)
+                  (emacs-anki-ir-backend--current))
+            ;; Restore read-point if one exists
+            (when-let* ((read-point (emacs-anki-ir-backend-get-read-point
+                                     (emacs-anki-ir-session-current-backend session))))
+              (emacs-anki-ir-backend-open
+               (emacs-anki-ir-session-current-backend session)
+               (buffer-file-name) read-point))
+            ;; Restore highlight/ignore overlays
+            (emacs-anki-ir-backend-org-restore-overlays)
+            (emacs-anki-ir-reading-mode 1)
+            (setq header-line-format
+                  '(:eval (emacs-anki-ir--header-line))))
+        (message "[IR] Org heading not found for OrgID %s, skipping" (or org-id "nil"))
         (emacs-anki-ir--advance)))))
 
 (defun emacs-anki-ir--end-session ()
-  "Display statistics buffer, flush buffers, restore window config, clear session."
+  "Display statistics buffer, restore window config, clear session."
   (when emacs-anki-ir--session
     ;; Disable reading mode in current buffer tracked by session
     (when-let* ((buf (emacs-anki-ir-session-current-buffer emacs-anki-ir--session)))
@@ -427,7 +374,6 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
         (with-current-buffer buf
           (when emacs-anki-ir-reading-mode
             (emacs-anki-ir-reading-mode -1)))))
-    (emacs-anki-ir-state--flush)
     (let* ((session emacs-anki-ir--session)
            (started (emacs-anki-ir-session-started-at session))
            (stats (emacs-anki-ir-session-stats session))
@@ -469,7 +415,8 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
 ;;; Header line
 
 (defun emacs-anki-ir--header-line ()
-  "Return header line format for IR reading mode."
+  "Return header line format for IR reading mode.
+Reads all state from the card alist, not org properties."
   (when emacs-anki-ir--session
     (let* ((session emacs-anki-ir--session)
            (card (emacs-anki-ir-session-current-card session))
@@ -478,7 +425,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
            (ir-type (or (alist-get 'irType card) "?"))
            (priority (or (alist-get 'irPriority card) "?"))
            (count (or (alist-get 'irReviewCount card) 0))
-           (ref-title (or (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE") "")))
+           (ref-title (or (emacs-anki-ir--card-field card "RefTitle") "")))
       (format " [IR] %s %d/%d | Pri:%s | Rev:%s%s "
               (capitalize ir-type) idx total priority count
               (if (string-empty-p ref-title) ""
@@ -495,7 +442,7 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (define-key map (kbd "C-c i q") #'emacs-anki-ir-qa)
     (define-key map (kbd "C-c i h") #'emacs-anki-ir-highlight)
     (define-key map (kbd "C-c i x") #'emacs-anki-ir-ignore)
-    ;; Grading — frequent, use C-c + single key
+    ;; Grading -- frequent, use C-c + single key
     (define-key map (kbd "C-c g") #'emacs-anki-ir-good)
     (define-key map (kbd "C-c a") #'emacs-anki-ir-again)
     (define-key map (kbd "C-c l") #'emacs-anki-ir-later-today)
@@ -530,22 +477,38 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
       (setq header-line-format '(:eval (emacs-anki-ir--header-line)))
     (setq header-line-format nil)))
 
-;;; Grading
+;;; Grading (Task 3: Anki RPC only, no org property writes)
+
+(defun emacs-anki-ir--update-meta-card-fields (card fields-alist)
+  "Update Anki IR Meta card for CARD with FIELDS-ALIST via RPC."
+  (when-let* ((note-id (emacs-anki-ir--card-note-id card)))
+    (emacs-anki-ir--rpc "note_update"
+                     `((noteId . ,note-id)
+                       (fields . ,fields-alist))
+                     10)))
 
 (defun emacs-anki-ir-good ()
-  "Grade Good: grow interval, advance to next card."
+  "Grade Good: grow interval, advance to next card.
+Calculates new interval from card alist fields.  Updates Anki via RPC only."
   (interactive)
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session)))
-    ;; Update org state
-    (let ((new-interval (emacs-anki-ir-state--record-good)))
+    ;; Calculate new scheduling values from card fields
+    (let* ((interval (emacs-anki-ir--card-interval card))
+           (a-factor (emacs-anki-ir--card-a-factor card))
+           (review-count (emacs-anki-ir--card-review-count card))
+           (new-interval (* interval a-factor))
+           (new-count (1+ review-count)))
+      ;; Update IR Meta card fields in Anki
+      (emacs-anki-ir--update-meta-card-fields
+       card
+       `((IRInterval . ,(number-to-string new-interval))
+         (IRReviewCount . ,(number-to-string new-count))))
       ;; Set due date in Anki
       (emacs-anki-ir--rpc "cards_set_due_date"
                        `((cardIds . (,(alist-get 'cardId card)))
                          (days . ,(number-to-string (ceiling new-interval))))
                        10))
-    ;; Push updated state to Anki meta card fields
-    (emacs-anki-ir--push-state-to-anki card)
     ;; Increment session stats
     (let ((stats (emacs-anki-ir-session-stats session))
           (type (alist-get 'irType card)))
@@ -554,21 +517,24 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
         (plist-put stats :articles-read (1+ (or (plist-get stats :articles-read) 0))))
        ((equal type "extract")
         (plist-put stats :extracts-read (1+ (or (plist-get stats :extracts-read) 0))))))
-    (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
 (defun emacs-anki-ir-again ()
-  "Grade Again: short interval, advance."
+  "Grade Again: short interval, advance.
+Updates Anki via RPC only."
   (interactive)
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session)))
-    (let ((again-days (emacs-anki-ir-state--record-again)))
+    (let ((review-count (emacs-anki-ir--card-review-count card)))
+      ;; Update IR Meta card fields in Anki
+      (emacs-anki-ir--update-meta-card-fields
+       card
+       `((IRReviewCount . ,(number-to-string (1+ review-count)))))
+      ;; Set due date to again-interval
       (emacs-anki-ir--rpc "cards_set_due_date"
                        `((cardIds . (,(alist-get 'cardId card)))
-                         (days . ,(number-to-string again-days)))
+                         (days . ,(number-to-string emacs-anki-ir-again-interval)))
                        10))
-    ;; Push updated state to Anki meta card fields
-    (emacs-anki-ir--push-state-to-anki card)
     ;; Increment session stats
     (let ((stats (emacs-anki-ir-session-stats session))
           (type (alist-get 'irType card)))
@@ -577,7 +543,6 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
         (plist-put stats :articles-read (1+ (or (plist-get stats :articles-read) 0))))
        ((equal type "extract")
         (plist-put stats :extracts-read (1+ (or (plist-get stats :extracts-read) 0))))))
-    (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
 (defun emacs-anki-ir-later-today ()
@@ -588,36 +553,33 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (push card (emacs-anki-ir-session-later-queue session))
     (emacs-anki-ir--advance)))
 
-;;; Lifecycle actions
+;;; Lifecycle actions (Task 3: RPC only)
 
 (defun emacs-anki-ir-done ()
-  "Mark article Done: suspend meta card, preserve children."
+  "Mark article Done: suspend meta card, preserve children.
+Updates Anki via RPC only."
   (interactive)
   (when (y-or-n-p "Mark as Done (suspend card, keep children)? ")
     (when-let* ((session emacs-anki-ir--session)
                 (card (emacs-anki-ir-session-current-card session)))
-      (emacs-anki-ir-state--set-status "done")
+      (emacs-anki-ir--update-meta-card-fields card '((IRStatus . "done")))
       (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
-      ;; Push updated state to Anki meta card fields
-      (emacs-anki-ir--push-state-to-anki card)
-      (emacs-anki-ir-state--mark-dirty)
       (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-dismiss ()
-  "Dismiss: suspend meta card, no further value."
+  "Dismiss: suspend meta card, no further value.
+Updates Anki via RPC only."
   (interactive)
   (when (y-or-n-p "Dismiss (suspend card, no further value)? ")
     (when-let* ((session emacs-anki-ir--session)
                 (card (emacs-anki-ir-session-current-card session)))
-      (emacs-anki-ir-state--set-status "dismissed")
+      (emacs-anki-ir--update-meta-card-fields card '((IRStatus . "dismissed")))
       (emacs-anki-ir--rpc "cards_suspend" `((cardIds . (,(alist-get 'cardId card)))) 10)
-      ;; Push updated state to Anki meta card fields
-      (emacs-anki-ir--push-state-to-anki card)
-      (emacs-anki-ir-state--mark-dirty)
       (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-postpone ()
-  "Postpone to future date."
+  "Postpone to future date.
+Updates Anki via RPC only."
   (interactive)
   (when-let* ((session emacs-anki-ir--session)
               (card (emacs-anki-ir-session-current-card session))
@@ -626,41 +588,41 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
                      `((cardIds . (,(alist-get 'cardId card)))
                        (days . ,(number-to-string days)))
                      10)
-    (emacs-anki-ir--push-state-to-anki card)
-    (emacs-anki-ir-state--mark-dirty)
     (emacs-anki-ir--advance)))
 
 ;;;###autoload
 (defun emacs-anki-ir-reactivate ()
   "Reactivate a done or dismissed IR article/extract.
 Unsuspends the Anki meta card and sets status back to active.
-Works from any org heading with ANKI_IR_ID, not just during IR sessions."
+Looks up the meta card by OrgID of the current heading."
   (interactive)
-  (let ((ir-id (org-entry-get nil "ANKI_IR_ID"))
-        (status (org-entry-get nil "ANKI_IR_STATUS")))
-    (unless ir-id
-      (user-error "No ANKI_IR_ID at current heading"))
-    (unless (member status '("done" "dismissed"))
-      (user-error "Status is '%s', not done or dismissed" status))
-    (let ((card-id (string-to-number ir-id)))
-      (emacs-anki-ir--rpc "cards_unsuspend" `((cardIds . (,card-id))) 10)
-      ;; Set due to today so it appears in next session
-      (emacs-anki-ir--rpc "cards_set_due_date" `((cardIds . (,card-id)) (days . "0")) 10)
-      (emacs-anki-ir-state--set-status "active")
-      ;; Push updated status to Anki via push-state-to-anki
-      (when-let* ((card-info (emacs-anki-ir--rpc "browser_card"
-                                                  `((cardId . ,card-id))
-                                                  10))
-                  (_valid (listp card-info))
-                  (note-id (alist-get 'noteId card-info)))
-        (emacs-anki-ir--push-state-to-anki `((noteId . ,note-id))))
-      (emacs-anki-ir-state--mark-dirty)
-      (message "Reactivated: %s" (org-get-heading t t t t)))))
+  (let* ((org-id (org-entry-get nil "ID"))
+         (ir-cards (when org-id
+                     (emacs-anki-ir--rpc "browser_search"
+                                      `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
+                                                          emacs-anki-ir-deck org-id)))
+                                      10)))
+         (rows (alist-get 'rows ir-cards))
+         (card (car rows)))
+    (unless card
+      (user-error "No IR Meta card found for this heading"))
+    (let* ((fields (alist-get 'fields card))
+           (status (alist-get 'IRStatus fields)))
+      (unless (member status '("done" "dismissed"))
+        (user-error "Status is '%s', not done or dismissed" status))
+      (let ((card-id (alist-get 'cardId card)))
+        (emacs-anki-ir--rpc "cards_unsuspend" `((cardIds . (,card-id))) 10)
+        (emacs-anki-ir--rpc "cards_set_due_date" `((cardIds . (,card-id)) (days . "0")) 10)
+        (emacs-anki-ir--update-meta-card-fields card '((IRStatus . "active")))
+        (message "Reactivated: %s" (org-get-heading t t t t))))))
 
-;;; Actions — extract, cloze, QA, highlight, ignore, priority, navigation
+;;; Actions -- extract, cloze, QA (Task 2: standard emacs-anki notes)
 
 (defun emacs-anki-ir-extract ()
-  "Extract selected region as child extract."
+  "Extract selected region as child extract.
+Creates a child org heading with standard emacs-anki properties
+\(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
+No ANKI_IR_* properties are written."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
   (when-let* ((session emacs-anki-ir--session)
@@ -668,40 +630,52 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
               (backend (emacs-anki-ir-session-current-backend session))
               (text (emacs-anki-ir-backend-get-region-text backend))
               (source-ref (emacs-anki-ir-backend-get-source-ref backend)))
-    ;; Create org extract subtree
-    (let ((child-id (emacs-anki-ir-state--create-extract text (plist-get source-ref :page))))
+    (let* ((parent-org-id (org-entry-get nil "ID"))
+           (parent-priority (or (alist-get 'irPriority card) emacs-anki-ir-default-priority))
+           (child-priority (max 0 (- parent-priority emacs-anki-ir-extract-priority-boost)))
+           (title (truncate-string-to-width
+                   (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
+           child-id)
+      ;; Create child heading with standard emacs-anki properties
+      (save-excursion
+        (let ((level (1+ (org-outline-level))))
+          (org-end-of-subtree t t)
+          (unless (bolp) (insert "\n"))
+          (insert (make-string level ?*) " " title "\n")
+          (forward-line -1)
+          (setq child-id (emacs-anki-ir-state--ensure-id))
+          (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+          (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
+          (org-entry-put nil "ANKI_TAGS" "ir")
+          ;; Insert body
+          (org-end-of-meta-data t)
+          (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))
       (when child-id
-        ;; Create Anki meta card
-        (let* ((title (truncate-string-to-width
-                       (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
-               (parent-org-id (org-entry-get nil "ID"))
-               (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE"))
-               (ref-author (emacs-anki-ir-state--get-prop "ANKI_IR_REF_AUTHOR"))
-               (ref-source (emacs-anki-ir-state--get-prop "ANKI_IR_REF_SOURCE"))
-               (card-id (emacs-anki-ir--create-meta-card
-                         child-id "extract" title
-                         `((ParentOrgID . ,parent-org-id)
-                           (Content . ,text)
-                           (RefTitle . ,(or ref-title ""))
-                           (RefAuthor . ,(or ref-author ""))
-                           (RefSource . ,(or ref-source ""))))))
-          (when card-id
-            ;; Write back card ID to the extract heading
-            (save-excursion
-              (when-let* ((marker (org-id-find child-id 'marker)))
-                (goto-char marker)
-                (emacs-anki-ir-state--set-prop "ANKI_IR_ID"
-                                               (number-to-string card-id))))
-            ;; Set initial due date
+        ;; Create IR Meta card with scheduling state
+        (let* ((ref-title (or (emacs-anki-ir--card-field card "RefTitle") ""))
+               (ref-author (or (emacs-anki-ir--card-field card "RefAuthor") ""))
+               (ref-source (or (emacs-anki-ir--card-field card "RefSource") ""))
+               (meta-card-id (emacs-anki-ir--create-meta-card
+                              child-id "extract" title
+                              `((ParentOrgID . ,(or parent-org-id ""))
+                                (Content . ,text)
+                                (IRPriority . ,(number-to-string child-priority))
+                                (IRInterval . ,(number-to-string emacs-anki-ir-extract-initial-interval))
+                                (RefTitle . ,ref-title)
+                                (RefAuthor . ,ref-author)
+                                (RefSource . ,ref-source)))))
+          (when meta-card-id
+            ;; Set initial due date for the meta card
             (emacs-anki-ir--rpc "cards_set_due_date"
-                             `((cardIds . (,card-id))
+                             `((cardIds . (,meta-card-id))
                                (days . ,(number-to-string (ceiling emacs-anki-ir-extract-initial-interval))))
                              10)))
         ;; Highlight extracted region in source
         (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
         ;; Update read-point
         (emacs-anki-ir-backend-set-read-point backend nil)
-        (emacs-anki-ir-state--mark-dirty)
+        ;; Save the buffer
+        (when (buffer-file-name) (save-buffer))
         ;; Increment session stats
         (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
           (plist-put stats :extracts-made (1+ (or (plist-get stats :extracts-made) 0))))
@@ -721,50 +695,53 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                 (backend (emacs-anki-ir-session-current-backend session))
                 (text (emacs-anki-ir-backend-get-region-text backend))
                 (source-ref (emacs-anki-ir-backend-get-source-ref backend)))
-      (let ((child-id (emacs-anki-ir-state--create-extract text (plist-get source-ref :page))))
+      (let* ((parent-org-id (org-entry-get nil "ID"))
+             (title (truncate-string-to-width
+                     (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
+             child-id)
+        ;; Create child heading with standard emacs-anki properties
+        (save-excursion
+          (let ((level (1+ (org-outline-level))))
+            (org-end-of-subtree t t)
+            (unless (bolp) (insert "\n"))
+            (insert (make-string level ?*) " " title "\n")
+            (forward-line -1)
+            (setq child-id (emacs-anki-ir-state--ensure-id))
+            (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+            (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
+            (org-entry-put nil "ANKI_TAGS" "ir")
+            (org-end-of-meta-data t)
+            (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))
         (when child-id
-          ;; Override priority and interval on the child heading
-          (save-excursion
-            (when-let* ((marker (org-id-find child-id 'marker)))
-              (goto-char marker)
-              (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY"
-                                             (number-to-string priority))
-              (emacs-anki-ir-state--set-prop "ANKI_IR_INTERVAL"
-                                             (number-to-string interval))))
-          ;; Create Anki meta card
-          (let* ((title (truncate-string-to-width
-                         (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
-                 (parent-org-id (org-entry-get nil "ID"))
-                 (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE"))
-                 (ref-author (emacs-anki-ir-state--get-prop "ANKI_IR_REF_AUTHOR"))
-                 (ref-source (emacs-anki-ir-state--get-prop "ANKI_IR_REF_SOURCE"))
-                 (card-id (emacs-anki-ir--create-meta-card
-                           child-id "extract" title
-                           `((ParentOrgID . ,parent-org-id)
-                             (Content . ,text)
-                             (RefTitle . ,(or ref-title ""))
-                             (RefAuthor . ,(or ref-author ""))
-                             (RefSource . ,(or ref-source ""))))))
-            (when card-id
-              (save-excursion
-                (when-let* ((marker (org-id-find child-id 'marker)))
-                  (goto-char marker)
-                  (emacs-anki-ir-state--set-prop "ANKI_IR_ID"
-                                                 (number-to-string card-id))))
+          ;; Create IR Meta card with explicit priority/interval
+          (let* ((ref-title (or (emacs-anki-ir--card-field card "RefTitle") ""))
+                 (ref-author (or (emacs-anki-ir--card-field card "RefAuthor") ""))
+                 (ref-source (or (emacs-anki-ir--card-field card "RefSource") ""))
+                 (meta-card-id (emacs-anki-ir--create-meta-card
+                                child-id "extract" title
+                                `((ParentOrgID . ,(or parent-org-id ""))
+                                  (Content . ,text)
+                                  (IRPriority . ,(number-to-string priority))
+                                  (IRInterval . ,(number-to-string interval))
+                                  (RefTitle . ,ref-title)
+                                  (RefAuthor . ,ref-author)
+                                  (RefSource . ,ref-source)))))
+            (when meta-card-id
               (emacs-anki-ir--rpc "cards_set_due_date"
-                               `((cardIds . (,card-id))
+                               `((cardIds . (,meta-card-id))
                                  (days . ,(number-to-string (ceiling interval))))
                                10)))
           (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
           (emacs-anki-ir-backend-set-read-point backend nil)
-          (emacs-anki-ir-state--mark-dirty)
+          (when (buffer-file-name) (save-buffer))
           (deactivate-mark)
           (message "Scheduled extract created (P:%d I:%.1f): %s"
                    priority interval
                    (truncate-string-to-width text 40 nil nil "...")))))))
 
 (defun emacs-anki-ir-cloze ()
-  "Create cloze card from selected region."
+  "Create cloze card from selected region.
+Creates child heading with ANKI_NOTE_TYPE=Cloze.  NO IR Meta card."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
   (when-let* ((session emacs-anki-ir--session)
@@ -775,9 +752,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
            (cloze-text (replace-regexp-in-string
                         (regexp-quote keyword)
                         (format "{{c1::%s}}" keyword)
-                        text t t))
-           (parent-id (org-entry-get nil "ID"))
-           (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE")))
+                        text t t)))
       ;; Create cloze subtree under current heading
       (save-excursion
         (let ((level (1+ (org-outline-level))))
@@ -786,17 +761,14 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (insert (make-string level ?*) " Cloze: "
                   (truncate-string-to-width keyword 50 nil nil "...") "\n")
           (forward-line -1)
+          (emacs-anki-ir-state--ensure-id)
           (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
           (org-entry-put nil "ANKI_NOTE_TYPE" "Cloze")
           (org-entry-put nil "ANKI_TAGS" "ir")
-          (when parent-id
-            (org-entry-put nil "ANKI_IR_FROM" parent-id))
-          (when ref-title
-            (org-entry-put nil "ANKI_IR_REF_TITLE" ref-title))
           (org-end-of-meta-data t)
           (insert cloze-text "\n")))
       (emacs-anki-ir-backend-set-read-point backend nil)
-      (emacs-anki-ir-state--mark-dirty)
+      (when (buffer-file-name) (save-buffer))
       ;; Increment session stats
       (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
         (plist-put stats :clozes-made (1+ (or (plist-get stats :clozes-made) 0))))
@@ -806,15 +778,15 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
       (message "Cloze created for: %s" keyword))))
 
 (defun emacs-anki-ir-qa ()
-  "Create Q/A card from selected region."
+  "Create Q/A card from selected region.
+Creates child heading with ANKI_NOTE_TYPE=Basic, Front/Back subheadings.
+NO IR Meta card."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
   (when-let* ((session emacs-anki-ir--session)
               (backend (emacs-anki-ir-session-current-backend session))
               (answer-text (emacs-anki-ir-backend-get-region-text backend)))
-    (let* ((question (read-string "Question: "))
-           (parent-id (org-entry-get nil "ID"))
-           (ref-title (emacs-anki-ir-state--get-prop "ANKI_IR_REF_TITLE")))
+    (let* ((question (read-string "Question: ")))
       (save-excursion
         (let ((level (1+ (org-outline-level))))
           (org-end-of-subtree t t)
@@ -822,16 +794,13 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
           (insert (make-string level ?*) " QA: "
                   (truncate-string-to-width question 50 nil nil "...") "\n")
           (forward-line -1)
+          (emacs-anki-ir-state--ensure-id)
           (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
           (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
           (org-entry-put nil "ANKI_TAGS" "ir")
-          (when parent-id
-            (org-entry-put nil "ANKI_IR_FROM" parent-id))
-          (when ref-title
-            (org-entry-put nil "ANKI_IR_REF_TITLE" ref-title))
           (org-end-of-meta-data t)
           (insert "** Front\n" question "\n** Back\n" answer-text "\n")))
-      (emacs-anki-ir-state--mark-dirty)
+      (when (buffer-file-name) (save-buffer))
       ;; Increment session stats
       (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
         (plist-put stats :qas-made (1+ (or (plist-get stats :qas-made) 0))))
@@ -849,7 +818,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
     (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
     (emacs-anki-ir-backend-set-read-point backend nil)
     (emacs-anki-ir-backend-org-save-overlays)
-    (emacs-anki-ir-state--mark-dirty)
+    (when (buffer-file-name) (save-buffer))
     (deactivate-mark)
     (message "Highlighted")))
 
@@ -861,7 +830,7 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
                             (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
     (emacs-anki-ir-backend-ignore-region backend (region-beginning) (region-end))
     (emacs-anki-ir-backend-org-save-overlays)
-    (emacs-anki-ir-state--mark-dirty)
+    (when (buffer-file-name) (save-buffer))
     (deactivate-mark)
     (message "Ignored")))
 
@@ -883,30 +852,47 @@ With prefix arg FORCE, always set (update) the read-point."
                                     (emacs-anki-ir-backend-get-read-point backend))
       ;; Set new/update read-point
       (emacs-anki-ir-backend-set-read-point backend nil)
-      (emacs-anki-ir-state--mark-dirty)
+      (when (buffer-file-name) (save-buffer))
       (message "Read-point %s" (if force "updated" "set")))))
 
 (defun emacs-anki-ir-read-point-clear ()
   "Clear read-point."
   (interactive)
   (org-entry-delete nil "ANKI_IR_READ_POINT")
-  (emacs-anki-ir-state--mark-dirty)
+  (when (buffer-file-name) (save-buffer))
   (message "Read-point cleared"))
 
 (defun emacs-anki-ir-open-source ()
-  "Open the original source file."
+  "Open the original source file.
+Looks for #+SOURCE: file keyword in the buffer."
   (interactive)
-  (let ((source (emacs-anki-ir-state--get-prop "ANKI_IR_SOURCE")))
+  (let ((source (save-excursion
+                  (goto-char (point-min))
+                  (when (re-search-forward "^#\\+SOURCE:[ \t]+\\(.+\\)" nil t)
+                    (string-trim (match-string 1))))))
     (if source
-        (find-file source)
+        (find-file (expand-file-name source))
       (message "No source file linked"))))
 
 (defun emacs-anki-ir-locate-children ()
-  "Display tree of child extracts/clozes in a dedicated buffer."
+  "Display tree of child extracts/clozes in a dedicated buffer.
+Uses org heading hierarchy (children are subheadings)."
   (interactive)
-  (let* ((id (org-entry-get nil "ID"))
-         (title (org-get-heading t t t t))
-         (children (when id (emacs-anki-ir-state--find-children-in-buffer id))))
+  (let* ((title (org-get-heading t t t t))
+         (children nil))
+    ;; Collect direct child headings
+    (save-excursion
+      (let ((parent-level (org-outline-level)))
+        (org-end-of-meta-data t)
+        (while (and (outline-next-heading)
+                    (> (org-outline-level) parent-level))
+          (when (= (org-outline-level) (1+ parent-level))
+            (push (list :id (org-entry-get nil "ID")
+                        :title (org-get-heading t t t t)
+                        :type (org-entry-get nil "ANKI_NOTE_TYPE")
+                        :point (point))
+                  children)))))
+    (setq children (nreverse children))
     (if (not children)
         (message "No children found")
       (let ((buf (get-buffer-create "*IR Tree*")))
@@ -916,10 +902,9 @@ With prefix arg FORCE, always set (update) the read-point."
             (org-mode)
             (insert (format "* Children of: %s\n\n" title))
             (dolist (child children)
-              (insert (format "** [%s] %s (P:%s)\n"
+              (insert (format "** [%s] %s\n"
                               (or (plist-get child :type) "?")
-                              (plist-get child :title)
-                              (or (plist-get child :priority) "?")))
+                              (plist-get child :title)))
               (insert (format "   :PROPERTIES:\n   :ID: %s\n   :END:\n"
                               (or (plist-get child :id) ""))))
             (goto-char (point-min))
@@ -927,23 +912,37 @@ With prefix arg FORCE, always set (update) the read-point."
         (pop-to-buffer buf)))))
 
 (defun emacs-anki-ir-info ()
-  "Display metadata for current article/extract in a buffer."
+  "Display metadata for current article/extract.
+Shows org heading properties and card fields from session."
   (interactive)
-  (let* ((props '("ID" "ANKI_IR_ID" "ANKI_IR_TYPE" "ANKI_IR_STATUS"
-                  "ANKI_IR_PRIORITY" "ANKI_IR_INTERVAL" "ANKI_IR_A_FACTOR"
-                  "ANKI_IR_REVIEW_COUNT" "ANKI_IR_REF_TITLE" "ANKI_IR_REF_AUTHOR"
-                  "ANKI_IR_REF_SOURCE" "ANKI_IR_PARENT" "ANKI_IR_SOURCE"
-                  "ANKI_IR_READ_POINT" "ANKI_IR_CREATED"))
-         (heading (org-get-heading t t t t))
+  (let* ((heading (org-get-heading t t t t))
+         (card (when emacs-anki-ir--session
+                 (emacs-anki-ir-session-current-card emacs-anki-ir--session)))
+         (fields (when card (alist-get 'fields card)))
+         (org-props '("ID" "ANKI_NOTE_ID" "ANKI_DECK" "ANKI_NOTE_TYPE" "ANKI_TAGS"))
+         (meta-fields '("IRType" "Title" "OrgID" "ParentOrgID"
+                        "IRPriority" "IRInterval" "IRAFactor"
+                        "IRReviewCount" "IRStatus" "IRReadPoint" "IRCreated"
+                        "RefTitle" "RefAuthor" "RefSource" "SourcePath"))
          (buf (get-buffer-create "*IR Info*")))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert (format "IR Metadata: %s\n%s\n\n" heading (make-string 40 ?─)))
-        (dolist (p props)
+        ;; Org properties
+        (insert "Org Properties:\n")
+        (dolist (p org-props)
           (let ((v (org-entry-get nil p)))
             (when v
-              (insert (format "%-25s %s\n" (concat p ":") v)))))
+              (insert (format "  %-20s %s\n" (concat p ":") v)))))
+        ;; Anki IR Meta card fields
+        (when fields
+          (insert (format "\nAnki IR Meta Card (noteId: %s):\n"
+                          (or (alist-get 'noteId card) "?")))
+          (dolist (f meta-fields)
+            (let ((v (alist-get (intern f) fields)))
+              (when (and v (not (string-empty-p v)))
+                (insert (format "  %-20s %s\n" (concat f ":") v))))))
         (insert (format "\n%s\n" (make-string 40 ?─)))
         (goto-char (point-min))
         (special-mode)))
@@ -953,7 +952,7 @@ With prefix arg FORCE, always set (update) the read-point."
   "Skip to next card without grading.
 The current card remains at its Anki due date (will reappear tomorrow)."
   (interactive)
-  (message "[IR] Skipped — card stays due, will reappear next session")
+  (message "[IR] Skipped -- card stays due, will reappear next session")
   (emacs-anki-ir--advance))
 
 (defun emacs-anki-ir-previous ()
@@ -963,23 +962,19 @@ The current card remains at its Anki due date (will reappear tomorrow)."
     (when (> (emacs-anki-ir-session-current-index session) 0)
       (setf (emacs-anki-ir-session-current-index session)
             (max -1 (- (emacs-anki-ir-session-current-index session) 2)))  ;; -2 because advance will +1, clamped
-      (message "[IR] Going back — note: previous cards may already be graded")
+      (message "[IR] Going back -- note: previous cards may already be graded")
       (emacs-anki-ir--advance))))
 
 (defun emacs-anki-ir-goto-parent ()
-  "Navigate to parent article/extract."
+  "Navigate to parent article/extract.
+Uses org heading hierarchy (parent = enclosing heading)."
   (interactive)
-  (let ((parent-id (emacs-anki-ir-state--get-prop "ANKI_IR_PARENT")))
-    (if parent-id
-        (let ((marker (org-id-find parent-id 'marker)))
-          (if marker
-              (progn
-                (switch-to-buffer (marker-buffer marker))
-                (goto-char marker)
-                (org-show-subtree)
-                (recenter))
-            (user-error "Parent heading not found (ID: %s)" parent-id)))
-      (user-error "No parent — this is a top-level article"))))
+  (condition-case nil
+      (progn
+        (org-up-heading-safe)
+        (org-show-subtree)
+        (recenter))
+    (error (user-error "No parent -- this is a top-level heading"))))
 
 (defun emacs-anki-ir-menu ()
   "Show IR action menu with all available commands."
@@ -1024,7 +1019,7 @@ The current card remains at its Anki due date (will reappear tomorrow)."
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert "Incremental Reading — Key Bindings\n")
+        (insert "Incremental Reading -- Key Bindings\n")
         (insert (make-string 40 ?─) "\n\n")
         (insert "Quick menu:    `         (shows all actions)\n\n")
         (insert "READING:\n")
@@ -1062,31 +1057,39 @@ The current card remains at its Anki due date (will reappear tomorrow)."
   (when (y-or-n-p "Quit IR session? ")
     (emacs-anki-ir--end-session)))
 
+;;; Priority (Task 3: RPC only)
+
 (defun emacs-anki-ir-priority-up ()
-  "Increase priority (lower number)."
+  "Increase priority (lower number).
+Updates Anki IR Meta card via RPC only."
   (interactive)
-  (let* ((current (string-to-number (or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50")))
-         (new-val (max 0 (- current emacs-anki-ir-priority-step))))
-    (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
-    (when-let* ((card (and emacs-anki-ir--session
-                           (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
-      (setf (alist-get 'irPriority card) new-val))
-    (emacs-anki-ir-state--mark-dirty)
-    (force-mode-line-update)
-    (message "Priority: %d -> %d" current new-val)))
+  (when-let* ((session emacs-anki-ir--session)
+              (card (emacs-anki-ir-session-current-card session)))
+    (let* ((current (or (alist-get 'irPriority card) 50))
+           (new-val (max 0 (- current emacs-anki-ir-priority-step))))
+      ;; Update Anki
+      (emacs-anki-ir--update-meta-card-fields
+       card `((IRPriority . ,(number-to-string new-val))))
+      ;; Update in-memory card alist
+      (setf (alist-get 'irPriority card) new-val)
+      (force-mode-line-update)
+      (message "Priority: %d -> %d" current new-val))))
 
 (defun emacs-anki-ir-priority-down ()
-  "Decrease priority (higher number)."
+  "Decrease priority (higher number).
+Updates Anki IR Meta card via RPC only."
   (interactive)
-  (let* ((current (string-to-number (or (emacs-anki-ir-state--get-prop "ANKI_IR_PRIORITY") "50")))
-         (new-val (min 100 (+ current emacs-anki-ir-priority-step))))
-    (emacs-anki-ir-state--set-prop "ANKI_IR_PRIORITY" (number-to-string new-val))
-    (when-let* ((card (and emacs-anki-ir--session
-                           (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
-      (setf (alist-get 'irPriority card) new-val))
-    (emacs-anki-ir-state--mark-dirty)
-    (force-mode-line-update)
-    (message "Priority: %d -> %d" current new-val)))
+  (when-let* ((session emacs-anki-ir--session)
+              (card (emacs-anki-ir-session-current-card session)))
+    (let* ((current (or (alist-get 'irPriority card) 50))
+           (new-val (min 100 (+ current emacs-anki-ir-priority-step))))
+      ;; Update Anki
+      (emacs-anki-ir--update-meta-card-fields
+       card `((IRPriority . ,(number-to-string new-val))))
+      ;; Update in-memory card alist
+      (setf (alist-get 'irPriority card) new-val)
+      (force-mode-line-update)
+      (message "Priority: %d -> %d" current new-val))))
 
 ;;; Priority helper
 
@@ -1104,11 +1107,77 @@ The current card remains at its Anki due date (will reappear tomorrow)."
       (insert-file-contents-literally file)
       (secure-hash 'sha256 (current-buffer)))))
 
-;;; Import pipeline
+;;; Import pipeline (Task 1: per-article file, no inbox.org append)
+
+(defun emacs-anki-ir--create-article-file (title &optional source-path)
+  "Create a per-article org file in `emacs-anki-ir-directory'.
+TITLE is used for the slug and #+TITLE keyword.
+SOURCE-PATH is an optional path to the source document.
+Returns the new file path."
+  (let* ((slug (emacs-anki-ir--title-to-slug title))
+         (dir (file-name-as-directory (expand-file-name emacs-anki-ir-directory)))
+         (file-path (expand-file-name (concat slug ".org") dir)))
+    ;; Ensure directory exists
+    (unless (file-directory-p dir)
+      (make-directory dir t))
+    ;; Handle filename collision
+    (let ((counter 1))
+      (while (file-exists-p file-path)
+        (setq file-path (expand-file-name
+                         (format "%s-%d.org" slug counter) dir))
+        (cl-incf counter)))
+    ;; Create the file with keywords
+    (with-current-buffer (find-file-noselect file-path)
+      (insert "#+TITLE: " title "\n")
+      (when source-path
+        (insert "#+SOURCE: " source-path "\n"))
+      (insert "\n")
+      (save-buffer))
+    file-path))
+
+(defun emacs-anki-ir--import-create-article (title priority text
+                                             &optional source-path refs)
+  "Common import helper: create article file, IR Meta card, return file path.
+TITLE is the article title.  PRIORITY is 0-100.
+TEXT is the content body (may be nil for PDF/EPUB).
+SOURCE-PATH is optional path to source document.
+REFS is optional plist (:ref-title :ref-author :ref-source)."
+  (let* ((file-path (emacs-anki-ir--create-article-file title source-path))
+         (buf (find-file-noselect file-path))
+         org-id)
+    (with-current-buffer buf
+      (goto-char (point-max))
+      ;; Create article heading
+      (insert "* " title "\n")
+      (forward-line -1)
+      ;; Set standard org-id
+      (setq org-id (emacs-anki-ir-state--ensure-id))
+      ;; Insert body if present
+      (when text
+        (org-end-of-meta-data t)
+        (insert text "\n"))
+      (save-buffer))
+    ;; Create IR Meta card in Anki
+    (let* ((extra-fields
+            `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
+              (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
+              ,@(when source-path `((SourcePath . ,source-path)))
+              ,@(when text `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))
+              ,@(when (plist-get refs :ref-title) `((RefTitle . ,(plist-get refs :ref-title))))
+              ,@(when (plist-get refs :ref-author) `((RefAuthor . ,(plist-get refs :ref-author))))
+              ,@(when (plist-get refs :ref-source) `((RefSource . ,(plist-get refs :ref-source))))))
+           (card-id (emacs-anki-ir--create-meta-card org-id "article" title extra-fields)))
+      (when card-id
+        (emacs-anki-ir--rpc "cards_set_due_date"
+                         `((cardIds . (,card-id))
+                           (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
+                         10)))
+    file-path))
 
 ;;;###autoload
 (defun emacs-anki-ir-import-region ()
-  "Import selected region as a new IR article."
+  "Import selected region as a new IR article.
+Creates a per-article file in `emacs-anki-ir-directory'."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
   (let* ((text (buffer-substring-no-properties (region-beginning) (region-end)))
@@ -1117,150 +1186,139 @@ The current card remains at its Anki due date (will reappear tomorrow)."
                              (truncate-string-to-width
                               (replace-regexp-in-string "\n" " " text) 60 nil nil "...")))
          (priority (emacs-anki-ir--read-priority))
-         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
-    (with-current-buffer buf
-      (goto-char (point-max))
-      (unless (bolp) (insert "\n"))
-      (insert "* " title "\n")
-      (forward-line -1)
-      ;; Initialize IR properties
-      (let ((org-id (emacs-anki-ir-state--init-article
-                     title priority
-                     (when source-file
-                       (file-relative-name source-file emacs-anki-ir-directory))
-                     nil)))
-        ;; Insert body
-        (org-end-of-meta-data t)
-        (insert text "\n")
-        ;; Create Anki meta card
-        (org-back-to-heading t)
-        (let ((card-id (emacs-anki-ir--create-meta-card
-                        org-id "article" title
-                        `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
-          (when card-id
-            (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-            (emacs-anki-ir--rpc "cards_set_due_date"
-                             `((cardIds . (,card-id))
-                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                             10)))
-        (save-buffer)
-        (message "Imported article: %s" title)))))
+         (rel-source (when source-file
+                       (file-relative-name source-file emacs-anki-ir-directory)))
+         (file-path (emacs-anki-ir--import-create-article
+                     title priority text rel-source nil)))
+    (find-file file-path)
+    (message "Imported article: %s -> %s" title (file-name-nondirectory file-path))))
 
 ;;;###autoload
 (defun emacs-anki-ir-import-buffer ()
-  "Import current buffer as an IR article."
+  "Import current buffer as an IR article.
+For org files: adds #+IR_ARTICLE_ID in-place, creates IR Meta card.
+For other files: creates per-article org file."
   (interactive)
-  (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
-         (source-file (buffer-file-name))
+  (let* ((source-file (buffer-file-name))
+         (ext (when source-file (file-name-extension source-file)))
          (title (read-string "Article title: " (buffer-name)))
-         (priority (emacs-anki-ir--read-priority))
-         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
-    (with-current-buffer buf
-      (goto-char (point-max))
-      (unless (bolp) (insert "\n"))
-      (insert "* " title "\n")
-      (forward-line -1)
-      (let ((org-id (emacs-anki-ir-state--init-article
-                     title priority
-                     (when source-file
-                       (file-relative-name source-file emacs-anki-ir-directory))
-                     nil)))
-        (org-end-of-meta-data t)
-        (insert text "\n")
-        (org-back-to-heading t)
-        (let ((card-id (emacs-anki-ir--create-meta-card
-                        org-id "article" title
-                        `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
-          (when card-id
-            (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-            (emacs-anki-ir--rpc "cards_set_due_date"
-                             `((cardIds . (,card-id))
-                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                             10)))
-        (save-buffer)
-        (message "Imported buffer: %s" title)))))
+         (priority (emacs-anki-ir--read-priority)))
+    (if (equal ext "org")
+        ;; In-place import: add IR_ARTICLE_ID keyword, create IR Meta card
+        (let ((org-id (save-excursion
+                        (goto-char (point-min))
+                        (unless (org-at-heading-p) (outline-next-heading))
+                        (emacs-anki-ir-state--ensure-id))))
+          ;; Add #+IR_ARTICLE_ID keyword at top
+          (save-excursion
+            (goto-char (point-min))
+            (unless (re-search-forward "^#\\+IR_ARTICLE_ID:" nil t)
+              (goto-char (point-min))
+              ;; Insert after any existing keywords
+              (while (looking-at "^#\\+")
+                (forward-line 1))
+              (insert "#+IR_ARTICLE_ID: " org-id "\n")))
+          ;; Create IR Meta card
+          (let* ((extra-fields
+                  `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
+                    (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
+                    (SourcePath . ,(or source-file ""))))
+                 (card-id (emacs-anki-ir--create-meta-card org-id "article" title extra-fields)))
+            (when card-id
+              (emacs-anki-ir--rpc "cards_set_due_date"
+                               `((cardIds . (,card-id))
+                                 (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
+                               10)))
+          (save-buffer)
+          (message "Imported org article in-place: %s" title))
+      ;; Non-org buffer: create per-article file
+      (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
+             (rel-source (when source-file
+                           (file-relative-name source-file emacs-anki-ir-directory)))
+             (file-path (emacs-anki-ir--import-create-article
+                         title priority text rel-source nil)))
+        (find-file file-path)
+        (message "Imported buffer: %s -> %s" title (file-name-nondirectory file-path))))))
 
 ;;;###autoload
 (defun emacs-anki-ir-import-file (file)
-  "Import FILE as an IR article."
+  "Import FILE as an IR article.
+Creates a per-article org file in `emacs-anki-ir-directory'."
   (interactive "fImport file: ")
   (let* ((ext (file-name-extension file))
          (title (read-string "Article title: "
                              (file-name-sans-extension (file-name-nondirectory file))))
          (priority (emacs-anki-ir--read-priority)))
     (cond
-     ;; Org file: add IR properties in-place
+     ;; Org file: in-place import
      ((equal ext "org")
       (with-current-buffer (find-file-noselect file)
-        (goto-char (point-min))
-        (unless (org-at-heading-p) (outline-next-heading))
-        (let ((org-id (emacs-anki-ir-state--init-article title priority nil nil)))
-          (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title)))
+        (let ((org-id (save-excursion
+                        (goto-char (point-min))
+                        (unless (org-at-heading-p) (outline-next-heading))
+                        (emacs-anki-ir-state--ensure-id))))
+          ;; Add #+IR_ARTICLE_ID keyword
+          (save-excursion
+            (goto-char (point-min))
+            (unless (re-search-forward "^#\\+IR_ARTICLE_ID:" nil t)
+              (goto-char (point-min))
+              (while (looking-at "^#\\+")
+                (forward-line 1))
+              (insert "#+IR_ARTICLE_ID: " org-id "\n")))
+          (let* ((extra-fields
+                  `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
+                    (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
+                    (SourcePath . ,file)))
+                 (card-id (emacs-anki-ir--create-meta-card org-id "article" title extra-fields)))
             (when card-id
-              (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
               (emacs-anki-ir--rpc "cards_set_due_date"
                                `((cardIds . (,card-id))
                                  (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
                                10)))
           (save-buffer)
           (message "Imported org article: %s" title))))
-     ;; PDF/EPUB: create org-noter heading in inbox
+     ;; PDF/EPUB: create per-article org file with #+SOURCE
      ((member ext '("pdf" "epub"))
-      (let ((rel-path (file-relative-name file emacs-anki-ir-directory))
-            (hash (emacs-anki-ir--file-hash file))
-            (buf (find-file-noselect emacs-anki-ir-inbox-file)))
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (unless (bolp) (insert "\n"))
-          (insert "* " title "\n")
-          (forward-line -1)
-          (let ((org-id (emacs-anki-ir-state--init-article title priority rel-path nil)))
-            (org-entry-put nil "NOTER_DOCUMENT" (expand-file-name file))
-            (when hash
-              (org-entry-put nil "ANKI_IR_SOURCE_HASH" hash))
-            (let ((card-id (emacs-anki-ir--create-meta-card
-                            org-id "article" title
-                            `((SourcePath . ,rel-path)
-                              (SourceHash . ,(or hash ""))))))
-              (when card-id
-                (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-                (emacs-anki-ir--rpc "cards_set_due_date"
-                                 `((cardIds . (,card-id))
-                                   (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                                 10)))
-            (save-buffer)
-            (message "Imported %s article: %s" ext title)))))
-     ;; Other: treat as plain text import
+      (let* ((expanded-file (expand-file-name file))
+             (hash (emacs-anki-ir--file-hash expanded-file))
+             (file-path (emacs-anki-ir--create-article-file title expanded-file)))
+        ;; Add NOTER_DOCUMENT to the heading for pdf-tools/nov.el
+        (with-current-buffer (find-file-noselect file-path)
+          (goto-char (point-min))
+          (when (outline-next-heading)
+            (org-entry-put nil "NOTER_DOCUMENT" expanded-file))
+          (save-buffer))
+        ;; Create IR Meta card
+        (let* ((org-id (with-current-buffer (find-file-noselect file-path)
+                         (goto-char (point-min))
+                         (outline-next-heading)
+                         (org-entry-get nil "ID")))
+               (extra-fields
+                `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
+                  (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
+                  (SourcePath . ,expanded-file)
+                  (SourceHash . ,(or hash ""))))
+               (card-id (emacs-anki-ir--create-meta-card org-id "article" title extra-fields)))
+          (when card-id
+            (emacs-anki-ir--rpc "cards_set_due_date"
+                             `((cardIds . (,card-id))
+                               (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
+                             10)))
+        (find-file file-path)
+        (message "Imported %s article: %s" ext title)))
+     ;; Other: read as plain text, create per-article file
      (t
-      (let ((text (with-temp-buffer (insert-file-contents file) (buffer-string)))
-            (buf (find-file-noselect emacs-anki-ir-inbox-file)))
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (unless (bolp) (insert "\n"))
-          (insert "* " title "\n")
-          (forward-line -1)
-          (let ((org-id (emacs-anki-ir-state--init-article
-                         title priority
-                         (file-relative-name file emacs-anki-ir-directory)
-                         nil)))
-            (org-end-of-meta-data t)
-            (insert text "\n")
-            (org-back-to-heading t)
-            (let ((card-id (emacs-anki-ir--create-meta-card
-                            org-id "article" title
-                            `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))))))
-              (when card-id
-                (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-                (emacs-anki-ir--rpc "cards_set_due_date"
-                                 `((cardIds . (,card-id))
-                                   (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                                 10)))
-            (save-buffer)
-            (message "Imported file: %s" title))))))))
+      (let* ((text (with-temp-buffer (insert-file-contents file) (buffer-string)))
+             (file-path (emacs-anki-ir--import-create-article
+                         title priority text
+                         (expand-file-name file) nil)))
+        (find-file file-path)
+        (message "Imported file: %s" title))))))
 
 ;;;###autoload
 (defun emacs-anki-ir-import-url (url)
-  "Import URL as an IR article."
+  "Import URL as an IR article.
+Creates a per-article org file with the fetched and rendered content."
   (interactive "sURL: ")
   (require 'url)
   (message "[IR] Fetching %s..." url)
@@ -1275,67 +1333,49 @@ The current card remains at its Anki due date (will reappear tomorrow)."
                     (match-string 1 html)
                   (read-string "Article title: ")))
          (priority (emacs-anki-ir--read-priority))
-         (buf (find-file-noselect emacs-anki-ir-inbox-file)))
-    (with-current-buffer buf
-      (goto-char (point-max))
-      (unless (bolp) (insert "\n"))
-      (insert "* " title "\n")
-      (forward-line -1)
-      (let ((org-id (emacs-anki-ir-state--init-article title priority nil
-                                                       (list :ref-source url))))
-        ;; Convert HTML to readable text via shr
-        (let ((text (with-temp-buffer
-                      (insert html)
-                      (condition-case nil
-                          (progn
-                            (shr-render-region (point-min) (point-max))
-                            (buffer-substring-no-properties (point-min) (point-max)))
-                        (error html)))))  ;; fallback to raw HTML if shr fails
-          (org-end-of-meta-data t)
-          (insert text "\n")
-          (org-back-to-heading t)
-          (let ((card-id (emacs-anki-ir--create-meta-card
-                          org-id "article" title
-                          `((Content . ,(truncate-string-to-width text 5000 nil nil "..."))
-                            (RefSource . ,url)))))
-            (when card-id
-              (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-              (emacs-anki-ir--rpc "cards_set_due_date"
-                               `((cardIds . (,card-id))
-                                 (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                               10))))
-        (save-buffer)
-        (message "Imported URL: %s" title)))))
+         ;; Convert HTML to readable text via shr
+         (text (with-temp-buffer
+                 (insert html)
+                 (condition-case nil
+                     (progn
+                       (shr-render-region (point-min) (point-max))
+                       (buffer-substring-no-properties (point-min) (point-max)))
+                   (error html))))
+         (file-path (emacs-anki-ir--import-create-article
+                     title priority text nil
+                     (list :ref-source url))))
+    (find-file file-path)
+    (message "Imported URL: %s -> %s" title (file-name-nondirectory file-path))))
 
 ;;;###autoload
 (defun emacs-anki-ir-import-noter ()
-  "Register current org-noter heading as IR article."
+  "Register current org-noter heading as IR article.
+Creates an IR Meta card for the heading in-place."
   (interactive)
   (unless (org-entry-get nil "NOTER_DOCUMENT")
     (user-error "Not an org-noter heading"))
   (let* ((title (org-get-heading t t t t))
          (priority (emacs-anki-ir--read-priority))
-         (doc (org-entry-get nil "NOTER_DOCUMENT")))
-    (let ((org-id (emacs-anki-ir-state--init-article title priority doc nil)))
-      (let ((card-id (emacs-anki-ir--create-meta-card org-id "article" title
-                                                      `((SourcePath . ,doc)))))
-        (when card-id
-          (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-          (emacs-anki-ir--rpc "cards_set_due_date"
-                           `((cardIds . (,card-id))
-                             (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
-                           10)))
-      (emacs-anki-ir-state--mark-dirty)
-      (message "Registered org-noter article: %s" title))))
+         (doc (org-entry-get nil "NOTER_DOCUMENT"))
+         (org-id (emacs-anki-ir-state--ensure-id)))
+    (let* ((extra-fields
+            `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
+              (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
+              (SourcePath . ,doc)))
+           (card-id (emacs-anki-ir--create-meta-card org-id "article" title extra-fields)))
+      (when card-id
+        (emacs-anki-ir--rpc "cards_set_due_date"
+                         `((cardIds . (,card-id))
+                           (days . ,(number-to-string (ceiling emacs-anki-ir-initial-interval))))
+                         10)))
+    (when (buffer-file-name) (save-buffer))
+    (message "Registered org-noter article: %s" title)))
 
 ;;; Integrity check and repair
 
 (defun emacs-anki-ir--collect-ir-files ()
   "Return list of org files that may contain IR headings."
   (let ((files nil))
-    (when (and emacs-anki-ir-inbox-file
-               (file-exists-p emacs-anki-ir-inbox-file))
-      (push emacs-anki-ir-inbox-file files))
     (when (and emacs-anki-ir-directory
                (file-directory-p emacs-anki-ir-directory))
       (dolist (f (directory-files emacs-anki-ir-directory t "\\.org$"))
@@ -1344,28 +1384,25 @@ The current card remains at its Anki due date (will reappear tomorrow)."
 
 (defun emacs-anki-ir-check-integrity ()
   "Check integrity of IR data between org files and Anki.
-Scans inbox file and IR directory for headings with ANKI_IR_* properties.
-Reports mismatches: missing meta cards, orphaned properties, field differences."
+Scans IR directory for org files and cross-references with Anki meta cards."
   (interactive)
   (let ((files (emacs-anki-ir--collect-ir-files))
         (org-items nil)
         (anki-cards nil)
         (issues nil))
-    ;; Phase 1: Collect org-side IR headings
+    ;; Phase 1: Collect org-side headings with IDs
     (dolist (file files)
       (when (file-exists-p file)
         (with-current-buffer (find-file-noselect file)
           (org-map-entries
            (lambda ()
-             (when-let* ((ir-id (org-entry-get nil "ANKI_IR_ID")))
+             (when-let* ((id (org-entry-get nil "ID")))
                (push (list :file file
                            :heading (org-get-heading t t t t)
-                           :ir-id (string-to-number ir-id)
-                           :org-id (org-entry-get nil "ID")
-                           :type (org-entry-get nil "ANKI_IR_TYPE")
-                           :status (org-entry-get nil "ANKI_IR_STATUS"))
+                           :org-id id
+                           :note-type (org-entry-get nil "ANKI_NOTE_TYPE"))
                      org-items)))))))
-    ;; Phase 2: Fetch Anki-side IR cards
+    ;; Phase 2: Fetch Anki-side IR meta cards
     (condition-case err
         (setq anki-cards (alist-get 'rows
                                     (emacs-anki-ir--rpc "browser_search"
@@ -1373,43 +1410,35 @@ Reports mismatches: missing meta cards, orphaned properties, field differences."
                                                      30)))
       (error (push (format "Bridge error: %s" (error-message-string err)) issues)))
     ;; Phase 3: Cross-reference
-    ;; Check org items have corresponding Anki cards
-    (let ((anki-id-set (make-hash-table :test 'equal)))
+    (let ((anki-org-id-set (make-hash-table :test 'equal)))
       (dolist (card (if (listp anki-cards) anki-cards nil))
-        (when-let* ((cid (alist-get 'cardId card)))
-          (puthash cid t anki-id-set)))
+        (when-let* ((fields (alist-get 'fields card))
+                    (org-id (alist-get 'OrgID fields)))
+          (when (not (string-empty-p org-id))
+            (puthash org-id t anki-org-id-set))))
+      ;; Check org headings with IDs have a corresponding meta card
       (dolist (item org-items)
-        (unless (gethash (plist-get item :ir-id) anki-id-set)
-          (push (format "MISSING in Anki: %s (card-id: %d, file: %s)"
+        (when (and (plist-get item :note-type)  ;; only check emacs-anki notes
+                   (not (gethash (plist-get item :org-id) anki-org-id-set)))
+          (push (format "NO META CARD: %s in %s (org-id: %s)"
                         (plist-get item :heading)
-                        (plist-get item :ir-id)
-                        (file-name-nondirectory (plist-get item :file)))
+                        (file-name-nondirectory (plist-get item :file))
+                        (plist-get item :org-id))
                 issues))))
-    ;; Check for headings with IR type but no IR id
-    (dolist (file files)
-      (when (file-exists-p file)
-        (with-current-buffer (find-file-noselect file)
-          (org-map-entries
-           (lambda ()
-             (when (and (org-entry-get nil "ANKI_IR_TYPE")
-                        (not (org-entry-get nil "ANKI_IR_ID")))
-               (push (format "NO META CARD: %s in %s"
-                             (org-get-heading t t t t)
-                             (file-name-nondirectory file))
-                     issues)))))))
     ;; Report
     (if issues
         (progn
           (message "IR Integrity Check: %d issue(s) found" (length issues))
           (with-output-to-temp-buffer "*IR Integrity*"
-            (princ (format "IR Integrity Check — %d issue(s)\n\n" (length issues)))
+            (princ (format "IR Integrity Check -- %d issue(s)\n\n" (length issues)))
             (dolist (issue (nreverse issues))
-              (princ (format "  • %s\n" issue)))))
+              (princ (format "  * %s\n" issue)))))
       (message "IR Integrity Check: all OK (%d items verified)" (length org-items)))))
 
 (defun emacs-anki-ir-repair ()
   "Repair IR integrity issues.
-Recreates missing meta cards for headings that have IR properties but no Anki card."
+Recreates missing meta cards for extract headings that have standard
+emacs-anki properties but no corresponding IR Meta card."
   (interactive)
   (let ((files (emacs-anki-ir--collect-ir-files))
         (fixed 0))
@@ -1418,20 +1447,24 @@ Recreates missing meta cards for headings that have IR properties but no Anki ca
         (with-current-buffer (find-file-noselect file)
           (org-map-entries
            (lambda ()
-             (when (and (org-entry-get nil "ANKI_IR_TYPE")
-                        (org-entry-get nil "ID")
-                        (not (org-entry-get nil "ANKI_IR_ID")))
+             (when (and (org-entry-get nil "ID")
+                        (org-entry-get nil "ANKI_NOTE_TYPE")
+                        (member (org-entry-get nil "ANKI_NOTE_TYPE") '("Basic"))
+                        (equal (org-entry-get nil "ANKI_TAGS") "ir"))
+               ;; Check if meta card exists
                (let* ((org-id (org-entry-get nil "ID"))
-                      (ir-type (org-entry-get nil "ANKI_IR_TYPE"))
-                      (title (org-get-heading t t t t))
-                      (card-id (emacs-anki-ir--create-meta-card org-id ir-type title)))
-                 (when card-id
-                   (emacs-anki-ir-state--set-prop "ANKI_IR_ID" (number-to-string card-id))
-                   (cl-incf fixed)))))))))
+                      (search-result (emacs-anki-ir--rpc "browser_search"
+                                                      `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
+                                                                          emacs-anki-ir-deck org-id)))
+                                                      10))
+                      (rows (alist-get 'rows search-result)))
+                 (when (null rows)
+                   (let* ((title (org-get-heading t t t t))
+                          (card-id (emacs-anki-ir--create-meta-card org-id "extract" title)))
+                     (when card-id
+                       (cl-incf fixed)))))))))))
     (if (> fixed 0)
-        (progn
-          (emacs-anki-ir-state--flush)
-          (message "IR Repair: fixed %d item(s)" fixed))
+        (message "IR Repair: fixed %d item(s)" fixed)
       (message "IR Repair: nothing to fix"))))
 
 (provide 'emacs-anki-ir)
