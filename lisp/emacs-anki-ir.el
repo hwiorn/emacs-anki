@@ -350,12 +350,13 @@ For PDF sources, this is the per-article org file.  For org sources, it's the so
 
 (defun emacs-anki-ir--open-pdf-side-by-side (pdf-path card)
   "Open PDF-PATH alongside the org notes buffer.
-Sets up a side-by-side layout: PDF on left, org notes on right."
+Splits the main editing area (preserving side windows like the sidebar)
+to produce a 3-pane layout: sidebar | PDF | org notes."
   (let ((org-buf (current-buffer))
         (read-point (alist-get 'IRReadPoint (alist-get 'fields card))))
-    ;; Split window: org notes on right, PDF on left
-    (delete-other-windows)
-    ;; Open PDF in the main window
+    ;; Use the current window (showing org notes) for PDF, then split right
+    ;; for org notes.  Do NOT call delete-other-windows — that would destroy
+    ;; the sidebar side-window.
     (find-file pdf-path)
     (let ((pdf-buf (current-buffer)))
       ;; Navigate to read-point page
@@ -363,7 +364,8 @@ Sets up a side-by-side layout: PDF on left, org notes on right."
                  (fboundp 'pdf-view-goto-page))
         (let ((page (string-to-number (car (split-string read-point "|")))))
           (when (> page 0) (pdf-view-goto-page page))))
-      ;; Split right for org notes
+      ;; Split right for org notes (stays within the main area, side windows
+      ;; such as the IR sidebar are untouched)
       (let ((org-win (split-window-right)))
         (set-window-buffer org-win org-buf)
         ;; Keep focus on PDF for reading

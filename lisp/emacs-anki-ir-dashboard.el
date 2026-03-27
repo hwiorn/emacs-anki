@@ -510,7 +510,9 @@ Called by ewoc for each node."
 ;; Navigation to org
 
 (defun emacs-anki-ir-dashboard--goto-org ()
-  "Jump to the org heading for the item at point."
+  "Jump to the org heading for the item at point.
+If the org file declares a #+SOURCE: pointing to a PDF, open it
+alongside the notes in a split window (preserving any side windows)."
   (interactive)
   (let* ((item (emacs-anki-ir-dashboard--item-at-point))
          (org-id (and item (emacs-anki-ir-dashboard-item-org-id item))))
@@ -521,7 +523,18 @@ Called by ewoc for each node."
             (user-error "Org heading not found for ID: %s" org-id)
           (pop-to-buffer (find-file-noselect (car location)))
           (goto-char (cdr location))
-          (org-show-subtree))))))
+          (org-show-subtree)
+          ;; Check for a #+SOURCE: PDF keyword in the file and open it
+          ;; alongside the org notes without disturbing any side windows.
+          (save-excursion
+            (goto-char (point-min))
+            (when (re-search-forward "^#\\+SOURCE:\\s-*\\(.+\\)" nil t)
+              (let ((source (string-trim (match-string 1))))
+                (when (and (equal (file-name-extension source) "pdf")
+                           (file-exists-p source))
+                  (let ((pdf-win (split-window-left)))
+                    (set-window-buffer pdf-win
+                                       (find-file-noselect source))))))))))))
 
 ;; Action dispatch
 
@@ -803,26 +816,35 @@ Requires `emacs-anki-ir--session' to be active."
                    'face 'bold))
           (let ((qi 0))
             (dolist (qcard queue)
-              (let* ((fields   (alist-get 'fields qcard))
-                     (ir-type  (or (alist-get 'IRType fields)
-                                   (alist-get 'irType qcard) ""))
-                     (title    (or (alist-get 'Title fields)
-                                   (alist-get 'irType qcard) ""))
-                     (icon     (pcase ir-type
-                                 ("article" "●")
-                                 ("extract" "◐")
-                                 (_         "◻")))
-                     (currentp (= qi idx))
-                     (max-t    (max 1 (- emacs-anki-ir-dashboard-sidebar-width 4)))
-                     (trunc    (if (> (length title) max-t)
-                                   (concat (substring title 0 max-t) "…")
-                                 title)))
+              (let* ((fields      (alist-get 'fields qcard))
+                     (ir-type     (or (alist-get 'IRType fields)
+                                      (alist-get 'irType qcard) ""))
+                     (title       (or (alist-get 'Title fields)
+                                      (alist-get 'irType qcard) ""))
+                     (source-path (alist-get 'SourcePath fields))
+                     (pdf-p       (and source-path
+                                       (not (string-empty-p source-path))
+                                       (equal (file-name-extension source-path) "pdf")))
+                     (icon        (pcase ir-type
+                                    ("article" "●")
+                                    ("extract" "◐")
+                                    (_         "◻")))
+                     (currentp    (= qi idx))
+                     ;; Reserve space for "[PDF]" suffix when present
+                     (suffix      (if pdf-p "[PDF]" ""))
+                     (max-t       (max 1 (- emacs-anki-ir-dashboard-sidebar-width
+                                            4 (length suffix))))
+                     (trunc       (if (> (length title) max-t)
+                                      (concat (substring title 0 max-t) "…")
+                                    title)))
                 (insert (if currentp "→ " "  "))
                 (insert icon " ")
                 (insert (propertize trunc
                                     'face (if currentp 'emacs-anki-ir-dashboard-title
-                                            'default))
-                        "\n"))
+                                            'default)))
+                (when pdf-p
+                  (insert (propertize suffix 'face 'shadow)))
+                (insert "\n"))
               (cl-incf qi)))
           ;; Current tree section
           (insert "\n")
