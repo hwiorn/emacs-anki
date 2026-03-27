@@ -1961,6 +1961,33 @@ class Bridge:
         full_sync_mode = str(args.get("fullSyncMode", "auto") or "auto")
         return self._sync_operation(email, password, endpoint, full_sync_mode)
 
+    def _ir_due_cards(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        col = self._col_obj()
+        deck = args.get("deck", "IR")
+        include_suspended = args.get("include_suspended", False)
+        query = f'"deck:{deck}" is:due'
+        if include_suspended:
+            query = f'"deck:{deck}"'
+        card_ids = col.find_cards(query)
+        results = []
+        for cid in card_ids:
+            card = col.get_card(cid)
+            note = card.note()
+            fields = {}
+            for name, val in zip(note.keys(), note.values()):
+                fields[name] = val
+            results.append({
+                "cardId": card.id,
+                "noteId": note.id,
+                "modelName": note.note_type()["name"],
+                "fields": fields,
+                "due": card.due,
+                "queue": card.queue,
+                "type": card.type,
+                "tags": note.tags,
+            })
+        return results
+
     def dispatch(self, api: str, args: dict[str, Any]) -> Any:
         if api not in {
             "bridge_ping",
@@ -2064,6 +2091,8 @@ class Bridge:
             return self.sync_poll(args)
         if api == "sync_run":
             return self.sync_run(args)
+        if api == "ir_due_cards":
+            return self._ir_due_cards(args)
         raise ValueError(f"Unknown api: {api}")
 
 
