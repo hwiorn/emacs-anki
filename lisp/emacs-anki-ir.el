@@ -326,6 +326,49 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
                 (emacs-anki-ir--advance))
             (emacs-anki-ir--end-session)))))))
 
+;;; PDF source helpers
+
+(defun emacs-anki-ir--source-path-from-card (card)
+  "Return SourcePath from CARD's fields, or nil."
+  (let ((path (alist-get 'SourcePath (alist-get 'fields card))))
+    (when (and path (not (string-empty-p path)) (file-exists-p path))
+      path)))
+
+(defun emacs-anki-ir--pdf-source-p (path)
+  "Return non-nil if PATH is a PDF file."
+  (and path (equal (file-name-extension path) "pdf")))
+
+(defun emacs-anki-ir--notes-buffer ()
+  "Return the org notes buffer for the current IR session card.
+For PDF sources, this is the per-article org file.  For org sources, it's the source itself."
+  (when emacs-anki-ir--session
+    (let* ((card (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+           (org-id (alist-get 'OrgID (alist-get 'fields card))))
+      (when org-id
+        (when-let* ((marker (org-id-find org-id 'marker)))
+          (marker-buffer marker))))))
+
+(defun emacs-anki-ir--open-pdf-side-by-side (pdf-path card)
+  "Open PDF-PATH alongside the org notes buffer.
+Sets up a side-by-side layout: PDF on left, org notes on right."
+  (let ((org-buf (current-buffer))
+        (read-point (alist-get 'IRReadPoint (alist-get 'fields card))))
+    ;; Split window: org notes on right, PDF on left
+    (delete-other-windows)
+    ;; Open PDF in the main window
+    (find-file pdf-path)
+    (let ((pdf-buf (current-buffer)))
+      ;; Navigate to read-point page
+      (when (and read-point (not (string-empty-p read-point))
+                 (fboundp 'pdf-view-goto-page))
+        (let ((page (string-to-number (car (split-string read-point "|")))))
+          (when (> page 0) (pdf-view-goto-page page))))
+      ;; Split right for org notes
+      (let ((org-win (split-window-right)))
+        (set-window-buffer org-win org-buf)
+        ;; Keep focus on PDF for reading
+        (select-window (get-buffer-window pdf-buf))))))
+
 ;;; Present card (Task 4: simplified -- just open org heading, no property pulls)
 
 (defun emacs-anki-ir--present-card (card)
@@ -359,6 +402,10 @@ All scheduling state is read from the card alist, not org properties."
                (buffer-file-name) read-point))
             ;; Restore highlight/ignore overlays
             (emacs-anki-ir-backend-org-restore-overlays)
+            ;; Open PDF source in side window if applicable
+            (let ((source (emacs-anki-ir--source-path-from-card card)))
+              (when (emacs-anki-ir--pdf-source-p source)
+                (emacs-anki-ir--open-pdf-side-by-side source card)))
             (emacs-anki-ir-reading-mode 1)
             (setq header-line-format
                   '(:eval (emacs-anki-ir--header-line))))
@@ -630,26 +677,34 @@ No ANKI_IR_* properties are written."
               (backend (emacs-anki-ir-session-current-backend session))
               (text (emacs-anki-ir-backend-get-region-text backend))
               (source-ref (emacs-anki-ir-backend-get-source-ref backend)))
-    (let* ((parent-org-id (org-entry-get nil "ID"))
+    ;; Use notes buffer when current buffer is not org (e.g. PDF)
+    (let* ((notes-buf (if (derived-mode-p 'org-mode)
+                          (current-buffer)
+                        (emacs-anki-ir--notes-buffer)))
+           (parent-org-id (when notes-buf
+                            (with-current-buffer notes-buf
+                              (org-entry-get nil "ID"))))
            (parent-priority (or (alist-get 'irPriority card) emacs-anki-ir-default-priority))
            (child-priority (max 0 (- parent-priority emacs-anki-ir-extract-priority-boost)))
            (title (truncate-string-to-width
                    (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
            child-id)
       ;; Create child heading with standard emacs-anki properties
-      (save-excursion
-        (let ((level (1+ (org-outline-level))))
-          (org-end-of-subtree t t)
-          (unless (bolp) (insert "\n"))
-          (insert (make-string level ?*) " " title "\n")
-          (forward-line -1)
-          (setq child-id (emacs-anki-ir-state--ensure-id))
-          (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
-          (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
-          (org-entry-put nil "ANKI_TAGS" "ir")
-          ;; Insert body
-          (org-end-of-meta-data t)
-          (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))
+      (when notes-buf
+        (with-current-buffer notes-buf
+          (save-excursion
+            (let ((level (1+ (org-outline-level))))
+              (org-end-of-subtree t t)
+              (unless (bolp) (insert "\n"))
+              (insert (make-string level ?*) " " title "\n")
+              (forward-line -1)
+              (setq child-id (emacs-anki-ir-state--ensure-id))
+              (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+              (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
+              (org-entry-put nil "ANKI_TAGS" "ir")
+              ;; Insert body
+              (org-end-of-meta-data t)
+              (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))))
       (when child-id
         ;; Create IR Meta card with scheduling state
         (let* ((ref-title (or (emacs-anki-ir--card-field card "RefTitle") ""))
@@ -674,8 +729,10 @@ No ANKI_IR_* properties are written."
         (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
         ;; Update read-point
         (emacs-anki-ir-backend-set-read-point backend nil)
-        ;; Save the buffer
-        (when (buffer-file-name) (save-buffer))
+        ;; Save the notes buffer (may differ from current buffer when reading a PDF)
+        (when notes-buf
+          (with-current-buffer notes-buf
+            (when (buffer-file-name) (save-buffer))))
         ;; Increment session stats
         (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
           (plist-put stats :extracts-made (1+ (or (plist-get stats :extracts-made) 0))))

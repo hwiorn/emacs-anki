@@ -10,6 +10,11 @@
 (require 'emacs-anki-ir-backend)
 (require 'org)
 
+;; Forward declarations to avoid free-variable warnings
+(defvar emacs-anki-ir--session)
+(declare-function emacs-anki-ir-session-current-card "emacs-anki-ir-state")
+(declare-function emacs-anki-ir--rpc "emacs-anki-ir")
+
 ;;; Faces
 
 (defface emacs-anki-ir-highlight-face
@@ -80,9 +85,22 @@ Anchor is first 40 non-newline chars at point for re-anchoring after edits."
 
 (cl-defmethod emacs-anki-ir-backend-set-read-point ((_backend (eql emacs-anki-ir-backend-org)) position)
   "Set read-point at POSITION (anchor|offset string) or current point.
-Writes to ANKI_IR_READ_POINT org property."
+Writes to ANKI_IR_READ_POINT org property and syncs to Anki IR Meta card."
   (let ((pos (or position (emacs-anki-ir-backend-get-position 'emacs-anki-ir-backend-org))))
+    ;; Legacy: still store in org property for compatibility
     (org-entry-put nil "ANKI_IR_READ_POINT" pos)
+    ;; v2: also store in Anki IR Meta card
+    (when (and (bound-and-true-p emacs-anki-ir--session)
+               (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+      (let ((note-id (alist-get 'noteId
+                       (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
+        (when note-id
+          (condition-case nil
+              (emacs-anki-ir--rpc "note_update"
+                               `((noteId . ,note-id)
+                                 (fields . ((IRReadPoint . ,pos))))
+                               10)
+            (error nil)))))
     pos))
 
 (cl-defmethod emacs-anki-ir-backend-get-read-point ((_backend (eql emacs-anki-ir-backend-org)))

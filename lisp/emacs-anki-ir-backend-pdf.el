@@ -9,6 +9,11 @@
 
 (require 'emacs-anki-ir-backend)
 
+;; Forward declarations to avoid free-variable warnings
+(defvar emacs-anki-ir--session)
+(declare-function emacs-anki-ir-session-current-card "emacs-anki-ir-state")
+(declare-function emacs-anki-ir--rpc "emacs-anki-ir")
+
 ;; pdf-tools functions used (checked at runtime, not compile-time):
 ;; pdf-view-goto-page, pdf-view-current-page, pdf-view-active-region-text
 ;; pdf-annot-add-highlight-markup-annotation
@@ -50,14 +55,27 @@
     (pdf-annot-add-strikeout-markup-annotation (pdf-view-active-region nil))))
 
 (cl-defmethod emacs-anki-ir-backend-set-read-point ((_backend (eql emacs-anki-ir-backend-pdf)) position)
-  "Set read-point for PDF."
+  "Set read-point for PDF. Stored in IR Meta card via session."
   (let ((pos (or position (emacs-anki-ir-backend-get-position 'emacs-anki-ir-backend-pdf))))
-    ;; PDF read-point stored in org property of the noter heading, not in PDF itself
+    ;; Update the session's current card field for later sync
+    (when (and (bound-and-true-p emacs-anki-ir--session)
+               (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+      (let* ((card (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+             (note-id (alist-get 'noteId card)))
+        (when note-id
+          (emacs-anki-ir--rpc "note_update"
+                           `((noteId . ,note-id)
+                             (fields . ((IRReadPoint . ,pos))))
+                           10))))
     pos))
 
 (cl-defmethod emacs-anki-ir-backend-get-read-point ((_backend (eql emacs-anki-ir-backend-pdf)))
-  "Get read-point for PDF."
-  nil)  ;; Delegated to org-noter heading property
+  "Get read-point from IR Meta card fields."
+  (when (and (bound-and-true-p emacs-anki-ir--session)
+             (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+    (let ((fields (alist-get 'fields (emacs-anki-ir-session-current-card emacs-anki-ir--session))))
+      (let ((rp (alist-get 'IRReadPoint fields)))
+        (when (and rp (not (string-empty-p rp))) rp)))))
 
 (cl-defmethod emacs-anki-ir-backend-split-points ((_backend (eql emacs-anki-ir-backend-pdf)))
   "Return page numbers as split points."
