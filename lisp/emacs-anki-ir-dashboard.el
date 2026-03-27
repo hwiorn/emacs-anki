@@ -60,7 +60,7 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
                                     `((deck . ,emacs-anki-ir-deck))
                                     30))
            (roots (emacs-anki-ir-dashboard--build-tree (or raw '()))))
-      (setq emacs-anki-ir-dashboard--cache raw
+      (setq emacs-anki-ir-dashboard--cache roots
             emacs-anki-ir-dashboard--cache-time (current-time))
       roots)))
 
@@ -160,6 +160,17 @@ Returns sorted list of root items (those with no parent)."
               (nconc result
                      (emacs-anki-ir-dashboard--flatten
                       (emacs-anki-ir-dashboard-item-children item))))))
+    (nreverse result)))
+
+(defun emacs-anki-ir-dashboard--flatten-all (items)
+  "Flatten ITEMS tree unconditionally, ignoring expanded-p."
+  (let (result)
+    (dolist (item items)
+      (push item result)
+      (when (emacs-anki-ir-dashboard-item-children item)
+        (setq result (nconc (nreverse (emacs-anki-ir-dashboard--flatten-all
+                                       (emacs-anki-ir-dashboard-item-children item)))
+                            result))))
     (nreverse result)))
 
 (defun emacs-anki-ir-dashboard--filter-outstanding (items)
@@ -322,7 +333,7 @@ Called by ewoc for each node."
 
 (defun emacs-anki-ir-dashboard--header ()
   "Return header string for current view."
-  (let* ((all (emacs-anki-ir-dashboard--flatten emacs-anki-ir-dashboard--roots))
+  (let* ((all (emacs-anki-ir-dashboard--flatten-all emacs-anki-ir-dashboard--roots))
          (n-articles (length (seq-filter
                               (lambda (i)
                                 (equal (emacs-anki-ir-dashboard-item-ir-type i)
@@ -346,7 +357,7 @@ Called by ewoc for each node."
 
 (defun emacs-anki-ir-dashboard--stats-string (roots)
   "Generate statistics string from ROOTS."
-  (let* ((all (emacs-anki-ir-dashboard--flatten roots))
+  (let* ((all (emacs-anki-ir-dashboard--flatten-all roots))
          (articles (seq-filter
                     (lambda (i)
                       (equal (emacs-anki-ir-dashboard-item-ir-type i) "article"))
@@ -399,13 +410,13 @@ Called by ewoc for each node."
            (items (pcase emacs-anki-ir-dashboard--view
                     ('contents    emacs-anki-ir-dashboard--roots)
                     ('outstanding (emacs-anki-ir-dashboard--filter-outstanding
-                                   (emacs-anki-ir-dashboard--flatten
+                                   (emacs-anki-ir-dashboard--flatten-all
                                     emacs-anki-ir-dashboard--roots)))
                     ('pending     (emacs-anki-ir-dashboard--filter-pending
-                                   (emacs-anki-ir-dashboard--flatten
+                                   (emacs-anki-ir-dashboard--flatten-all
                                     emacs-anki-ir-dashboard--roots)))
                     ('dismissed   (emacs-anki-ir-dashboard--filter-dismissed
-                                   (emacs-anki-ir-dashboard--flatten
+                                   (emacs-anki-ir-dashboard--flatten-all
                                     emacs-anki-ir-dashboard--roots))))))
       (setq emacs-anki-ir-dashboard--ewoc ewoc)
       (emacs-anki-ir-dashboard--populate-ewoc ewoc items))

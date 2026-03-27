@@ -2647,7 +2647,7 @@ This provides a deck-driven custom study workflow."
     (define-key map (kbd "+") #'emacs-anki-decks-expand-all)
     (define-key map (kbd "-") #'emacs-anki-decks-collapse-all)
     (define-key map (kbd "I") #'emacs-anki-ir-read)
-    (define-key map (kbd "C-i") #'emacs-anki-ir-dashboard)
+    (define-key map (kbd "M-i") #'emacs-anki-ir-dashboard)
     map))
 
 (defvar emacs-anki-deck-mode-map
