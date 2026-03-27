@@ -8,7 +8,7 @@
 :ANKI_IO_MODE: ao
 :ANKI_IO_FORMAT: builtin
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774534939161
+:ANKI_NOTE_ID: 1774572797387
 :END:
 
 #+begin_io_masks
@@ -31,7 +31,7 @@ All three regions are occluded; guess each one individually.
 :ANKI_IO_MODE: oa
 :ANKI_IO_FORMAT: builtin
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774534939169
+:ANKI_NOTE_ID: 1774572797467
 :END:
 
 #+begin_io_masks
@@ -53,8 +53,8 @@ Only the target region is hidden; everything else is visible.
 :ANKI_IO_MODE: ao
 :ANKI_IO_FORMAT: ioe
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774534939200
-:ANKI_IO_NOTE_IDS: 1774534939200,1774534939201,1774534939202
+:ANKI_NOTE_ID: 1774572797564
+:ANKI_IO_NOTE_IDS: 1774572797564,1774572797566,1774572797567
 :END:
 
 #+begin_io_masks
@@ -83,8 +83,8 @@ emacs-anki Image Occlusion module
 :ANKI_IO_MODE: oa
 :ANKI_IO_FORMAT: ioe
 :ANKI_IO_IMAGE: /home/timlee/.local/share/Anki2/User 1/collection.media/Screenshot_20260325_231202.png
-:ANKI_NOTE_ID: 1774534939233
-:ANKI_IO_NOTE_IDS: 1774534939233,1774534939234,1774534939235
+:ANKI_NOTE_ID: 1774572797631
+:ANKI_IO_NOTE_IDS: 1774572797631,1774572797633,1774572797634
 :END:
 
 #+begin_io_masks
