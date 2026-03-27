@@ -1,5 +1,14 @@
 ;; test/emacs-anki-ir-test.el
-;;; emacs-anki-ir-test.el --- Tests for IR -*- lexical-binding: t; -*-
+;;; emacs-anki-ir-test.el --- Tests for IR (v2) -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Tests updated for v2 architecture:
+;; - SRS state lives in Anki IR Meta cards, not org properties.
+;; - Extract/Cloze write ANKI_DECK/ANKI_NOTE_TYPE/ANKI_TAGS only.
+;; - Priority lives in session card alist, not ANKI_IR_PRIORITY org prop.
+;; - push-state-to-anki and create-org-from-anki are removed functions.
+
+;;; Code:
 
 (require 'ert)
 
@@ -103,10 +112,12 @@
       (should (string-match "Pri:30" header)))))
 
 (ert-deftest emacs-anki-ir-test-extract-action ()
-  "Test extract creates child subtree with correct properties."
+  "Test extract creates child subtree with standard emacs-anki properties (v2).
+v2 writes ANKI_DECK/ANKI_NOTE_TYPE/ANKI_TAGS and creates an IR Meta card;
+no ANKI_IR_* properties are written to org."
   (with-temp-buffer
     (org-mode)
-    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:ANKI_IR_TYPE: article\n:ANKI_IR_PRIORITY: 50\n:ANKI_IR_REF_TITLE: Source\n:END:\nSome text to extract from here.\n")
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSome text to extract from here.\n")
     (goto-char (point-min))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
                (lambda (&rest _) '((noteId . 999) (cardIds . (888)))))
@@ -119,7 +130,11 @@
       (let ((emacs-anki-ir--session
              (make-emacs-anki-ir-session
               :current-backend 'emacs-anki-ir-backend-org
-              :current-card (list (cons 'cardId 100)))))
+              :current-card (list (cons 'cardId 100)
+                                  (cons 'irPriority 50)
+                                  (cons 'fields '((RefTitle . "Source")
+                                                  (RefAuthor . "")
+                                                  (RefSource . "")))))))
         ;; Select "text to extract"
         (search-forward "text to extract")
         (let ((transient-mark-mode t))
@@ -127,21 +142,25 @@
           (goto-char (match-end 0))
           (activate-mark)
           (emacs-anki-ir-extract))
-        ;; Verify child heading was created
+        ;; Verify child heading was created with standard properties
         (goto-char (point-min))
-        (search-forward "ANKI_IR_TYPE" nil t)  ;; parent's
-        (when (search-forward "ANKI_IR_TYPE" nil t)  ;; child's
+        (when (search-forward "ANKI_NOTE_TYPE" nil t)
           (beginning-of-line)
           (org-back-to-heading t)
-          (should (equal (org-entry-get nil "ANKI_IR_TYPE") "extract"))
-          (should (equal (org-entry-get nil "ANKI_IR_PARENT") "art-1"))
-          (should (equal (org-entry-get nil "ANKI_IR_REF_TITLE") "Source")))))))
+          ;; v2: standard emacs-anki properties
+          (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Basic"))
+          (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
+          (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
+          ;; v2: NO ANKI_IR_* org properties
+          (should-not (org-entry-get nil "ANKI_IR_TYPE"))
+          (should-not (org-entry-get nil "ANKI_IR_PARENT")))))))
 
 (ert-deftest emacs-anki-ir-test-cloze-action ()
-  "Test cloze creates subtree with ANKI_NOTE_TYPE Cloze."
+  "Test cloze creates subtree with ANKI_NOTE_TYPE=Cloze (v2).
+No ANKI_IR_FROM property is written."
   (with-temp-buffer
     (org-mode)
-    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:ANKI_IR_TYPE: article\n:ANKI_IR_PRIORITY: 50\n:ANKI_IR_REF_TITLE: Source\n:END:\nSSL representations improve emotion recognition.\n")
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSSL representations improve emotion recognition.\n")
     (goto-char (point-min))
     (cl-letf (((symbol-function 'emacs-anki-ir-backend-set-read-point)
                (lambda (&rest _) nil))
@@ -164,26 +183,39 @@
           (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Cloze"))
           (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
           (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
-          (should (equal (org-entry-get nil "ANKI_IR_FROM") "art-1")))))))
+          ;; v2: no ANKI_IR_FROM property
+          (should-not (org-entry-get nil "ANKI_IR_FROM")))))))
 
 (ert-deftest emacs-anki-ir-test-priority-up-down ()
-  "Test priority adjustment."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_PRIORITY: 50\n:END:\n")
-    (goto-char (point-min))
-    (let ((emacs-anki-ir-priority-step 10))
-      (emacs-anki-ir-priority-up)
-      (should (equal (org-entry-get nil "ANKI_IR_PRIORITY") "40"))
-      (emacs-anki-ir-priority-down)
-      (should (equal (org-entry-get nil "ANKI_IR_PRIORITY") "50")))))
+  "Test priority-up/down update the session card alist via RPC (v2).
+Priority is stored in Anki, not in org properties."
+  (let* ((card (list (cons 'cardId 100) (cons 'irPriority 50)
+                     (cons 'noteId 200)))
+         (emacs-anki-ir--session
+          (make-emacs-anki-ir-session
+           :current-card card))
+         (rpc-fields nil))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (when (equal api "note_update")
+                   (setq rpc-fields (alist-get 'fields args)))
+                 t)))
+      (let ((emacs-anki-ir-priority-step 10))
+        (emacs-anki-ir-priority-up)
+        ;; In-memory card alist updated
+        (should (= (alist-get 'irPriority
+                               (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+                   40))
+        (emacs-anki-ir-priority-down)
+        (should (= (alist-get 'irPriority
+                               (emacs-anki-ir-session-current-card emacs-anki-ir--session))
+                   50))))))
 
 (ert-deftest emacs-anki-ir-test-collect-ir-files ()
-  "Test IR file collection."
+  "Test IR file collection from ir-directory only (v2; no inbox-file)."
   (let* ((dir (make-temp-file "ir-dir" t))
          (f1 (expand-file-name "test1.org" dir))
          (f2 (expand-file-name "test2.org" dir))
-         (emacs-anki-ir-inbox-file f1)
          (emacs-anki-ir-directory dir))
     (unwind-protect
         (progn
@@ -206,55 +238,46 @@
     (should (member "IRReadPoint" fields))
     (should (member "IRCreated" fields))))
 
-(ert-deftest emacs-anki-ir-test-push-state ()
-  "Test push state calls note_update with correct fields."
+(ert-deftest emacs-anki-ir-test-reactivate ()
+  "Test reactivate unsuspends card via RPC; no org property changes (v2)."
   (with-temp-buffer
     (org-mode)
-    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_PRIORITY: 30\n:ANKI_IR_INTERVAL: 4.0\n:ANKI_IR_A_FACTOR: 2.0\n:ANKI_IR_REVIEW_COUNT: 3\n:ANKI_IR_STATUS: active\n:END:\n")
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
     (goto-char (point-min))
-    (let (captured-args)
+    (let (unsuspend-called set-due-called)
       (cl-letf (((symbol-function 'emacs-anki--rpc)
                  (lambda (api args &optional _timeout)
-                   (when (equal api "note_update")
-                     (setq captured-args args))
-                   t)))
-        (emacs-anki-ir--push-state-to-anki '((noteId . 201)))
-        (should captured-args)
-        (let ((fields (alist-get 'fields captured-args)))
-          (should (equal (alist-get 'IRPriority fields) "30"))
-          (should (equal (alist-get 'IRInterval fields) "4.0"))
-          (should (equal (alist-get 'IRReviewCount fields) "3")))))))
+                   (cond
+                    ((equal api "browser_search")
+                     ;; Return a fake card with done status
+                     `((rows . (((cardId . 888)
+                                 (noteId . 999)
+                                 (fields . ((IRStatus . "done"))))))))
+                    ((equal api "cards_unsuspend")
+                     (setq unsuspend-called t) t)
+                    ((equal api "cards_set_due_date")
+                     (setq set-due-called t) t)
+                    ((equal api "note_update") t)
+                    (t t)))))
+        (emacs-anki-ir-reactivate)
+        (should unsuspend-called)
+        (should set-due-called)
+        ;; v2: no ANKI_IR_STATUS org property written
+        (should-not (org-entry-get nil "ANKI_IR_STATUS"))))))
 
-(ert-deftest emacs-anki-ir-test-create-org-from-anki ()
-  "Test org heading creation from Anki card data."
-  (let* ((inbox (make-temp-file "ir-inbox" nil ".org"))
-         (emacs-anki-ir-inbox-file inbox))
-    (unwind-protect
-        (let ((card `((cardId . 888)
-                      (noteId . 999)
-                      (fields . ((IRType . "extract")
-                                 (Title . "Test Extract")
-                                 (OrgID . "test-uuid-123")
-                                 (Content . "Some extracted text here")
-                                 (IRPriority . "25")
-                                 (IRInterval . "4.0")
-                                 (IRAFactor . "2.0")
-                                 (IRReviewCount . "2")
-                                 (IRStatus . "active")
-                                 (RefTitle . "Source Paper")
-                                 (RefAuthor . "Author"))))))
-          (let ((org-id (emacs-anki-ir--create-org-from-anki card)))
-            (should (equal org-id "test-uuid-123"))
-            (with-current-buffer (find-file-noselect inbox)
-              (goto-char (point-min))
-              (search-forward "Test Extract")
-              (org-back-to-heading t)
-              (should (equal (org-entry-get nil "ID") "test-uuid-123"))
-              (should (equal (org-entry-get nil "ANKI_IR_TYPE") "extract"))
-              (should (equal (org-entry-get nil "ANKI_IR_PRIORITY") "25"))
-              (should (equal (org-entry-get nil "ANKI_IR_ID") "888"))
-              (should (search-forward "Some extracted text" nil t)))))
-      (delete-file inbox))))
+(ert-deftest emacs-anki-ir-test-reactivate-error-on-active ()
+  "Test reactivate errors when card status is already active (v2)."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                 (when (equal api "browser_search")
+                   `((rows . (((cardId . 888)
+                               (noteId . 999)
+                               (fields . ((IRStatus . "active")))))))))))
+      (should-error (emacs-anki-ir-reactivate) :type 'user-error))))
 
 (ert-deftest emacs-anki-ir-test-build-queue-from-anki-fields ()
   "Test queue building reads priority from Anki fields, not org."
@@ -275,33 +298,6 @@
       ;; P:10 should come before P:50
       (should (= (alist-get 'cardId (car queue)) 2))
       (should (= (alist-get 'cardId (cadr queue)) 1)))))
-
-(ert-deftest emacs-anki-ir-test-reactivate ()
-  "Test reactivate reverses done status."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_ID: 888\n:ANKI_IR_STATUS: done\n:END:\n")
-    (goto-char (point-min))
-    (let (unsuspend-called set-due-called)
-      (cl-letf (((symbol-function 'emacs-anki--rpc)
-                 (lambda (api args &optional _timeout)
-                   (cond ((equal api "cards_unsuspend")
-                          (setq unsuspend-called t) t)
-                         ((equal api "cards_set_due_date")
-                          (setq set-due-called t) t)
-                         (t t)))))
-        (emacs-anki-ir-reactivate)
-        (should unsuspend-called)
-        (should set-due-called)
-        (should (equal (org-entry-get nil "ANKI_IR_STATUS") "active"))))))
-
-(ert-deftest emacs-anki-ir-test-reactivate-error-on-active ()
-  "Test reactivate errors when status is already active."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* Test\n:PROPERTIES:\n:ANKI_IR_ID: 888\n:ANKI_IR_STATUS: active\n:END:\n")
-    (goto-char (point-min))
-    (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
 
 (ert-deftest emacs-anki-ir-test-session-max-items ()
   "Test session-max-items caps the queue."
