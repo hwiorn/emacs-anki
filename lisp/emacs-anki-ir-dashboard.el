@@ -715,5 +715,150 @@ Called by ewoc for each node."
       (emacs-anki-ir-dashboard--refresh))
     (pop-to-buffer buf)))
 
+;;; ─── Sidebar ─────────────────────────────────────────────────────────────────
+
+(defvar emacs-anki-ir-dashboard-sidebar-width 30
+  "Width of the IR sidebar window.")
+
+(defun emacs-anki-ir-dashboard-sidebar--pp (item)
+  "Insert a compact single-line representation of ITEM for the sidebar."
+  (let* ((depth     (emacs-anki-ir-dashboard-item-depth item))
+         (indent    (make-string (* depth 2) ?\s))
+         (icon      (emacs-anki-ir-dashboard--type-icon item))
+         (status    (emacs-anki-ir-dashboard-item-status item))
+         (donep     (member status '("done" "dismissed")))
+         (raw-title (or (emacs-anki-ir-dashboard-item-title item) ""))
+         (max-title (max 1 (- emacs-anki-ir-dashboard-sidebar-width
+                              (* depth 2) 3)))  ;; 3 = icon + spaces
+         (title     (if (> (length raw-title) max-title)
+                        (concat (substring raw-title 0 max-title) "…")
+                      raw-title))
+         (face      (if donep 'emacs-anki-ir-dashboard-done
+                      'emacs-anki-ir-dashboard-title)))
+    (insert indent icon " " (propertize title 'face face) "\n")))
+
+(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id)
+  "Return a list of `emacs-anki-ir-dashboard-item' structs for children of PARENT-ORG-ID.
+Searches for headings with ANKI_IR_PARENT or ANKI_IR_FROM matching PARENT-ORG-ID."
+  (let ((location (org-id-find parent-org-id))
+        results)
+    (when location
+      (let ((file (car location)))
+        (with-current-buffer (find-file-noselect file)
+          (org-map-entries
+           (lambda ()
+             (let ((anki-parent (org-entry-get nil "ANKI_IR_PARENT"))
+                   (anki-from   (org-entry-get nil "ANKI_IR_FROM"))
+                   (heading-id  (org-entry-get nil "ID")))
+               (when (and heading-id
+                          (or (equal anki-parent parent-org-id)
+                              (equal anki-from   parent-org-id)))
+                 (let* ((ir-type (or (org-entry-get nil "ANKI_IR_TYPE")
+                                     (let ((nt (org-entry-get nil "ANKI_NOTE_TYPE")))
+                                       (cond
+                                        ((equal nt "Cloze") "cloze")
+                                        ((equal nt "Basic") "qa")
+                                        (t "extract")))))
+                        (title   (org-get-heading t t t t)))
+                   (push (make-emacs-anki-ir-dashboard-item
+                          :ir-type ir-type
+                          :title   title
+                          :org-id  heading-id
+                          :depth   1)
+                         results)))))
+           nil 'tree))))
+    (nreverse results)))
+
+(defun emacs-anki-ir-dashboard-sidebar-open ()
+  "Open or refresh the *IR Sidebar* buffer showing current session state.
+Requires `emacs-anki-ir--session' to be active."
+  (when emacs-anki-ir--session
+    (let* ((session emacs-anki-ir--session)
+           (queue   (emacs-anki-ir-session-queue session))
+           (idx     (emacs-anki-ir-session-current-index session))
+           (card    (emacs-anki-ir-session-current-card session))
+           (buf     (get-buffer-create "*IR Sidebar*")))
+      (with-current-buffer buf
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          ;; Header
+          (insert (propertize "IR Sidebar" 'face 'bold) "\n")
+          (insert (make-string emacs-anki-ir-dashboard-sidebar-width ?─) "\n")
+          ;; Queue section
+          (insert (propertize
+                   (format "Queue (%d/%d)\n"
+                           (if (>= idx 0) (1+ idx) 0)
+                           (length queue))
+                   'face 'bold))
+          (let ((qi 0))
+            (dolist (qcard queue)
+              (let* ((fields   (alist-get 'fields qcard))
+                     (ir-type  (or (alist-get 'IRType fields)
+                                   (alist-get 'irType qcard) ""))
+                     (title    (or (alist-get 'Title fields)
+                                   (alist-get 'irType qcard) ""))
+                     (icon     (pcase ir-type
+                                 ("article" "●")
+                                 ("extract" "◐")
+                                 (_         "◻")))
+                     (currentp (= qi idx))
+                     (max-t    (max 1 (- emacs-anki-ir-dashboard-sidebar-width 4)))
+                     (trunc    (if (> (length title) max-t)
+                                   (concat (substring title 0 max-t) "…")
+                                 title)))
+                (insert (if currentp "→ " "  "))
+                (insert icon " ")
+                (insert (propertize trunc
+                                    'face (if currentp 'emacs-anki-ir-dashboard-title
+                                            'default))
+                        "\n"))
+              (cl-incf qi)))
+          ;; Current tree section
+          (insert "\n")
+          (insert (propertize "Current Tree\n" 'face 'bold))
+          (let ((parent-org-id
+                 (when card
+                   (alist-get 'OrgID (alist-get 'fields card)))))
+            (if (not parent-org-id)
+                (insert "(no card)\n")
+              (condition-case _
+                  (let ((children
+                         (emacs-anki-ir-dashboard--collect-org-children
+                          parent-org-id)))
+                    (if children
+                        (dolist (child children)
+                          (emacs-anki-ir-dashboard-sidebar--pp child))
+                      (insert "(no children)\n")))
+                (error (insert "(org lookup failed)\n")))))
+          ;; Stats line
+          (when card
+            (let* ((fields   (alist-get 'fields card))
+                   (priority (or (alist-get 'IRPriority fields)
+                                 (alist-get 'irPriority card) "?"))
+                   (interval (or (alist-get 'IRInterval fields)
+                                 "?")))
+              (insert (make-string emacs-anki-ir-dashboard-sidebar-width ?─) "\n")
+              (insert (format "P:%s  ↻%s\n" priority interval)))))
+        (special-mode))
+      ;; Display in side window only if not already showing
+      (unless (get-buffer-window buf)
+        (display-buffer-in-side-window
+         buf
+         `((side . left)
+           (window-width . ,emacs-anki-ir-dashboard-sidebar-width)
+           (slot . 0)))))))
+
+(defun emacs-anki-ir-dashboard-sidebar-close ()
+  "Close the *IR Sidebar* window and kill its buffer."
+  (when-let* ((buf (get-buffer "*IR Sidebar*")))
+    (when-let* ((win (get-buffer-window buf)))
+      (delete-window win))
+    (kill-buffer buf)))
+
+(defun emacs-anki-ir-dashboard-sidebar-refresh ()
+  "Refresh the *IR Sidebar* buffer if it exists."
+  (when (get-buffer "*IR Sidebar*")
+    (emacs-anki-ir-dashboard-sidebar-open)))
+
 (provide 'emacs-anki-ir-dashboard)
 ;;; emacs-anki-ir-dashboard.el ends here

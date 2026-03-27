@@ -334,6 +334,8 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
              :later-queue nil
              :window-config (current-window-configuration)))
       (message "[IR] Session started: %d cards" (length queue))
+      (when (require 'emacs-anki-ir-dashboard nil t)
+        (emacs-anki-ir-dashboard-sidebar-open))
       (emacs-anki-ir--advance))))
 
 ;;;###autoload
@@ -363,7 +365,9 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
       (if (< idx (length queue))
           (progn
             (setf (emacs-anki-ir-session-current-index session) idx)
-            (emacs-anki-ir--present-card (nth idx queue)))
+            (emacs-anki-ir--present-card (nth idx queue))
+            (when (require 'emacs-anki-ir-dashboard nil t)
+              (emacs-anki-ir-dashboard-sidebar-refresh)))
         ;; Queue exhausted — check later-queue
         (let ((later (emacs-anki-ir-session-later-queue session)))
           (if later
@@ -454,6 +458,12 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
     (dolist (buf-name '("*IR Tree*" "*IR Help*" "*IR Info*"))
       (when-let* ((buf (get-buffer buf-name)))
         (kill-buffer buf)))
+    (when (require 'emacs-anki-ir-dashboard nil t)
+      (emacs-anki-ir-dashboard-sidebar-close)
+      (when-let* ((buf (get-buffer "*IR Dashboard*")))
+        (with-current-buffer buf
+          (when (derived-mode-p 'emacs-anki-ir-dashboard-mode)
+            (emacs-anki-ir-dashboard--refresh-data)))))
     (setq emacs-anki-ir--session nil)))
 
 ;;; Header line
@@ -696,6 +706,8 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
         (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
           (plist-put stats :extracts-made (1+ (or (plist-get stats :extracts-made) 0))))
         (deactivate-mark)
+        (when (require 'emacs-anki-ir-dashboard nil t)
+          (emacs-anki-ir-dashboard-sidebar-refresh))
         (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))))))
 
 (defun emacs-anki-ir-extract-scheduled ()
@@ -789,6 +801,8 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
       (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
         (plist-put stats :clozes-made (1+ (or (plist-get stats :clozes-made) 0))))
       (deactivate-mark)
+      (when (require 'emacs-anki-ir-dashboard nil t)
+        (emacs-anki-ir-dashboard-sidebar-refresh))
       (message "Cloze created for: %s" keyword))))
 
 (defun emacs-anki-ir-qa ()
@@ -822,6 +836,8 @@ Works from any org heading with ANKI_IR_ID, not just during IR sessions."
       (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
         (plist-put stats :qas-made (1+ (or (plist-get stats :qas-made) 0))))
       (deactivate-mark)
+      (when (require 'emacs-anki-ir-dashboard nil t)
+        (emacs-anki-ir-dashboard-sidebar-refresh))
       (message "QA created: %s" (truncate-string-to-width question 40 nil nil "...")))))
 
 (defun emacs-anki-ir-highlight ()
