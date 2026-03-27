@@ -7423,6 +7423,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 
 ;; Incremental Reading
 (require 'emacs-anki-ir)
+(require 'emacs-anki-ir-dashboard)
 
 ;;;###autoload
 (defun emacs-anki-ir--fetch-due-cards ()
