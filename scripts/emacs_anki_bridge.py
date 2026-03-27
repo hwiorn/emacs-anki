@@ -2093,6 +2093,9 @@ class Bridge:
             return self.sync_run(args)
         if api == "ir_due_cards":
             return self._ir_due_cards(args)
+        if api == "ir_all_cards":
+            args["include_suspended"] = True
+            return self._ir_due_cards(args)
         raise ValueError(f"Unknown api: {api}")
 
 
