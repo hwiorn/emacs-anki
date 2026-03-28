@@ -286,9 +286,13 @@ Called by ewoc for each node."
     (insert indent)
     (insert (propertize (concat fold-icon " " icon " ") 'face 'default))
     (insert (propertize title 'face title-face))
-    (insert "  ")
-    (insert (propertize (format "P:%d" priority) 'face 'emacs-anki-ir-dashboard-priority))
-    (insert (format "  ↻%.1fd  ★%d" interval rev-count))
+    (when priority
+      (insert "  ")
+      (insert (propertize (format "P:%d" priority) 'face 'emacs-anki-ir-dashboard-priority)))
+    (when (and interval (> interval 0))
+      (insert (format "  ↻%.1fd" interval)))
+    (when (and rev-count (> rev-count 0))
+      (insert (format "  ★%d" rev-count)))
     (insert "\n")
     ;; Line 2: author · ref-title (articles with ref-author)
     (when (and (equal (emacs-anki-ir-dashboard-item-ir-type item) "article")
@@ -496,13 +500,30 @@ Called by ewoc for each node."
 ;; Fold
 
 (defun emacs-anki-ir-dashboard--toggle-fold ()
-  "Toggle the fold state of the item at point."
+  "Toggle the fold state of the item at point.
+On first expand, lazy-loads Cloze/QA children from org files."
   (interactive)
   (let ((item (emacs-anki-ir-dashboard--item-at-point)))
     (when item
-      (setf (emacs-anki-ir-dashboard-item-expanded-p item)
-            (not (emacs-anki-ir-dashboard-item-expanded-p item)))
-      (emacs-anki-ir-dashboard--refresh))))
+      (let ((expanding (not (emacs-anki-ir-dashboard-item-expanded-p item))))
+        ;; Lazy-load org children (Cloze/QA) on first expand
+        (when (and expanding
+                   (emacs-anki-ir-dashboard-item-org-id item)
+                   (not (cl-find-if
+                         (lambda (c) (member (emacs-anki-ir-dashboard-item-ir-type c)
+                                             '("cloze" "qa")))
+                         (emacs-anki-ir-dashboard-item-children item))))
+          (condition-case nil
+              (let ((org-children (emacs-anki-ir-dashboard--collect-org-children
+                                   (emacs-anki-ir-dashboard-item-org-id item)
+                                   (emacs-anki-ir-dashboard-item-depth item))))
+                (when org-children
+                  (setf (emacs-anki-ir-dashboard-item-children item)
+                        (append (emacs-anki-ir-dashboard-item-children item)
+                                org-children))))
+            (error nil)))
+        (setf (emacs-anki-ir-dashboard-item-expanded-p item) expanding)
+        (emacs-anki-ir-dashboard--refresh)))))
 
 (defun emacs-anki-ir-dashboard--toggle-fold-all ()
   "Collapse all items if any are expanded; otherwise expand all."
@@ -767,36 +788,37 @@ alongside the notes in a split window (preserving any side windows)."
                       'emacs-anki-ir-dashboard-title)))
     (insert indent icon " " (propertize title 'face face) "\n")))
 
-(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id)
-  "Return a list of `emacs-anki-ir-dashboard-item' structs for children of PARENT-ORG-ID.
-Searches for headings with ANKI_IR_PARENT or ANKI_IR_FROM matching PARENT-ORG-ID."
-  (let ((location (org-id-find parent-org-id))
+(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id &optional parent-depth)
+  "Return a list of `emacs-anki-ir-dashboard-item' for direct child headings of PARENT-ORG-ID.
+Uses org heading hierarchy (v2): direct child headings that have ANKI_NOTE_TYPE
+\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in the dashboard tree."
+  (let ((marker (org-id-find parent-org-id 'marker))
+        (child-depth (1+ (or parent-depth 0)))
         results)
-    (when location
-      (let ((file (car location)))
-        (with-current-buffer (find-file-noselect file)
-          (org-map-entries
-           (lambda ()
-             (let ((anki-parent (org-entry-get nil "ANKI_IR_PARENT"))
-                   (anki-from   (org-entry-get nil "ANKI_IR_FROM"))
-                   (heading-id  (org-entry-get nil "ID")))
-               (when (and heading-id
-                          (or (equal anki-parent parent-org-id)
-                              (equal anki-from   parent-org-id)))
-                 (let* ((ir-type (or (org-entry-get nil "ANKI_IR_TYPE")
-                                     (let ((nt (org-entry-get nil "ANKI_NOTE_TYPE")))
-                                       (cond
-                                        ((equal nt "Cloze") "cloze")
-                                        ((equal nt "Basic") "qa")
-                                        (t "extract")))))
-                        (title   (org-get-heading t t t t)))
-                   (push (make-emacs-anki-ir-dashboard-item
-                          :ir-type ir-type
-                          :title   title
-                          :org-id  heading-id
-                          :depth   1)
-                         results)))))
-           nil 'tree))))
+    (when marker
+      (with-current-buffer (marker-buffer marker)
+        (save-excursion
+          (goto-char marker)
+          (let ((parent-level (org-outline-level)))
+            ;; Walk direct children only (one level deeper)
+            (org-map-entries
+             (lambda ()
+               (when (= (org-outline-level) (1+ parent-level))
+                 (let ((note-type (org-entry-get nil "ANKI_NOTE_TYPE"))
+                       (heading-id (org-entry-get nil "ID"))
+                       (title (org-get-heading t t t t)))
+                   ;; Only include headings with ANKI_NOTE_TYPE (Cloze/Basic)
+                   ;; that are NOT already in the IR Meta tree (no IR extract items)
+                   (when (and note-type
+                              (not (org-entry-get nil "ANKI_IR_TYPE"))
+                              (member note-type '("Cloze" "Basic")))
+                     (push (make-emacs-anki-ir-dashboard-item
+                            :ir-type (if (equal note-type "Cloze") "cloze" "qa")
+                            :title title
+                            :org-id heading-id
+                            :depth child-depth)
+                           results)))))
+             nil 'tree)))))
     (nreverse results)))
 
 (defun emacs-anki-ir-dashboard-sidebar-open ()
