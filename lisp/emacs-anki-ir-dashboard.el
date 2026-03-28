@@ -134,6 +134,12 @@ Returns sorted list of root items (those with no parent)."
                 (setf (emacs-anki-ir-dashboard-item-children parent)
                       (cons item (emacs-anki-ir-dashboard-item-children parent))))
             (push item roots))))
+      ;; Pass 3: recursively fix depth from roots (pass 2 order is unreliable)
+      (cl-labels ((fix-depth (items d)
+                    (dolist (item items)
+                      (setf (emacs-anki-ir-dashboard-item-depth item) d)
+                      (fix-depth (emacs-anki-ir-dashboard-item-children item) (1+ d)))))
+        (fix-depth roots 0))
       ;; Sort roots and children by priority ascending
       (let ((sort-fn (lambda (a b)
                        (< (emacs-anki-ir-dashboard-item-priority a)
