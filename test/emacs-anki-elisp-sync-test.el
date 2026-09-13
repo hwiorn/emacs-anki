@@ -355,5 +355,33 @@ backend may replace; a stranger is not."
           (should (file-exists-p path)))
       (delete-directory dir t))))
 
+;;; Transport security
+
+(ert-deftest emacs-anki-elisp-sync-test-https-verifies-the-certificate ()
+  "Over HTTPS a bad certificate fails the request rather than warning.
+
+`gnutls-verify-error' is nil by default, which turns a certificate problem
+into a prompt or a warning rather than a refusal.  What travels here is an
+AnkiWeb password, so the answer to an unverifiable server has to be no."
+  (let (seen)
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _) (setq seen gnutls-verify-error) nil)))
+      (emacs-anki-elisp-sync--url-transport "https://sync.ankiweb.net/sync/meta"
+                                            (copy-sequence "body")))
+    (should (eq seen t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-plain-http-is-left-alone ()
+  "A plain-HTTP endpoint is not given a TLS setting it cannot use.
+
+Anki's own sync server runs over HTTP on a loopback address, which is how
+this project tests; forcing a certificate check there would refuse a server
+that has no certificate to check."
+  (let (seen)
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _) (setq seen (list :bound gnutls-verify-error)) nil)))
+      (emacs-anki-elisp-sync--url-transport "http://127.0.0.1:28451/sync/meta"
+                                            (copy-sequence "body")))
+    (should (equal seen '(:bound nil)))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here

@@ -37,6 +37,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'url)
+(require 'gnutls)
 (require 'emacs-anki-elisp-db)
 
 (defgroup emacs-anki-sync nil
@@ -112,6 +113,15 @@ allowed to escape carrying the request in its frames."
                                       emacs-anki-elisp-sync--boundary))))
         (url-request-data body)
         (url-show-status nil)
+        ;; A certificate problem is a refusal here, not a warning or a
+        ;; prompt.  `gnutls-verify-error' is nil by default, and what travels
+        ;; on this connection is an AnkiWeb password.  Left alone for plain
+        ;; HTTP, which is how Anki's own sync server runs on a loopback
+        ;; address: demanding a certificate there would refuse a server that
+        ;; has none to offer.
+        (gnutls-verify-error (if (string-prefix-p "https://" url)
+                                 t
+                               gnutls-verify-error))
         (buf nil)
         (status 0)
         (reply nil))
