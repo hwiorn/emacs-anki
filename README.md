@@ -265,11 +265,9 @@ The pure Emacs backend needs no Python and no Anki installation. It reads a
 collection with Emacs 29's built-in SQLite, and it owns **schema 11** -- the
 format the legacy AnkiWeb sync path hands back.
 
-**It cannot yet obtain a collection of its own.** That sync path is designed
-but not implemented: `sync_start` and `sync_run` are refused. So this backend
-is usable today only by someone who already has a schema-11 `.anki2` file from
-somewhere else. Until sync lands, it does not yet meet the goal it exists for
--- running Anki where Anki cannot be installed.
+**It can fetch its own collection.** `sync_login`, `sync_start` and
+`sync_run` are served, so a fresh install with no collection downloads one.
+See Syncing below for what that does and does not cover.
 
 Set `emacs-anki-collection-path` for it: unlike the bridge, it cannot discover
 a collection on its own, because discovery means reading Anki's own profile
@@ -285,10 +283,11 @@ Two limits worth knowing before switching:
   to schema 18 permanently**, and the Emacs backend then refuses it. There is no
   way back for that file.
 
-It currently serves 5 of the 47 API names the bridge dispatches: `bridge_ping`,
-`config_get`, `deck_tree_flat`, `stats_report` and `browser_search`. Every
-other operation is refused by name rather than answered with something empty;
-studying, editing and syncing still need the bridge.
+It currently serves 8 of the 47 API names the bridge dispatches: `bridge_ping`,
+`config_get`, `deck_tree_flat`, `stats_report`, `browser_search`,
+`sync_login`, `sync_start` and `sync_run`. Every other operation is refused by
+name rather than answered with something empty; studying and editing still
+need the bridge.
 
 Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
 `-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
@@ -311,6 +310,65 @@ a message naming `emacs-anki-stop`: the bridge may be midway through a sync,
 and killing it from inside a deck list would be the worse surprise. Selecting
 the bridge releases the Emacs backend's handle automatically, since it only
 reads.
+
+## Syncing without Anki
+
+The pure Emacs backend syncs by asking the server in an older way.
+
+Anki's current protocol compresses every request and response with zstd.
+Emacs decompresses gzip and compresses nothing at all, so that path is closed
+to it. The server still answers a request sent as `multipart/form-data` with
+the field `c` set to `0`, which means "not compressed" -- and because that
+shape predates the current collection format, the collection it hands back is
+**schema 11**, the one this backend owns. Avoiding compression and avoiding
+protobuf turn out to be the same decision.
+
+To be clear about what is old: the server is AnkiWeb, current and live. Only
+the shape of the request is the older one.
+
+**AnkiWeb is not contacted until you say it works.** Anki's own sync server
+answers this path -- measured -- but sync.ankiweb.net is closed source and
+free to have dropped older clients. Sending your password to find out is the
+wrong way round, so the backend refuses first:
+
+```bash
+emacs -Q --batch -l scripts/verify-ankiweb-legacy-sync.el
+```
+
+The probe asks for a host key and then for metadata. It uploads nothing,
+downloads no collection, and changes nothing on the server or on disk. Your
+password is taken from `auth-source` or an unechoed prompt, never written to
+disk, never printed, and cleared as soon as the login is done. If it passes:
+
+```elisp
+(setq emacs-anki-sync-ankiweb-verified t)
+```
+
+A server that is not AnkiWeb needs none of this -- choosing it already
+answered the question. Anki ships one you can run yourself:
+
+```bash
+SYNC_USER1=me:secret SYNC_BASE=~/ankisync SYNC_HOST=127.0.0.1 SYNC_PORT=27701 \
+  python -c 'from anki.syncserver import run_sync_server; run_sync_server()'
+```
+
+```elisp
+(setq emacs-anki-sync-endpoint "http://127.0.0.1:27701/")
+```
+
+### What syncing does, and does not, do
+
+- **Downloads.** With no collection, or when the server's copy is the one to
+  take, it fetches. The file is verified before it replaces anything, and
+  written beside the target and renamed, so an interrupted transfer cannot
+  leave half a collection where a whole one was.
+- **Does not upload.** A collection edited in Emacs cannot be sent back yet.
+  Nothing here can lose data on the server, which is why it starts this way.
+- **Does not sync incrementally.** When both sides have changed it says so
+  and stops. It will not stand in a full download for an incremental sync:
+  that would discard what you changed here.
+- **Does not sync media.** Images and audio resolve only if the files are
+  already present.
 
 ## License
 

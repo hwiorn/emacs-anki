@@ -110,18 +110,25 @@ Changing the backend releases whatever the previous one held, and the bridge
 process starts only when the bridge is selected.
 
 The native backend keeps an Anki **schema 11** collection in Emacs's built-in
-SQLite. It serves 5 of the 47 API names the bridge dispatches -- `bridge_ping`,
-`config_get`, `deck_tree_flat`, `stats_report` and `browser_search` -- and
-refuses the rest by name; `emacs-anki-backend-supports-p` answers about what works today, not what
-is planned, so the dashboard only offers what will succeed. Sync is still to
-come, over the legacy multipart path, which needs neither zstd nor protobuf.
+SQLite. It serves 8 of the 47 API names the bridge dispatches -- `bridge_ping`,
+`config_get`, `deck_tree_flat`, `stats_report`, `browser_search`,
+`sync_login`, `sync_start` and `sync_run` -- and refuses the rest by name; `emacs-anki-backend-supports-p` answers about what works today, not what
+is planned, so the dashboard only offers what will succeed. It fills that collection over the
+uncompressed multipart path (sync version 10), which needs neither zstd nor
+protobuf: `lisp/emacs-anki-elisp-sync.el` holds the transport, the protocol
+steps and the gate that keeps AnkiWeb unreachable until the probe script has
+been run against a real account. Download works; incremental sync, upload and
+media do not, and are refused by name rather than approximated.
 Rationale, evidence and phasing are in
 `docs/plans/2026-09-13-backend-split-plan.md`; the protocol and feasibility
 evidence is under `docs/research/`.
 
-One fact is unresolved and gates the sync phase: whether the production AnkiWeb
-server still accepts the legacy protocol. `scripts/verify-ankiweb-legacy-sync.el`
-answers it against a real account, read-only.
+One fact is unresolved and gates AnkiWeb specifically: whether the production
+server still accepts that older request shape. Anki's own sync server does --
+measured 2026-09-13, end to end, including a download that this backend then
+opened. `scripts/verify-ankiweb-legacy-sync.el` answers it for AnkiWeb against
+a real account, read-only, and through the production transport so a pass
+means the code that will sync works.
 
 ## Incremental Reading
 

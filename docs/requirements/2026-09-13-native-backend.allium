@@ -133,8 +133,33 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 #     ahead.  Fixed, and re-measured: both now report 0 for a card 30 minutes
 #     out and 1 for one 10 minutes out.
 #
+# NativeSync, validated 2026-09-13.  The live tests run against Anki 26.8.1's
+# own sync server, which the bundle can start; they skip when none is running,
+# and a skipped run is not evidence.
+#
+# ✓ refuses-unverified-server
+#     emacs-anki-elisp-test-sync-run-refuses-ankiweb-before-using-credentials
+#     (asserts the order, not just the error: refusing after sending is not
+#     refusing) and emacs-anki-backend-wiring-test-sync-refuses-before-asking
+#     (the refusal precedes the password prompt)
+# ✓ downloads-before-uploading
+#     emacs-anki-elisp-test-sync-run-downloads-when-nothing-is-held
+# ✓ reports-refusal-reason
+#     emacs-anki-elisp-sync-test-server-message-reaches-the-user, and
+#     -unreachable-server-is-not-a-refusal for the case that is not a refusal
+#
+# Live evidence, same date:
+#   emacs-anki-elisp-sync-live-test-server-accepts-the-uncompressed-path
+#   emacs-anki-elisp-sync-live-test-meta-has-the-documented-shape
+#   emacs-anki-elisp-sync-live-test-download-is-schema-eleven
+#   emacs-anki-elisp-sync-live-test-download-produces-an-openable-collection
+#     -- the last one is the point: a real download opens with
+#     `emacs-anki-elisp-db-open' and has decks in it.
+#
 # Unvalidated, and why:
 #   - records-deletions has no test because nothing deletes yet.
 #   - marks-local-changes lost its anchor when the constant it asserted was
 #     removed as dead; it returns when a write path needs the value.
-#   - every NativeSync rule is unvalidated: sync is not implemented.
+#   - Whether production AnkiWeb accepts this path is not settled by any test
+#     here and cannot be: it needs a real account.  The gate above is what
+#     stands in for that until the probe script is run.

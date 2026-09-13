@@ -125,7 +125,7 @@ in Emacs, refreshed by downloading again. Not yet a two-way sync.
       reject the sync anyway and the user can fix a clock.
 - [x] Implement `emacs-anki-elisp-sync-meta` and
       `emacs-anki-elisp-sync--decide`, returning one of `no-changes`,
-      `full-download`, `full-upload-required` or `normal-sync-required`.
+      `full-download`, `full-sync-required` or `normal-sync-required`.
       The last two are recognised and **named to the user as unimplemented**
       rather than approximated.
 - [x] Commit `feat(sync): read server meta and decide what the sync needs`
