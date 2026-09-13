@@ -1,0 +1,147 @@
+;;; emacs-anki-native-db.el --- Schema-11 collection access -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-09-13-native-backend.allium
+;;
+;; SQLite access for the pure Emacs backend.  Two things here are easy to get
+;; wrong and expensive to notice later.
+;;
+;; Schema.  This backend owns schema 11: five tables, no custom collation, and
+;; notetypes, decks and deck config stored as JSON inside the single `col' row.
+;; Schema 18, which desktop Anki creates, puts those in six further tables that
+;; carry a `unicase' collation registered by Anki's Rust backend.  Emacs's
+;; SQLite cannot resolve it and `sqlite-load-extension' is blocked, so a write
+;; there fails partway rather than cleanly.  The version is checked on open and
+;; anything else is refused by number.
+;;
+;; Binary values.  Ordinary parameter binding stores a unibyte string as TEXT,
+;; which is decoded as multibyte on the way back and no longer equal to what
+;; was written.  `emacs-anki-native-db-write-blob' casts instead, which is the
+;; only way a byte survives the round trip.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'json)
+
+(defconst emacs-anki-native-db-schema-version 11
+  "The collection schema version this backend owns.
+
+Schema 11 is what the legacy AnkiWeb sync path hands back.  Its DDL declares
+no collation, so every table is writable from Emacs.")
+
+(defconst emacs-anki-native-db-local-usn -1
+  "Update sequence number marking a row as changed locally and not yet synced.
+Anki's own convention; a sync assigns the real number when it accepts the row.")
+
+(cl-defstruct (emacs-anki-native-db (:constructor emacs-anki-native-db--create)
+                                    (:copier nil))
+  "An open schema-11 collection."
+  handle
+  path)
+
+(defun emacs-anki-native-db-local-usn ()
+  "Return the update sequence number that marks a row as a local change."
+  emacs-anki-native-db-local-usn)
+
+(defun emacs-anki-native-db-open (path)
+  "Open the collection at PATH and return an `emacs-anki-native-db'.
+
+Refuses, without creating or modifying anything, when PATH holds no
+collection or holds one whose schema this backend does not own."
+  (unless (file-exists-p path)
+    (user-error "No collection at %s" path))
+  (let ((handle (sqlite-open path))
+        ver)
+    (condition-case err
+        (setq ver (caar (sqlite-select handle "select ver from col")))
+      (error
+       (sqlite-close handle)
+       (user-error "%s is not an Anki collection: %s"
+                   path (error-message-string err))))
+    (unless (eql ver emacs-anki-native-db-schema-version)
+      (sqlite-close handle)
+      (user-error
+       "Collection at %s is schema %s; the pure Emacs backend owns schema %d.  \
+Use `anki-native' for this collection"
+       path ver emacs-anki-native-db-schema-version))
+    (emacs-anki-native-db--create :handle handle :path path)))
+
+(defun emacs-anki-native-db-close (db)
+  "Close DB and release the collection."
+  (when (emacs-anki-native-db-handle db)
+    (sqlite-close (emacs-anki-native-db-handle db))
+    (setf (emacs-anki-native-db-handle db) nil)))
+
+;;; The col row
+
+(defun emacs-anki-native-db--col-json (db column)
+  "Parse the JSON stored in COLUMN of DB's col row."
+  (let ((raw (caar (sqlite-select (emacs-anki-native-db-handle db)
+                                  (format "select %s from col" column)))))
+    (if (or (null raw) (string-empty-p raw))
+        nil
+      (json-parse-string raw :object-type 'alist :array-type 'list))))
+
+(defun emacs-anki-native-db-decks (db)
+  "Return DB's decks, keyed by deck id as a symbol."
+  (emacs-anki-native-db--col-json db "decks"))
+
+(defun emacs-anki-native-db-models (db)
+  "Return DB's notetypes, keyed by notetype id as a symbol."
+  (emacs-anki-native-db--col-json db "models"))
+
+(defun emacs-anki-native-db-config (db)
+  "Return DB's collection configuration."
+  (emacs-anki-native-db--col-json db "conf"))
+
+(defun emacs-anki-native-db--by-id (table id)
+  "Look ID up in TABLE, an alist parsed from a JSON object keyed by id.
+JSON object keys arrive interned, so the key for deck 2 is the symbol `\\2'
+rather than the number 2.  ID may be a number, a string or that symbol."
+  (alist-get (cond ((symbolp id) id)
+                   ((numberp id) (intern (number-to-string id)))
+                   (t (intern (format "%s" id))))
+             table))
+
+(defun emacs-anki-native-db-deck (db id)
+  "Return the deck with ID from DB, or nil."
+  (emacs-anki-native-db--by-id (emacs-anki-native-db-decks db) id))
+
+(defun emacs-anki-native-db-model (db id)
+  "Return the notetype with ID from DB, or nil."
+  (emacs-anki-native-db--by-id (emacs-anki-native-db-models db) id))
+
+(defun emacs-anki-native-db-deck-names (db)
+  "Return DB's deck names, ordered the way the deck table renders them.
+Sorting on the full name keeps a parent immediately before its children,
+because `::' sorts below any character a name segment may start with."
+  (sort (mapcar (lambda (entry) (alist-get 'name (cdr entry)))
+                (emacs-anki-native-db-decks db))
+        #'string<))
+
+;;; Writes
+
+(defun emacs-anki-native-db-touch (db)
+  "Advance DB's collection modification time.
+Anki uses it to notice that the collection changed."
+  (sqlite-execute (emacs-anki-native-db-handle db)
+                  "update col set mod = ?"
+                  (list (max (1+ (or (caar (sqlite-select
+                                            (emacs-anki-native-db-handle db)
+                                            "select mod from col"))
+                                     0))
+                             (truncate (* 1000 (float-time)))))))
+
+(defun emacs-anki-native-db-write-blob (handle statement values)
+  "Run STATEMENT on HANDLE binding VALUES, casting each parameter to a blob.
+
+Binding a unibyte string directly stores it as TEXT, and reading it back
+decodes it as multibyte, so the bytes no longer match.  STATEMENT must use
+positional parameters."
+  (let ((cast (replace-regexp-in-string "?" "CAST(? AS BLOB)" statement t t)))
+    (sqlite-execute handle cast values)))
+
+(provide 'emacs-anki-native-db)
+;;; emacs-anki-native-db.el ends here

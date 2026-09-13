@@ -81,8 +81,9 @@ that has never run against a real collection.")
   "APIs the pure Emacs backend is not expected to serve.
 
 Distinct from \"not implemented yet\": these need something Emacs does not
-have.  An API that is merely unimplemented still signals `emacs-anki-unsupported'
-when called, but it is absent from this list because it is expected to arrive.")
+have.  An API that is merely unimplemented still signals the unsupported
+error when called, but it is absent from this list, because it is expected
+to arrive.")
 
 (defun emacs-anki-backend--api-names ()
   "Return every API name in the backend contract."
