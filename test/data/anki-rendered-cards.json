@@ -1,0 +1,229 @@
+[
+ {
+  "notetype": "Basic",
+  "ord": 0,
+  "qfmt": "{{Front}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "plain",
+   "Back": "answer"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>plain",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>plain\n\n<hr id=answer>\n\nanswer"
+ },
+ {
+  "notetype": "Basic",
+  "ord": 0,
+  "qfmt": "{{Front}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "<b>bold</b> & <i>it</i>",
+   "Back": "a\nb"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style><b>bold</b> & <i>it</i>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style><b>bold</b> & <i>it</i>\n\n<hr id=answer>\n\na\nb"
+ },
+ {
+  "notetype": "Basic",
+  "ord": 0,
+  "qfmt": "{{Front}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "한국어 질문",
+   "Back": "답"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>한국어 질문",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>한국어 질문\n\n<hr id=answer>\n\n답"
+ },
+ {
+  "notetype": "Basic (and reversed card)",
+  "ord": 0,
+  "qfmt": "{{Front}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "f",
+   "Back": "b"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>f",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>f\n\n<hr id=answer>\n\nb"
+ },
+ {
+  "notetype": "Basic (and reversed card)",
+  "ord": 1,
+  "qfmt": "{{Back}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Front}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "f",
+   "Back": "b"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>b",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>b\n\n<hr id=answer>\n\nf"
+ },
+ {
+  "notetype": "Basic (optional reversed card)",
+  "ord": 0,
+  "qfmt": "{{Front}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "f",
+   "Back": "b",
+   "Add Reverse": ""
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>f",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>f\n\n<hr id=answer>\n\nb"
+ },
+ {
+  "notetype": "Basic (optional reversed card)",
+  "ord": 0,
+  "qfmt": "{{Front}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "f",
+   "Back": "b",
+   "Add Reverse": "y"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>f",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>f\n\n<hr id=answer>\n\nb"
+ },
+ {
+  "notetype": "Basic (optional reversed card)",
+  "ord": 1,
+  "qfmt": "{{#Add Reverse}}{{Back}}{{/Add Reverse}}",
+  "afmt": "{{FrontSide}}\n\n<hr id=answer>\n\n{{Front}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "f",
+   "Back": "b",
+   "Add Reverse": "y"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>b",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>b\n\n<hr id=answer>\n\nf"
+ },
+ {
+  "notetype": "Basic (type in the answer)",
+  "ord": 0,
+  "qfmt": "{{Front}}\n\n{{type:Back}}",
+  "afmt": "{{Front}}\n\n<hr id=answer>\n\n{{type:Back}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n",
+  "fields": {
+   "Front": "capital?",
+   "Back": "Paris"
+  },
+  "cloze_ordinal": null,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>capital?\n\n[[type:Back]]",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n</style>capital?\n\n<hr id=answer>\n\n[[type:Back]]"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 0,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "The {{c1::mitochondrion}} is the {{c2::powerhouse}}",
+   "Back Extra": "bio"
+  },
+  "cloze_ordinal": 1,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>The <span class=\"cloze\" data-cloze=\"mitochondrion\" data-ordinal=\"1\">[...]</span> is the <span class=\"cloze-inactive\" data-ordinal=\"2\">powerhouse</span>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>The <span class=\"cloze\" data-ordinal=\"1\">mitochondrion</span> is the <span class=\"cloze-inactive\" data-ordinal=\"2\">powerhouse</span><br>\nbio"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 1,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "The {{c1::mitochondrion}} is the {{c2::powerhouse}}",
+   "Back Extra": "bio"
+  },
+  "cloze_ordinal": 2,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>The <span class=\"cloze-inactive\" data-ordinal=\"1\">mitochondrion</span> is the <span class=\"cloze\" data-cloze=\"powerhouse\" data-ordinal=\"2\">[...]</span>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>The <span class=\"cloze-inactive\" data-ordinal=\"1\">mitochondrion</span> is the <span class=\"cloze\" data-ordinal=\"2\">powerhouse</span><br>\nbio"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 0,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "Capital is {{c1::Paris::city}} and {{c1::France::country}}",
+   "Back Extra": ""
+  },
+  "cloze_ordinal": 1,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>Capital is <span class=\"cloze\" data-cloze=\"Paris\" data-ordinal=\"1\">[city]</span> and <span class=\"cloze\" data-cloze=\"France\" data-ordinal=\"1\">[country]</span>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>Capital is <span class=\"cloze\" data-ordinal=\"1\">Paris</span> and <span class=\"cloze\" data-ordinal=\"1\">France</span><br>\n"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 0,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "He said {{c1::\"it & <b>x</b>/y\"}} loudly",
+   "Back Extra": "q"
+  },
+  "cloze_ordinal": 1,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>He said <span class=\"cloze\" data-cloze=\"&quot;it&#x20;&amp;&#x20;&lt;b&gt;x&lt;&#x2F;b&gt;&#x2F;y&quot;\" data-ordinal=\"1\">[...]</span> loudly",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>He said <span class=\"cloze\" data-ordinal=\"1\">\"it & <b>x</b>/y\"</span> loudly<br>\nq"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 0,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "한 {{c1::글자}} 그리고 {{c2::또}}",
+   "Back Extra": "한"
+  },
+  "cloze_ordinal": 1,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>한 <span class=\"cloze\" data-cloze=\"글자\" data-ordinal=\"1\">[...]</span> 그리고 <span class=\"cloze-inactive\" data-ordinal=\"2\">또</span>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>한 <span class=\"cloze\" data-ordinal=\"1\">글자</span> 그리고 <span class=\"cloze-inactive\" data-ordinal=\"2\">또</span><br>\n한"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 1,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "한 {{c1::글자}} 그리고 {{c2::또}}",
+   "Back Extra": "한"
+  },
+  "cloze_ordinal": 2,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>한 <span class=\"cloze-inactive\" data-ordinal=\"1\">글자</span> 그리고 <span class=\"cloze\" data-cloze=\"또\" data-ordinal=\"2\">[...]</span>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style>한 <span class=\"cloze-inactive\" data-ordinal=\"1\">글자</span> 그리고 <span class=\"cloze\" data-ordinal=\"2\">또</span><br>\n한"
+ },
+ {
+  "notetype": "Cloze",
+  "ord": 0,
+  "qfmt": "{{cloze:Text}}",
+  "afmt": "{{cloze:Text}}<br>\n{{Back Extra}}",
+  "css": ".card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n",
+  "fields": {
+   "Text": "no markers at all",
+   "Back Extra": ""
+  },
+  "cloze_ordinal": 1,
+  "question": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style><div>No cloze ⁨1⁩ found on card.\nPlease either add a cloze deletion, or use the Empty Cards tool.<br><a href='https://docs.ankiweb.net/templates/errors.html#no-cloze-filter-on-cloze-note-type'>More information</a></div>",
+  "answer": "<style>.card {\n    font-family: arial;\n    font-size: 20px;\n    line-height: 1.5;\n    text-align: center;\n    color: black;\n    background-color: white;\n}\n.cloze {\n    font-weight: bold;\n    color: blue;\n}\n.nightMode .cloze {\n    color: lightblue;\n}\n</style><div>No cloze ⁨1⁩ found on card.\nPlease either add a cloze deletion, or use the Empty Cards tool.<br><a href='https://docs.ankiweb.net/templates/errors.html#no-cloze-filter-on-cloze-note-type'>More information</a></div>"
+ }
+]
