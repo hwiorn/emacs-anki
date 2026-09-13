@@ -1,9 +1,13 @@
-# AnkiWeb Legacy Sync Implementation Plan
+# AnkiWeb Sync Over the Uncompressed Path — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: use `subagent-driven-dev`, or the
 > planning skill's EXECUTE mode. Steps use `- [ ]` syntax for tracking.
 
 **Goal:** Let the pure Emacs backend obtain and keep a collection from a sync server, with no Python, no Anki install, and no compression library.
+
+**Naming:** "legacy" here is the *request shape*, not the server. AnkiWeb is current and live; what is old is sync version 10's multipart encoding, which Anki's server still answers and which is the only shape Emacs can produce.
+
+**Status:** Tasks 1-6 done. Login, meta and full download work, verified against Anki 26.8.1's own sync server. Incremental sync, upload and media remain.
 **Architecture:** One transport function builds Anki's legacy multipart body and posts it with `url.el`; every protocol step is a plain JSON request through it. The legacy path (`c=0`, no `anki-sync` header) is uncompressed in both directions and hands back **schema 11**, which is the schema this backend already owns. Nothing in the stack needs zstd or protobuf.
 **Tech Stack:** Emacs Lisp, `url.el`, `json-parse-string`, built-in SQLite, `auth-source`.
 **Spec:** `docs/research/2026-09-13-anki-sync-protocol.md`
@@ -72,7 +76,7 @@ in Emacs, refreshed by downloading again. Not yet a two-way sync.
 
 **Files:** Create `lisp/emacs-anki-elisp-sync.el`, `test/emacs-anki-elisp-sync-test.el`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```elisp
 (ert-deftest emacs-anki-elisp-sync-test-multipart-shape ()
@@ -93,69 +97,69 @@ in Emacs, refreshed by downloading again. Not yet a two-way sync.
       (should (string-match-p "too old" (format "%s" err))))))
 ```
 
-- [ ] **Step 2: Run — must fail** (`emacs-anki-elisp-sync--multipart` undefined)
-- [ ] **Step 3: Implement** `--multipart`, `--post` and the `emacs-anki-sync-failed`
+- [x] **Step 2: Run — must fail** (`emacs-anki-elisp-sync--multipart` undefined)
+- [x] **Step 3: Implement** `--multipart`, `--post` and the `emacs-anki-sync-failed`
       error. `--post` goes through the indirection `emacs-anki-elisp-sync--transport`
       so every later test can run without a network. The credential-safety
       measures already in the probe script move here: the assembled body is
       cleared, the reply buffer is killed on every path, and no error carries
       the body.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(sync): legacy multipart transport that needs no compression`
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(sync): legacy multipart transport that needs no compression`
 
 ## Task 2: Login
 
-- [ ] Tests: `hostKey` returns the key from `{"key":...}`; a rejected login
+- [x] Tests: `hostKey` returns the key from `{"key":...}`; a rejected login
       reports the server's message and returns no key; the password appears in
       neither the returned value nor any error.
-- [ ] Implement `emacs-anki-elisp-sync-login`, taking credentials as arguments
+- [x] Implement `emacs-anki-elisp-sync-login`, taking credentials as arguments
       rather than reading them, so the function that holds a password has no
       other reason to exist and the caller decides where it came from.
-- [ ] Commit `feat(sync): obtain a host key over the legacy path`
+- [x] Commit `feat(sync): obtain a host key over the legacy path`
 
 ## Task 3: Meta, and what it decides
 
-- [ ] Tests: the response's `mod`, `scm`, `usn`, `empty` and `cont` are read;
+- [x] Tests: the response's `mod`, `scm`, `usn`, `empty` and `cont` are read;
       `cont` false stops with the server's `msg`; a clock difference over 300
       seconds stops with that named as the reason, because the server will
       reject the sync anyway and the user can fix a clock.
-- [ ] Implement `emacs-anki-elisp-sync-meta` and
+- [x] Implement `emacs-anki-elisp-sync-meta` and
       `emacs-anki-elisp-sync--decide`, returning one of `no-changes`,
       `full-download`, `full-upload-required` or `normal-sync-required`.
       The last two are recognised and **named to the user as unimplemented**
       rather than approximated.
-- [ ] Commit `feat(sync): read server meta and decide what the sync needs`
+- [x] Commit `feat(sync): read server meta and decide what the sync needs`
 
 ## Task 4: Full download
 
-- [ ] Tests: the body is written to the configured collection path only after
+- [x] Tests: the body is written to the configured collection path only after
       it is checked to be a SQLite file at schema 11; a short or non-SQLite
       body is refused and the existing collection is left untouched; the
       download is written to a temporary file and renamed, so an interrupted
       transfer cannot leave a half-collection in place; `ls` is set to `mod`
       as Anki does after a download.
-- [ ] Implement `emacs-anki-elisp-sync-download`.
-- [ ] Commit `feat(sync): fetch a collection the backend can own`
+- [x] Implement `emacs-anki-elisp-sync-download`.
+- [x] Commit `feat(sync): fetch a collection the backend can own`
 
 ## Task 5: The endpoint gate and the API surface
 
-- [ ] Tests: with the endpoint left at AnkiWeb and no recorded probe result,
+- [x] Tests: with the endpoint left at AnkiWeb and no recorded probe result,
       `sync_run` refuses **before** any request is made and names the probe
       script; with a self-hosted endpoint it proceeds; `sync_login` and
       `sync_start` route to the functions above; `sync_run` on a backend
       holding no collection downloads rather than uploads.
-- [ ] Implement `emacs-anki-sync-endpoint`,
+- [x] Implement `emacs-anki-sync-endpoint`,
       `emacs-anki-sync-ankiweb-verified` and the three API entries.
-- [ ] Commit `feat(sync): serve sync_login, sync_start and sync_run`
+- [x] Commit `feat(sync): serve sync_login, sync_start and sync_run`
 
 ## Task 6: The probe script uses the real transport
 
-- [ ] Tests: the script loads in `emacs -Q` and its transport is the production
+- [x] Tests: the script loads in `emacs -Q` and its transport is the production
       one, so a change to the transport cannot leave the probe testing
       something else.
-- [ ] Rewrite the script over `emacs-anki-elisp-sync--post`, keeping its
+- [x] Rewrite the script over `emacs-anki-elisp-sync--post`, keeping its
       read-only promise and its four credential-safety layers.
-- [ ] Commit `refactor(sync): probe AnkiWeb through the code that will sync`
+- [x] Commit `refactor(sync): probe AnkiWeb through the code that will sync`
 
 ## Review gate
 
