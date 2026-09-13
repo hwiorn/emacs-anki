@@ -274,5 +274,49 @@ mod integer, ver integer, ls integer)")
       (delete-file path18)
       (delete-directory dir t))))
 
+;;; The AnkiWeb gate
+
+(ert-deftest emacs-anki-elisp-sync-test-ankiweb-needs-the-probe-first ()
+  "With AnkiWeb unverified, nothing is sent -- not even the login.
+
+Contract rule `refuses-unverified-server'.  The uncompressed path is known to
+work against Anki's own server and unknown against AnkiWeb, which is closed
+source and free to have dropped old clients.  Sending a password to find out
+is the wrong order: the probe script settles it without this code guessing."
+  (let ((sent nil))
+    (let ((emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+          (emacs-anki-sync-ankiweb-verified nil)
+          (emacs-anki-elisp-sync--transport
+           (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
+      (let ((err (should-error (emacs-anki-elisp-sync--assert-endpoint-usable)
+                               :type 'emacs-anki-sync-failed)))
+        (should (string-match-p "verify-ankiweb-legacy-sync" (format "%s" err)))))
+    (should-not sent)))
+
+(ert-deftest emacs-anki-elisp-sync-test-verified-ankiweb-proceeds ()
+  "Once the probe has been recorded, AnkiWeb is allowed."
+  (let ((emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+        (emacs-anki-sync-ankiweb-verified t))
+    (should (emacs-anki-elisp-sync--assert-endpoint-usable))))
+
+(ert-deftest emacs-anki-elisp-sync-test-other-servers-are-not-gated ()
+  "A server the user chose is not subject to a gate about AnkiWeb.
+
+Someone running Anki's own sync server has already settled the question the
+gate exists to ask, by choosing the server."
+  (let ((emacs-anki-sync-endpoint "http://127.0.0.1:28451/")
+        (emacs-anki-sync-ankiweb-verified nil))
+    (should (emacs-anki-elisp-sync--assert-endpoint-usable))))
+
+(ert-deftest emacs-anki-elisp-sync-test-ankiweb-is-recognised-by-host ()
+  "The gate matches the host, not the exact string.
+A trailing slash or an http:// spelling is still AnkiWeb."
+  (dolist (endpoint '("https://sync.ankiweb.net/" "https://sync.ankiweb.net"
+                      "http://sync.ankiweb.net/" "https://SYNC.ANKIWEB.NET/"))
+    (let ((emacs-anki-sync-endpoint endpoint)
+          (emacs-anki-sync-ankiweb-verified nil))
+      (should-error (emacs-anki-elisp-sync--assert-endpoint-usable)
+                    :type 'emacs-anki-sync-failed))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here

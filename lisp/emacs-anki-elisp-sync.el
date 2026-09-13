@@ -336,5 +336,49 @@ losing what is there is what the user wants."
             path)
         (when (and temp (file-exists-p temp)) (delete-file temp))))))
 
+;;; The AnkiWeb gate
+
+(defcustom emacs-anki-sync-ankiweb-verified nil
+  "Whether AnkiWeb has been shown to accept the uncompressed sync path.
+
+Left nil, this backend sends AnkiWeb nothing.  The path it must use is known
+to work against Anki's own sync server -- measured -- and unknown against
+AnkiWeb, which is closed source and may have stopped serving older clients.
+Sending a password to find out is the wrong way round.
+
+Settle it by running
+
+  emacs -Q --batch -l scripts/verify-ankiweb-legacy-sync.el
+
+which asks AnkiWeb for a host key and then for metadata, changes nothing on
+the server or on disk, and never stores or prints the password.  Set this
+only if it passes.
+
+A server that is not AnkiWeb is unaffected: choosing it already answered the
+question this gate asks."
+  :type 'boolean
+  :group 'emacs-anki-sync)
+
+(defconst emacs-anki-elisp-sync--ankiweb-host "sync.ankiweb.net"
+  "Host whose behaviour on the uncompressed path is unverified.")
+
+(defun emacs-anki-elisp-sync--ankiweb-p (endpoint)
+  "Return non-nil when ENDPOINT names AnkiWeb.
+Matched on the host so a trailing slash or a different scheme is still
+AnkiWeb; comparing the whole string would let a spelling past the gate."
+  (let ((host (url-host (url-generic-parse-url endpoint))))
+    (and host (string-equal-ignore-case host emacs-anki-elisp-sync--ankiweb-host))))
+
+(defun emacs-anki-elisp-sync--assert-endpoint-usable ()
+  "Signal unless the configured endpoint may be contacted.  Return t otherwise."
+  (when (and (emacs-anki-elisp-sync--ankiweb-p emacs-anki-sync-endpoint)
+             (not emacs-anki-sync-ankiweb-verified))
+    (signal 'emacs-anki-sync-failed
+            (list "AnkiWeb has not been shown to accept the uncompressed sync \
+path this backend must use.  Run `emacs -Q --batch -l \
+scripts/verify-ankiweb-legacy-sync.el' against your account, and set \
+`emacs-anki-sync-ankiweb-verified' if it passes.  Nothing has been sent")))
+  t)
+
 (provide 'emacs-anki-elisp-sync)
 ;;; emacs-anki-elisp-sync.el ends here

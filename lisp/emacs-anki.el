@@ -2260,6 +2260,13 @@ When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
   (unless (emacs-anki-backend-supports-p "sync_start")
     (signal 'emacs-anki-unsupported
             (list "sync_start" "the active backend cannot sync")))
+  ;; The same reasoning one step further: a backend that can sync but is not
+  ;; allowed to reach the configured server will refuse too, and asking for a
+  ;; password first would be asking for it on behalf of a request that never
+  ;; goes out.
+  (when (fboundp 'emacs-anki-elisp-sync--assert-endpoint-usable)
+    (when (eq emacs-anki-backend 'emacs-anki)
+      (emacs-anki-elisp-sync--assert-endpoint-usable)))
   (when emacs-anki--sync-running
     (user-error "Sync already running"))
   (let* ((creds (emacs-anki--sync-credentials auto))

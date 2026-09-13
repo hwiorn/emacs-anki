@@ -20,6 +20,7 @@
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-stats-native)
 (require 'emacs-anki-heatmap)
+(require 'emacs-anki-elisp-sync)
 
 (defvar emacs-anki-collection-path)
 
@@ -151,6 +152,79 @@ cannot see."
             "<h2>History</h2>"
             (format "<pre>%s</pre>" (emacs-anki-heatmap-render days)))))
 
+;;; Sync
+
+(defun emacs-anki-elisp--sync-login (args)
+  "Answer `sync_login' for ARGS by exchanging credentials for a host key.
+
+Returns the shape the caller checks -- whether a key came back -- and not the
+key itself.  A host key is a bearer credential for the account, and there is
+no reason for it to travel back through the RPC layer and into whatever a
+caller decides to log."
+  (emacs-anki-elisp-sync--assert-endpoint-usable)
+  (let ((key (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
+                                          (or (alist-get 'password args) ""))))
+    `((ok . ,(and key t)))))
+
+(defun emacs-anki-elisp--collection-empty-p ()
+  "Return non-nil when this backend holds no collection, or an empty one."
+  (let ((path (and (boundp 'emacs-anki-collection-path) emacs-anki-collection-path)))
+    (or (null path) (string-empty-p path) (not (file-exists-p path))
+        (condition-case nil
+            (let ((db (emacs-anki-elisp--db)))
+              (zerop (or (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                              "select count(*) from cards"))
+                         0)))
+          (error t)))))
+
+(defun emacs-anki-elisp--local-stamps ()
+  "Return (MOD SCM) from the held collection, or (nil nil) when there is none."
+  (condition-case nil
+      (let* ((db (emacs-anki-elisp--db))
+             (row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                      "select mod, scm from col"))))
+        (list (nth 0 row) (nth 1 row)))
+    (error (list nil nil))))
+
+(defun emacs-anki-elisp--sync-run (args)
+  "Answer `sync_run' for ARGS.
+
+Downloads when the server's copy is the one to take, and **names** the cases
+it cannot serve rather than doing something close to them.  An incremental
+sync approximated by a full download would discard whatever the user changed
+locally, which is the opposite of what they asked for."
+  (emacs-anki-elisp-sync--assert-endpoint-usable)
+  (let* ((key (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
+                                           (or (alist-get 'password args) "")))
+         (session (emacs-anki-elisp-sync-session-key))
+         (meta (emacs-anki-elisp-sync-meta key session))
+         (stamps (emacs-anki-elisp--local-stamps))
+         (empty (emacs-anki-elisp--collection-empty-p))
+         (decision (emacs-anki-elisp-sync--decide meta (nth 0 stamps) (nth 1 stamps)
+                                                  empty)))
+    (pcase decision
+      ('no-changes `((status . "no-changes")))
+      ('full-download
+       ;; Release the handle first: the file is about to be replaced under it.
+       (emacs-anki-elisp-close)
+       (emacs-anki-elisp-sync-download key session
+                                       (emacs-anki-elisp--collection-path))
+       `((status . "downloaded")))
+      ('normal-sync-required
+       (signal 'emacs-anki-sync-failed
+               (list "The server and this collection have both changed, which \
+needs an incremental sync.  The pure Emacs backend does not implement one yet, \
+and will not fake it with a full download -- that would discard the changes \
+made here")))
+      ('full-sync-required
+       (signal 'emacs-anki-sync-failed
+               (list "The schemas differ and both sides hold cards, so one copy \
+has to be chosen over the other.  The pure Emacs backend cannot upload yet; to \
+take the server's copy and lose local changes, move the collection aside and \
+sync again")))
+      (_ (signal 'emacs-anki-sync-failed
+                 (list (format "Unexpected sync decision %S" decision)))))))
+
 ;;; Dispatch
 
 (defconst emacs-anki-elisp--implemented
@@ -158,7 +232,10 @@ cannot see."
     ("browser_search" . emacs-anki-elisp--browser-search)
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
-    ("stats_report" . emacs-anki-elisp--stats-report))
+    ("stats_report" . emacs-anki-elisp--stats-report)
+    ("sync_login" . emacs-anki-elisp--sync-login)
+    ("sync_run" . emacs-anki-elisp--sync-run)
+    ("sync_start" . emacs-anki-elisp--sync-run))
   "API names this backend serves, and the function that serves each.
 Everything else in the contract refuses until it is added here.")
 

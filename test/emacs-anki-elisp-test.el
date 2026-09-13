@@ -25,6 +25,7 @@
 ;; below would bind lexically and the backend would never see it.
 (require 'emacs-anki)
 (require 'emacs-anki-elisp)
+(require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-elisp-fixture)
 
 (defmacro emacs-anki-elisp-test--with-collection (var &rest body)
@@ -469,6 +470,108 @@ zip export is."
                              :type 'emacs-anki-unsupported)))
     (should (string-match-p "yet" (nth 2 planned)))
     (should-not (string-match-p "yet" (nth 2 never)))))
+
+(defun emacs-anki-elisp-test--write-schema-11 (path)
+  "Create a minimal schema-11 collection at PATH with mod 42 and scm 7."
+  (let ((db (sqlite-open path)))
+    (sqlite-execute db "create table col (id integer primary key, crt integer, \
+mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, \
+conf text, models text, decks text, dconf text, tags text)")
+    (sqlite-execute db "insert into col values (1,0,42,7,11,0,0,0,'{}','{}','{}','{}','{}')")
+    (sqlite-close db)))
+
+(defun emacs-anki-elisp-test--schema-11-bytes ()
+  "Return the bytes of a minimal schema-11 collection."
+  (let ((path (make-temp-file "emacs-anki-api" nil ".anki2")))
+    (emacs-anki-elisp-test--write-schema-11 path)
+    (unwind-protect
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (let ((coding-system-for-read 'binary))
+            (insert-file-contents-literally path))
+          (buffer-substring-no-properties (point-min) (point-max)))
+      (delete-file path))))
+
+;;; Sync
+
+(ert-deftest emacs-anki-elisp-test-sync-is-served ()
+  "The three sync APIs are served rather than refused."
+  (dolist (api '("sync_login" "sync_start" "sync_run"))
+    (should (emacs-anki-elisp-serves-p api))))
+
+(ert-deftest emacs-anki-elisp-test-sync-run-refuses-ankiweb-before-using-credentials ()
+  "The AnkiWeb gate stops the sync before the password is put on the wire.
+
+Order matters here, not just outcome: refusing after sending is not refusing.
+`refuses-unverified-server' says nothing is sent, and a test that only
+checked for an error would pass while the password had already gone."
+  (let ((sent nil))
+    (let ((emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+          (emacs-anki-sync-ankiweb-verified nil)
+          (emacs-anki-elisp-sync--transport
+           (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
+      (should-error (emacs-anki-elisp-dispatch
+                     "sync_run" '((email . "a@b.c") (password . "pw")))
+                    :type 'emacs-anki-sync-failed))
+    (should-not sent)))
+
+(ert-deftest emacs-anki-elisp-test-sync-run-downloads-when-nothing-is-held ()
+  "With no collection yet, the first sync fetches and never pushes.
+
+Contract rule `downloads-before-uploading'.  An upload cannot be undone from
+here, and a backend with nothing to offer has nothing worth uploading."
+  (let* ((dir (make-temp-file "emacs-anki-sync-api" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (methods nil)
+         (bytes (emacs-anki-elisp-test--schema-11-bytes)))
+    (unwind-protect
+        (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+              (emacs-anki-collection-path path)
+              (emacs-anki-elisp--db nil)
+              (emacs-anki-elisp-sync--transport
+               (lambda (url _body)
+                 (push (file-name-nondirectory url) methods)
+                 (cond
+                  ((string-suffix-p "hostKey" url) (cons 200 "{\"key\":\"K\"}"))
+                  ((string-suffix-p "meta" url)
+                   (cons 200 (format "{\"mod\":9,\"scm\":8,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                     (truncate (float-time)))))
+                  ((string-suffix-p "download" url) (cons 200 bytes))
+                  (t (cons 404 "unexpected"))))))
+          (emacs-anki-elisp-dispatch "sync_run" '((email . "a@b.c") (password . "pw")))
+          (should (member "download" methods))
+          (should-not (member "upload" methods))
+          (should (file-exists-p path)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-sync-run-names-what-it-cannot-do ()
+  "An incremental sync is named as unimplemented, not approximated.
+
+Doing a full download instead would silently discard whatever the user had
+changed locally, which is the opposite of what they asked for."
+  (let* ((dir (make-temp-file "emacs-anki-sync-api" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-schema-11 path)
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (lambda (url _body)
+                   (cond
+                    ((string-suffix-p "hostKey" url) (cons 200 "{\"key\":\"K\"}"))
+                    ;; Same schema stamp, different mod: the incremental case.
+                    ((string-suffix-p "meta" url)
+                     (cons 200 (format "{\"mod\":999,\"scm\":7,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                       (truncate (float-time)))))
+                    (t (cons 404 "should not be reached"))))))
+            (let ((err (should-error
+                        (emacs-anki-elisp-dispatch
+                         "sync_run" '((email . "a@b.c") (password . "pw")))
+                        :type 'emacs-anki-sync-failed)))
+              (should (string-match-p "incremental" (format "%s" err))))))
+      (delete-directory dir t))))
 
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

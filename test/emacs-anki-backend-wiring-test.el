@@ -133,15 +133,23 @@ function -- which `cl-letf' does on exit when the symbol started unbound."
       (should (emacs-anki--rpc "bridge_ping")))))
 
 (ert-deftest emacs-anki-backend-wiring-test-sync-refuses-before-asking ()
-  "Sync refuses on a backend that cannot sync before asking for a password.
+  "A sync that will be refused is refused before the password is asked for.
+
 Gating the bridge process is not enough: the command kept running and the
 credential prompt sits ahead of the refusal, so the user typed an AnkiWeb
-password for an operation that was never going to run."
+password for an operation that was never going to run.
+
+The Emacs backend can sync now, so the refusal that still has to come first
+is the endpoint gate: with AnkiWeb unverified, nothing goes out, and asking
+for a password on behalf of a request that never leaves is the same defect."
+  (require 'emacs-anki-elisp-sync)
   (let ((asked nil))
     (cl-letf (((symbol-function 'emacs-anki--sync-credentials)
                (lambda (&rest _) (setq asked t) (list "a@b.c" "secret" nil))))
-      (let ((emacs-anki-backend 'emacs-anki))
-        (should-error (emacs-anki-sync-start) :type 'emacs-anki-unsupported)
+      (let ((emacs-anki-backend 'emacs-anki)
+            (emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+            (emacs-anki-sync-ankiweb-verified nil))
+        (should-error (emacs-anki-sync-start) :type 'emacs-anki-sync-failed)
         (should-not asked)))))
 
 (ert-deftest emacs-anki-backend-wiring-test-menu-offers-what-works ()
@@ -189,9 +197,11 @@ was added to remove -- the user can no longer even tell what the word was."
   "A command the active backend cannot serve leaves the help line entirely."
   (let* ((emacs-anki-backend 'emacs-anki)
          (hint (emacs-anki--menu-hint-for-mode 'emacs-anki-decks-mode)))
-    ;; `sync_start' is not served, so neither the key nor the word remains.
-    (should-not (string-match-p "sync" hint))
+    ;; `filtered_deck_create' is not served, so neither the key nor the word
+    ;; remains.  `sync' is served now, so it does remain -- the gating is
+    ;; about what the backend can do, and that changes as the backend grows.
     (should-not (string-match-p "custom-study" hint))
+    (should (string-match-p "\\[y\\] sync" hint))
     ;; What the backend does serve stays, key and label together.
     (should (string-match-p "\\[d(?:ecks)?\\]\\|\\[RET\\] deck" hint))
     (should (string-match-p "\\[s\\] stats" hint)))
