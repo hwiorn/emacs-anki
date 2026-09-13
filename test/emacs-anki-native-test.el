@@ -74,8 +74,10 @@ something empty that a caller reads as success."
 
 (defun emacs-anki-native-test--add-cards (path did specs)
   "Insert cards into PATH's deck DID.  SPECS is a list of (QUEUE . DUE)."
-  (let ((db (sqlite-open path))
-        (id 5000))
+  (let* ((db (sqlite-open path))
+         ;; Continue from what is already there: a test filling two decks
+         ;; calls this twice, and restarting the ids would collide.
+         (id (max 5000 (or (caar (sqlite-select db "select max(id) from cards")) 0))))
     (sqlite-execute db "update col set crt = ?" (list (- (truncate (float-time))
                                                          (* 10 86400))))
     (dolist (spec specs)
@@ -132,6 +134,7 @@ forty is the same defect as showing zero for the child, one level up."
     (unwind-protect
         (progn
           (emacs-anki-native-test--add-cards path 2 (make-list 40 (quote (0 . 0))))
+          (emacs-anki-native-test--add-cards path 7 (make-list 5 (quote (0 . 0))))
           (let ((emacs-anki-native--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
@@ -142,7 +145,11 @@ forty is the same defect as showing zero for the child, one level up."
                                                   :key (lambda (r) (alist-get (quote fullname) r))
                                                   :test #'equal)))))
                   (should (= (funcall get "JP::Core" (quote newCount)) 40))
-                  (should (= (funcall get "JP" (quote newCount)) 40))
+                  (should (= (funcall get "JP" (quote newCount)) 45))
+                  ;; `jp::lower' is a child of `JP' -- Anki treats deck names
+                  ;; case-insensitively, so a case-sensitive rollup would drop
+                  ;; this subtree out of its parent without reporting it.
+                  (should (= (funcall get "jp::lower" (quote newCount)) 5))
                   ;; An unrelated deck is unaffected by the rollup.
                   (should (= (funcall get "Default" (quote newCount)) 0))
                   (should (= (funcall get "JP Extra" (quote newCount)) 0)))
@@ -150,18 +157,23 @@ forty is the same defect as showing zero for the child, one level up."
       (delete-file path))))
 
 (ert-deftest emacs-anki-native-test-learning-follows-anki-cutoff ()
-  "Learning counts use Anki's collapse window and include the preview queue.
+  "Learning counts use Anki's collapse window, for the preview queue too.
+
 Anki counts queue 1 as due when `due < now + collapseTime' (twenty minutes by
-default) rather than at the exact second, and adds queue 4, the filtered-deck
-preview queue."
+default) rather than at the exact second.  Queue 4, the filtered-deck preview
+queue, uses the same window and not an unconditional count -- measured
+2026-09-13 by read parity against the bundled Anki 26.8.1 on copies of one
+schema-11 collection: a preview card due 10 minutes out is counted, one due
+30 minutes out is not."
   (let ((path (emacs-anki-native-fixture-make 11))
         (now (truncate (float-time))))
     (unwind-protect
         (progn
           (emacs-anki-native-test--add-cards
-           path 2 (list (cons 1 (+ now 600))    ; due in 10 min: inside the window
-                        (cons 1 (+ now 99999))  ; far future: outside
-                        (cons 4 0)))            ; preview queue: always counted
+           path 2 (list (cons 1 (+ now 600))     ; due in 10 min: inside the window
+                        (cons 1 (+ now 99999))   ; far future: outside
+                        (cons 4 0)               ; preview, already due
+                        (cons 4 (+ now 99999)))) ; preview, far future: outside
           (let ((emacs-anki-native--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
@@ -206,11 +218,15 @@ those are the contract, not an implementation detail of the bridge."
   (emacs-anki-native-test--with-collection _path
     (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
            (row (car rows)))
-      (should (= (length rows) 4))
+      (should (= (length rows) 7))
       (dolist (field '(fullname newCount lrnCount revCount))
         (should (assq field row)))
+      ;; Case-insensitive, hierarchy-preserving: `apple' leads, `jp::lower'
+      ;; nests under `JP' despite the differing case, and `JP Extra' follows
+      ;; the whole JP subtree rather than splitting it.
       (should (equal (mapcar (lambda (r) (alist-get 'fullname r)) rows)
-                     '("Default" "JP" "JP::Core" "JP Extra")))
+                     '("apple" "Banana" "Default" "JP" "JP::Core"
+                       "jp::lower" "JP Extra")))
       (should (cl-every #'integerp
                         (mapcar (lambda (f) (alist-get f row))
                                 '(newCount lrnCount revCount)))))))
@@ -361,8 +377,14 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,0,0,2500,0,0,0,0
           (emacs-anki-native-test--searching path
             (let ((row (car (alist-get 'rows (emacs-anki-native-dispatch
                                               "browser_search" '((query . "")))))))
-              (dolist (field '(cardId noteId deck front queue due))
+              (dolist (field '(cardId noteId deck front queue due
+                                      lapses ivl factor reps))
                 (should (assq field row)))
+              ;; The browser's configurable columns read these by name, and a
+              ;; column the backend does not supply is refused rather than
+              ;; blanked -- so their absence would be a visible failure.
+              (should (integerp (alist-get 'lapses row)))
+              (should (integerp (alist-get 'reps row)))
               (should (equal (alist-get 'deck row) "JP::Core"))
               (should (equal (alist-get 'front row) "only"))
               (should (integerp (alist-get 'cardId row))))))
@@ -401,6 +423,52 @@ has no way to tell it is the wrong one."
               (should (= (alist-get 'total page) 3))
               (should (= (length (alist-get 'rows page)) 1)))))
       (delete-file path))))
+
+(defun emacs-anki-native-test--add-revlog (path days-ago-list)
+  "Insert one revlog row per entry of DAYS-AGO-LIST into PATH.
+`revlog.id' is the review time in epoch milliseconds, which is how a period
+window has to be measured."
+  (let ((db (sqlite-open path)))
+    (dolist (days days-ago-list)
+      (sqlite-execute
+       db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (?,1,-1,3,10,10,2500,1000,1)"
+       (list (truncate (* 1000 (- (float-time) (* days 86400)))))))
+    (sqlite-close db)))
+
+(ert-deftest emacs-anki-native-test-stats-report-honours-the-period ()
+  "The period the user chose is the period the report covers.
+
+The bridge passes `period' to Anki, which reports 31 days, 52 weeks or the
+whole history.  Ignoring it here would answer a different question than the
+one asked and report it as success -- the reader sees a lifetime figure and
+believes it is this month\='s."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-revlog path '(5 100 500))
+          (emacs-anki-native-test--searching path
+            (let ((month (emacs-anki-native-dispatch "stats_report" '((period . 0))))
+                  (year (emacs-anki-native-dispatch "stats_report" '((period . 1))))
+                  (life (emacs-anki-native-dispatch "stats_report" '((period . 2)))))
+              ;; One review inside 31 days, two inside 52 weeks, three overall.
+              (should (string-match-p "of 1<" (concat month "<")))
+              (should (string-match-p "of 2<" (concat year "<")))
+              (should (string-match-p "of 3<" (concat life "<"))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-unimplemented-and-impossible-read-differently ()
+  "A feature that is coming and one that never will say different things.
+
+`emacs-anki-backend--native-cannot' draws that distinction deliberately.  A
+user waiting for sync should not be told it is unavailable in the sense that
+zip export is."
+  (let ((planned (should-error (emacs-anki-native-dispatch "study_next")
+                               :type 'emacs-anki-unsupported))
+        (never (should-error (emacs-anki-native-dispatch "import_file")
+                             :type 'emacs-anki-unsupported)))
+    (should (string-match-p "yet" (nth 2 planned)))
+    (should-not (string-match-p "yet" (nth 2 never)))))
 
 (provide 'emacs-anki-native-test)
 ;;; emacs-anki-native-test.el ends here

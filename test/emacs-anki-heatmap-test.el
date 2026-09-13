@@ -63,7 +63,11 @@ a heatmap exists to show."
   "Every day in the range gets exactly one mark, gaps included."
   (let* ((days '((100 . 3) (101 . 0) (102 . 7)))
          (row (emacs-anki-heatmap--row days)))
-    (should (= (length row) 3))))
+    ;; The row carries the day it starts at, then one mark per day.  Counting
+    ;; glyphs across the whole string would count the label's spaces, because
+    ;; the mark for a day with no reviews is itself a space.
+    (should (string-prefix-p "   100 " row))
+    (should (= (length (substring row 7)) 3))))
 
 (ert-deftest emacs-anki-heatmap-test-legend-explains-the-shading ()
   "The legend names the range each mark stands for.
@@ -86,6 +90,25 @@ is decoration rather than information."
   "A rendered heatmap carries its own legend."
   (let ((rendered (emacs-anki-heatmap-render '((100 . 1) (101 . 4)))))
     (should (string-match-p "4" rendered))))
+
+(ert-deftest emacs-anki-heatmap-test-wraps-long-histories ()
+  "A long history wraps instead of becoming one unreadable line.
+
+Three years of daily reviews is 1,095 marks.  On one line, inside a `<pre>\=',
+that is a row nobody can read in a terminal -- and a terminal is the default
+this project renders for."
+  (let* ((days (mapcar (lambda (i) (cons i (mod i 5))) (number-sequence 1 1095)))
+         (lines (split-string (emacs-anki-heatmap-render days) "\n")))
+    (should (> (length lines) 2))
+    (dolist (line lines)
+      (should (<= (length line) 100)))))
+
+(ert-deftest emacs-anki-heatmap-test-wrapped-rows-keep-every-day ()
+  "Wrapping changes the shape, not the data: every day still has its mark."
+  (let* ((days (mapcar (lambda (i) (cons i 1)) (number-sequence 1 200)))
+         (rows (butlast (split-string (emacs-anki-heatmap-render days) "\n")))
+         (marks (apply #'+ (mapcar (lambda (row) (length (substring row 7))) rows))))
+    (should (= marks 200))))
 
 (provide 'emacs-anki-heatmap-test)
 ;;; emacs-anki-heatmap-test.el ends here

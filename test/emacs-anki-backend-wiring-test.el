@@ -146,18 +146,59 @@ password for an operation that was never going to run."
 
 (ert-deftest emacs-anki-backend-wiring-test-menu-offers-what-works ()
   "The dashboard offers the commands the active backend can actually serve.
-`emacs-anki-backend-supports-p' already knows; without reading it the menu
-lists fourteen entries of which one works."
-  (let ((native (let ((emacs-anki-backend 'emacs-anki))
-                  (emacs-anki--available-menu-keys)))
-        (bridge (let ((emacs-anki-backend 'anki-native))
-                  (emacs-anki--available-menu-keys))))
+
+Asserted on the entries the help line is built from, not on a helper that
+only the test calls: a helper nothing renders can stay right while the line
+the user reads goes wrong."
+  (let* ((keys (lambda (backend)
+                 (let ((emacs-anki-backend backend))
+                   (mapcar #'car (emacs-anki--menu-hint-entries
+                                  'emacs-anki-home-mode)))))
+         (native (funcall keys 'emacs-anki))
+         (bridge (funcall keys 'anki-native)))
     (should (member "d" bridge))
     (should (member "r" bridge))
     (should (member "d" native))
     ;; Studying needs an API the Emacs backend does not serve yet.
     (should-not (member "r" native))
     (should (< (length native) (length bridge)))))
+
+(ert-deftest emacs-anki-backend-wiring-test-hint-never-leaves-a-label-alone ()
+  "Filtering the help line drops a key and its label together, or neither.
+
+The hint reads `[B] browse [P] custom-study\=': strictly alternating key and
+label.  Dropping the key alone leaves `custom-study\=' sitting in the line with
+nothing to press, which is a worse answer than the overstatement the filter
+was added to remove -- the user can no longer even tell what the word was."
+  (dolist (mode '(emacs-anki-decks-mode emacs-anki-deck-mode
+                  emacs-anki-study-mode emacs-anki-browser-mode
+                  emacs-anki-home-mode))
+    (dolist (backend '(anki-native emacs-anki))
+      (let* ((emacs-anki-backend backend)
+             (tokens (split-string (emacs-anki--menu-hint-for-mode mode) " " t))
+             (expecting-key t))
+        (dolist (token tokens)
+          (if expecting-key
+              (should (string-prefix-p "[" token))
+            (should-not (string-prefix-p "[" token)))
+          (setq expecting-key (not expecting-key)))
+        ;; A trailing key with no label would also break the alternation.
+        (should expecting-key)))))
+
+(ert-deftest emacs-anki-backend-wiring-test-hint-drops-what-the-backend-refuses ()
+  "A command the active backend cannot serve leaves the help line entirely."
+  (let* ((emacs-anki-backend 'emacs-anki)
+         (hint (emacs-anki--menu-hint-for-mode 'emacs-anki-decks-mode)))
+    ;; `sync_start' is not served, so neither the key nor the word remains.
+    (should-not (string-match-p "sync" hint))
+    (should-not (string-match-p "custom-study" hint))
+    ;; What the backend does serve stays, key and label together.
+    (should (string-match-p "\\[d(?:ecks)?\\]\\|\\[RET\\] deck" hint))
+    (should (string-match-p "\\[s\\] stats" hint)))
+  (let* ((emacs-anki-backend 'anki-native)
+         (hint (emacs-anki--menu-hint-for-mode 'emacs-anki-decks-mode)))
+    (should (string-match-p "\\[y\\] sync" hint))
+    (should (string-match-p "\\[P\\] custom-study" hint))))
 
 (ert-deftest emacs-anki-backend-wiring-test-deck-counts-state-their-divergence ()
   "The deck table says how its counts differ from Anki's, on the backend that differs.
@@ -172,6 +213,52 @@ a true due count where Anki would have shown the deck\='s daily limit."
     (should (string-match-p "daily limit" note)))
   (should-not (let ((emacs-anki-backend 'anki-native))
                 (emacs-anki--deck-counts-caveat))))
+
+(defun emacs-anki-backend-wiring-test--deck-rows (&rest _)
+  "Stand in for `deck_tree_flat\=' with one deck that has cards due."
+  '(((fullname . "JP") (newCount . 40) (lrnCount . 0) (revCount . 0))))
+
+(ert-deftest emacs-anki-backend-wiring-test-caveat-reaches-the-deck-table ()
+  "The divergence note is in the rendered deck table, not merely computable.
+
+The first version of this set `header-line-format\=' one line before
+`tabulated-list-init-header\=', which owns that variable and overwrote it -- so
+the note existed, the helper returned it, a test asserting the helper passed,
+and nothing ever appeared on screen.  This asserts the buffer."
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             #'emacs-anki-backend-wiring-test--deck-rows))
+    ;; `emacs-anki--deck-table-rows' is global rather than buffer-local, and
+    ;; `emacs-anki-decks-col-sort' only seeds it when it is nil.  Leaving this
+    ;; test's rows in it would silently change what a later test sorts.
+    (let ((emacs-anki--deck-table-rows nil)
+          (emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+          (emacs-anki-backend 'emacs-anki))
+      (with-temp-buffer
+        (emacs-anki-decks-mode)
+        (emacs-anki-decks-refresh)
+        (should (string-match-p "daily limit" (buffer-string)))))
+    (let ((emacs-anki--deck-table-rows nil)
+          (emacs-anki--deck-collapsed (make-hash-table :test 'equal))
+          (emacs-anki-backend 'anki-native))
+      (with-temp-buffer
+        (emacs-anki-decks-mode)
+        (emacs-anki-decks-refresh)
+        (should-not (string-match-p "daily limit" (buffer-string)))))))
+
+(ert-deftest emacs-anki-backend-wiring-test-caveat-reaches-the-deck-detail ()
+  "The deck detail screen shows the same numbers, so it carries the same note."
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             #'emacs-anki-backend-wiring-test--deck-rows)
+            ((symbol-function 'pop-to-buffer) #'ignore))
+    (let ((emacs-anki-backend 'emacs-anki))
+      (emacs-anki-deck "JP")
+      (with-current-buffer "*emacs-anki-deck*"
+        (should (string-match-p "daily limit" (buffer-string)))))
+    (let ((emacs-anki-backend 'anki-native))
+      (emacs-anki-deck "JP")
+      (with-current-buffer "*emacs-anki-deck*"
+        (should-not (string-match-p "daily limit" (buffer-string)))))
+    (kill-buffer "*emacs-anki-deck*")))
 
 (provide 'emacs-anki-backend-wiring-test)
 ;;; emacs-anki-backend-wiring-test.el ends here

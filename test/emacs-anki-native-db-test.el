@@ -76,7 +76,8 @@ it together, which is what the deck table renders."
     (let ((db (emacs-anki-native-db-open path)))
       (unwind-protect
           (should (equal (emacs-anki-native-db-deck-names db)
-                         '("Default" "JP" "JP::Core" "JP Extra")))
+                         '("apple" "Banana" "Default" "JP" "JP::Core"
+                           "jp::lower" "JP Extra")))
         (emacs-anki-native-db-close db)))))
 
 ;;; Write bookkeeping

@@ -266,16 +266,33 @@ fourteen, reproducibly, using the interpreter bundled at
 `refs/anki-linux/python/bin/python3`.
 
 What does not follow: that the comparison cannot be made. The file is one-way;
-copying it first costs nothing. Run each backend over its own copy:
+copying it first costs nothing. Better still, Anki will produce a schema-11
+collection on request, so the fixture need not be hand-built:
 
+```python
+# refs/anki-linux/python/bin/python3, PYTHONPATH=refs/anki-linux/app_packages
+from anki.collection import Collection
+col = Collection("real11.anki2")
+col.decks.id("JP::Core")          # plus whatever the comparison needs
+col.close(downgrade=True)          # writes it back out at ver 11
 ```
-cp collection.anki2 a.anki2 && cp collection.anki2 b.anki2
+
+```bash
+cp real11.anki2 a.anki2 && cp real11.anki2 b.anki2
 # a.anki2 through the Emacs backend, b.anki2 through the bridge, compare
 ```
 
 Recording the gate as unperformable let the parent-rollup divergence through --
 a parent deck reported zero while a child held forty, which is exactly what the
 gate existed to catch. The comparison takes minutes and found it immediately.
+
+**Run 2026-09-13, and it paid for itself twice.** The rollup fix agrees with
+the bridge. The preview queue did not: this backend counted a queue-4 card due
+far in the future as learning, where the bridge counted none. Probing the
+boundary showed the bridge uses the same `collapseTime` window it uses for
+queue 1 -- 10 minutes ahead counts, 30 minutes ahead does not. Fixed and
+re-measured against the bridge. Anki schedules in Rust now, so there was no
+Python source to read: the number came from the measurement or not at all.
 
 For a user, the one-way property still matters: opening a native collection
 with desktop Anki leaves no way back to the Emacs backend for that file.

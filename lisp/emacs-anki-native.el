@@ -97,21 +97,48 @@ here."
                   (revCount . ,(plist-get plist :review)))))
             (emacs-anki-native-db-deck-due-counts db))))
 
-(defun emacs-anki-native--revlog ()
-  "Return the review log as alists, in the shape the statistics reader takes."
-  (mapcar (lambda (row)
-            `((id . ,(nth 0 row)) (ease . ,(nth 1 row))
-              (lastIvl . ,(nth 2 row)) (type . ,(nth 3 row))))
-          (sqlite-select (emacs-anki-native-db-handle (emacs-anki-native--db))
-                         "select id, ease, lastIvl, type from revlog order by id")))
+(defconst emacs-anki-native--stats-period-days
+  ;; Measured against the bundled Anki 26.8.1 (`stats.pyc',
+  ;; `get_start_end_chunk'): the month view ends at 31 days and the year view
+  ;; at 52 chunks of 7, which is 364 days -- not 30 and 365.
+  '((0 . 31) (1 . 364))
+  "Days each `stats_report' period covers.  A period absent here covers all.")
 
-(defun emacs-anki-native--stats-report (_args)
-  "Answer `stats_report' from the review log.
+(defun emacs-anki-native--revlog (&optional period)
+  "Return the review log as alists, in the shape the statistics reader takes.
+
+PERIOD is the `stats_report' period: 0 for the month, 1 for the year, and
+anything else for the whole history.  The window is measured back from the
+collection's own day cutoff, as Anki measures it, not from the current
+instant -- otherwise a review made earlier today could fall outside the
+current day."
+  (let* ((db (emacs-anki-native--db))
+         (days (alist-get (or period 2) emacs-anki-native--stats-period-days))
+         (cutoff (and days
+                      (* 1000 (- (emacs-anki-native-db-day-cutoff db)
+                                 (* days 86400))))))
+    (mapcar (lambda (row)
+              `((id . ,(nth 0 row)) (ease . ,(nth 1 row))
+                (lastIvl . ,(nth 2 row)) (type . ,(nth 3 row))))
+            (if cutoff
+                (sqlite-select (emacs-anki-native-db-handle db)
+                               "select id, ease, lastIvl, type from revlog \
+where id >= ? order by id"
+                               (list cutoff))
+              (sqlite-select (emacs-anki-native-db-handle db)
+                             "select id, ease, lastIvl, type from revlog order by id")))))
+
+(defun emacs-anki-native--stats-report (args)
+  "Answer `stats_report' for ARGS from the review log.
 
 The bridge returns a page Anki rendered.  This backend has no Anki to render
 one, so it reports the figures directly -- which is also the answer to the
-question the rendered page cannot be asked: what the mature retention is."
-  (let* ((entries (emacs-anki-native--revlog))
+question the rendered page cannot be asked: what the mature retention is.
+
+The `period' in ARGS is honoured rather than ignored: a report that silently
+covers a different span than the one asked for is wrong in a way the reader
+cannot see."
+  (let* ((entries (emacs-anki-native--revlog (alist-get 'period args)))
          (r (emacs-anki-stats--retention entries))
          (days (emacs-anki-stats--daily entries))
          (rate (lambda (key total)
@@ -154,10 +181,13 @@ it, whether because it never will or because it does not yet."
   (ignore timeout)
   (let ((handler (cdr (assoc api emacs-anki-native--implemented))))
     (unless handler
+      ;; Asked of `--native-cannot' directly.  Asking `supports-p' looked
+      ;; right and could never be true: it now answers about what is served,
+      ;; which is exactly the case this branch is already inside.
       (signal 'emacs-anki-unsupported
-              (list api (if (emacs-anki-backend-supports-p api 'emacs-anki)
-                            "not implemented in the pure Emacs backend yet"
-                          "not available in the pure Emacs backend"))))
+              (list api (if (member api emacs-anki-backend--native-cannot)
+                            "not available in the pure Emacs backend"
+                          "not implemented in the pure Emacs backend yet"))))
     (funcall handler args)))
 
 ;;; Search
@@ -294,7 +324,8 @@ join notes n on n.id = c.nid where %s" (car compiled))
                     0))
          (rows (sqlite-select
                 handle
-                (format "select c.id, c.nid, c.did, c.queue, c.due, n.flds \
+                (format "select c.id, c.nid, c.did, c.queue, c.due, n.flds, \
+c.lapses, c.ivl, c.factor, c.reps \
 from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset ?"
                         (car compiled))
                 (append (cdr compiled) (list limit offset)))))
@@ -308,7 +339,14 @@ from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset 
                                  ""))
                     (front . ,(car (split-string (or (nth 5 row) "") "\037")))
                     (queue . ,(nth 3 row))
-                    (due . ,(nth 4 row))))
+                    (due . ,(nth 4 row))
+                    ;; The browser's configurable columns can ask for these,
+                    ;; and a column the backend does not supply is reported to
+                    ;; the user rather than left blank -- so supply them.
+                    (lapses . ,(nth 6 row))
+                    (ivl . ,(nth 7 row))
+                    (factor . ,(nth 8 row))
+                    (reps . ,(nth 9 row))))
                 rows)))))
 
 (provide 'emacs-anki-native)

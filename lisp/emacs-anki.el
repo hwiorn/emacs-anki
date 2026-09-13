@@ -681,19 +681,43 @@ back to vertical for that render."
 
 
 (defconst emacs-anki--menu-hint-default
-"[d] decks [r] review [b] browser [s] stats [y] sync [p] plugins [i/x] io [I/X] io+ [l] login [c] settings [?] menu")
+  '(("d" . "decks") ("r" . "review") ("b" . "browser") ("s" . "stats")
+    ("y" . "sync") ("p" . "plugins") ("i/x" . "io") ("I/X" . "io+")
+    ("l" . "login") ("c" . "settings") ("?" . "menu"))
+  "Help-line entries for the dashboard, as (KEYS . LABEL) pairs.
+
+Pairs rather than one string.  Filtering out what a backend cannot serve has
+to remove the key and its label together: a label left behind is a word in
+the help line with nothing to press, which tells the user less than the
+overstatement the filtering removes.")
 
 (defconst emacs-anki--menu-hint-decks
-  "[RET] deck [TAB] collapse [B] browse [P] custom-study [R/E/O] filtered [b] browser [s] stats [y] sync [p] plugins [i/x] io [I/X] io+ [l] login [c] settings [?] menu")
+  '(("RET" . "deck") ("TAB" . "collapse") ("B" . "browse")
+    ("P" . "custom-study") ("R/E/O" . "filtered") ("b" . "browser")
+    ("s" . "stats") ("y" . "sync") ("p" . "plugins") ("i/x" . "io")
+    ("I/X" . "io+") ("l" . "login") ("c" . "settings") ("?" . "menu"))
+  "Help-line entries for the deck table.  See `emacs-anki--menu-hint-default'.")
 
 (defconst emacs-anki--menu-hint-deck
-  "[RET] study [P] custom-study [B] browse [R/E/O] filtered [d] decks [b] browser [s] stats [y] sync [i/x] io [I/X] io+ [?] menu")
+  '(("RET" . "study") ("P" . "custom-study") ("B" . "browse")
+    ("R/E/O" . "filtered") ("d" . "decks") ("b" . "browser") ("s" . "stats")
+    ("y" . "sync") ("i/x" . "io") ("I/X" . "io+") ("?" . "menu"))
+  "Help-line entries for a deck's detail view.")
 
 (defconst emacs-anki--menu-hint-study
-  "[SPC] reveal [t] type [1-4] rate [A/H/G/E] answer [TAB] buttons [RET] trigger [m/z] mark/leech [j/J] tags [f] flag [o] org [L] layout [P] custom [R/e] filtered [K] resched [u] undo [d/b/s/y] move [i/x] io [I/X] io+ [?] menu")
+  '(("SPC" . "reveal") ("t" . "type") ("1-4" . "rate") ("A/H/G/E" . "answer")
+    ("TAB" . "buttons") ("RET" . "trigger") ("m/z" . "mark/leech")
+    ("j/J" . "tags") ("f" . "flag") ("o" . "org") ("L" . "layout")
+    ("P" . "custom") ("R/e" . "filtered") ("K" . "resched") ("u" . "undo")
+    ("d/b/s/y" . "move") ("i/x" . "io") ("I/X" . "io+") ("?" . "menu"))
+  "Help-line entries for the reviewer.")
 
 (defconst emacs-anki--menu-hint-browser
-  "[/] search [Q] cards [RET] open [o] org [g] refresh [P] study [m/z] mark/leech [t/T] tags [f] flag [S/U/B/M/N/F] sched [K] resched [D] due [d/r/s/y] move [i/x] io [I/X] io+ [?] menu")
+  '(("/" . "search") ("Q" . "cards") ("RET" . "open") ("o" . "org")
+    ("g" . "refresh") ("P" . "study") ("m/z" . "mark/leech") ("t/T" . "tags")
+    ("f" . "flag") ("S/U/B/M/N/F" . "sched") ("K" . "resched") ("D" . "due")
+    ("d/r/s/y" . "move") ("i/x" . "io") ("I/X" . "io+") ("?" . "menu"))
+  "Help-line entries for the card browser.")
 
 (defconst emacs-anki--flag-choice-alist
   '(("0 None" . 0)
@@ -754,32 +778,24 @@ Keys absent from this table need no backend and are always offered.")
   (let ((api (cdr (assoc key emacs-anki--menu-key-apis))))
     (or (null api) (emacs-anki-backend-supports-p api))))
 
-(defun emacs-anki--available-menu-keys ()
-  "Return the menu keys the active backend can actually serve."
-  (seq-filter #'emacs-anki--menu-key-available-p
-              (mapcar #'car emacs-anki--menu-key-apis)))
+(defun emacs-anki--filter-menu-hint (entries)
+  "Drop ENTRIES whose command the active backend cannot serve.
 
-(defun emacs-anki--filter-menu-hint (hint)
-  "Drop entries from HINT whose command the active backend cannot serve.
+An entry is a (KEYS . LABEL) pair and leaves as a pair.  A menu that lists
+what the backend refuses overstates what works; a label left without its key
+understates it to the point of being unreadable.  Both are avoided by
+filtering the pair."
+  (seq-filter
+   (lambda (entry)
+     (let ((keys (split-string (car entry) "/" t)))
+       ;; Keys that are only separators, such as the browser's `/', split to
+       ;; nothing.  They name no command, so they stay.
+       (or (null keys)
+           (seq-some #'emacs-anki--menu-key-available-p keys))))
+   entries))
 
-A menu that lists what the backend refuses is the same overstatement as an
-option offering a backend nothing reaches: pressing the key does report the
-refusal by name, but the line promised it would work."
-  (mapconcat
-   #'identity
-   (seq-filter
-    (lambda (token)
-      (if (string-match "\\`\\[\\([^]]+\\)\\]\\'" token)
-          (let ((keys (split-string (match-string 1 token) "/" t)))
-            ;; A token whose content is only separators, such as `[/]', splits
-            ;; to nothing.  It names no command, so it stays.
-            (or (null keys)
-                (seq-some #'emacs-anki--menu-key-available-p keys)))
-        t))
-    (split-string hint " " t))
-   " "))
-
-(defun emacs-anki--menu-hint-for-mode (mode)
+(defun emacs-anki--menu-hint-entries (mode)
+  "Return the help-line entries MODE offers under the active backend."
   (emacs-anki--filter-menu-hint
    (cond
     ((eq mode 'emacs-anki-study-mode) emacs-anki--menu-hint-study)
@@ -788,21 +804,22 @@ refusal by name, but the line promised it would work."
     ((eq mode 'emacs-anki-decks-mode) emacs-anki--menu-hint-decks)
     (t emacs-anki--menu-hint-default))))
 
-(defun emacs-anki--hint-key-token-p (token)
-  (and (stringp token)
-       (string-prefix-p "[" token)
-       (string-suffix-p "]" token)))
+(defun emacs-anki--menu-hint-for-mode (mode)
+  "Return MODE's help line as text, for the active backend."
+  (mapconcat (lambda (entry) (format "[%s] %s" (car entry) (cdr entry)))
+             (emacs-anki--menu-hint-entries mode)
+             " "))
 
 (defun emacs-anki--insert-inline-help-line (&optional mode)
-  (let ((tokens (split-string (emacs-anki--menu-hint-for-mode (or mode major-mode)) " " t)))
-    (dolist (token tokens)
-      (insert (propertize token
-                          'face (if (emacs-anki--hint-key-token-p token)
-                                    'emacs-anki-hint-key-face
-                                  'emacs-anki-hint-label-face)))
-      (insert " "))
-    (when tokens
-      (delete-char -1))
+  (let ((entries (emacs-anki--menu-hint-entries (or mode major-mode)))
+        (first t))
+    (dolist (entry entries)
+      (unless first (insert " "))
+      (setq first nil)
+      (insert (propertize (format "[%s]" (car entry))
+                          'face 'emacs-anki-hint-key-face))
+      (insert " ")
+      (insert (propertize (cdr entry) 'face 'emacs-anki-hint-label-face)))
     (insert "\n\n")))
 
 (defun emacs-anki--insert-study-overview (deck new lrn rev)
@@ -990,12 +1007,28 @@ refusal by name, but the line promised it would work."
   (insert "\n"))
 
 (defun emacs-anki--ensure-inline-help-line (&optional mode)
+  "Put the help line, and any caveat, at the top of the buffer exactly once.
+
+Rewritten on every print rather than set once.  `tabulated-list-print' does
+not own the lines above its entries, so this is where text that must survive
+a refresh lives -- and `header-line-format' is not, because
+`tabulated-list-init-header' takes that variable for the column header."
   (let ((inhibit-read-only t))
     (save-excursion
       (goto-char (point-min))
-      (when (looking-at-p "\\[")
-        (delete-region (point) (line-beginning-position 3)))
-      (emacs-anki--insert-inline-help-line mode))))
+      ;; Delete the block this function wrote last time, however many lines it
+      ;; was.  Counting lines here is what made adding one to it unsafe.
+      (let ((end (next-single-property-change (point) 'emacs-anki-help-block)))
+        (when (get-text-property (point) 'emacs-anki-help-block)
+          (delete-region (point) (or end (point-max)))))
+      (let ((start (point)))
+        (emacs-anki--insert-inline-help-line mode)
+        (let ((caveat (and (eq (or mode major-mode) 'emacs-anki-decks-mode)
+                           (emacs-anki--deck-counts-caveat))))
+          (when caveat
+            (insert (propertize caveat 'face 'emacs-anki-hint-label-face))
+            (insert "\n\n")))
+        (put-text-property start (point) 'emacs-anki-help-block t)))))
 
 (defvar emacs-anki--mouse-menu
   (easy-menu-create-menu
@@ -2567,7 +2600,11 @@ only in the README, because that is where someone reads the number."
       (insert (propertize "Deck Overview\n" 'face '(:weight bold :height 1.2)))
       (insert (propertize "-------------\n\n" 'face 'shadow))
       (insert (format "Deck: %s\n" name))
-      (insert (format "New: %d  Learn: %d  Review: %d  Total: %d\n\n" new lrn rev total))
+      (insert (format "New: %d  Learn: %d  Review: %d  Total: %d\n" new lrn rev total))
+      ;; The same numbers as the deck table, so the same caveat: a reader who
+      ;; arrived here by pressing RET must not lose the warning on the way.
+      (let ((caveat (emacs-anki--deck-counts-caveat)))
+        (insert (if caveat (concat caveat "\n\n") "\n")))
       (insert "Actions\n")
       (insert "- RET: Start study\n")
       (insert "- P: Custom study\n")
@@ -2777,7 +2814,6 @@ This provides a deck-driven custom study workflow."
                                ("Review" 7 t)
                                ("Total" 7 t)])
   (setq tabulated-list-padding 2)
-  (setq header-line-format (emacs-anki--deck-counts-caveat))
   (add-hook 'tabulated-list-revert-hook #'emacs-anki-decks-refresh nil t)
   (tabulated-list-init-header))
 
@@ -4703,13 +4739,82 @@ When DECK is non-nil, study that deck."
 (defvar-local emacs-anki--card-edit-field-name nil)
 (defvar-local emacs-anki--card-edit-parent-buffer nil)
 
+(defconst emacs-anki--browser-column-registry
+  '((card   :label "Card"   :width 12 :field cardId :numeric t)
+    (note   :label "Note"   :width 12 :field noteId :numeric t)
+    (deck   :label "Deck"   :width 24 :field deck)
+    (front  :label "Front"  :width 48 :field front)
+    (queue  :label "Queue"  :width 8  :field queue  :numeric t)
+    (due    :label "Due"    :width 12 :field due    :numeric t)
+    (lapses :label "Lapses" :width 8  :field lapses :numeric t)
+    (ivl    :label "Ivl"    :width 8  :field ivl    :numeric t)
+    (factor :label "Ease"   :width 8  :field factor :numeric t)
+    (reps   :label "Reps"   :width 8  :field reps   :numeric t))
+  "Columns the browser can show, and where each reads its value.
+
+`:numeric' columns sort by value rather than by text.  Sorting \"10\" before
+\"9\" is the kind of wrong that looks right in a short list, so the
+distinction is carried here rather than left to the table's default.")
+
+(defcustom emacs-anki-browser-columns '(card deck front queue due)
+  "Columns the card browser shows, in order.
+
+The default is the table that existed before this was configurable.  Ids come
+from `emacs-anki--browser-column-registry'; an id it does not define is
+reported when the browser opens rather than quietly dropped."
+  :type '(repeat symbol)
+  :group 'emacs-anki)
+
+(defun emacs-anki--browser-column (id)
+  "Return the registry entry for column ID, or signal naming it."
+  (or (alist-get id emacs-anki--browser-column-registry)
+      (user-error "Unknown browser column `%s'; see `emacs-anki--browser-column-registry'"
+                  id)))
+
+(defun emacs-anki--browser-numeric-lessp (column-index)
+  "Return a predicate ordering two table entries by COLUMN-INDEX as numbers."
+  (lambda (a b)
+    (< (string-to-number (aref (cadr a) column-index))
+       (string-to-number (aref (cadr b) column-index)))))
+
+(defun emacs-anki--browser-list-format (columns)
+  "Return the `tabulated-list-format' vector for COLUMNS."
+  (let ((index -1))
+    (vconcat
+     (mapcar (lambda (id)
+               (let ((spec (emacs-anki--browser-column id)))
+                 (cl-incf index)
+                 (list (plist-get spec :label)
+                       (plist-get spec :width)
+                       (if (plist-get spec :numeric)
+                           (emacs-anki--browser-numeric-lessp index)
+                         t))))
+             columns))))
+
+(defun emacs-anki--browser-row-vector (row columns)
+  "Render ROW as a table entry vector for COLUMNS.
+
+A field the backend did not supply is reported by column name.  Rendered as
+an empty cell it would be indistinguishable from a real zero, and the user
+would read a missing number as a true one."
+  (vconcat
+   (mapcar (lambda (id)
+             (let* ((spec (emacs-anki--browser-column id))
+                    (field (plist-get spec :field))
+                    (cell (assq field row)))
+               (unless cell
+                 (user-error "The backend did not supply `%s' for the `%s' column"
+                             field id))
+               (let ((value (cdr cell)))
+                 (if (stringp value) value (format "%s" value)))))
+           columns)))
+
 (defun emacs-anki--browser-entry (row)
-  (let* ((card-id (number-to-string (or (alist-get 'cardId row nil nil #'equal) 0)))
-         (deck (or (alist-get 'deck row nil nil #'equal) ""))
-         (front (or (alist-get 'front row nil nil #'equal) ""))
-         (queue (number-to-string (or (alist-get 'queue row nil nil #'equal) 0)))
-         (due (number-to-string (or (alist-get 'due row nil nil #'equal) 0))))
-    (list card-id (vector card-id deck front queue due))))
+  "Return ROW as a `tabulated-list-entries' element, keyed by its card id.
+The id stays the key whether or not the card column is shown; the browser's
+commands look the card up by it."
+  (list (format "%s" (or (alist-get 'cardId row nil nil #'equal) 0))
+        (emacs-anki--browser-row-vector row emacs-anki-browser-columns)))
 
 (defun emacs-anki-browser-refresh ()
   "Refresh browser rows with current query."
@@ -6002,11 +6107,8 @@ Note: Anki can also manage this tag automatically from lapse logic."
 
 (define-derived-mode emacs-anki-browser-mode tabulated-list-mode "Anki-Browser"
   "Card browser mode for emacs-anki."
-  (setq tabulated-list-format [("Card" 12 t)
-                               ("Deck" 24 t)
-                               ("Front" 48 t)
-                               ("Queue" 8 t)
-                               ("Due" 12 t)])
+  (setq tabulated-list-format
+        (emacs-anki--browser-list-format emacs-anki-browser-columns))
   (setq tabulated-list-padding 2)
   (add-hook 'tabulated-list-revert-hook #'emacs-anki-browser-refresh nil t)
   (tabulated-list-init-header))

@@ -1130,6 +1130,10 @@ class Bridge:
                     "front": front,
                     "queue": int(card.queue),
                     "due": int(card.due),
+                    "lapses": int(card.lapses),
+                    "ivl": int(card.ivl),
+                    "factor": int(card.factor),
+                    "reps": int(card.reps),
                 }
             )
         return {"total": len(card_ids), "rows": rows}

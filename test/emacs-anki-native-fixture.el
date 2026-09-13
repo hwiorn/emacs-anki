@@ -19,13 +19,24 @@
   (concat "{\"1\":{\"id\":1,\"name\":\"Default\"},"
           "\"2\":{\"id\":2,\"name\":\"JP::Core\"},"
           "\"3\":{\"id\":3,\"name\":\"JP\"},"
-          "\"4\":{\"id\":4,\"name\":\"JP Extra\"}}"))
+          "\"4\":{\"id\":4,\"name\":\"JP Extra\"},"
+          ;; Lower-case name sorting between two capitalised ones.  Without it
+          ;; a comparator that forgets to downcase still passes, because every
+          ;; other name in this fixture starts with a capital.
+          "\"5\":{\"id\":5,\"name\":\"apple\"},"
+          "\"6\":{\"id\":6,\"name\":\"Banana\"},"
+          ;; A child whose case differs from its parent\='s, which is how a
+          ;; case-sensitive rollup loses a subtree.
+          "\"7\":{\"id\":7,\"name\":\"jp::lower\"}}"))
 
 (defconst emacs-anki-native-fixture-models
   "{\"7\":{\"id\":7,\"name\":\"Basic\",\"flds\":[{\"name\":\"Front\"},{\"name\":\"Back\"}]}}")
 
-(defun emacs-anki-native-fixture-make (ver)
-  "Write a collection file at schema VER and return its path."
+(defun emacs-anki-native-fixture-make (ver &optional conf)
+  "Write a collection file at schema VER and return its path.
+CONF is the collection configuration JSON; the default carries no
+`collapseTime\=', so a test that cares about the collection overriding the
+built-in default has to pass its own."
   (let* ((path (make-temp-file "emacs-anki-native-db" nil ".anki2"))
          (db (sqlite-open path)))
     (sqlite-execute db "create table col (id integer primary key, crt integer, mod integer, \
@@ -42,8 +53,9 @@ ease integer, ivl integer, lastIvl integer, factor integer, time integer, type i
     (sqlite-execute db "create table graves (usn integer, oid integer, type integer)")
     (sqlite-execute
      db "insert into col (id,crt,mod,scm,ver,dty,usn,ls,conf,models,decks,dconf,tags) \
-values (1,0,0,0,?,0,0,0,'{\"curDeck\":2}',?,?,'{}','{}')"
-     (list ver emacs-anki-native-fixture-models emacs-anki-native-fixture-decks))
+values (1,0,0,0,?,0,0,0,?,?,?,'{}','{}')"
+     (list ver (or conf "{\"curDeck\":2}")
+           emacs-anki-native-fixture-models emacs-anki-native-fixture-decks))
     (sqlite-close db)
     path))
 

@@ -20,6 +20,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 
 (defconst emacs-anki-heatmap-glyphs
   [?\s ?░ ?▒ ?▓ ?█]
@@ -57,11 +58,32 @@ a single shade."
   "Return the highest count in DAYS, an alist of day number to count."
   (apply #'max 0 (mapcar #'cdr days)))
 
+(defcustom emacs-anki-heatmap-row-width 70
+  "Marks per line before the heatmap wraps.
+
+A dense history is one mark per day, so three years is over a thousand of
+them.  On a single line that is unreadable in a terminal, which is what this
+project renders for by default."
+  :type 'integer
+  :group 'emacs-anki)
+
 (defun emacs-anki-heatmap--row (days)
-  "Render DAYS as one mark per day, oldest first."
-  (let ((scale (emacs-anki-heatmap--scale (emacs-anki-heatmap--peak days))))
-    (mapconcat (lambda (day) (emacs-anki-heatmap--glyph (cdr day) scale))
-               days "")))
+  "Render DAYS as one mark per day, oldest first, wrapped to fit a terminal.
+
+Lines carry the day number they start at, because a wrapped grid with no
+scale leaves the reader unable to say which mark is which day."
+  (let* ((scale (emacs-anki-heatmap--scale (emacs-anki-heatmap--peak days)))
+         (width (max 1 emacs-anki-heatmap-row-width))
+         (lines nil)
+         (remaining days))
+    (while remaining
+      (let* ((chunk (seq-take remaining width))
+             (marks (mapconcat (lambda (day)
+                                 (emacs-anki-heatmap--glyph (cdr day) scale))
+                               chunk "")))
+        (push (format "%6d %s" (car (car chunk)) marks) lines)
+        (setq remaining (seq-drop remaining width))))
+    (mapconcat #'identity (nreverse lines) "\n")))
 
 (defun emacs-anki-heatmap--legend (scale)
   "Return a line explaining what each mark in the row stands for under SCALE."

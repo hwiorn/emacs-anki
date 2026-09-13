@@ -119,6 +119,26 @@ have.  An API that is merely unimplemented still signals the unsupported
 error when called, but it is absent from this list, because it is expected
 to arrive.")
 
+(defun emacs-anki-backend--ensure-native-loaded ()
+  "Load the pure Emacs backend if it is not already usable.
+
+Loaded on demand rather than at the top of this file: the bridge backend is
+the default and has no reason to carry the SQLite layer, and a top-level
+require would point back at a file that requires this one.  Nothing else
+loads it, so without this the whole backend is unreachable while looking
+entirely present.
+
+The guard is `fboundp\=' rather than `featurep\=', and the fallback is `load\='
+rather than `require\=', because `require\=' does nothing once the feature is
+present: a feature loaded with its entry point unbound would otherwise stay
+broken for the rest of the session.  Defined once because both callers need
+the same guarantee, and only one of them used to have it."
+  (unless (fboundp 'emacs-anki-native-dispatch)
+    (require 'emacs-anki-native nil t)
+    (unless (fboundp 'emacs-anki-native-dispatch)
+      (load "emacs-anki-native" :noerror :nomessage)))
+  (fboundp 'emacs-anki-native-dispatch))
+
 (defun emacs-anki-backend-supports-p (api &optional backend)
   "Return non-nil when BACKEND serves API right now.
 
@@ -134,11 +154,9 @@ the backend option were both making."
          ('anki-native t)
          ('emacs-anki
           (and (not (member api emacs-anki-backend--native-cannot))
-               (progn
-                 (unless (fboundp 'emacs-anki-native-serves-p)
-                   (require 'emacs-anki-native nil t))
-                 (and (fboundp 'emacs-anki-native-serves-p)
-                      (emacs-anki-native-serves-p api)))))
+               (emacs-anki-backend--ensure-native-loaded)
+               (fboundp 'emacs-anki-native-serves-p)
+               (emacs-anki-native-serves-p api)))
          (_ nil))
        t))
 
@@ -155,21 +173,7 @@ case is retried against the other backend."
      (emacs-anki-backend--assert-sole-owner 'anki-native)
      (emacs-anki--request api args timeout))
     ('emacs-anki
-     ;; Loaded on demand rather than at the top of the file: the bridge backend
-     ;; is the default and has no reason to carry the SQLite layer, and a
-     ;; top-level require here would point back at a file that requires this
-     ;; one.  Nothing else loads it, so without this line the whole backend is
-     ;; unreachable while looking entirely present.
-     ;;
-     ;; The guard is `fboundp' rather than `featurep', and the fallback is
-     ;; `load' rather than `require', because `require' does nothing once the
-     ;; feature is present.  A feature that is loaded while its entry point is
-     ;; unbound would otherwise refuse for the rest of the session.
-     (unless (fboundp 'emacs-anki-native-dispatch)
-       (require 'emacs-anki-native nil t)
-       (unless (fboundp 'emacs-anki-native-dispatch)
-         (load "emacs-anki-native" :noerror :nomessage)))
-     (unless (fboundp 'emacs-anki-native-dispatch)
+     (unless (emacs-anki-backend--ensure-native-loaded)
        (signal 'emacs-anki-unsupported
                (list api "the pure Emacs backend failed to load")))
      (emacs-anki-backend--assert-sole-owner 'emacs-anki)
