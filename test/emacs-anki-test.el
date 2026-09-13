@@ -2489,6 +2489,9 @@
                output)
           (with-temp-file img-path (insert "png"))
           (with-temp-file audio-path (insert "mp3"))
+          ;; Load org-attach up front: the code under test requires it lazily,
+          ;; and that require would otherwise replace the stub installed below.
+          (require 'org-attach nil t)
           (cl-letf (((symbol-function 'org-attach-expand)
                      (lambda (name)
                        (expand-file-name name temp-dir)))
@@ -4868,6 +4871,8 @@
       (should (equal (plist-get (cadr result) :label) "hint")))))
 
 ;;; IO Editor tests
+
+(require 'emacs-anki-io-editor)
 
 (ert-deftest emacs-anki-io-editor-create-rect ()
   (let ((mask (emacs-anki-io-editor--create-shape 'rect 10 20 110 70)))

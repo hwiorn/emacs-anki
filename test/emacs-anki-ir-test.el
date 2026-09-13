@@ -11,6 +11,10 @@
 ;;; Code:
 
 (require 'ert)
+;; `emacs-anki' is the supported entry point: it owns the IR RPC wrappers and
+;; pulls in `emacs-anki-ir'.  Requiring the IR module alone leaves those
+;; wrappers undefined.
+(require 'emacs-anki)
 
 (ert-deftest emacs-anki-ir-test-due-cards-rpc ()
   "Test ir_due_cards RPC call returns expected structure."

@@ -45,9 +45,20 @@
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
   (when (and vendor-dir (file-directory-p vendor-dir))
     (add-to-list 'load-path vendor-dir)))
-(require 'enlight nil t)
-(require 'grid nil t)
-(require 'auth-source nil t)
+(defun emacs-anki--require-optional (feature)
+  "Load FEATURE if possible and return non-nil on success.
+A vendored optional package may declare dependencies that are absent from a
+vanilla session, and `require' only honours its NOERROR argument when the
+feature file itself is missing.  An error raised while loading the file would
+otherwise abort loading emacs-anki, so it is demoted to nil here and callers
+fall back to their built-in implementations."
+  (condition-case nil
+      (require feature nil t)
+    (error nil)))
+
+(emacs-anki--require-optional 'enlight)
+(emacs-anki--require-optional 'grid)
+(emacs-anki--require-optional 'auth-source)
 
 (declare-function grid-make-row "grid" (row))
 (declare-function grid-make-column "grid" (column))
@@ -3530,7 +3541,7 @@ This provides a deck-driven custom study workflow."
 
 (defun emacs-anki--grid-ready-p ()
   (or (featurep 'grid)
-      (require 'grid nil t)))
+      (emacs-anki--require-optional 'grid)))
 
 (defun emacs-anki--string-line-count (text)
   (if (and (featurep 'enlight) (fboundp 'enlight--count-lines))
