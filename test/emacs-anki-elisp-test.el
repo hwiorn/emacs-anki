@@ -1021,5 +1021,34 @@ sync.  They are collected first; the transaction covers applying them."
               (sqlite-close db))))
       (delete-directory dir t))))
 
+(ert-deftest emacs-anki-elisp-test-deletions-alone-still-block-a-sync ()
+  "A collection holding only unsent deletions is still not safe to sync.
+
+The guard ran only when the collection was not empty, and emptiness counted
+cards, notes and review history -- not deletions.  So a collection whose
+content had all been deleted locally read as empty, skipped the guard, and
+synced those deletions away."
+  (let* ((dir (make-temp-file "emacs-anki-graves" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (sent nil))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "insert into graves values (-1, 123, 0)")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
+            (let ((err (should-error (emacs-anki-elisp-dispatch
+                                      "sync_run" '((email . "a@b.c") (password . "pw")))
+                                     :type 'emacs-anki-sync-failed)))
+              (should (string-match-p "cannot upload" (format "%s" err))))
+            (should-not sent)
+            (emacs-anki-elisp-close)))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

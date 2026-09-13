@@ -213,6 +213,11 @@ stamps: nil compares equal to a missing server stamp, which would read as
   "Update sequence number Anki writes on a row changed locally and not yet sent.
 A sync replaces it with the number the server assigns.")
 
+(defun emacs-anki-elisp--collection-exists-p ()
+  "Return non-nil when there is a collection file at the configured path."
+  (let ((path (and (boundp 'emacs-anki-collection-path) emacs-anki-collection-path)))
+    (and path (not (string-empty-p path)) (file-exists-p path))))
+
 (defun emacs-anki-elisp--pending-local-changes-p ()
   "Return non-nil when the collection holds changes no server has taken.
 
@@ -293,7 +298,11 @@ locally, which is the opposite of what they asked for."
   (emacs-anki-elisp-sync--assert-endpoint-usable)
   ;; Before the credentials are used, not after: a sync that must refuse
   ;; should not have sent anything first.
-  (when (and (not (emacs-anki-elisp--collection-empty-p))
+  ;;
+  ;; Asked of every collection that exists, not only of one with content.  A
+  ;; collection whose cards and notes were all deleted here holds nothing but
+  ;; deletions -- which counted as empty, skipped this, and synced them away.
+  (when (and (emacs-anki-elisp--collection-exists-p)
              (emacs-anki-elisp--pending-local-changes-p))
     (signal 'emacs-anki-sync-failed
             (list "This collection holds changes that have not reached a server, and the pure Emacs backend cannot upload them yet.  Syncing now would record them as sent and lose them.  Sync this collection with Anki first")))

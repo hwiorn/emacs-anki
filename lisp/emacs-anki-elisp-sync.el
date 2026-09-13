@@ -183,15 +183,27 @@ refused would go looking at their account instead of their network."
                               "no message")))))
      (t reply))))
 
-(defun emacs-anki-elisp-sync--post-json (method vars payload)
+(defun emacs-anki-elisp-sync--post-json (method vars payload &optional faithful)
   "Send PAYLOAD to sync METHOD and parse the reply as JSON.
+
+By default `null\=' and `false\=' both come back as nil, which is what makes
+`cont\=' and `done\=' testable with an ordinary conditional.
+
+With FAITHFUL they come back as `:null\=' and `:false\=' instead.  That is
+required for anything headed for the collection: nil is also the empty list,
+so storing a decoded reply that used it turns every `false\=' into `null\=' on
+the way back out -- a different value, with different behaviour, and only on
+the entries the server sent.
 
 A reply that is not JSON names METHOD.  A bare parse error from inside a
 multi-step protocol leaves no way to tell which of the steps produced it."
   (let ((reply (emacs-anki-elisp-sync--post method vars payload)))
     (condition-case nil
-        (json-parse-string reply :object-type 'alist :null-object nil
-                           :false-object nil)
+        (if faithful
+            (json-parse-string reply :object-type 'alist
+                               :null-object :null :false-object :false)
+          (json-parse-string reply :object-type 'alist :null-object nil
+                             :false-object nil))
       (error
        (signal 'emacs-anki-sync-failed
                (list (format "The sync server's answer to `%s' was not JSON: %s"
@@ -511,7 +523,10 @@ Nothing of this collection's own goes up: empty lists, and no `conf' or
    (json-serialize `((changes . ((models . [])
                                  (decks . [[] []])
                                  (tags . []))))
-                   :null-object nil :false-object :false)))
+                   :null-object nil :false-object :false)
+   ;; Faithful: what comes back is stored, so `false\=' has to survive as
+   ;; `false\=' rather than collapsing into the same nil that means null.
+   :faithful))
 
 (defconst emacs-anki-elisp-sync-chunk-limit 10000
   "Most chunks one sync will accept before giving up.

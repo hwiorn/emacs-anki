@@ -263,5 +263,70 @@ sync that was supposed to add one."
      db '((models . []) (decks . [[((id . 1) (name . "Renamed"))] []]) (tags . [])))
     (should (equal (alist-get 'name (emacs-anki-elisp-db-deck db 1)) "Renamed"))))
 
+(ert-deftest emacs-anki-elisp-sync-apply-test-null-and-false-round-trip ()
+  "A value the server sent as false stays false, and null stays null.
+
+Reading and writing have to agree on what marks each of them.  They did not:
+reading produced `:null' and writing accepted only `nil', so any real
+collection -- every deck Anki writes has five null fields -- crashed the
+moment a change arrived.  And where writing did succeed it turned `false'
+into `null', which is a different value with different behaviour, on the
+server's entries only."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (emacs-anki-elisp-sync-apply-changes
+     db `((models . [])
+          (decks . [[((id . 42) (name . "Srv") (collapsed . :false)
+                      (reviewLimit . :null) (dyn . 0))]
+                    []])
+          (tags . [])))
+    (let ((stored (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                       "select decks from col"))))
+      (should (string-match-p "\"collapsed\":false" stored))
+      (should (string-match-p "\"reviewLimit\":null" stored))
+      (should-not (string-match-p "\"collapsed\":null" stored)))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-untouched-entries-keep-their-values ()
+  "Entries the server did not mention keep their own nulls and falses.
+
+The merge rewrites the whole JSON object, so every entry in it passes through
+serialisation -- including the ones nobody asked to change."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (let ((before (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                       "select decks from col"))))
+      (should (string-match-p "\"collapsed\":false" before))
+      (should (string-match-p "\"reviewLimit\":null" before))
+      (emacs-anki-elisp-sync-apply-changes
+       db '((models . []) (decks . [[((id . 99) (name . "Other"))] []]) (tags . [])))
+      (let ((after (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select decks from col"))))
+        (should (string-match-p "\"collapsed\":false" after))
+        (should (string-match-p "\"reviewLimit\":null" after))))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-short-rows-are-refused ()
+  "A row with fewer values than columns is refused, not padded with nulls.
+
+`sqlite-execute' binds a missing parameter as NULL without complaining, so a
+truncated reply became a card whose note and deck were NULL -- and the sanity
+check compares counts, so it passed, and it was committed."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (let ((err (should-error (emacs-anki-elisp-sync-apply-cards db (list [201 1 1])))))
+      (should (string-match-p "18" (format "%s" err))))
+    (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                    "select count(*) from cards")) 0))
+    (should-error (emacs-anki-elisp-sync-apply-notes db (list (vector 1 "g" 7))))
+    (should-error (emacs-anki-elisp-sync-apply-revlog db (list [1 1 5])))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-a-nested-transaction-is-refused ()
+  "A transaction inside a transaction is refused rather than quietly flattened.
+
+`sqlite-transaction' answers nil instead of signalling when one is already
+open, so the inner commit would end the outer one and the outer rollback
+would undo nothing -- the single promise this file makes, broken silently."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (should-error
+     (emacs-anki-elisp-sync-apply-transaction
+      db (lambda ()
+           (emacs-anki-elisp-sync-apply-transaction db (lambda () t)))))))
+
 (provide 'emacs-anki-elisp-sync-apply-test)
 ;;; emacs-anki-elisp-sync-apply-test.el ends here

@@ -14,7 +14,15 @@
   ;; `JP Extra' sorts between `JP' and `JP::Core' under plain string<, so a
   ;; fixture without it cannot tell hierarchy-preserving order from accidental
   ;; alphabetical order.
-  (concat "{\"1\":{\"id\":1,\"name\":\"Default\"},"
+  ;; Deck 1 carries the shapes a real collection has and a hand-written
+  ;; fixture does not: JSON `null' in `reviewLimit' and friends, and `false'
+  ;; in `collapsed'.  Every deck Anki writes has both.  Without them a write
+  ;; path that cannot round-trip null, or that turns false into null, passes
+  ;; every test here and fails on the first real collection -- which is what
+  ;; happened.
+  (concat "{\"1\":{\"id\":1,\"name\":\"Default\",\"collapsed\":false,"
+          "\"browserCollapsed\":true,\"reviewLimit\":null,\"newLimit\":null,"
+          "\"desiredRetention\":null,\"dyn\":0},"
           "\"2\":{\"id\":2,\"name\":\"JP::Core\"},"
           "\"3\":{\"id\":3,\"name\":\"JP\"},"
           "\"4\":{\"id\":4,\"name\":\"JP Extra\"},"
@@ -28,7 +36,10 @@
           "\"7\":{\"id\":7,\"name\":\"jp::lower\"}}"))
 
 (defconst emacs-anki-elisp-fixture-models
-  "{\"7\":{\"id\":7,\"name\":\"Basic\",\"flds\":[{\"name\":\"Front\"},{\"name\":\"Back\"}]}}")
+  ;; `did' is null and `sticky' is false in every notetype Anki writes.
+  (concat "{\"7\":{\"id\":7,\"name\":\"Basic\",\"did\":null,\"latexsvg\":false,"
+          "\"flds\":[{\"name\":\"Front\",\"sticky\":false},"
+          "{\"name\":\"Back\",\"sticky\":false}]}}"))
 
 (defun emacs-anki-elisp-fixture-make (ver &optional conf)
   "Write a collection file at schema VER and return its path.

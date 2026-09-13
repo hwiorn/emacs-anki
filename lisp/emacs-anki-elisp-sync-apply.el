@@ -31,13 +31,33 @@ neither what was here nor what is there, with nothing afterwards able to tell
 which rows are which.  So either all of it lands or none of it does."
   (let ((handle (emacs-anki-elisp-db-handle db))
         (committed nil))
-    (sqlite-transaction handle)
+    ;; `sqlite-transaction\=' answers nil rather than signalling when one is
+    ;; already open.  Ignoring that would let an inner commit end the outer
+    ;; transaction and leave the outer rollback with nothing to undo -- the
+    ;; single promise this file makes, broken without a sound.
+    (unless (sqlite-transaction handle)
+      (error "Cannot begin a collection transaction: one is already open"))
     (unwind-protect
         (prog1 (funcall thunk)
           (sqlite-commit handle)
           (setq committed t))
       (unless committed
-        (ignore-errors (sqlite-rollback handle))))))
+        ;; A rollback that fails leaves the collection in a state nobody
+        ;; knows, so it is reported rather than swallowed -- but it must not
+        ;; replace the error that brought us here.
+        (condition-case err (sqlite-rollback handle)
+          (error (message "emacs-anki: rolling back the sync failed: %s"
+                          (error-message-string err))))))))
+
+(defun emacs-anki-elisp-sync-apply--check-width (row width what)
+  "Signal unless ROW carries exactly WIDTH values.  WHAT names it.
+
+`sqlite-execute\=' binds a missing parameter as NULL and says nothing, so a
+truncated reply becomes a row whose columns are silently empty -- and the
+sanity check compares counts, which such a row satisfies."
+  (unless (= (length row) width)
+    (error "A %s from the server carried %d values, not the %d its columns need"
+           what (length row) width)))
 
 ;;; Rows
 
@@ -49,6 +69,7 @@ id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses,
 left, odue, odid, flags, data."
   (let ((handle (emacs-anki-elisp-db-handle db)))
     (dolist (card cards)
+      (emacs-anki-elisp-sync-apply--check-width card 18 "card")
       (sqlite-execute
        handle
        "insert or replace into cards (id, nid, did, ord, mod, usn, type, queue, \
@@ -82,6 +103,7 @@ browser sorting every note under the same blank key and duplicate detection
 matching everything against everything."
   (let ((handle (emacs-anki-elisp-db-handle db)))
     (dolist (note notes)
+      (emacs-anki-elisp-sync-apply--check-width note 11 "note")
       (let* ((values (append note nil))
              (fields (nth 6 values))
              (sort-field (emacs-anki-elisp-sync-apply--sort-field fields)))
@@ -108,6 +130,7 @@ Review history is append-only in practice, so keeping what is there is the
 answer that cannot destroy anything."
   (let ((handle (emacs-anki-elisp-db-handle db)))
     (dolist (entry entries)
+      (emacs-anki-elisp-sync-apply--check-width entry 9 "review")
       (sqlite-execute
        handle
        "insert or ignore into revlog (id, cid, usn, ease, ivl, lastIvl, factor, \
@@ -145,7 +168,15 @@ columns is an object in a collection Anki will open and `[]' is not."
   (sqlite-execute (emacs-anki-elisp-db-handle db)
                   (format "update col set %s = ?" column)
                   (list (json-serialize (or value #s(hash-table test equal))
-                                        :null-object nil :false-object :false))))
+                                        ;; The same markers the reader uses.
+                                        ;; They disagreed: reading produced
+                                        ;; `:null\=' and writing accepted only
+                                        ;; `nil\=', so a collection carrying any
+                                        ;; JSON null -- every deck Anki writes
+                                        ;; has five -- could not be written
+                                        ;; back at all.
+                                        :null-object :null
+                                        :false-object :false))))
 
 (defun emacs-anki-elisp-sync-apply--merge-by-id (existing entries)
   "Return EXISTING with ENTRIES merged in, each keyed by its own id.

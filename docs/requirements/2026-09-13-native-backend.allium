@@ -116,6 +116,10 @@ entity NativeSync records-what-the-server-assigned: incremental sync completes �
 
 entity NativeSync pulls-every-chunk: server has more to send than one chunk holds → chunks are requested until the server says it is done, rather than stopping at the first
 
+entity NativeSync stores-what-the-server-actually-said: a value arrives from the server and is stored → it is stored as the value it was, so what was false is not written back as null
+
+entity NativeSync refuses-a-row-it-cannot-place: a row arrives carrying fewer values than the columns it fills → it is refused, rather than written with the remainder left empty
+
 # --- shared -----------------------------------------------------------------
 
 default no-silent-divergence: native backend cannot do what the bridge would have done → it says so and stops, rather than doing something close and reporting success
@@ -201,7 +205,10 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 # ✓ refuses-to-sync-away-local-changes
 #     emacs-anki-elisp-test-sync-refuses-to-strand-local-changes (asserts that
 #     nothing was sent), -pending-local-changes-are-seen (cards, notes and
-#     graves each on their own)
+#     graves each on their own), -deletions-alone-still-block-a-sync (a
+#     collection holding only deletions used to read as empty and skip the
+#     guard entirely).  Still not covered: a local change recorded only in the
+#     `col' row's JSON, such as a renamed deck.
 # ✓ applies-a-sync-whole-or-not-at-all
 #     emacs-anki-elisp-sync-apply-test-a-failure-leaves-nothing-behind,
 #     -a-success-is-kept
@@ -211,7 +218,13 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 # ✓ records-what-the-server-assigned
 #     emacs-anki-elisp-test-incremental-sync-pulls-what-the-server-has
 # ✓ pulls-every-chunk
-#     emacs-anki-elisp-test-incremental-sync-asks-until-the-server-is-done
+#     emacs-anki-elisp-test-incremental-sync-asks-until-the-server-is-done,
+#     and -a-server-that-never-finishes-is-stopped for the other end of it
+# ✓ stores-what-the-server-actually-said
+#     emacs-anki-elisp-sync-apply-test-null-and-false-round-trip,
+#     -untouched-entries-keep-their-values
+# ✓ refuses-a-row-it-cannot-place
+#     emacs-anki-elisp-sync-apply-test-short-rows-are-refused
 #
 # Live evidence: emacs-anki-elisp-sync-live-test-incremental-pulls-a-real-change
 #   drives Anki's own client to add a note to the same server, syncs, and finds
