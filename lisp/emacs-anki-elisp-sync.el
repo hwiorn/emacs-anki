@@ -460,5 +460,114 @@ scripts/verify-ankiweb-sync-path.el' against your account, and set \
 `emacs-anki-sync-ankiweb-verified' if it passes.  Nothing has been sent")))
   t)
 
+;;; The incremental exchange
+;;
+;; Seven steps.  The shapes below were measured on 2026-09-14 from Anki
+;; 26.8.1 talking to its own sync server through a proxy that decompressed
+;; the traffic, so they are observed rather than inferred -- including two
+;; details that appear in no document: `chunk' and `finish' send
+;; {"_pad":null} rather than {}, and a chunk with nothing in it omits its
+;; arrays entirely rather than sending empty ones.
+
+(defconst emacs-anki-elisp-sync--empty-request "{\"_pad\":null}"
+  "Body for the steps that take no arguments.
+
+Not \"{}\".  This is what the real client sends, and a shape the server does
+not expect is the kind of difference that surfaces as an unexplained failure
+halfway through a sync rather than at the start.")
+
+(defun emacs-anki-elisp-sync-start (host-key session-key min-usn)
+  "Begin the exchange from MIN-USN.  Return the deletions the server has.
+
+MIN-USN is the update number this collection last received; the server sends
+back what changed after it.
+
+`lnewer' is sent as false because it decides whose configuration wins, and
+this backend never has a newer one: it cannot change a collection except by
+being told to.  Claiming otherwise would push an empty configuration over the
+server's."
+  (emacs-anki-elisp-sync--post-json
+   "start" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize `((minUsn . ,min-usn) (lnewer . :false) (graves . nil))
+                   :null-object nil :false-object :false)))
+
+(defun emacs-anki-elisp-sync-send-graves (host-key session-key graves)
+  "Send GRAVES, the deletions made here, to the server.
+
+This backend deletes nothing, so GRAVES is empty -- but the step is still
+made, because the server's exchange expects it and skipping a step is how a
+protocol stops matching the one on the other end."
+  (emacs-anki-elisp-sync--post
+   "applyGraves" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize `((chunk . ,graves)) :null-object nil :false-object :false)))
+
+(defun emacs-anki-elisp-sync-exchange-changes (host-key session-key)
+  "Exchange notetypes, decks and tags.  Return what the server sent.
+
+Nothing of this collection's own goes up: empty lists, and no `conf' or
+`crt', which travel only from whichever side declared itself newer."
+  (emacs-anki-elisp-sync--post-json
+   "applyChanges" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize `((changes . ((models . [])
+                                 (decks . [[] []])
+                                 (tags . []))))
+                   :null-object nil :false-object :false)))
+
+(defun emacs-anki-elisp-sync-chunk (host-key session-key)
+  "Ask for the next chunk of cards, notes and review history.
+
+A chunk carries `done', and carries `cards', `notes' or `revlog' only when it
+has some -- so an absent key means none, not an error."
+  (emacs-anki-elisp-sync--post-json
+   "chunk" `(("k" . ,host-key) ("s" . ,session-key))
+   emacs-anki-elisp-sync--empty-request))
+
+(defun emacs-anki-elisp-sync-send-chunk-done (host-key session-key)
+  "Tell the server this side has no chunks to send.
+
+One call saying `done', because there is no upload path here.  The server
+still expects to be told."
+  (emacs-anki-elisp-sync--post
+   "applyChunk" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize '((chunk . ((done . t)))) :null-object nil :false-object :false)))
+
+(defun emacs-anki-elisp-sync-sanity-check (host-key session-key counts)
+  "Ask the server whether COUNTS match its own.  Signal when they do not.
+
+COUNTS is (CARDS NOTES REVLOG GRAVES MODELS DECKS DECK-CONFIG).  The due
+counts the protocol carries first are sent as zeroes: the server overwrites
+them with its own before comparing, so they decide nothing.
+
+A disagreement means this collection is not what the server believes it to
+be, and the writes that would follow would land on top of that."
+  (let ((reply (emacs-anki-elisp-sync--post-json
+                "sanityCheck2" `(("k" . ,host-key) ("s" . ,session-key))
+                (json-serialize
+                 `((client . ,(vconcat (list [0 0 0]) counts)))
+                 :null-object nil :false-object :false))))
+    (unless (equal (alist-get 'status reply) "ok")
+      (signal 'emacs-anki-sync-failed
+              (list (format "The server does not agree about what this collection \
+holds (it counted %s, this counted %s).  The two have diverged, so a full download \
+is needed rather than an incremental sync"
+                            (alist-get 's reply) (alist-get 'c reply)))))
+    t))
+
+(defun emacs-anki-elisp-sync-finish (host-key session-key)
+  "Close the exchange.  Return the modification time the server assigned.
+
+The reply is a bare JSON number rather than an object, which is why it is
+read here rather than through the usual parse."
+  (let ((reply (emacs-anki-elisp-sync--post
+                "finish" `(("k" . ,host-key) ("s" . ,session-key))
+                emacs-anki-elisp-sync--empty-request)))
+    (let ((value (string-to-number (string-trim reply))))
+      (when (zerop value)
+        (signal 'emacs-anki-sync-failed
+                (list (format "The server's answer to `finish' was not a timestamp: %s"
+                              (truncate-string-to-width (string-trim reply) 80
+                                                        nil nil t)))))
+      value)))
+
 (provide 'emacs-anki-elisp-sync)
 ;;; emacs-anki-elisp-sync.el ends here

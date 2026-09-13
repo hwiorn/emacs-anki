@@ -21,6 +21,7 @@
 (require 'emacs-anki-stats-native)
 (require 'emacs-anki-heatmap)
 (require 'emacs-anki-elisp-sync)
+(require 'emacs-anki-elisp-sync-apply)
 
 (defvar emacs-anki-collection-path)
 
@@ -208,6 +209,77 @@ stamps: nil compares equal to a missing server stamp, which would read as
                        "select mod, scm from col"))))
         (list (nth 0 row) (nth 1 row))))))
 
+(defconst emacs-anki-elisp--pending-usn -1
+  "Update sequence number Anki writes on a row changed locally and not yet sent.
+A sync replaces it with the number the server assigns.")
+
+(defun emacs-anki-elisp--pending-local-changes-p ()
+  "Return non-nil when the collection holds changes no server has taken.
+
+This backend cannot upload.  A sync that finished anyway would record these
+rows as sent when nothing sent them, putting them beyond the reach of every
+later sync -- so finding them is what makes refusing possible.
+
+There is no write path here yet, so this finds nothing today.  It is written
+now because it is cheap now and because the reason is visible now."
+  (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))))
+    (cl-some (lambda (table)
+               (> (or (caar (sqlite-select
+                             handle
+                             (format "select count(*) from %s where usn = ?" table)
+                             (list emacs-anki-elisp--pending-usn)))
+                      0)
+                  0))
+             '("cards" "notes" "graves"))))
+
+(defun emacs-anki-elisp--sync-incrementally (key session meta)
+  "Exchange only what changed with the server, and apply it.
+
+The seven steps run with one transaction around everything they write, so an
+interruption anywhere leaves the collection as it was.  The sanity check at
+the end is the server's chance to say the two sides have diverged; when it
+does, the rollback is the whole point, because the alternative is a
+collection that is neither the one that was here nor the one over there."
+  (let* ((db (emacs-anki-elisp--db))
+         (min-usn (or (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                           "select usn from col"))
+                      0))
+         (server-usn (or (alist-get 'usn meta) 0))
+         (pulled 0))
+    (emacs-anki-elisp-sync-apply-transaction
+     db
+     (lambda ()
+       (emacs-anki-elisp-sync-apply-graves
+        db (emacs-anki-elisp-sync-start key session min-usn))
+       ;; Nothing of ours to send -- this backend deletes nothing -- but the
+       ;; step is still made, because skipping one is how a protocol stops
+       ;; matching the one on the other end.
+       (emacs-anki-elisp-sync-send-graves
+        key session '((cards . []) (notes . []) (decks . [])))
+       (emacs-anki-elisp-sync-apply-changes
+        db (emacs-anki-elisp-sync-exchange-changes key session))
+       ;; Until the server says it is done: stopping at the first chunk would
+       ;; leave the collection quietly missing whatever came after it.
+       (let ((done nil))
+         (while (not done)
+           (let ((chunk (emacs-anki-elisp-sync-chunk key session)))
+             (emacs-anki-elisp-sync-apply-cards
+              db (append (alist-get 'cards chunk) nil))
+             (emacs-anki-elisp-sync-apply-notes
+              db (append (alist-get 'notes chunk) nil))
+             (emacs-anki-elisp-sync-apply-revlog
+              db (append (alist-get 'revlog chunk) nil))
+             (cl-incf pulled (+ (length (alist-get 'cards chunk))
+                                (length (alist-get 'notes chunk))
+                                (length (alist-get 'revlog chunk))))
+             (setq done (and (alist-get 'done chunk) t)))))
+       (emacs-anki-elisp-sync-send-chunk-done key session)
+       (emacs-anki-elisp-sync-sanity-check
+        key session (emacs-anki-elisp-sync-apply-counts db))
+       (emacs-anki-elisp-sync-apply-finish
+        db (emacs-anki-elisp-sync-finish key session) server-usn)))
+    `((status . "synced") (rows . ,pulled))))
+
 (defun emacs-anki-elisp--sync-run (args)
   "Answer `sync_run' for ARGS.
 
@@ -216,6 +288,12 @@ it cannot serve rather than doing something close to them.  An incremental
 sync approximated by a full download would discard whatever the user changed
 locally, which is the opposite of what they asked for."
   (emacs-anki-elisp-sync--assert-endpoint-usable)
+  ;; Before the credentials are used, not after: a sync that must refuse
+  ;; should not have sent anything first.
+  (when (and (not (emacs-anki-elisp--collection-empty-p))
+             (emacs-anki-elisp--pending-local-changes-p))
+    (signal 'emacs-anki-sync-failed
+            (list "This collection holds changes that have not reached a server, and the pure Emacs backend cannot upload them yet.  Syncing now would record them as sent and lose them.  Sync this collection with Anki first")))
   (let* ((key (emacs-anki-elisp-sync-with-credentials
                 (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
                                              (or (alist-get 'password args) ""))))
@@ -234,11 +312,7 @@ locally, which is the opposite of what they asked for."
                                        (emacs-anki-elisp--collection-path))
        `((status . "downloaded")))
       ('normal-sync-required
-       (signal 'emacs-anki-sync-failed
-               (list "The server and this collection have both changed, which \
-needs an incremental sync.  The pure Emacs backend does not implement one yet, \
-and will not fake it with a full download -- that would discard the changes \
-made here")))
+       (emacs-anki-elisp--sync-incrementally key session meta))
       ('full-sync-required
        (signal 'emacs-anki-sync-failed
                (list "The schemas differ and both sides hold cards, so one copy \

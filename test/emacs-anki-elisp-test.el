@@ -477,7 +477,11 @@ zip export is."
 
 (defun emacs-anki-elisp-test--write-collection (path &rest rows)
   "Create a schema-11 collection at PATH containing ROWS.
-ROWS is a plist of :cards, :notes and :revlog counts."
+
+ROWS is a plist of :cards, :notes and :revlog counts.  Rows are written as
+already synced (`usn\=' 0); a test that wants unsent local changes sets
+`usn\=' to -1 itself, because that is the state being tested rather than the
+state a collection is normally in."
   (let ((db (sqlite-open path)))
     (sqlite-execute db "create table col (id integer primary key, crt integer, \
 mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, \
@@ -497,10 +501,10 @@ time integer, type integer)")
     (dotimes (i (or (plist-get rows :cards) 0))
       (sqlite-execute db (format "insert into cards (id,nid,did,ord,mod,usn,type,\
 queue,due,ivl,factor,reps,lapses,left,odue,odid,flags,data) \
-values (%d,%d,1,0,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')" (+ 500 i) (+ 500 i))))
+values (%d,%d,1,0,0,0,0,0,0,0,2500,0,0,0,0,0,0,'')" (+ 500 i) (+ 500 i))))
     (dotimes (i (or (plist-get rows :notes) 0))
       (sqlite-execute db (format "insert into notes (id,guid,mid,mod,usn,tags,flds,\
-sfld,csum,flags,data) values (%d,'g%d',7,0,-1,'','f%d',%d,0,0,'')"
+sfld,csum,flags,data) values (%d,'g%d',7,0,0,'','f%d',%d,0,0,'')"
                                  (+ 700 i) i i i)))
     (dotimes (i (or (plist-get rows :revlog) 0))
       (sqlite-execute db (format "insert into revlog values (%d,1,-1,3,10,10,2500,100,1)"
@@ -581,10 +585,11 @@ here, and a backend with nothing to offer has nothing worth uploading."
       (delete-directory dir t))))
 
 (ert-deftest emacs-anki-elisp-test-sync-run-names-what-it-cannot-do ()
-  "An incremental sync is named as unimplemented, not approximated.
+  "A full sync it cannot resolve is named, rather than guessed at.
 
-Doing a full download instead would silently discard whatever the user had
-changed locally, which is the opposite of what they asked for."
+Incremental sync is implemented now, so the case left here is the other one:
+the schemas differ and both sides hold cards, which means choosing one copy
+over the other -- and that is the user\='s decision, not this backend\='s."
   (let* ((dir (make-temp-file "emacs-anki-sync-api" t))
          (path (expand-file-name "collection.anki2" dir)))
     (unwind-protect
@@ -597,16 +602,17 @@ changed locally, which is the opposite of what they asked for."
                  (lambda (url _body)
                    (cond
                     ((string-suffix-p "hostKey" url) (cons 200 "{\"key\":\"K\"}"))
-                    ;; Same schema stamp, different mod: the incremental case.
+                    ;; Different schema stamp, with cards on both sides: the
+                    ;; case that needs a person to choose.
                     ((string-suffix-p "meta" url)
-                     (cons 200 (format "{\"mod\":999,\"scm\":7,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                     (cons 200 (format "{\"mod\":999,\"scm\":8,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
                                        (truncate (float-time)))))
                     (t (cons 404 "should not be reached"))))))
             (let ((err (should-error
                         (emacs-anki-elisp-dispatch
                          "sync_run" '((email . "a@b.c") (password . "pw")))
                         :type 'emacs-anki-sync-failed)))
-              (should (string-match-p "incremental" (format "%s" err))))))
+              (should (string-match-p "has to be chosen" (format "%s" err))))))
       (delete-directory dir t))))
 
 (ert-deftest emacs-anki-elisp-test-content-is-more-than-cards ()
@@ -736,6 +742,199 @@ not."
           (should-not (string-match-p "S3cretHunter2" output)))
       (delete-file script)
       (delete-file errfile))))
+
+;;; Incremental sync: the refusal that keeps it honest
+
+(ert-deftest emacs-anki-elisp-test-pending-local-changes-are-seen ()
+  "A row marked as changed here and not yet sent is found, wherever it sits.
+
+Anki writes `usn = -1' on anything changed locally until a sync assigns the
+real number.  This backend cannot upload, so that marker is the difference
+between a sync that is safe and one that strands work."
+  (let ((dir (make-temp-file "emacs-anki-pending" t)))
+    (unwind-protect
+        (dolist (table '("cards" "notes" "graves"))
+          (let ((path (expand-file-name (format "%s.anki2" table) dir)))
+            (emacs-anki-elisp-test--write-collection path :cards 2 :notes 2)
+            (let ((db (sqlite-open path)))
+              ;; A deletion made here is a row in `graves' that no sync has
+              ;; taken, so it needs one to exist before it can be marked.
+              (when (equal table "graves")
+                (sqlite-execute db "insert into graves values (0, 123, 0)"))
+              (sqlite-execute db (format "update %s set usn = -1" table))
+              (sqlite-close db))
+            (let ((emacs-anki-collection-path path)
+                  (emacs-anki-elisp--db nil))
+              (unwind-protect
+                  (should (emacs-anki-elisp--pending-local-changes-p))
+                (emacs-anki-elisp-close)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-synced-collection-has-nothing-pending ()
+  "A collection whose rows all carry a server number has nothing to send."
+  (let* ((dir (make-temp-file "emacs-anki-pending" t))
+         (path (expand-file-name "clean.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 2 :notes 2 :revlog 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 5")
+            (sqlite-execute db "update notes set usn = 5")
+            (sqlite-close db))
+          (let ((emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (unwind-protect
+                (should-not (emacs-anki-elisp--pending-local-changes-p))
+              (emacs-anki-elisp-close))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-sync-refuses-to-strand-local-changes ()
+  "A sync that cannot carry local changes refuses before contacting anyone.
+
+Finishing would record those rows as synced when nothing sent them, putting
+them beyond the reach of every later sync.  There is no write path in this
+backend yet, so this cannot happen today -- which is exactly why the guard is
+written now, while it is cheap and while the reason is still visible."
+  (let* ((dir (make-temp-file "emacs-anki-pending" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (sent nil))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update notes set usn = -1")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
+            (let ((err (should-error (emacs-anki-elisp-dispatch
+                                      "sync_run" '((email . "a@b.c") (password . "pw")))
+                                     :type 'emacs-anki-sync-failed)))
+              (should (string-match-p "cannot upload" (format "%s" err))))
+            (should-not sent)))
+      (delete-directory dir t))))
+
+(defun emacs-anki-elisp-test--incremental-transport (&optional chunks bad-sanity)
+  "Return a transport that plays a whole incremental exchange.
+CHUNKS is a list of chunk reply bodies, served in order.  BAD-SANITY makes
+the server disagree about the counts."
+  (let ((remaining (or chunks (list "{\"done\":true}"))))
+    (lambda (url _body)
+      (let ((method (file-name-nondirectory url)))
+        (cons 200
+              (pcase method
+                ("hostKey" "{\"key\":\"K\"}")
+                ("meta" (format "{\"mod\":999,\"scm\":7,\"usn\":4,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                (truncate (float-time))))
+                ("start" "{\"cards\":[],\"decks\":[],\"notes\":[]}")
+                ("applyGraves" "null")
+                ("applyChanges" "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}")
+                ("chunk" (or (pop remaining) "{\"done\":true}"))
+                ("applyChunk" "null")
+                ("sanityCheck2"
+                 (if bad-sanity
+                     "{\"status\":\"bad\",\"c\":[[0,0,0],9,9,0,0,1,1,1],\"s\":[[0,0,0],1,1,0,0,1,1,1]}"
+                   "{\"status\":\"ok\",\"c\":null,\"s\":null}"))
+                ("finish" "1789313154849")
+                (_ "null")))))))
+
+(ert-deftest emacs-anki-elisp-test-incremental-sync-pulls-what-the-server-has ()
+  "An incremental sync writes the server's rows into the local collection.
+
+This is what the whole plan is for: the collection ends up current without
+being downloaded again, and without the local copy being thrown away."
+  (let* ((dir (make-temp-file "emacs-anki-incr" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--incremental-transport
+                  (list (concat "{\"done\":false,\"cards\":[[900,901,1,0,0,4,0,0,0,0,2500,0,0,0,0,0,0,\"\"]],"
+                                "\"notes\":[[901,\"g901\",7,0,4,\"\",\"pulled front\\u001fback\",\"\",\"\",0,\"\"]]}")
+                        "{\"done\":true}"))))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should (equal (alist-get 'status reply) "synced")))
+            (emacs-anki-elisp-close))
+          ;; The server's note is here, with its fields intact.
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (progn
+                  (should (= (caar (sqlite-select db "select count(*) from notes")) 2))
+                  (should (equal (caar (sqlite-select
+                                        db "select sfld from notes where id = 901"))
+                                 "pulled front"))
+                  ;; And the stamps came from the server.
+                  (should (= (caar (sqlite-select db "select ls from col")) 1789313154849))
+                  (should (= (caar (sqlite-select db "select usn from col")) 5)))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-incremental-sync-asks-until-the-server-is-done ()
+  "Chunks are requested until the server says it has finished sending.
+Stopping at the first would leave a collection silently missing whatever the
+server had not got to yet."
+  (let* ((dir (make-temp-file "emacs-anki-incr" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path)
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--incremental-transport
+                  (list "{\"done\":false,\"notes\":[[1,\"g1\",7,0,4,\"\",\"one\",\"\",\"\",0,\"\"]]}"
+                        "{\"done\":false,\"notes\":[[2,\"g2\",7,0,4,\"\",\"two\",\"\",\"\",0,\"\"]]}"
+                        "{\"done\":true,\"notes\":[[3,\"g3\",7,0,4,\"\",\"three\",\"\",\"\",0,\"\"]]}"))))
+            (emacs-anki-elisp-dispatch "sync_run" '((email . "a@b.c") (password . "pw")))
+            (emacs-anki-elisp-close))
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (should (= (caar (sqlite-select db "select count(*) from notes")) 3))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-bad-sanity-check-changes-nothing ()
+  "When the server disagrees about the counts, the collection is left alone.
+
+Everything written during the sync is rolled back, so the collection is still
+the one the user had rather than a half-merged one."
+  (let* ((dir (make-temp-file "emacs-anki-incr" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :notes 1)
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--incremental-transport
+                  (list "{\"done\":true,\"notes\":[[77,\"g77\",7,0,4,\"\",\"should vanish\",\"\",\"\",0,\"\"]]}")
+                  :bad)))
+            (let ((err (should-error (emacs-anki-elisp-dispatch
+                                      "sync_run" '((email . "a@b.c") (password . "pw")))
+                                     :type 'emacs-anki-sync-failed)))
+              (should (string-match-p "full download" (format "%s" err))))
+            (emacs-anki-elisp-close))
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (progn
+                  (should (= (caar (sqlite-select db "select count(*) from notes")) 1))
+                  (should-not (caar (sqlite-select
+                                     db "select id from notes where id = 77"))))
+              (sqlite-close db))))
+      (delete-directory dir t))))
 
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

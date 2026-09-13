@@ -99,6 +99,23 @@ entity NativeSync keeps-credentials-out-of-diagnostics: a sync step fails while 
 
 entity NativeSync failure-is-not-a-result: a sync fails → the failure is raised, not returned as a value a caller could mistake for a successful outcome
 
+# --- incremental sync -------------------------------------------------------
+#
+# This is the first path in the backend that writes to a collection, and it
+# writes on behalf of a server.  The rules below are about what happens when
+# that goes wrong halfway, and about the one thing this backend cannot do:
+# send local changes back.
+
+entity NativeSync refuses-to-sync-away-local-changes: incremental sync requested AND the collection holds rows not yet sent to a server → the sync refuses and says so, because this backend cannot upload them and finishing would leave them unreachable
+
+entity NativeSync applies-a-sync-whole-or-not-at-all: incremental sync interrupted or failing partway → the collection is left exactly as it was before the sync began
+
+entity NativeSync stops-when-the-server-disagrees: server reports the sanity check as bad → the sync stops, the collection keeps its prior contents, and the user is told a full download is needed
+
+entity NativeSync records-what-the-server-assigned: incremental sync completes → the collection's last-sync stamp, modification time and update sequence number are those the server reported, so the next sync asks from the right point
+
+entity NativeSync pulls-every-chunk: server has more to send than one chunk holds → chunks are requested until the server says it is done, rather than stopping at the first
+
 # --- shared -----------------------------------------------------------------
 
 default no-silent-divergence: native backend cannot do what the bridge would have done → it says so and stops, rather than doing something close and reporting success
@@ -178,6 +195,28 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 #   emacs-anki-elisp-sync-live-test-download-produces-an-openable-collection
 #     -- the last one is the point: a real download opens with
 #     `emacs-anki-elisp-db-open' and has decks in it.
+#
+# Incremental sync, validated 2026-09-14:
+#
+# ✓ refuses-to-sync-away-local-changes
+#     emacs-anki-elisp-test-sync-refuses-to-strand-local-changes (asserts that
+#     nothing was sent), -pending-local-changes-are-seen (cards, notes and
+#     graves each on their own)
+# ✓ applies-a-sync-whole-or-not-at-all
+#     emacs-anki-elisp-sync-apply-test-a-failure-leaves-nothing-behind,
+#     -a-success-is-kept
+# ✓ stops-when-the-server-disagrees
+#     emacs-anki-elisp-test-a-bad-sanity-check-changes-nothing (the rows
+#     written during the sync are gone afterwards, not merely unreported)
+# ✓ records-what-the-server-assigned
+#     emacs-anki-elisp-test-incremental-sync-pulls-what-the-server-has
+# ✓ pulls-every-chunk
+#     emacs-anki-elisp-test-incremental-sync-asks-until-the-server-is-done
+#
+# Live evidence: emacs-anki-elisp-sync-live-test-incremental-pulls-a-real-change
+#   drives Anki's own client to add a note to the same server, syncs, and finds
+#   the note through `browser_search'.  It is what caught the first
+#   implementation replacing the deck list instead of merging into it.
 #
 # Unvalidated, and why:
 #   - records-deletions has no test because nothing deletes yet.

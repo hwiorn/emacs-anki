@@ -24,11 +24,16 @@
 
 (require 'ert)
 (require 'cl-lib)
-(let ((root (file-name-directory (directory-file-name
-                                  (file-name-directory
-                                   (or load-file-name (buffer-file-name)))))))
-  (when (and root (file-directory-p (expand-file-name "lisp" root)))
-    (add-to-list 'load-path (expand-file-name "lisp" root))))
+(defconst emacs-anki-elisp-sync-live-test--root
+  (file-name-directory (directory-file-name
+                        (file-name-directory
+                         (or load-file-name (buffer-file-name)))))
+  "Repository root, captured at load time.
+`load-file-name' is nil while a test runs, so a test needing the root -- to
+find the bundled Anki, say -- has to take it here.")
+(when (file-directory-p (expand-file-name "lisp" emacs-anki-elisp-sync-live-test--root))
+  (add-to-list 'load-path
+               (expand-file-name "lisp" emacs-anki-elisp-sync-live-test--root)))
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki)
@@ -178,6 +183,79 @@ this is asserted here rather than only in a stub."
               (should (equal (emacs-anki-sync-start) "no-changes"))
               (emacs-anki-elisp-close)))
         (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-incremental-pulls-a-real-change ()
+  "A note added by another client arrives here without a full download.
+
+The round trip that matters: download a collection, have Anki's own client
+push a new note to the same server, then sync incrementally and find the note
+locally.  Everything before this test proves the shapes; this proves the
+exchange."
+  (emacs-anki-elisp-sync-live-test--with
+    ;; Needs the bundled Anki to play the other client.
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-incr" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (marker (format "pulled-%d" (random 100000))))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            ;; Start from the server's copy.
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            ;; Anki's own client adds a note to the same server.
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-note marker)))
+            ;; Pull it, incrementally.
+            (cl-letf (((symbol-function 'emacs-anki--sync-credentials)
+                       (lambda (&rest _) (list "probe" (copy-sequence "probe") nil)))
+                      ((symbol-function 'display-buffer) #'ignore))
+              (let ((reply (emacs-anki-elisp-dispatch
+                            "sync_run" '((email . "probe") (password . "probe")))))
+                (should (member (alist-get 'status reply) '("synced" "no-changes")))))
+            ;; And it is here, readable through the ordinary search.
+            (let ((found (emacs-anki-elisp-dispatch
+                          "browser_search" `((query . ,marker)))))
+              (should (> (alist-get 'total found) 0)))
+            (emacs-anki-elisp-close))
+        (delete-directory dir t)))))
+
+(defun emacs-anki-elisp-sync-live-test--push-note (marker)
+  "Have Anki's own client add a note carrying MARKER to the test server.
+Returns the child process's exit status.  Uses the bundled interpreter, so it
+needs no Anki installed on the machine running the tests."
+  (let* ((root emacs-anki-elisp-sync-live-test--root)
+         (python (expand-file-name "refs/anki-linux/python/bin/python3" root))
+         (packages (expand-file-name "refs/anki-linux/app_packages" root))
+         (endpoint (emacs-anki-elisp-sync-live-test--endpoint))
+         (dir (make-temp-file "emacs-anki-live-push" t))
+         (script (expand-file-name "push.py" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert (format "import os\nfrom anki.collection import Collection\n"))
+            (insert (format "col = Collection(%S)\n"
+                            (expand-file-name "collection.anki2" dir)))
+            (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
+            (insert "col.full_upload_or_download(auth=auth, server_usn=None, upload=False)\n")
+            (insert "col.close()\n")
+            (insert (format "col = Collection(%S)\n"
+                            (expand-file-name "collection.anki2" dir)))
+            (insert "auth = col.sync_login('probe', 'probe', " (format "%S" endpoint) ")\n")
+            (insert "m = col.models.by_name('Basic')\n")
+            (insert "n = col.new_note(m)\n")
+            (insert (format "n['Front'] = %S\n" marker))
+            (insert "n['Back'] = 'back'\n")
+            (insert "col.add_note(n, col.decks.id('Pulled'))\n")
+            (insert "col.sync_collection(auth, True)\n")
+            (insert "col.close()\n"))
+          (let ((process-environment
+                 (cons (concat "PYTHONPATH=" packages) process-environment)))
+            (call-process python nil nil nil script)))
+      (delete-directory dir t))))
 
 (provide 'emacs-anki-elisp-sync-live-test)
 ;;; emacs-anki-elisp-sync-live-test.el ends here

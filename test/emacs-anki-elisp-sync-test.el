@@ -577,5 +577,105 @@ size, which is what tells a user their proxy returned something short."
           (should-not (directory-files dir nil "\\`download-")))
       (delete-directory dir t))))
 
+;;; The incremental steps
+
+(defun emacs-anki-elisp-sync-test--recording (replies)
+  "Return a transport answering from REPLIES and recording what it was sent.
+REPLIES maps a method name to a reply body.  The recorder is the car of the
+returned cons; the transport is the cdr."
+  (let ((seen nil))
+    (cons (lambda () (nreverse seen))
+          (lambda (url body)
+            (let ((method (file-name-nondirectory url)))
+              (push (cons method (emacs-anki-elisp-sync-test--payload body)) seen)
+              (cons 200 (or (cdr (assoc method replies)) "null")))))))
+
+(defun emacs-anki-elisp-sync-test--payload (body)
+  "Return the `data' part of multipart BODY, as a string."
+  (if (string-match "name=\"data\"[^\0]*?\r\n\r\n\\(\\(?:.\\|\n\\)*?\\)\r\n--" body)
+      (match-string 1 body)
+    body))
+
+(ert-deftest emacs-anki-elisp-sync-test-start-asks-from-the-right-point ()
+  "`start\\=' names the update number to start from and who is newer.
+
+Measured from a real client: {\"minUsn\":2,\"lnewer\":false,\"graves\":null}.
+`lnewer\\=' decides whose configuration wins, and this backend has none of its
+own to offer."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording
+               '(("start" . "{\"cards\":[1],\"decks\":[2],\"notes\":[3]}"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (let ((graves (emacs-anki-elisp-sync-start "K" "S" 7)))
+      (should (equal (alist-get 'cards graves) [1]))
+      (should (equal (alist-get 'notes graves) [3])))
+    (let ((wire (cdr (car (funcall (car rec))))))
+      ;; Asserted on the bytes: `false' and `null' are what the server reads,
+      ;; and a parse with different conventions would hide a wrong one.
+      (should (string-match-p "\"minUsn\":7" wire))
+      (should (string-match-p "\"lnewer\":false" wire))
+      (should (string-match-p "\"graves\":null" wire)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-apply-graves-wraps-and-tolerates-null ()
+  "`applyGraves\\=' wraps its payload and accepts the server's bare null reply."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording '(("applyGraves" . "null"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (emacs-anki-elisp-sync-send-graves "K" "S" '((cards . []) (decks . []) (notes . [])))
+    (let ((sent (json-parse-string (cdr (car (funcall (car rec))))
+                                   :object-type 'alist :null-object nil)))
+      (should (assq 'chunk sent)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-apply-changes-offers-nothing-of-its-own ()
+  "`applyChanges\\=' sends empty collections and no `conf\\=' or `crt\\='.
+
+Those two travel only from whichever side is newer, and this backend is never
+the newer side: it has no way to change a collection except by being told to."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording
+               '(("applyChanges" . "{\"models\":[],\"decks\":[[],[]],\"tags\":[\"t\"]}"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (let ((reply (emacs-anki-elisp-sync-exchange-changes "K" "S")))
+      (should (equal (alist-get 'tags reply) ["t"])))
+    (let* ((sent (json-parse-string (cdr (car (funcall (car rec))))
+                                    :object-type 'alist :null-object nil))
+           (changes (alist-get 'changes sent)))
+      (should changes)
+      (should-not (assq 'conf changes))
+      (should-not (assq 'crt changes)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-chunk-request-is-padded ()
+  "`chunk\\=' sends {\"_pad\":null}, which is what the real client sends.
+Not `{}\\=': measured.  A shape the server does not expect is the kind of
+difference that shows up as an unexplained 400 halfway through a sync."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording '(("chunk" . "{\"done\":true}"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (let ((chunk (emacs-anki-elisp-sync-chunk "K" "S")))
+      (should (eq (alist-get 'done chunk) t))
+      ;; Empty arrays are omitted by the server, so absent means none.
+      (should-not (alist-get 'cards chunk)))
+    (should (equal (cdr (car (funcall (car rec)))) "{\"_pad\":null}"))))
+
+(ert-deftest emacs-anki-elisp-sync-test-finish-parses-a-bare-number ()
+  "`finish\\=' answers with a JSON number, not an object."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording '(("finish" . "1789313154849"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (should (= (emacs-anki-elisp-sync-finish "K" "S") 1789313154849))
+    (should (equal (cdr (car (funcall (car rec)))) "{\"_pad\":null}"))))
+
+(ert-deftest emacs-anki-elisp-sync-test-sanity-check-reports-disagreement ()
+  "A sanity check the server calls bad is a failure, carrying both counts.
+
+The server compares its own row counts with the client\\='s.  When they differ
+the collection here is not what the server thinks it is, and continuing would
+write on top of that."
+  (let ((emacs-anki-elisp-sync--transport
+         (lambda (&rest _)
+           (cons 200 "{\"status\":\"bad\",\"c\":[[0,0,0],5,5,0,0,6,6,1],\"s\":[[0,0,0],4,4,0,0,6,6,1]}"))))
+    (let ((err (should-error (emacs-anki-elisp-sync-sanity-check
+                              "K" "S" '(5 5 0 0 6 6 1))
+                             :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "full download" (format "%s" err)))))
+  (let ((emacs-anki-elisp-sync--transport
+         (lambda (&rest _) (cons 200 "{\"status\":\"ok\",\"c\":null,\"s\":null}"))))
+    (should (emacs-anki-elisp-sync-sanity-check "K" "S" '(5 5 0 0 6 6 1)))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here

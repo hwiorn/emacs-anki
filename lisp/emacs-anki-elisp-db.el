@@ -81,14 +81,20 @@ Use `anki-native' for this collection"
 
 ;;; The col row
 
-(defun emacs-anki-elisp-db--col-json (db column)
-  "Parse the JSON stored in COLUMN of DB's col row."
+(defun emacs-anki-elisp-db--col-json (db column &optional array-type)
+  "Parse the JSON stored in COLUMN of DB's col row.
+
+ARRAY-TYPE defaults to `list\=', which reads comfortably.  Pass `array\=' when
+the value is going to be written back: `json-serialize\=' cannot tell a list of
+objects from an object, so a list-based parse does not round-trip -- it
+signals on the first nested array it meets on the way out."
   (let ((raw (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                   (format "select %s from col" column)))))
     (if (or (null raw) (string-empty-p raw))
         nil
       (condition-case err
-          (json-parse-string raw :object-type 'alist :array-type 'list)
+          (json-parse-string raw :object-type 'alist
+                             :array-type (or array-type 'list))
         (error
          ;; Name the column and the collection: the bare parser error says only
          ;; that some JSON somewhere was malformed.
