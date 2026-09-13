@@ -54,13 +54,13 @@
   "Selecting the native backend sends the request there and not to the bridge."
   ;; The dispatch loads the native backend on demand, and that load would
   ;; replace the stub below with the real function.  Load it first.
-  (require 'emacs-anki-native)
+  (require 'emacs-anki-elisp)
   (let ((emacs-anki-backend 'emacs-anki)
         (bridged nil)
         seen)
     (cl-letf (((symbol-function 'emacs-anki--request)
                (lambda (&rest _) (setq bridged t)))
-              ((symbol-function 'emacs-anki-native-dispatch)
+              ((symbol-function 'emacs-anki-elisp-dispatch)
                (lambda (api &optional args timeout)
                  (setq seen (list api args timeout))
                  'native-ok)))
@@ -74,7 +74,7 @@
         (sent nil))
     (cl-letf (((symbol-function 'emacs-anki--request)
                (lambda (&rest _) (setq sent t)))
-              ((symbol-function 'emacs-anki-native-dispatch)
+              ((symbol-function 'emacs-anki-elisp-dispatch)
                (lambda (&rest _) (setq sent t))))
       (let ((msg (cadr (should-error (emacs-anki--rpc "config_get")
                                      :type 'user-error))))
@@ -90,7 +90,7 @@
         (bridged nil))
     (cl-letf (((symbol-function 'emacs-anki--request)
                (lambda (&rest _) (setq bridged t)))
-              ((symbol-function 'emacs-anki-native-dispatch)
+              ((symbol-function 'emacs-anki-elisp-dispatch)
                (lambda (api &rest _) (signal 'emacs-anki-unsupported (list api)))))
       (let ((err (should-error (emacs-anki--rpc "import_file")
                                :type 'emacs-anki-unsupported)))

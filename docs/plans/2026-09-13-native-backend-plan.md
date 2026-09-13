@@ -35,16 +35,16 @@ guessing. A user with an existing desktop collection keeps using `anki-native`.
 | File | Responsibility |
 |---|---|
 | `lisp/emacs-anki-backend.el` | The `emacs-anki-backend` option, the dispatch, the `emacs-anki-unsupported` error, and capability lookup. Owns nothing else. |
-| `lisp/emacs-anki-native-db.el` | Opening, closing and locking a schema-11 collection; transactions; the `col`-row JSON accessors; schema-version refusal. |
-| `lisp/emacs-anki-native-sched.el` | SM-2 applied to `cards` and `revlog`, preserving `cards.data` it does not interpret. |
-| `lisp/emacs-anki-native-sync.el` | Legacy multipart sync: `hostKey`, `meta`, `download`, then the incremental steps. |
-| `lisp/emacs-anki-native.el` | The 47-name API contract implemented over the three layers above, plus the table of what it does not support. |
+| `lisp/emacs-anki-elisp-db.el` | Opening, closing and locking a schema-11 collection; transactions; the `col`-row JSON accessors; schema-version refusal. |
+| `lisp/emacs-anki-elisp-sched.el` | SM-2 applied to `cards` and `revlog`, preserving `cards.data` it does not interpret. |
+| `lisp/emacs-anki-elisp-sync.el` | Legacy multipart sync: `hostKey`, `meta`, `download`, then the incremental steps. |
+| `lisp/emacs-anki-elisp.el` | The 47-name API contract implemented over the three layers above, plus the table of what it does not support. |
 | `lisp/emacs-anki.el` | Modified only to require the dispatch and let it own `emacs-anki--rpc`. The 55 call sites are untouched. |
 | `test/emacs-anki-backend-test.el` | Dispatch, selection, refusal. |
-| `test/emacs-anki-native-db-test.el` | Schema ownership, `col` JSON, write bookkeeping. |
+| `test/emacs-anki-elisp-db-test.el` | Schema ownership, `col` JSON, write bookkeeping. |
 
 `browser_search`'s query compiler and `study_next`'s template renderer are the two
-heavy pieces. They stay inside `emacs-anki-native.el` until one of them actually grows,
+heavy pieces. They stay inside `emacs-anki-elisp.el` until one of them actually grows,
 then split. Splitting before that is guessing which one gets big.
 
 ---
@@ -93,7 +93,7 @@ passes unaltered and the only observable difference is that a new option exists.
         (sent nil))
     (cl-letf (((symbol-function 'emacs-anki--request)
                (lambda (&rest _) (setq sent t)))
-              ((symbol-function 'emacs-anki-native-dispatch)
+              ((symbol-function 'emacs-anki-elisp-dispatch)
                (lambda (api &rest _) (signal 'emacs-anki-unsupported (list api)))))
       (let ((err (should-error (emacs-anki--rpc "import_file")
                                :type 'emacs-anki-unsupported)))
@@ -125,7 +125,7 @@ collections and needs no Python."
   "Serve API through the configured backend."
   (pcase emacs-anki-backend
     ('anki-native (emacs-anki--request api args timeout))
-    ('emacs-anki (emacs-anki-native-dispatch api args timeout))
+    ('emacs-anki (emacs-anki-elisp-dispatch api args timeout))
     (other (user-error "Unknown `emacs-anki-backend' %S; use anki-native or emacs-anki"
                        other))))
 ```
@@ -177,34 +177,34 @@ Read-only. Nothing in this phase writes, so nothing in it can corrupt a collecti
 
 ### Task 3: Opening a collection the backend owns
 
-**Files:** Create `lisp/emacs-anki-native-db.el`, `test/emacs-anki-native-db-test.el`
+**Files:** Create `lisp/emacs-anki-elisp-db.el`, `test/emacs-anki-elisp-db-test.el`
 
 **Done** (`44b93a1`, plus the review round). Tests in
-`test/emacs-anki-native-db-test.el`.
+`test/emacs-anki-elisp-db-test.el`.
 
 - [x] **Step 1: Write the failing tests**
 
 ```elisp
-(ert-deftest emacs-anki-native-db-test-opens-schema-11 ()
-  (let ((f (emacs-anki-native-db-test--make-collection 11)))
+(ert-deftest emacs-anki-elisp-db-test-opens-schema-11 ()
+  (let ((f (emacs-anki-elisp-db-test--make-collection 11)))
     (unwind-protect
-        (let ((db (emacs-anki-native-db-open f)))
+        (let ((db (emacs-anki-elisp-db-open f)))
           (should db)
-          (emacs-anki-native-db-close db))
+          (emacs-anki-elisp-db-close db))
       (delete-file f))))
 
-(ert-deftest emacs-anki-native-db-test-refuses-other-schema ()
+(ert-deftest emacs-anki-elisp-db-test-refuses-other-schema ()
   "A schema it does not own is refused by number, naming the backend that can."
-  (let ((f (emacs-anki-native-db-test--make-collection 18)))
+  (let ((f (emacs-anki-elisp-db-test--make-collection 18)))
     (unwind-protect
-        (let ((err (should-error (emacs-anki-native-db-open f) :type 'user-error)))
+        (let ((err (should-error (emacs-anki-elisp-db-open f) :type 'user-error)))
           (should (string-match-p "18" (error-message-string err)))
           (should (string-match-p "anki-native" (error-message-string err))))
       (delete-file f))))
 ```
 
 - [x] **Step 2: Run — must fail**
-- [x] **Step 3: Implement** `emacs-anki-native-db-open`, reading `select ver from col` and refusing anything but 11.
+- [x] **Step 3: Implement** `emacs-anki-elisp-db-open`, reading `select ver from col` and refusing anything but 11.
 - [x] **Step 4: Run — must pass**
 - [x] **Step 5: Commit** `feat(native): open the collections this backend owns`
 

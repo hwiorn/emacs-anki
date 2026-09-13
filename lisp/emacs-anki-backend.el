@@ -9,6 +9,19 @@
 ;; the Python bridge, which needs the official anki package, or the pure Emacs
 ;; Lisp backend, which needs nothing but Emacs.
 ;;
+;; Two vocabularies meet here, and they do not line up.  The option's values
+;; are `anki-native\=' for the Python bridge and `emacs-anki\=' for the pure Emacs
+;; Lisp backend -- named that way because that is what the user asked for, and
+;; changing a configuration name after people have written it costs them more
+;; than the confusion costs us.  The code implementing the pure Emacs backend
+;; is named for what it is: `emacs-anki-elisp-\=' throughout.  So:
+;;
+;;   option value `anki-native\='  -> the Python bridge  -> `emacs-anki--request\='
+;;   option value `emacs-anki\='   -> pure Emacs Lisp    -> `emacs-anki-elisp-*\='
+;;
+;; Reading the pcase clauses below with that in mind matters, because this is
+;; the code that keeps two owners off one collection.
+;;
 ;; The one rule worth stating twice: a request the chosen backend cannot serve
 ;; is refused by name and never quietly handed to the other one.  A fallback
 ;; would leave a Python process and an Emacs SQLite handle holding the same
@@ -20,7 +33,7 @@
 (require 'cl-lib)
 
 (declare-function emacs-anki--request "emacs-anki" (api &optional args timeout))
-(declare-function emacs-anki-native-dispatch "emacs-anki-native" (api &optional args timeout))
+(declare-function emacs-anki-elisp-dispatch "emacs-anki-elisp" (api &optional args timeout))
 
 (defgroup emacs-anki-backends nil
   "Which backend serves collection requests."
@@ -30,8 +43,8 @@
   "Release the collection the Emacs backend holds, if it holds one.
 Safe to do unasked: that backend serves reads only, so nothing is interrupted
 by closing its handle."
-  (when (fboundp 'emacs-anki-native-close)
-    (emacs-anki-native-close)))
+  (when (fboundp 'emacs-anki-elisp-close)
+    (emacs-anki-elisp-close)))
 
 (defun emacs-anki-backend--assert-sole-owner (backend)
   "Signal unless BACKEND can take the collection without a second owner.
@@ -68,7 +81,7 @@ This is the default and is what every existing installation uses.
 `emacs-anki' uses the pure Emacs Lisp backend.  It needs no Python and no
 Anki installation, and it owns schema-11 collections -- the ones obtained
 over the legacy AnkiWeb sync path.  A collection created by desktop Anki is
-schema 18 and is not served by it; see `emacs-anki-native-db-open'."
+schema 18 and is not served by it; see `emacs-anki-elisp-db-open'."
   :type '(choice (const :tag "Python bridge (official anki package)" anki-native)
                  (const :tag "Pure Emacs Lisp (no Python)" emacs-anki))
   :set #'emacs-anki-backend--set
@@ -133,11 +146,11 @@ rather than `require\=', because `require\=' does nothing once the feature is
 present: a feature loaded with its entry point unbound would otherwise stay
 broken for the rest of the session.  Defined once because both callers need
 the same guarantee, and only one of them used to have it."
-  (unless (fboundp 'emacs-anki-native-dispatch)
-    (require 'emacs-anki-native nil t)
-    (unless (fboundp 'emacs-anki-native-dispatch)
-      (load "emacs-anki-native" :noerror :nomessage)))
-  (fboundp 'emacs-anki-native-dispatch))
+  (unless (fboundp 'emacs-anki-elisp-dispatch)
+    (require 'emacs-anki-elisp nil t)
+    (unless (fboundp 'emacs-anki-elisp-dispatch)
+      (load "emacs-anki-elisp" :noerror :nomessage)))
+  (fboundp 'emacs-anki-elisp-dispatch))
 
 (defun emacs-anki-backend-supports-p (api &optional backend)
   "Return non-nil when BACKEND serves API right now.
@@ -155,8 +168,8 @@ the backend option were both making."
          ('emacs-anki
           (and (not (member api emacs-anki-backend--native-cannot))
                (emacs-anki-backend--ensure-native-loaded)
-               (fboundp 'emacs-anki-native-serves-p)
-               (emacs-anki-native-serves-p api)))
+               (fboundp 'emacs-anki-elisp-serves-p)
+               (emacs-anki-elisp-serves-p api)))
          (_ nil))
        t))
 
@@ -177,7 +190,7 @@ case is retried against the other backend."
        (signal 'emacs-anki-unsupported
                (list api "the pure Emacs backend failed to load")))
      (emacs-anki-backend--assert-sole-owner 'emacs-anki)
-     (emacs-anki-native-dispatch api args timeout))
+     (emacs-anki-elisp-dispatch api args timeout))
     (other
      (user-error "Unknown `emacs-anki-backend' %S; expected anki-native or emacs-anki"
                  other))))

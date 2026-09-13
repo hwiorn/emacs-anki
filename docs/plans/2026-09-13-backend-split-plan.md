@@ -100,7 +100,7 @@ site changes**.
 
 ```
 emacs-anki--rpc  ─┬─ 'anki-native → emacs-anki--request      (Python bridge, today)
-                  └─ 'emacs-anki  → emacs-anki-native-dispatch (new, pure Lisp)
+                  └─ 'emacs-anki  → emacs-anki-elisp-dispatch (pure Lisp)
 ```
 
 Rules:

@@ -101,15 +101,15 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 # The one-process figure is the honest one: three test files used to share a
 # fixture by requiring each other, so they could not be loaded together and
 # per-file totals counted the shared tests more than once.  The fixture now
-# lives in test/emacs-anki-native-fixture.el.
+# lives in test/emacs-anki-elisp-fixture.el.
 #
 # Every rule below names the one test that fails if the rule stops holding.
 # An earlier version of this block pointed one rule at a test that checks
 # something else and gave another a wildcard, which is the same kind of
 # mis-record as the read-parity note above.
 #
-# ✓ counts-are-measured-or-absent      emacs-anki-native-test-counts-are-measured
-# ✓ parent-counts-include-descendants  emacs-anki-native-test-parent-rolls-up-children
+# ✓ counts-are-measured-or-absent      emacs-anki-elisp-test-counts-are-measured
+# ✓ parent-counts-include-descendants  emacs-anki-elisp-test-parent-rolls-up-children
 # ✓ states-count-divergence            emacs-anki-backend-wiring-test-caveat-reaches-the-deck-table
 #                                      (and -caveat-reaches-the-deck-detail; both assert the
 #                                      rendered buffer, because a helper returning the right
@@ -117,12 +117,12 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 # ✓ bridge-starts-only-for-its-own-backend
 #                                      emacs-anki-backend-wiring-test-bridge-not-started-for-native
 # ✓ serves-the-configured-collection   emacs-anki-backend-wiring-test-path-change-reopens
-# ✓ refuses-foreign-schema             emacs-anki-native-test-refuses-foreign-collection
-# ✓ compiles-or-refuses-search         emacs-anki-native-test-search-refuses-what-it-cannot-compile
-# ✓ search-scopes-deck-subtree         emacs-anki-native-test-search-filters-by-deck
-# ✓ no-silent-divergence (stats)       emacs-anki-native-test-stats-report-honours-the-period
-# ✓ stamps-collection-modified         emacs-anki-native-db-test-stamps-collection-modified
-# ✓ preserves-unread-card-state        emacs-anki-native-db-test-blob-round-trips
+# ✓ refuses-foreign-schema             emacs-anki-elisp-test-refuses-foreign-collection
+# ✓ compiles-or-refuses-search         emacs-anki-elisp-test-search-refuses-what-it-cannot-compile
+# ✓ search-scopes-deck-subtree         emacs-anki-elisp-test-search-filters-by-deck
+# ✓ no-silent-divergence (stats)       emacs-anki-elisp-test-stats-report-honours-the-period
+# ✓ stamps-collection-modified         emacs-anki-elisp-db-test-stamps-collection-modified
+# ✓ preserves-unread-card-state        emacs-anki-elisp-db-test-blob-round-trips
 #
 # Read parity, run 2026-09-13 by the procedure in the plan -- one schema-11
 # collection produced by the bundled Anki 26.8.1 with `close(downgrade=True)',

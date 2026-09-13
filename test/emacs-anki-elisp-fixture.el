@@ -1,4 +1,4 @@
-;;; emacs-anki-native-fixture.el --- A schema-11 collection to test against -*- lexical-binding: t; -*-
+;;; emacs-anki-elisp-fixture.el --- A schema-11 collection to test against -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
@@ -10,7 +10,7 @@
 
 ;;; Code:
 
-(defconst emacs-anki-native-fixture-decks
+(defconst emacs-anki-elisp-fixture-decks
   ;; `JP Extra' sorts between `JP' and `JP::Core' under plain string<, so a
   ;; fixture without it cannot tell hierarchy-preserving order from accidental
   ;; alphabetical order.
@@ -27,15 +27,15 @@
           ;; case-sensitive rollup loses a subtree.
           "\"7\":{\"id\":7,\"name\":\"jp::lower\"}}"))
 
-(defconst emacs-anki-native-fixture-models
+(defconst emacs-anki-elisp-fixture-models
   "{\"7\":{\"id\":7,\"name\":\"Basic\",\"flds\":[{\"name\":\"Front\"},{\"name\":\"Back\"}]}}")
 
-(defun emacs-anki-native-fixture-make (ver &optional conf)
+(defun emacs-anki-elisp-fixture-make (ver &optional conf)
   "Write a collection file at schema VER and return its path.
 CONF is the collection configuration JSON; the default carries no
 `collapseTime\=', so a test that cares about the collection overriding the
 built-in default has to pass its own."
-  (let* ((path (make-temp-file "emacs-anki-native-db" nil ".anki2"))
+  (let* ((path (make-temp-file "emacs-anki-elisp-db" nil ".anki2"))
          (db (sqlite-open path)))
     (sqlite-execute db "create table col (id integer primary key, crt integer, mod integer, \
 scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, \
@@ -53,16 +53,16 @@ ease integer, ivl integer, lastIvl integer, factor integer, time integer, type i
      db "insert into col (id,crt,mod,scm,ver,dty,usn,ls,conf,models,decks,dconf,tags) \
 values (1,0,0,0,?,0,0,0,?,?,?,'{}','{}')"
      (list ver (or conf "{\"curDeck\":2}")
-           emacs-anki-native-fixture-models emacs-anki-native-fixture-decks))
+           emacs-anki-elisp-fixture-models emacs-anki-elisp-fixture-decks))
     (sqlite-close db)
     path))
 
-(defmacro emacs-anki-native-fixture-with (ver var &rest body)
+(defmacro emacs-anki-elisp-fixture-with (ver var &rest body)
   "Bind VAR to a collection path at schema VER for BODY, then delete it."
   (declare (indent 2))
-  `(let ((,var (emacs-anki-native-fixture-make ,ver)))
+  `(let ((,var (emacs-anki-elisp-fixture-make ,ver)))
      (unwind-protect (progn ,@body)
        (when (file-exists-p ,var) (delete-file ,var)))))
 
-(provide 'emacs-anki-native-fixture)
-;;; emacs-anki-native-fixture.el ends here
+(provide 'emacs-anki-elisp-fixture)
+;;; emacs-anki-elisp-fixture.el ends here

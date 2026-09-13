@@ -100,7 +100,7 @@ call site changed.
 
 ```
 emacs-anki--rpc  ─┬─ 'anki-native → emacs-anki--request       (Python bridge, default)
-                  └─ 'emacs-anki  → emacs-anki-native-dispatch (pure Emacs Lisp)
+                  └─ 'emacs-anki  → emacs-anki-elisp-dispatch (pure Emacs Lisp)
 ```
 
 A request the chosen backend cannot serve is refused by name and never handed

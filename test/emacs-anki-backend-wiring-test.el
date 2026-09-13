@@ -23,7 +23,7 @@
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki)
-(require 'emacs-anki-native-fixture)
+(require 'emacs-anki-elisp-fixture)
 
 ;;; Reachability
 
@@ -50,28 +50,28 @@ Customize never requires anything by hand."
 
 (ert-deftest emacs-anki-backend-wiring-test-switch-releases-collection ()
   "Changing the backend releases the collection the old one held."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (let ((emacs-anki-collection-path path))
           (customize-set-variable 'emacs-anki-backend 'emacs-anki)
           (emacs-anki--rpc "config_get")
-          (should (emacs-anki-native--db))
+          (should (emacs-anki-elisp--db))
           (customize-set-variable 'emacs-anki-backend 'anki-native)
-          (should-not emacs-anki-native--db))
+          (should-not emacs-anki-elisp--db))
       (customize-set-variable 'emacs-anki-backend 'anki-native)
       (delete-file path))))
 
 (ert-deftest emacs-anki-backend-wiring-test-path-change-reopens ()
   "Pointing at another collection serves that one, not the one already held."
-  (let ((a (emacs-anki-native-fixture-make 11))
-        (b (emacs-anki-native-fixture-make 11)))
+  (let ((a (emacs-anki-elisp-fixture-make 11))
+        (b (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (let ((emacs-anki-backend 'emacs-anki))
           (let ((emacs-anki-collection-path a))
             (should (equal (alist-get 'collectionPath (emacs-anki--rpc "config_get")) a)))
           (let ((emacs-anki-collection-path b))
             (should (equal (alist-get 'collectionPath (emacs-anki--rpc "config_get")) b))))
-      (emacs-anki-native-close)
+      (emacs-anki-elisp-close)
       (delete-file a)
       (delete-file b))))
 
@@ -91,26 +91,26 @@ Customize never requires anything by hand."
 A `:set' handler only runs for `customize-set-variable'; plain `setq' walks
 past it, and `setq' is what every other option in this README is set with.
 Enforcement therefore has to sit where requests are served."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (let ((emacs-anki-collection-path path))
           (setq emacs-anki-backend 'emacs-anki)
           (emacs-anki--rpc "config_get")
-          (should emacs-anki-native--db)
+          (should emacs-anki-elisp--db)
           ;; The bypassing assignment, then a request through the other backend.
           (setq emacs-anki-backend 'anki-native)
           (cl-letf (((symbol-function 'emacs-anki--request) (lambda (&rest _) 'ok)))
             (emacs-anki--rpc "config_get"))
-          (should-not emacs-anki-native--db))
+          (should-not emacs-anki-elisp--db))
       (setq emacs-anki-backend 'anki-native)
-      (emacs-anki-native-close)
+      (emacs-anki-elisp-close)
       (delete-file path))))
 
 (ert-deftest emacs-anki-backend-wiring-test-refuses-while-bridge-holds-it ()
   "The Emacs backend refuses while the bridge process still holds a collection.
 Closing the bridge from inside a read would abort a sync that is in flight,
 so the request is refused and the user is told what to close."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (let ((emacs-anki-backend 'emacs-anki)
               (emacs-anki-collection-path path))
@@ -118,7 +118,7 @@ so the request is refused and the user is told what to close."
             (let ((msg (cadr (should-error (emacs-anki--rpc "config_get")
                                            :type 'user-error))))
               (should (string-match-p "emacs-anki-stop" msg)))))
-      (emacs-anki-native-close)
+      (emacs-anki-elisp-close)
       (delete-file path))))
 
 (ert-deftest emacs-anki-backend-wiring-test-lazy-load-survives-unbinding ()
@@ -126,10 +126,10 @@ so the request is refused and the user is told what to close."
 `require' is a no-op once the feature is present, so guarding on `featurep'
 would leave the backend permanently refusing after anything unbound the
 function -- which `cl-letf' does on exit when the symbol started unbound."
-  (require 'emacs-anki-native)
+  (require 'emacs-anki-elisp)
   (let ((emacs-anki-backend 'emacs-anki))
-    (cl-letf (((symbol-function 'emacs-anki-native-dispatch) nil))
-      (fmakunbound 'emacs-anki-native-dispatch)
+    (cl-letf (((symbol-function 'emacs-anki-elisp-dispatch) nil))
+      (fmakunbound 'emacs-anki-elisp-dispatch)
       (should (emacs-anki--rpc "bridge_ping")))))
 
 (ert-deftest emacs-anki-backend-wiring-test-sync-refuses-before-asking ()

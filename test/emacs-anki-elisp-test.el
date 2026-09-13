@@ -1,4 +1,4 @@
-;;; emacs-anki-native-test.el --- Native API surface -*- lexical-binding: t; -*-
+;;; emacs-anki-elisp-test.el --- Native API surface -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
@@ -24,55 +24,55 @@
 ;; special only inside its own file, and without the real defcustom the `let'
 ;; below would bind lexically and the backend would never see it.
 (require 'emacs-anki)
-(require 'emacs-anki-native)
-(require 'emacs-anki-native-fixture)
+(require 'emacs-anki-elisp)
+(require 'emacs-anki-elisp-fixture)
 
-(defmacro emacs-anki-native-test--with-collection (var &rest body)
+(defmacro emacs-anki-elisp-test--with-collection (var &rest body)
   "Open a schema-11 fixture as the native collection for BODY, bound to VAR."
   (declare (indent 1))
-  `(let ((,var (emacs-anki-native-fixture-make 11)))
+  `(let ((,var (emacs-anki-elisp-fixture-make 11)))
      (unwind-protect
-         (let ((emacs-anki-native--db nil)
+         (let ((emacs-anki-elisp--db nil)
                (emacs-anki-collection-path ,var))
            (unwind-protect (progn ,@body)
-             (emacs-anki-native-close)))
+             (emacs-anki-elisp-close)))
        (when (file-exists-p ,var) (delete-file ,var)))))
 
 ;;; Dispatch
 
-(ert-deftest emacs-anki-native-test-ping-needs-no-collection ()
+(ert-deftest emacs-anki-elisp-test-ping-needs-no-collection ()
   "The health check answers without opening anything."
-  (should (emacs-anki-native-dispatch "bridge_ping")))
+  (should (emacs-anki-elisp-dispatch "bridge_ping")))
 
-(ert-deftest emacs-anki-native-test-unsupported-names-the-api ()
+(ert-deftest emacs-anki-elisp-test-unsupported-names-the-api ()
   "An API this backend does not serve is refused by name."
-  (let ((err (should-error (emacs-anki-native-dispatch "import_file")
+  (let ((err (should-error (emacs-anki-elisp-dispatch "import_file")
                            :type 'emacs-anki-unsupported)))
     (should (member "import_file" (cdr err)))))
 
-(ert-deftest emacs-anki-native-test-unknown-api-is-refused ()
+(ert-deftest emacs-anki-elisp-test-unknown-api-is-refused ()
   "A name outside the contract is refused rather than guessed at."
-  (should-error (emacs-anki-native-dispatch "no_such_api")
+  (should-error (emacs-anki-elisp-dispatch "no_such_api")
                 :type 'emacs-anki-unsupported))
 
-(ert-deftest emacs-anki-native-test-not-yet-implemented-is-refused ()
+(ert-deftest emacs-anki-elisp-test-not-yet-implemented-is-refused ()
   "An API expected to arrive later still refuses today, by name.
 `declines-rather-than-degrades': an unimplemented API must not answer with
 something empty that a caller reads as success."
-  (let ((err (should-error (emacs-anki-native-dispatch "study_next")
+  (let ((err (should-error (emacs-anki-elisp-dispatch "study_next")
                            :type 'emacs-anki-unsupported)))
     (should (member "study_next" (cdr err)))))
 
 ;;; Reads, in the bridge's shape
 
-(ert-deftest emacs-anki-native-test-config-get-shape ()
+(ert-deftest emacs-anki-elisp-test-config-get-shape ()
   "config_get reports the current deck under the name the bridge uses."
-  (emacs-anki-native-test--with-collection _path
-    (let ((conf (emacs-anki-native-dispatch "config_get")))
+  (emacs-anki-elisp-test--with-collection _path
+    (let ((conf (emacs-anki-elisp-dispatch "config_get")))
       (should (assq 'currentDeck conf))
       (should (equal (alist-get 'currentDeck conf) "JP::Core")))))
 
-(defun emacs-anki-native-test--add-cards (path did specs)
+(defun emacs-anki-elisp-test--add-cards (path did specs)
   "Insert cards into PATH's deck DID.  SPECS is a list of (QUEUE . DUE)."
   (let* ((db (sqlite-open path))
          ;; Continue from what is already there: a test filling two decks
@@ -88,17 +88,17 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,?,0,2500,0,0,0,0
        (list id id did (car spec) (cdr spec))))
     (sqlite-close db)))
 
-(ert-deftest emacs-anki-native-test-counts-are-measured ()
+(ert-deftest emacs-anki-elisp-test-counts-are-measured ()
   "Counts come from the cards table, not from a constant.
 A test asserting only that the values are integers would pass against any
 number, which is how a placeholder zero survives review."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
           ;; deck 2 = JP::Core: 3 new, 2 learning due now, 1 review due today,
           ;; plus cards that must not count -- suspended, buried, and a review
           ;; not due until later.
-          (emacs-anki-native-test--add-cards
+          (emacs-anki-elisp-test--add-cards
            path 2 (append (make-list 3 '(0 . 0))
                           (list (cons 1 (truncate (float-time)))
                                 (cons 1 (truncate (float-time)))
@@ -106,10 +106,10 @@ number, which is how a placeholder zero survives review."
                                 (cons 2 9999)
                                 (cons -1 0)
                                 (cons -2 0))))
-          (let ((emacs-anki-native--db nil)
+          (let ((emacs-anki-elisp--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
-                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                (let* ((rows (emacs-anki-elisp-dispatch "deck_tree_flat"))
                        (core (cl-find "JP::Core" rows
                                       :key (lambda (r) (alist-get (quote fullname) r))
                                       :test #'equal))
@@ -121,24 +121,24 @@ number, which is how a placeholder zero survives review."
                   (should (= (alist-get (quote revCount) core) 1))
                   ;; A deck with no cards really is all zeroes.
                   (should (= (alist-get (quote newCount) other) 0)))
-              (emacs-anki-native-close))))
+              (emacs-anki-elisp-close))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-parent-rolls-up-children ()
+(ert-deftest emacs-anki-elisp-test-parent-rolls-up-children ()
   "A parent deck reports what is due beneath it, as Anki's deck tree does.
 Anki sums each deck with its descendants (schedv2 `_revForDeck' takes
 `childDids', and `_groupChildrenMain' adds each child into its parent), and
 the bridge copies those node counts. A parent showing zero while a child holds
 forty is the same defect as showing zero for the child, one level up."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-cards path 2 (make-list 40 (quote (0 . 0))))
-          (emacs-anki-native-test--add-cards path 7 (make-list 5 (quote (0 . 0))))
-          (let ((emacs-anki-native--db nil)
+          (emacs-anki-elisp-test--add-cards path 2 (make-list 40 (quote (0 . 0))))
+          (emacs-anki-elisp-test--add-cards path 7 (make-list 5 (quote (0 . 0))))
+          (let ((emacs-anki-elisp--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
-                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                (let* ((rows (emacs-anki-elisp-dispatch "deck_tree_flat"))
                        (get (lambda (name field)
                               (alist-get field
                                          (cl-find name rows
@@ -153,10 +153,10 @@ forty is the same defect as showing zero for the child, one level up."
                   ;; An unrelated deck is unaffected by the rollup.
                   (should (= (funcall get "Default" (quote newCount)) 0))
                   (should (= (funcall get "JP Extra" (quote newCount)) 0)))
-              (emacs-anki-native-close))))
+              (emacs-anki-elisp-close))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-learning-follows-anki-cutoff ()
+(ert-deftest emacs-anki-elisp-test-learning-follows-anki-cutoff ()
   "Learning counts use Anki's collapse window, for the preview queue too.
 
 Anki counts queue 1 as due when `due < now + collapseTime' (twenty minutes by
@@ -165,31 +165,31 @@ queue, uses the same window and not an unconditional count -- measured
 2026-09-13 by read parity against the bundled Anki 26.8.1 on copies of one
 schema-11 collection: a preview card due 10 minutes out is counted, one due
 30 minutes out is not."
-  (let ((path (emacs-anki-native-fixture-make 11))
+  (let ((path (emacs-anki-elisp-fixture-make 11))
         (now (truncate (float-time))))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-cards
+          (emacs-anki-elisp-test--add-cards
            path 2 (list (cons 1 (+ now 600))     ; due in 10 min: inside the window
                         (cons 1 (+ now 99999))   ; far future: outside
                         (cons 4 0)               ; preview, already due
                         (cons 4 (+ now 99999)))) ; preview, far future: outside
-          (let ((emacs-anki-native--db nil)
+          (let ((emacs-anki-elisp--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
-                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                (let* ((rows (emacs-anki-elisp-dispatch "deck_tree_flat"))
                        (core (cl-find "JP::Core" rows
                                       :key (lambda (r) (alist-get (quote fullname) r))
                                       :test #'equal)))
                   (should (= (alist-get (quote lrnCount) core) 2)))
-              (emacs-anki-native-close))))
+              (emacs-anki-elisp-close))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-review-due-respects-the-day-boundary ()
+(ert-deftest emacs-anki-elisp-test-review-due-respects-the-day-boundary ()
   "A review due today counts and one due tomorrow does not.
 `today' is what decides this, and a fixture using only long-past and
 far-future due values never exercises it."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
           (let* ((db (sqlite-open path))
@@ -197,26 +197,26 @@ far-future due values never exercises it."
             (sqlite-execute db "update col set crt = ?" (list crt))
             (sqlite-close db))
           ;; crt is ten days ago, so today is day 10.
-          (emacs-anki-native-test--add-cards path 2 (list (cons 2 9)    ; yesterday
+          (emacs-anki-elisp-test--add-cards path 2 (list (cons 2 9)    ; yesterday
                                                           (cons 2 10)   ; today
                                                           (cons 2 11))) ; tomorrow
-          (let ((emacs-anki-native--db nil)
+          (let ((emacs-anki-elisp--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
-                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                (let* ((rows (emacs-anki-elisp-dispatch "deck_tree_flat"))
                        (core (cl-find "JP::Core" rows
                                       :key (lambda (r) (alist-get (quote fullname) r))
                                       :test #'equal)))
                   (should (= (alist-get (quote revCount) core) 2)))
-              (emacs-anki-native-close))))
+              (emacs-anki-elisp-close))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-deck-tree-flat-shape ()
+(ert-deftest emacs-anki-elisp-test-deck-tree-flat-shape ()
   "deck_tree_flat returns the field names the deck table reads.
 `emacs-anki--deck-entry' takes fullname, newCount, lrnCount and revCount, so
 those are the contract, not an implementation detail of the bridge."
-  (emacs-anki-native-test--with-collection _path
-    (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+  (emacs-anki-elisp-test--with-collection _path
+    (let* ((rows (emacs-anki-elisp-dispatch "deck_tree_flat"))
            (row (car rows)))
       (should (= (length rows) 7))
       (dolist (field '(fullname newCount lrnCount revCount))
@@ -231,12 +231,12 @@ those are the contract, not an implementation detail of the bridge."
                         (mapcar (lambda (f) (alist-get f row))
                                 '(newCount lrnCount revCount)))))))
 
-(ert-deftest emacs-anki-native-test-deck-entry-accepts-native-rows ()
+(ert-deftest emacs-anki-elisp-test-deck-entry-accepts-native-rows ()
   "A native row renders through the existing deck table code unchanged.
 This is the read-parity rule stated as the thing that actually matters: the
 UI must not be able to tell which backend answered."
-  (emacs-anki-native-test--with-collection _path
-    (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+  (emacs-anki-elisp-test--with-collection _path
+    (let* ((rows (emacs-anki-elisp-dispatch "deck_tree_flat"))
            (entry (emacs-anki--deck-entry
                    (cl-find "JP::Core" rows
                             :key (lambda (r) (alist-get 'fullname r))
@@ -244,22 +244,22 @@ UI must not be able to tell which backend answered."
       (should (equal (car entry) "JP::Core"))
       (should (stringp (aref (cadr entry) 0))))))
 
-(ert-deftest emacs-anki-native-test-refuses-foreign-collection ()
+(ert-deftest emacs-anki-elisp-test-refuses-foreign-collection ()
   "Pointing the native backend at a schema-18 collection refuses on open."
-  (let ((path (emacs-anki-native-fixture-make 18)))
+  (let ((path (emacs-anki-elisp-fixture-make 18)))
     (unwind-protect
-        (let ((emacs-anki-native--db nil)
+        (let ((emacs-anki-elisp--db nil)
               (emacs-anki-collection-path path))
-          (should-error (emacs-anki-native-dispatch "config_get") :type 'user-error))
+          (should-error (emacs-anki-elisp-dispatch "config_get") :type 'user-error))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-stats-report-is-served ()
+(ert-deftest emacs-anki-elisp-test-stats-report-is-served ()
   "stats_report is answered from the review log, not refused.
 
 The bridge returns a page Anki rendered; this backend has no Anki, so its
 statistics come from the log. `emacs-anki-stats-retention' was committed for
 this and had no caller."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
           (let ((db (sqlite-open path))
@@ -273,19 +273,19 @@ this and had no caller."
 values (?,1,-1,?,0,?,2500,1000,?)"
                (list id (nth 1 e) (nth 2 e) (nth 0 e))))
             (sqlite-close db))
-          (let ((emacs-anki-native--db nil)
+          (let ((emacs-anki-elisp--db nil)
                 (emacs-anki-collection-path path))
             (unwind-protect
-                (let ((report (emacs-anki-native-dispatch "stats_report")))
+                (let ((report (emacs-anki-elisp-dispatch "stats_report")))
                   (should (stringp report))
                   ;; Two young reviews, one passed.
                   (should (string-match-p "50" report))
                   (should (string-match-p "[Yy]oung" report))
                   (should (string-match-p "[Mm]ature" report)))
-              (emacs-anki-native-close))))
+              (emacs-anki-elisp-close))))
       (delete-file path))))
 
-(defun emacs-anki-native-test--add-notes (path did specs)
+(defun emacs-anki-elisp-test--add-notes (path did specs)
   "Insert a note and its card into PATH\='s deck DID for each of SPECS.
 Each spec is (FRONT TAGS QUEUE), where TAGS is a list of tag names.  Schema 11
 joins fields with U+001F and stores tags space-padded on both sides, which is
@@ -312,24 +312,24 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,0,0,2500,0,0,0,0
          (list id id did queue))))
     (sqlite-close db)))
 
-(defmacro emacs-anki-native-test--searching (path &rest body)
+(defmacro emacs-anki-elisp-test--searching (path &rest body)
   "Run BODY with the native backend serving the collection at PATH."
   (declare (indent 1))
-  `(let ((emacs-anki-native--db nil)
+  `(let ((emacs-anki-elisp--db nil)
          (emacs-anki-collection-path ,path))
      (unwind-protect (progn ,@body)
-       (emacs-anki-native-close))))
+       (emacs-anki-elisp-close))))
 
-(ert-deftest emacs-anki-native-test-search-filters-by-deck ()
+(ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-notes path 2 '(("core one" nil 0)
+          (emacs-anki-elisp-test--add-notes path 2 '(("core one" nil 0)
                                                       ("core two" nil 0)))
-          (emacs-anki-native-test--add-notes path 1 '(("elsewhere" nil 0)))
-          (emacs-anki-native-test--searching path
-            (let ((result (emacs-anki-native-dispatch
+          (emacs-anki-elisp-test--add-notes path 1 '(("elsewhere" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((result (emacs-anki-elisp-dispatch
                            "browser_search" '((query . "deck:JP::Core")))))
               (should (= (alist-get 'total result) 2))
               (should (equal (sort (mapcar (lambda (r) (alist-get 'front r))
@@ -338,44 +338,44 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,0,0,2500,0,0,0,0
                              '("core one" "core two"))))
             ;; The parent selects the child too; a deck with no cards of its
             ;; own would otherwise look empty while holding a full subtree.
-            (should (= (alist-get 'total (emacs-anki-native-dispatch
+            (should (= (alist-get 'total (emacs-anki-elisp-dispatch
                                           "browser_search" '((query . "deck:JP"))))
                        2))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-search-filters-by-tag-and-text ()
+(ert-deftest emacs-anki-elisp-test-search-filters-by-tag-and-text ()
   "`tag:\=', bare text and negation each narrow the result."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-notes
+          (emacs-anki-elisp-test--add-notes
            path 2 '(("kanji card" ("kanji" "jp") 0)
                     ("vocab card" ("vocab") 0)
                     ("kanji extra" ("kanji") 0)))
-          (emacs-anki-native-test--searching path
-            (let ((tagged (emacs-anki-native-dispatch
+          (emacs-anki-elisp-test--searching path
+            (let ((tagged (emacs-anki-elisp-dispatch
                            "browser_search" '((query . "tag:kanji")))))
               (should (= (alist-get 'total tagged) 2)))
             ;; A tag that is a prefix of another must not match it.
-            (should (= (alist-get 'total (emacs-anki-native-dispatch
+            (should (= (alist-get 'total (emacs-anki-elisp-dispatch
                                           "browser_search" '((query . "tag:kan"))))
                        0))
-            (should (= (alist-get 'total (emacs-anki-native-dispatch
+            (should (= (alist-get 'total (emacs-anki-elisp-dispatch
                                           "browser_search" '((query . "vocab"))))
                        1))
-            (should (= (alist-get 'total (emacs-anki-native-dispatch
+            (should (= (alist-get 'total (emacs-anki-elisp-dispatch
                                           "browser_search" '((query . "-tag:kanji"))))
                        1))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-search-row-shape-matches-the-bridge ()
+(ert-deftest emacs-anki-elisp-test-search-row-shape-matches-the-bridge ()
   "A row carries the field names the browser reads, whichever backend answered."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-notes path 2 '(("only" nil 0)))
-          (emacs-anki-native-test--searching path
-            (let ((row (car (alist-get 'rows (emacs-anki-native-dispatch
+          (emacs-anki-elisp-test--add-notes path 2 '(("only" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((row (car (alist-get 'rows (emacs-anki-elisp-dispatch
                                               "browser_search" '((query . "")))))))
               (dolist (field '(cardId noteId deck front queue due
                                       lapses ivl factor reps))
@@ -390,19 +390,19 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,0,0,2500,0,0,0,0
               (should (integerp (alist-get 'cardId row))))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-search-refuses-what-it-cannot-compile ()
+(ert-deftest emacs-anki-elisp-test-search-refuses-what-it-cannot-compile ()
   "An unsupported search term is named and refused, not silently dropped.
 
 Dropping `prop:lapses>7\=' would answer a different question than the one
 asked and report it as success -- the caller sees a plausible result set and
 has no way to tell it is the wrong one."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-notes path 2 '(("only" nil 0)))
-          (emacs-anki-native-test--searching path
+          (emacs-anki-elisp-test--add-notes path 2 '(("only" nil 0)))
+          (emacs-anki-elisp-test--searching path
             (let ((err (should-error
-                        (emacs-anki-native-dispatch
+                        (emacs-anki-elisp-dispatch
                          "browser_search" '((query . "deck:JP prop:lapses>7")))
                         :type 'emacs-anki-unsupported)))
               (should (cl-some (lambda (part)
@@ -410,21 +410,21 @@ has no way to tell it is the wrong one."
                                (cdr err))))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-search-limits-and-offsets ()
+(ert-deftest emacs-anki-elisp-test-search-limits-and-offsets ()
   "`limit\=' and `offset\=' page the rows while `total\=' stays the whole count."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-notes
+          (emacs-anki-elisp-test--add-notes
            path 2 '(("a" nil 0) ("b" nil 0) ("c" nil 0)))
-          (emacs-anki-native-test--searching path
-            (let ((page (emacs-anki-native-dispatch
+          (emacs-anki-elisp-test--searching path
+            (let ((page (emacs-anki-elisp-dispatch
                          "browser_search" '((query . "") (offset . 1) (limit . 1)))))
               (should (= (alist-get 'total page) 3))
               (should (= (length (alist-get 'rows page)) 1)))))
       (delete-file path))))
 
-(defun emacs-anki-native-test--add-revlog (path days-ago-list)
+(defun emacs-anki-elisp-test--add-revlog (path days-ago-list)
   "Insert one revlog row per entry of DAYS-AGO-LIST into PATH.
 `revlog.id' is the review time in epoch milliseconds, which is how a period
 window has to be measured."
@@ -436,39 +436,39 @@ values (?,1,-1,3,10,10,2500,1000,1)"
        (list (truncate (* 1000 (- (float-time) (* days 86400)))))))
     (sqlite-close db)))
 
-(ert-deftest emacs-anki-native-test-stats-report-honours-the-period ()
+(ert-deftest emacs-anki-elisp-test-stats-report-honours-the-period ()
   "The period the user chose is the period the report covers.
 
 The bridge passes `period' to Anki, which reports 31 days, 52 weeks or the
 whole history.  Ignoring it here would answer a different question than the
 one asked and report it as success -- the reader sees a lifetime figure and
 believes it is this month\='s."
-  (let ((path (emacs-anki-native-fixture-make 11)))
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
-          (emacs-anki-native-test--add-revlog path '(5 100 500))
-          (emacs-anki-native-test--searching path
-            (let ((month (emacs-anki-native-dispatch "stats_report" '((period . 0))))
-                  (year (emacs-anki-native-dispatch "stats_report" '((period . 1))))
-                  (life (emacs-anki-native-dispatch "stats_report" '((period . 2)))))
+          (emacs-anki-elisp-test--add-revlog path '(5 100 500))
+          (emacs-anki-elisp-test--searching path
+            (let ((month (emacs-anki-elisp-dispatch "stats_report" '((period . 0))))
+                  (year (emacs-anki-elisp-dispatch "stats_report" '((period . 1))))
+                  (life (emacs-anki-elisp-dispatch "stats_report" '((period . 2)))))
               ;; One review inside 31 days, two inside 52 weeks, three overall.
               (should (string-match-p "of 1<" (concat month "<")))
               (should (string-match-p "of 2<" (concat year "<")))
               (should (string-match-p "of 3<" (concat life "<"))))))
       (delete-file path))))
 
-(ert-deftest emacs-anki-native-test-unimplemented-and-impossible-read-differently ()
+(ert-deftest emacs-anki-elisp-test-unimplemented-and-impossible-read-differently ()
   "A feature that is coming and one that never will say different things.
 
 `emacs-anki-backend--native-cannot' draws that distinction deliberately.  A
 user waiting for sync should not be told it is unavailable in the sense that
 zip export is."
-  (let ((planned (should-error (emacs-anki-native-dispatch "study_next")
+  (let ((planned (should-error (emacs-anki-elisp-dispatch "study_next")
                                :type 'emacs-anki-unsupported))
-        (never (should-error (emacs-anki-native-dispatch "import_file")
+        (never (should-error (emacs-anki-elisp-dispatch "import_file")
                              :type 'emacs-anki-unsupported)))
     (should (string-match-p "yet" (nth 2 planned)))
     (should-not (string-match-p "yet" (nth 2 never)))))
 
-(provide 'emacs-anki-native-test)
-;;; emacs-anki-native-test.el ends here
+(provide 'emacs-anki-elisp-test)
+;;; emacs-anki-elisp-test.el ends here

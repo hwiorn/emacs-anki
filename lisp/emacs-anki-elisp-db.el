@@ -1,4 +1,4 @@
-;;; emacs-anki-native-db.el --- Schema-11 collection access -*- lexical-binding: t; -*-
+;;; emacs-anki-elisp-db.el --- Schema-11 collection access -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
@@ -17,7 +17,7 @@
 ;;
 ;; Binary values.  Ordinary parameter binding stores a unibyte string as TEXT,
 ;; which is decoded as multibyte on the way back and no longer equal to what
-;; was written.  `emacs-anki-native-db-write-blob' casts instead, which is the
+;; was written.  `emacs-anki-elisp-db-write-blob' casts instead, which is the
 ;; only way a byte survives the round trip.
 
 ;;; Code:
@@ -25,26 +25,26 @@
 (require 'cl-lib)
 (require 'json)
 
-(defconst emacs-anki-native-db-schema-version 11
+(defconst emacs-anki-elisp-db-schema-version 11
   "The collection schema version this backend owns.
 
 Schema 11 is what the legacy AnkiWeb sync path hands back.  Its DDL declares
 no collation, so every table is writable from Emacs.")
 
-(defconst emacs-anki-native-db-default-collapse-time 1200
+(defconst emacs-anki-elisp-db-default-collapse-time 1200
   "Seconds ahead of now within which a learning card already counts as due.
 Anki's own default, from its collection configuration: a card coming up in
 the next twenty minutes is shown rather than left waiting.  Overridden by the
 collection's own `collapseTime' when it has one.")
 
-(cl-defstruct (emacs-anki-native-db (:constructor emacs-anki-native-db--create)
+(cl-defstruct (emacs-anki-elisp-db (:constructor emacs-anki-elisp-db--create)
                                     (:copier nil))
   "An open schema-11 collection."
   handle
   path)
 
-(defun emacs-anki-native-db-open (path)
-  "Open the collection at PATH and return an `emacs-anki-native-db'.
+(defun emacs-anki-elisp-db-open (path)
+  "Open the collection at PATH and return an `emacs-anki-elisp-db'.
 
 Refuses, without creating or modifying anything, when PATH holds no
 collection or holds one whose schema this backend does not own."
@@ -65,25 +65,25 @@ collection or holds one whose schema this backend does not own."
        (sqlite-close handle)
        (user-error "%s is not an Anki collection: %s"
                    path (error-message-string err))))
-    (unless (eql ver emacs-anki-native-db-schema-version)
+    (unless (eql ver emacs-anki-elisp-db-schema-version)
       (sqlite-close handle)
       (user-error
        "Collection at %s is schema %s; the pure Emacs backend owns schema %d.  \
 Use `anki-native' for this collection"
-       path ver emacs-anki-native-db-schema-version))
-    (emacs-anki-native-db--create :handle handle :path path)))
+       path ver emacs-anki-elisp-db-schema-version))
+    (emacs-anki-elisp-db--create :handle handle :path path)))
 
-(defun emacs-anki-native-db-close (db)
+(defun emacs-anki-elisp-db-close (db)
   "Close DB and release the collection."
-  (when (emacs-anki-native-db-handle db)
-    (sqlite-close (emacs-anki-native-db-handle db))
-    (setf (emacs-anki-native-db-handle db) nil)))
+  (when (emacs-anki-elisp-db-handle db)
+    (sqlite-close (emacs-anki-elisp-db-handle db))
+    (setf (emacs-anki-elisp-db-handle db) nil)))
 
 ;;; The col row
 
-(defun emacs-anki-native-db--col-json (db column)
+(defun emacs-anki-elisp-db--col-json (db column)
   "Parse the JSON stored in COLUMN of DB's col row."
-  (let ((raw (caar (sqlite-select (emacs-anki-native-db-handle db)
+  (let ((raw (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                   (format "select %s from col" column)))))
     (if (or (null raw) (string-empty-p raw))
         nil
@@ -93,22 +93,22 @@ Use `anki-native' for this collection"
          ;; Name the column and the collection: the bare parser error says only
          ;; that some JSON somewhere was malformed.
          (user-error "Collection %s has unreadable JSON in col.%s: %s"
-                     (emacs-anki-native-db-path db) column
+                     (emacs-anki-elisp-db-path db) column
                      (error-message-string err)))))))
 
-(defun emacs-anki-native-db-decks (db)
+(defun emacs-anki-elisp-db-decks (db)
   "Return DB's decks, keyed by deck id as a symbol."
-  (emacs-anki-native-db--col-json db "decks"))
+  (emacs-anki-elisp-db--col-json db "decks"))
 
-(defun emacs-anki-native-db-models (db)
+(defun emacs-anki-elisp-db-models (db)
   "Return DB's notetypes, keyed by notetype id as a symbol."
-  (emacs-anki-native-db--col-json db "models"))
+  (emacs-anki-elisp-db--col-json db "models"))
 
-(defun emacs-anki-native-db-config (db)
+(defun emacs-anki-elisp-db-config (db)
   "Return DB's collection configuration."
-  (emacs-anki-native-db--col-json db "conf"))
+  (emacs-anki-elisp-db--col-json db "conf"))
 
-(defun emacs-anki-native-db--by-id (table id)
+(defun emacs-anki-elisp-db--by-id (table id)
   "Look ID up in TABLE, an alist parsed from a JSON object keyed by id.
 JSON object keys arrive interned, so the key for deck 2 is the symbol `\\2'
 rather than the number 2.  ID may be a number, a string or that symbol."
@@ -117,15 +117,15 @@ rather than the number 2.  ID may be a number, a string or that symbol."
                    (t (intern (format "%s" id))))
              table))
 
-(defun emacs-anki-native-db-deck (db id)
+(defun emacs-anki-elisp-db-deck (db id)
   "Return the deck with ID from DB, or nil."
-  (emacs-anki-native-db--by-id (emacs-anki-native-db-decks db) id))
+  (emacs-anki-elisp-db--by-id (emacs-anki-elisp-db-decks db) id))
 
-(defun emacs-anki-native-db-model (db id)
+(defun emacs-anki-elisp-db-model (db id)
   "Return the notetype with ID from DB, or nil."
-  (emacs-anki-native-db--by-id (emacs-anki-native-db-models db) id))
+  (emacs-anki-elisp-db--by-id (emacs-anki-elisp-db-models db) id))
 
-(defun emacs-anki-native-db--sort-key (name)
+(defun emacs-anki-elisp-db--sort-key (name)
   "Return the ordering key for deck NAME.
 
 The same key the bridge uses: the `::' segments, lowercased.  Comparing the
@@ -134,10 +134,10 @@ subtree apart, and comparing case-sensitively would order `Banana' before
 `apple' where the bridge does not."
   (mapcar #'downcase (split-string name "::")))
 
-(defun emacs-anki-native-db--name-lessp (a b)
+(defun emacs-anki-elisp-db--name-lessp (a b)
   "Return non-nil when deck name A sorts before B in the deck tree."
-  (let ((ka (emacs-anki-native-db--sort-key a))
-        (kb (emacs-anki-native-db--sort-key b)))
+  (let ((ka (emacs-anki-elisp-db--sort-key a))
+        (kb (emacs-anki-elisp-db--sort-key b)))
     (catch 'done
       (while (and ka kb)
         (let ((x (pop ka)) (y (pop kb)))
@@ -146,46 +146,46 @@ subtree apart, and comparing case-sensitively would order `Banana' before
       ;; One name is a prefix of the other: the parent comes first.
       (and (null ka) (consp kb)))))
 
-(defun emacs-anki-native-db-deck-names (db)
+(defun emacs-anki-elisp-db-deck-names (db)
   "Return DB's deck names, ordered the way the deck table renders them."
   (sort (mapcar (lambda (entry) (alist-get 'name (cdr entry)))
-                (emacs-anki-native-db-decks db))
-        #'emacs-anki-native-db--name-lessp))
+                (emacs-anki-elisp-db-decks db))
+        #'emacs-anki-elisp-db--name-lessp))
 
-(defun emacs-anki-native-db-today (db)
+(defun emacs-anki-elisp-db-today (db)
   "Return the current day number for DB, counted from its creation day.
 `col.crt' is the collection's creation time in seconds, and card due dates
 for review and day-learning queues are day numbers relative to it."
-  (let ((crt (or (caar (sqlite-select (emacs-anki-native-db-handle db)
+  (let ((crt (or (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                       "select crt from col"))
                  0)))
     (floor (- (float-time) crt) 86400)))
 
-(defun emacs-anki-native-db-learn-cutoff (db)
+(defun emacs-anki-elisp-db-learn-cutoff (db)
   "Return the wall-clock second up to which a queue-1 card counts as due in DB.
 
 Anki treats a learning card coming up within `collapseTime\=' as due now, so a
 session is not left waiting on a card a few minutes out.  Defined once because
 both the deck counts and `is:due\=' in search have to agree about it."
-  (let ((conf (emacs-anki-native-db-config db)))
+  (let ((conf (emacs-anki-elisp-db-config db)))
     (+ (truncate (float-time))
        (or (alist-get 'collapseTime conf)
-           emacs-anki-native-db-default-collapse-time))))
+           emacs-anki-elisp-db-default-collapse-time))))
 
-(defun emacs-anki-native-db-day-cutoff (db)
+(defun emacs-anki-elisp-db-day-cutoff (db)
   "Return the epoch second at which DB's current day ends.
 Anki measures a statistics window back from this, not from the current
 instant, so that everything reviewed today counts as today."
-  (let ((crt (or (caar (sqlite-select (emacs-anki-native-db-handle db)
+  (let ((crt (or (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                       "select crt from col"))
                  0)))
-    (+ crt (* 86400 (1+ (emacs-anki-native-db-today db))))))
+    (+ crt (* 86400 (1+ (emacs-anki-elisp-db-today db))))))
 
-(defun emacs-anki-native-db-due-counts (db)
+(defun emacs-anki-elisp-db-due-counts (db)
   "Return due counts per deck id, as an alist of id to a plist.
 
 The plist carries `:new', `:learn' and `:review'.  Counts are of the deck's
-own cards; `emacs-anki-native-db-deck-due-counts' adds the descendants.
+own cards; `emacs-anki-elisp-db-deck-due-counts' adds the descendants.
 
 Queue semantics follow Anki's scheduler.  Suspended and buried cards sit in
 negative queues and are excluded.  Review and day-learning cards are due by
@@ -200,9 +200,9 @@ preview card due 10 minutes out is counted, one due 30 minutes out is not.
 These are raw counts.  Anki's own deck tree additionally caps them at each
 deck's configured daily limit, which this does not do, so a deck over its
 limit reports more here than the bridge would."
-  (let* ((handle (emacs-anki-native-db-handle db))
-         (today (emacs-anki-native-db-today db))
-         (cutoff (emacs-anki-native-db-learn-cutoff db))
+  (let* ((handle (emacs-anki-elisp-db-handle db))
+         (today (emacs-anki-elisp-db-today db))
+         (cutoff (emacs-anki-elisp-db-learn-cutoff db))
          (counts (make-hash-table :test #'eql)))
     (cl-flet ((bump (rows key)
                 (dolist (row rows)
@@ -227,7 +227,7 @@ where queue = 2 and due <= ? group by did"
       (maphash (lambda (did plist) (push (cons did plist) result)) counts)
       result)))
 
-(defun emacs-anki-native-db-deck-due-counts (db)
+(defun emacs-anki-elisp-db-deck-due-counts (db)
   "Return due counts per deck full name, each including its descendants.
 
 Anki reports a parent deck's counts with its children folded in -- its
@@ -236,7 +236,7 @@ scheduler takes `childDids' for the deck and sums each child into its parent
 parent that held no cards of its own would otherwise read as nothing due
 while a child beneath it had forty, which is the same misreport as showing
 zero for the child."
-  (let ((by-id (emacs-anki-native-db-due-counts db))
+  (let ((by-id (emacs-anki-elisp-db-due-counts db))
         (totals (make-hash-table :test #'equal)))
     ;; Each deck adds its own counts to itself and to every ancestor of it,
     ;; in one pass.  Asking each deck which others sit beneath it instead
@@ -245,7 +245,7 @@ zero for the child."
     ;; Keyed on the downcased name because Anki treats deck names
     ;; case-insensitively: `jp::lower' belongs under `JP', and comparing with
     ;; case would drop that subtree out of its parent silently.
-    (dolist (entry (emacs-anki-native-db-decks db))
+    (dolist (entry (emacs-anki-elisp-db-decks db))
       (let* ((id (string-to-number (symbol-name (car entry))))
              (name (alist-get 'name (cdr entry)))
              (plist (or (cdr (assq id by-id)) '(:new 0 :learn 0 :review 0)))
@@ -264,22 +264,22 @@ zero for the child."
                 (cons name (list :new (nth 0 acc)
                                  :learn (nth 1 acc)
                                  :review (nth 2 acc)))))
-            (emacs-anki-native-db-deck-names db))))
+            (emacs-anki-elisp-db-deck-names db))))
 
 ;;; Writes
 
-(defun emacs-anki-native-db-touch (db)
+(defun emacs-anki-elisp-db-touch (db)
   "Advance DB's collection modification time.
 Anki uses it to notice that the collection changed."
-  (sqlite-execute (emacs-anki-native-db-handle db)
+  (sqlite-execute (emacs-anki-elisp-db-handle db)
                   "update col set mod = ?"
                   (list (max (1+ (or (caar (sqlite-select
-                                            (emacs-anki-native-db-handle db)
+                                            (emacs-anki-elisp-db-handle db)
                                             "select mod from col"))
                                      0))
                              (truncate (* 1000 (float-time)))))))
 
-(defun emacs-anki-native-db-write-blob (handle statement values)
+(defun emacs-anki-elisp-db-write-blob (handle statement values)
   "Run STATEMENT on HANDLE binding VALUES, casting each parameter to a blob.
 
 Binding a unibyte string directly stores it as TEXT, and reading it back
@@ -296,5 +296,5 @@ parameter makes the statement match nothing without reporting it" values))
   (let ((cast (replace-regexp-in-string "?" "CAST(? AS BLOB)" statement t t)))
     (sqlite-execute handle cast values)))
 
-(provide 'emacs-anki-native-db)
-;;; emacs-anki-native-db.el ends here
+(provide 'emacs-anki-elisp-db)
+;;; emacs-anki-elisp-db.el ends here

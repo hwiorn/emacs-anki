@@ -1,4 +1,4 @@
-;;; emacs-anki-native.el --- Pure Emacs backend API surface -*- lexical-binding: t; -*-
+;;; emacs-anki-elisp.el --- Pure Emacs backend API surface -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
@@ -17,18 +17,18 @@
 
 (require 'cl-lib)
 (require 'emacs-anki-backend)
-(require 'emacs-anki-native-db)
+(require 'emacs-anki-elisp-db)
 (require 'emacs-anki-stats-native)
 (require 'emacs-anki-heatmap)
 
 (defvar emacs-anki-collection-path)
 
-(defvar emacs-anki-native--db nil
+(defvar emacs-anki-elisp--db nil
   "The collection this backend currently holds, or nil.
 Only one backend may hold a collection at a time; opening here is what makes
 that true for this side.")
 
-(defun emacs-anki-native--collection-path ()
+(defun emacs-anki-elisp--collection-path ()
   "Return the collection path this backend should open.
 
 The bridge can discover a profile collection on its own; this backend cannot,
@@ -41,44 +41,44 @@ therefore an error here rather than a search."
 cannot discover a collection on its own"))
     path))
 
-(defun emacs-anki-native--db ()
+(defun emacs-anki-elisp--db ()
   "Return the collection named by the configuration, opening it if needed.
 
 The held path is compared, not merely its existence.  Keeping a handle open
 after the configured path changed would answer questions about a collection
 the user did not ask about, and `config_get' would report that other path,
 which the caller caches and resolves media against."
-  (let ((want (emacs-anki-native--collection-path)))
-    (when (and emacs-anki-native--db
-               (emacs-anki-native-db-handle emacs-anki-native--db)
-               (not (equal (emacs-anki-native-db-path emacs-anki-native--db) want)))
-      (emacs-anki-native-close))
-    (unless (and emacs-anki-native--db
-                 (emacs-anki-native-db-handle emacs-anki-native--db))
-      (setq emacs-anki-native--db (emacs-anki-native-db-open want))))
-  emacs-anki-native--db)
+  (let ((want (emacs-anki-elisp--collection-path)))
+    (when (and emacs-anki-elisp--db
+               (emacs-anki-elisp-db-handle emacs-anki-elisp--db)
+               (not (equal (emacs-anki-elisp-db-path emacs-anki-elisp--db) want)))
+      (emacs-anki-elisp-close))
+    (unless (and emacs-anki-elisp--db
+                 (emacs-anki-elisp-db-handle emacs-anki-elisp--db))
+      (setq emacs-anki-elisp--db (emacs-anki-elisp-db-open want))))
+  emacs-anki-elisp--db)
 
-(defun emacs-anki-native-close ()
+(defun emacs-anki-elisp-close ()
   "Release the collection this backend holds, if any."
-  (when emacs-anki-native--db
-    (emacs-anki-native-db-close emacs-anki-native--db)
-    (setq emacs-anki-native--db nil)))
+  (when emacs-anki-elisp--db
+    (emacs-anki-elisp-db-close emacs-anki-elisp--db)
+    (setq emacs-anki-elisp--db nil)))
 
 ;;; Reads
 
-(defun emacs-anki-native--config-get (_args)
+(defun emacs-anki-elisp--config-get (_args)
   "Answer `config_get' in the shape the bridge uses."
-  (let* ((db (emacs-anki-native--db))
-         (conf (emacs-anki-native-db-config db))
-         (current (emacs-anki-native-db-deck db (or (alist-get 'curDeck conf) 1))))
+  (let* ((db (emacs-anki-elisp--db))
+         (conf (emacs-anki-elisp-db-config db))
+         (current (emacs-anki-elisp-db-deck db (or (alist-get 'curDeck conf) 1))))
     `((currentDeck . ,(or (alist-get 'name current) ""))
       (currentModel . ,(or (alist-get 'name
-                                     (emacs-anki-native-db-model
+                                     (emacs-anki-elisp-db-model
                                       db (or (alist-get 'curModel conf) 0)))
                            ""))
-      (collectionPath . ,(emacs-anki-native-db-path db)))))
+      (collectionPath . ,(emacs-anki-elisp-db-path db)))))
 
-(defun emacs-anki-native--deck-tree-flat (_args)
+(defun emacs-anki-elisp--deck-tree-flat (_args)
   "Answer `deck_tree_flat' in the shape the deck table reads.
 
 Counts are measured from the cards table, and a parent deck's include its
@@ -88,23 +88,23 @@ One divergence remains, stated because a reader of these numbers cannot see
 it: Anki caps each deck's counts at its configured daily limit and this does
 not, so a deck holding more than its limit reports the larger true number
 here."
-  (let ((db (emacs-anki-native--db)))
+  (let ((db (emacs-anki-elisp--db)))
     (mapcar (lambda (entry)
               (let ((plist (cdr entry)))
                 `((fullname . ,(car entry))
                   (newCount . ,(plist-get plist :new))
                   (lrnCount . ,(plist-get plist :learn))
                   (revCount . ,(plist-get plist :review)))))
-            (emacs-anki-native-db-deck-due-counts db))))
+            (emacs-anki-elisp-db-deck-due-counts db))))
 
-(defconst emacs-anki-native--stats-period-days
+(defconst emacs-anki-elisp--stats-period-days
   ;; Measured against the bundled Anki 26.8.1 (`stats.pyc',
   ;; `get_start_end_chunk'): the month view ends at 31 days and the year view
   ;; at 52 chunks of 7, which is 364 days -- not 30 and 365.
   '((0 . 31) (1 . 364))
   "Days each `stats_report' period covers.  A period absent here covers all.")
 
-(defun emacs-anki-native--revlog (&optional period)
+(defun emacs-anki-elisp--revlog (&optional period)
   "Return the review log as alists, in the shape the statistics reader takes.
 
 PERIOD is the `stats_report' period: 0 for the month, 1 for the year, and
@@ -112,23 +112,23 @@ anything else for the whole history.  The window is measured back from the
 collection's own day cutoff, as Anki measures it, not from the current
 instant -- otherwise a review made earlier today could fall outside the
 current day."
-  (let* ((db (emacs-anki-native--db))
-         (days (alist-get (or period 2) emacs-anki-native--stats-period-days))
+  (let* ((db (emacs-anki-elisp--db))
+         (days (alist-get (or period 2) emacs-anki-elisp--stats-period-days))
          (cutoff (and days
-                      (* 1000 (- (emacs-anki-native-db-day-cutoff db)
+                      (* 1000 (- (emacs-anki-elisp-db-day-cutoff db)
                                  (* days 86400))))))
     (mapcar (lambda (row)
               `((id . ,(nth 0 row)) (ease . ,(nth 1 row))
                 (lastIvl . ,(nth 2 row)) (type . ,(nth 3 row))))
             (if cutoff
-                (sqlite-select (emacs-anki-native-db-handle db)
+                (sqlite-select (emacs-anki-elisp-db-handle db)
                                "select id, ease, lastIvl, type from revlog \
 where id >= ? order by id"
                                (list cutoff))
-              (sqlite-select (emacs-anki-native-db-handle db)
+              (sqlite-select (emacs-anki-elisp-db-handle db)
                              "select id, ease, lastIvl, type from revlog order by id")))))
 
-(defun emacs-anki-native--stats-report (args)
+(defun emacs-anki-elisp--stats-report (args)
   "Answer `stats_report' for ARGS from the review log.
 
 The bridge returns a page Anki rendered.  This backend has no Anki to render
@@ -138,7 +138,7 @@ question the rendered page cannot be asked: what the mature retention is.
 The `period' in ARGS is honoured rather than ignored: a report that silently
 covers a different span than the one asked for is wrong in a way the reader
 cannot see."
-  (let* ((entries (emacs-anki-native--revlog (alist-get 'period args)))
+  (let* ((entries (emacs-anki-elisp--revlog (alist-get 'period args)))
          (r (emacs-anki-stats-retention entries))
          (days (emacs-anki-stats-daily entries))
          (rate (lambda (key total)
@@ -153,33 +153,33 @@ cannot see."
 
 ;;; Dispatch
 
-(defconst emacs-anki-native--implemented
-  '(("bridge_ping" . emacs-anki-native--ping)
-    ("browser_search" . emacs-anki-native--browser-search)
-    ("config_get" . emacs-anki-native--config-get)
-    ("deck_tree_flat" . emacs-anki-native--deck-tree-flat)
-    ("stats_report" . emacs-anki-native--stats-report))
+(defconst emacs-anki-elisp--implemented
+  '(("bridge_ping" . emacs-anki-elisp--ping)
+    ("browser_search" . emacs-anki-elisp--browser-search)
+    ("config_get" . emacs-anki-elisp--config-get)
+    ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
+    ("stats_report" . emacs-anki-elisp--stats-report))
   "API names this backend serves, and the function that serves each.
 Everything else in the contract refuses until it is added here.")
 
-(defun emacs-anki-native--ping (_args)
+(defun emacs-anki-elisp--ping (_args)
   "Answer the health check without touching a collection."
   t)
 
-(defun emacs-anki-native-serves-p (api)
+(defun emacs-anki-elisp-serves-p (api)
   "Return non-nil when this backend serves API today.
 
 Distinct from what it is expected to serve eventually: a caller deciding
 whether to offer a command needs to know what works now, not what is planned."
-  (and (assoc api emacs-anki-native--implemented) t))
+  (and (assoc api emacs-anki-elisp--implemented) t))
 
-(defun emacs-anki-native-dispatch (api &optional args timeout)
+(defun emacs-anki-elisp-dispatch (api &optional args timeout)
   "Serve API with ARGS from Emacs alone.
 
 Signals `emacs-anki-unsupported' naming API when this backend does not serve
 it, whether because it never will or because it does not yet."
   (ignore timeout)
-  (let ((handler (cdr (assoc api emacs-anki-native--implemented))))
+  (let ((handler (cdr (assoc api emacs-anki-elisp--implemented))))
     (unless handler
       ;; Asked of `--native-cannot' directly.  Asking `supports-p' looked
       ;; right and could never be true: it now answers about what is served,
@@ -192,7 +192,7 @@ it, whether because it never will or because it does not yet."
 
 ;;; Search
 
-(defconst emacs-anki-native--search-states
+(defconst emacs-anki-elisp--search-states
   ;; Anki's own definitions, from rslib's search compiler: `new', `learn' and
   ;; `review' ask about the card's type, while `suspended' and `buried' ask
   ;; about the queue it currently sits in.  The two are not interchangeable --
@@ -205,7 +205,7 @@ it, whether because it never will or because it does not yet."
     ("buried" . "c.queue in (-2, -3)"))
   "Card states this backend compiles, and the condition each becomes.")
 
-(defun emacs-anki-native--search-refuse (term)
+(defun emacs-anki-elisp--search-refuse (term)
   "Refuse search TERM by name.
 
 Named rather than dropped.  A dropped term answers a different question than
@@ -216,12 +216,12 @@ set with no way to tell it is the wrong one."
                 (format "the pure Emacs backend cannot compile `%s' in a search"
                         term))))
 
-(defun emacs-anki-native--search-escape (text)
+(defun emacs-anki-elisp--search-escape (text)
   "Escape TEXT for use inside a SQL LIKE pattern.
 Without this a tag or word containing % or _ would match more than itself."
   (replace-regexp-in-string "[\\%_]" "\\\\\\&" text))
 
-(defun emacs-anki-native--search-tokens (query)
+(defun emacs-anki-elisp--search-tokens (query)
   "Split QUERY into terms, keeping double-quoted runs whole.
 
 A quoted phrase split on its spaces would quietly become several independent
@@ -239,28 +239,28 @@ An unclosed quote is refused rather than guessed at."
          (t (setq current (concat (or current "") (char-to-string ch))))))
       (cl-incf i))
     (when quoted
-      (emacs-anki-native--search-refuse (concat "\"" (or current ""))))
+      (emacs-anki-elisp--search-refuse (concat "\"" (or current ""))))
     (when current (push current tokens))
     (nreverse tokens)))
 
-(defun emacs-anki-native--search-deck-ids (db name)
+(defun emacs-anki-elisp--search-deck-ids (db name)
   "Return the id of the deck called NAME in DB and of every deck beneath it.
 
 Anki matches a deck term against the whole subtree, so `deck:JP' finds cards
 filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
   (let ((want (downcase name)) (ids nil))
-    (dolist (entry (emacs-anki-native-db-decks db))
+    (dolist (entry (emacs-anki-elisp-db-decks db))
       (let ((deck-name (downcase (or (alist-get 'name (cdr entry)) ""))))
         (when (or (equal deck-name want)
                   (string-prefix-p (concat want "::") deck-name))
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
-(defun emacs-anki-native--search-term (db term)
+(defun emacs-anki-elisp--search-term (db term)
   "Compile one search TERM against DB into a (SQL . PARAMS) cons."
   (cond
    ((string-prefix-p "deck:" term)
-    (let ((ids (emacs-anki-native--search-deck-ids db (substring term 5))))
+    (let ((ids (emacs-anki-elisp--search-deck-ids db (substring term 5))))
       ;; A name no deck has is an empty result rather than an error: asking
       ;; whether a deck holds anything is a reasonable thing to ask.
       (if ids
@@ -272,48 +272,48 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
     ;; spaces included is what keeps `tag:kan' from matching `kanji'.
     (cons "n.tags like ? escape '\\'"
           (list (format "%% %s %%"
-                        (emacs-anki-native--search-escape (substring term 4))))))
+                        (emacs-anki-elisp--search-escape (substring term 4))))))
    ((string-prefix-p "is:" term)
     (let* ((state (substring term 3))
-           (condition (cdr (assoc state emacs-anki-native--search-states))))
+           (condition (cdr (assoc state emacs-anki-elisp--search-states))))
       (cond
        (condition (cons condition nil))
        ((equal state "due")
         (cons "((c.queue in (2, 3) and c.due <= ?) or (c.queue = 1 and c.due <= ?))"
-              (list (emacs-anki-native-db-today db)
-                    (emacs-anki-native-db-learn-cutoff db))))
-       (t (emacs-anki-native--search-refuse term)))))
+              (list (emacs-anki-elisp-db-today db)
+                    (emacs-anki-elisp-db-learn-cutoff db))))
+       (t (emacs-anki-elisp--search-refuse term)))))
    ((string-match-p ":" term)
-    (emacs-anki-native--search-refuse term))
+    (emacs-anki-elisp--search-refuse term))
    (t
     (cons "n.flds like ? escape '\\'"
-          (list (format "%%%s%%" (emacs-anki-native--search-escape term)))))))
+          (list (format "%%%s%%" (emacs-anki-elisp--search-escape term)))))))
 
-(defun emacs-anki-native--compile-query (db query)
+(defun emacs-anki-elisp--compile-query (db query)
   "Compile QUERY against DB into a (SQL . PARAMS) cons for the where clause.
 
 Terms are joined with AND, as Anki joins them, and a term may be negated with
 a leading `-'.  Anything this backend cannot compile is refused by name."
   (let ((clauses nil) (params nil))
-    (dolist (token (emacs-anki-native--search-tokens (or query "")))
+    (dolist (token (emacs-anki-elisp--search-tokens (or query "")))
       (let* ((negated (and (> (length token) 1) (string-prefix-p "-" token)))
              (body (if negated (substring token 1) token))
-             (compiled (emacs-anki-native--search-term db body)))
+             (compiled (emacs-anki-elisp--search-term db body)))
         (push (if negated (format "not (%s)" (car compiled)) (car compiled))
               clauses)
         (setq params (append params (cdr compiled)))))
     (cons (if clauses (mapconcat #'identity (nreverse clauses) " and ") "1")
           params)))
 
-(defun emacs-anki-native--browser-search (args)
+(defun emacs-anki-elisp--browser-search (args)
   "Answer `browser_search' for ARGS in the shape the browser reads.
 
 `total' counts every match and the rows are the requested page of them, as
 the bridge does, so a browser paging through a large result sees the same
 numbers under either backend."
-  (let* ((db (emacs-anki-native--db))
-         (handle (emacs-anki-native-db-handle db))
-         (compiled (emacs-anki-native--compile-query db (alist-get 'query args)))
+  (let* ((db (emacs-anki-elisp--db))
+         (handle (emacs-anki-elisp-db-handle db))
+         (compiled (emacs-anki-elisp--compile-query db (alist-get 'query args)))
          (offset (or (alist-get 'offset args) 0))
          (limit (or (alist-get 'limit args) 200))
          (total (or (caar (sqlite-select
@@ -335,7 +335,7 @@ from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset 
                   `((cardId . ,(nth 0 row))
                     (noteId . ,(nth 1 row))
                     (deck . ,(or (alist-get 'name
-                                            (emacs-anki-native-db-deck db (nth 2 row)))
+                                            (emacs-anki-elisp-db-deck db (nth 2 row)))
                                  ""))
                     (front . ,(car (split-string (or (nth 5 row) "") "\037")))
                     (queue . ,(nth 3 row))
@@ -349,5 +349,5 @@ from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset 
                     (reps . ,(nth 9 row))))
                 rows)))))
 
-(provide 'emacs-anki-native)
-;;; emacs-anki-native.el ends here
+(provide 'emacs-anki-elisp)
+;;; emacs-anki-elisp.el ends here
