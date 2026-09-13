@@ -46,7 +46,7 @@ seconds, which are below the threshold without needing to be special-cased."
 Ease 1 is Again; everything above it is a pass."
   (> (or (alist-get 'ease entry) 0) 1))
 
-(defun emacs-anki-stats--retention (entries)
+(defun emacs-anki-stats-retention (entries)
   "Summarise ENTRIES from the review log as a retention plist.
 
 Returns `:young-total' `:young-passed' `:young-rate' and the mature
@@ -72,7 +72,7 @@ the second."
   (let ((seconds (/ (or (alist-get 'id entry) 0) 1000)))
     (time-to-days (seconds-to-time seconds))))
 
-(defun emacs-anki-stats--daily (entries)
+(defun emacs-anki-stats-daily (entries)
   "Count ENTRIES per day, as an alist of day number to count.
 
 The range is dense: a day between the first and last review with nothing in

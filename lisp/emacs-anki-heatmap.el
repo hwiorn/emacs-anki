@@ -15,7 +15,7 @@
 ;; without it a shade cannot be turned back into a number, and the row is
 ;; decoration.
 ;;
-;; Counts come from `emacs-anki-stats--daily'.
+;; Counts come from `emacs-anki-stats-daily'.
 
 ;;; Code:
 
@@ -102,7 +102,7 @@ scale leaves the reader unable to say which mark is which day."
 
 (defun emacs-anki-heatmap-render (days)
   "Render DAYS as a heatmap row with its legend.
-DAYS is an alist of day number to count, as `emacs-anki-stats--daily' returns.
+DAYS is an alist of day number to count, as `emacs-anki-stats-daily' returns.
 An empty history is reported in words: a row of blanks would read as a run of
 days with nothing done, which is a different statement from having no history."
   (if (null days)

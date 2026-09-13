@@ -139,8 +139,8 @@ The `period' in ARGS is honoured rather than ignored: a report that silently
 covers a different span than the one asked for is wrong in a way the reader
 cannot see."
   (let* ((entries (emacs-anki-native--revlog (alist-get 'period args)))
-         (r (emacs-anki-stats--retention entries))
-         (days (emacs-anki-stats--daily entries))
+         (r (emacs-anki-stats-retention entries))
+         (days (emacs-anki-stats-daily entries))
          (rate (lambda (key total)
                  (let ((v (plist-get r key)))
                    (if v (format "%.0f%% of %d" (* 100 v) (plist-get r total))

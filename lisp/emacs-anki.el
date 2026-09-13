@@ -681,42 +681,76 @@ back to vertical for that render."
 
 
 (defconst emacs-anki--menu-hint-default
-  '(("d" . "decks") ("r" . "review") ("b" . "browser") ("s" . "stats")
-    ("y" . "sync") ("p" . "plugins") ("i/x" . "io") ("I/X" . "io+")
-    ("l" . "login") ("c" . "settings") ("?" . "menu"))
-  "Help-line entries for the dashboard, as (KEYS . LABEL) pairs.
+  '(("d" "decks" "deck_tree_flat") ("r" "review" "study_next")
+    ("b" "browser" "browser_search") ("s" "stats" "stats_report")
+    ("y" "sync" "sync_start") ("p" "plugins" "plugins_list")
+    ("i/x" "io" "note_create" "export_start")
+    ("I/X" "io+" "note_create" "export_start")
+    ("l" "login" "sync_login") ("c" "settings") ("?" "menu"))
+  "Help-line entries for the dashboard.
 
-Pairs rather than one string.  Filtering out what a backend cannot serve has
-to remove the key and its label together: a label left behind is a word in
-the help line with nothing to press, which tells the user less than the
-overstatement the filtering removes.")
+Each entry is (KEYS LABEL . APIS): the keys as they are shown, the word next
+to them, and the API names the command behind them needs.  An entry with no
+API needs no backend and is always offered; an entry with several is offered
+while any one of them is served, because its keys do different things.
+
+The APIs live here rather than in a table keyed on the letter.  A letter does
+not identify a command: `B\=' browses from the deck table and buries in the
+browser, and one table answered the same for both.  Everything absent from
+that table was also offered unconditionally, which was most of the browser.")
 
 (defconst emacs-anki--menu-hint-decks
-  '(("RET" . "deck") ("TAB" . "collapse") ("B" . "browse")
-    ("P" . "custom-study") ("R/E/O" . "filtered") ("b" . "browser")
-    ("s" . "stats") ("y" . "sync") ("p" . "plugins") ("i/x" . "io")
-    ("I/X" . "io+") ("l" . "login") ("c" . "settings") ("?" . "menu"))
-  "Help-line entries for the deck table.  See `emacs-anki--menu-hint-default'.")
+  '(("RET" "deck") ("TAB" "collapse") ("B" "browse" "browser_search")
+    ("P" "custom-study" "filtered_deck_create")
+    ("R/E/O" "filtered" "filtered_deck_rebuild" "filtered_deck_empty"
+     "filtered_deck_order_labels")
+    ("b" "browser" "browser_search") ("s" "stats" "stats_report")
+    ("y" "sync" "sync_start") ("p" "plugins" "plugins_list")
+    ("i/x" "io" "note_create" "export_start")
+    ("I/X" "io+" "note_create" "export_start")
+    ("l" "login" "sync_login") ("c" "settings") ("?" "menu"))
+  "Help-line entries for the deck table.  See `emacs-anki--menu-hint-default\='.")
 
 (defconst emacs-anki--menu-hint-deck
-  '(("RET" . "study") ("P" . "custom-study") ("B" . "browse")
-    ("R/E/O" . "filtered") ("d" . "decks") ("b" . "browser") ("s" . "stats")
-    ("y" . "sync") ("i/x" . "io") ("I/X" . "io+") ("?" . "menu"))
-  "Help-line entries for a deck's detail view.")
+  '(("RET" "study" "study_next") ("P" "custom-study" "filtered_deck_create")
+    ("B" "browse" "browser_search")
+    ("R/E/O" "filtered" "filtered_deck_rebuild" "filtered_deck_empty"
+     "filtered_deck_order_labels")
+    ("d" "decks" "deck_tree_flat") ("b" "browser" "browser_search")
+    ("s" "stats" "stats_report") ("y" "sync" "sync_start")
+    ("i/x" "io" "note_create" "export_start")
+    ("I/X" "io+" "note_create" "export_start") ("?" "menu"))
+  "Help-line entries for a deck\='s detail view.")
 
 (defconst emacs-anki--menu-hint-study
-  '(("SPC" . "reveal") ("t" . "type") ("1-4" . "rate") ("A/H/G/E" . "answer")
-    ("TAB" . "buttons") ("RET" . "trigger") ("m/z" . "mark/leech")
-    ("j/J" . "tags") ("f" . "flag") ("o" . "org") ("L" . "layout")
-    ("P" . "custom") ("R/e" . "filtered") ("K" . "resched") ("u" . "undo")
-    ("d/b/s/y" . "move") ("i/x" . "io") ("I/X" . "io+") ("?" . "menu"))
+  '(("SPC" "reveal") ("t" "type") ("1-4" "rate" "study_answer")
+    ("A/H/G/E" "answer" "study_answer") ("TAB" "buttons") ("RET" "trigger")
+    ("m/z" "mark/leech" "note_tags_add") ("j/J" "tags" "note_tags_add"
+     "note_tags_remove")
+    ("f" "flag" "cards_set_flag") ("o" "org") ("L" "layout")
+    ("P" "custom" "filtered_deck_create")
+    ("R/e" "filtered" "filtered_deck_rebuild" "filtered_deck_empty")
+    ("K" "resched" "cards_reschedule") ("u" "undo" "study_undo")
+    ("d/b/s/y" "move" "deck_tree_flat" "browser_search" "stats_report"
+     "sync_start")
+    ("i/x" "io" "note_create" "export_start")
+    ("I/X" "io+" "note_create" "export_start") ("?" "menu"))
   "Help-line entries for the reviewer.")
 
 (defconst emacs-anki--menu-hint-browser
-  '(("/" . "search") ("Q" . "cards") ("RET" . "open") ("o" . "org")
-    ("g" . "refresh") ("P" . "study") ("m/z" . "mark/leech") ("t/T" . "tags")
-    ("f" . "flag") ("S/U/B/M/N/F" . "sched") ("K" . "resched") ("D" . "due")
-    ("d/r/s/y" . "move") ("i/x" . "io") ("I/X" . "io+") ("?" . "menu"))
+  '(("/" "search" "browser_search") ("Q" "cards" "browser_card")
+    ("RET" "open" "browser_card") ("o" "org") ("g" "refresh" "browser_search")
+    ("P" "study" "study_next") ("m/z" "mark/leech" "browser_card"
+     "note_tags_add")
+    ("t/T" "tags" "note_tags_add" "note_tags_remove")
+    ("f" "flag" "cards_set_flag")
+    ("S/U/B/M/N/F" "sched" "cards_suspend" "cards_unsuspend" "cards_bury"
+     "cards_unbury" "cards_forget")
+    ("K" "resched" "cards_reschedule") ("D" "due" "cards_set_due_date")
+    ("d/r/s/y" "move" "deck_tree_flat" "study_next" "stats_report"
+     "sync_start")
+    ("i/x" "io" "note_create" "export_start")
+    ("I/X" "io+" "note_create" "export_start") ("?" "menu"))
   "Help-line entries for the card browser.")
 
 (defconst emacs-anki--flag-choice-alist
@@ -755,44 +789,21 @@ overstatement the filtering removes.")
     ("cards_txt - Cards text export" . "cards_txt"))
   "Display labels for export format choice prompt.")
 
-(defconst emacs-anki--menu-key-apis
-  '(("d" . "deck_tree_flat")
-    ("r" . "study_next")
-    ("b" . "browser_search")
-    ("B" . "browser_search")
-    ("s" . "stats_report")
-    ("y" . "sync_start")
-    ("l" . "sync_login")
-    ("p" . "plugins_list")
-    ("i" . "note_create") ("x" . "export_start")
-    ("I" . "note_create") ("X" . "export_start")
-    ("P" . "filtered_deck_create")
-    ("R" . "filtered_deck_rebuild")
-    ("E" . "filtered_deck_empty")
-    ("O" . "filtered_deck_order_labels"))
-  "Menu key to the API it needs.
-Keys absent from this table need no backend and are always offered.")
-
-(defun emacs-anki--menu-key-available-p (key)
-  "Return non-nil when KEY's command can be served by the active backend."
-  (let ((api (cdr (assoc key emacs-anki--menu-key-apis))))
-    (or (null api) (emacs-anki-backend-supports-p api))))
+(defun emacs-anki--menu-entry-available-p (entry)
+  "Return non-nil when the active backend can serve ENTRY\='s command.
+An entry naming no API needs no backend.  An entry naming several is offered
+while any one is served: its keys do different things."
+  (let ((apis (cddr entry)))
+    (or (null apis)
+        (seq-some #'emacs-anki-backend-supports-p apis))))
 
 (defun emacs-anki--filter-menu-hint (entries)
   "Drop ENTRIES whose command the active backend cannot serve.
 
-An entry is a (KEYS . LABEL) pair and leaves as a pair.  A menu that lists
-what the backend refuses overstates what works; a label left without its key
-understates it to the point of being unreadable.  Both are avoided by
-filtering the pair."
-  (seq-filter
-   (lambda (entry)
-     (let ((keys (split-string (car entry) "/" t)))
-       ;; Keys that are only separators, such as the browser's `/', split to
-       ;; nothing.  They name no command, so they stay.
-       (or (null keys)
-           (seq-some #'emacs-anki--menu-key-available-p keys))))
-   entries))
+An entry leaves whole.  A menu that lists what the backend refuses overstates
+what works; a label left without its key understates it to the point of being
+unreadable.  Filtering the entry avoids both."
+  (seq-filter #'emacs-anki--menu-entry-available-p entries))
 
 (defun emacs-anki--menu-hint-entries (mode)
   "Return the help-line entries MODE offers under the active backend."
@@ -806,7 +817,7 @@ filtering the pair."
 
 (defun emacs-anki--menu-hint-for-mode (mode)
   "Return MODE's help line as text, for the active backend."
-  (mapconcat (lambda (entry) (format "[%s] %s" (car entry) (cdr entry)))
+  (mapconcat (lambda (entry) (format "[%s] %s" (car entry) (cadr entry)))
              (emacs-anki--menu-hint-entries mode)
              " "))
 
@@ -819,7 +830,7 @@ filtering the pair."
       (insert (propertize (format "[%s]" (car entry))
                           'face 'emacs-anki-hint-key-face))
       (insert " ")
-      (insert (propertize (cdr entry) 'face 'emacs-anki-hint-label-face)))
+      (insert (propertize (cadr entry) 'face 'emacs-anki-hint-label-face)))
     (insert "\n\n")))
 
 (defun emacs-anki--insert-study-overview (deck new lrn rev)

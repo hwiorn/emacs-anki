@@ -257,7 +257,7 @@ UI must not be able to tell which backend answered."
   "stats_report is answered from the review log, not refused.
 
 The bridge returns a page Anki rendered; this backend has no Anki, so its
-statistics come from the log. `emacs-anki-stats--retention' was committed for
+statistics come from the log. `emacs-anki-stats-retention' was committed for
 this and had no caller."
   (let ((path (emacs-anki-native-fixture-make 11)))
     (unwind-protect

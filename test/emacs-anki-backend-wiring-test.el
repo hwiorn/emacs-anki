@@ -200,6 +200,29 @@ was added to remove -- the user can no longer even tell what the word was."
     (should (string-match-p "\\[y\\] sync" hint))
     (should (string-match-p "\\[P\\] custom-study" hint))))
 
+(ert-deftest emacs-anki-backend-wiring-test-hint-gating-is-per-mode ()
+  "A key means different things in different modes, and is gated accordingly.
+
+`B\=' browses from the deck table and buries in the browser.  A single table
+keyed on the letter alone answered `browser_search\=' for both, so the browser
+offered burying on a backend that cannot bury.  The same gap left every key
+absent from that table -- rating, tagging, flagging, rescheduling -- offered
+unconditionally."
+  (let* ((emacs-anki-backend 'emacs-anki)
+         (browser (emacs-anki--menu-hint-for-mode 'emacs-anki-browser-mode))
+         (decks (emacs-anki--menu-hint-for-mode 'emacs-anki-decks-mode)))
+    ;; Served: searching.
+    (should (string-match-p "search" browser))
+    (should (string-match-p "browse" decks))
+    ;; Not served: everything that writes to a card or a note.
+    (dolist (label '("sched" "resched" "due" "flag" "tags" "mark/leech"))
+      (should-not (string-match-p (regexp-quote label) browser))))
+  (let* ((emacs-anki-backend 'anki-native)
+         (browser (emacs-anki--menu-hint-for-mode 'emacs-anki-browser-mode)))
+    ;; The bridge serves them all, so nothing is withheld.
+    (dolist (label '("sched" "resched" "due" "flag" "tags" "mark/leech"))
+      (should (string-match-p (regexp-quote label) browser)))))
+
 (ert-deftest emacs-anki-backend-wiring-test-deck-counts-state-their-divergence ()
   "The deck table says how its counts differ from Anki's, on the backend that differs.
 

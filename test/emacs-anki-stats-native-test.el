@@ -33,7 +33,7 @@
                    ((type . 1) (ease . 1) (lastIvl . 9))     ; young, failed
                    ((type . 1) (ease . 2) (lastIvl . 40))    ; mature, passed
                    ((type . 1) (ease . 1) (lastIvl . 60))))  ; mature, failed
-         (r (emacs-anki-stats--retention revlog)))
+         (r (emacs-anki-stats-retention revlog)))
     (should (= (plist-get r :young-total) 2))
     (should (= (plist-get r :young-passed) 1))
     (should (= (plist-get r :mature-total) 2))
@@ -43,7 +43,7 @@
 
 (ert-deftest emacs-anki-stats-native-test-empty-is-not-zero ()
   "No reviews reports no reviews, not a retention of zero."
-  (let ((r (emacs-anki-stats--retention nil)))
+  (let ((r (emacs-anki-stats-retention nil)))
     (should (= (plist-get r :young-total) 0))
     (should (null (plist-get r :young-rate)))
     (should (null (plist-get r :mature-rate)))))
@@ -51,10 +51,10 @@
 (ert-deftest emacs-anki-stats-native-test-maturity-boundary ()
   "Twenty-one days is mature, twenty is not.
 The boundary is Anki's own: stats.py counts `lastIvl >= 21' as mature."
-  (should (= 1 (plist-get (emacs-anki-stats--retention
+  (should (= 1 (plist-get (emacs-anki-stats-retention
                            '(((type . 1) (ease . 3) (lastIvl . 21))))
                           :mature-total)))
-  (should (= 1 (plist-get (emacs-anki-stats--retention
+  (should (= 1 (plist-get (emacs-anki-stats-retention
                            '(((type . 1) (ease . 3) (lastIvl . 20))))
                           :young-total))))
 
@@ -63,7 +63,7 @@ The boundary is Anki's own: stats.py counts `lastIvl >= 21' as mature."
 Anki stores sub-day intervals as negative seconds, and its own query compares
 the raw value, so taking the magnitude would call a ninety-second step a
 three-month interval."
-  (let ((r (emacs-anki-stats--retention '(((type . 1) (ease . 3) (lastIvl . -90))))))
+  (let ((r (emacs-anki-stats-retention '(((type . 1) (ease . 3) (lastIvl . -90))))))
     (should (= (plist-get r :young-total) 1))
     (should (= (plist-get r :mature-total) 0))))
 
@@ -72,7 +72,7 @@ three-month interval."
 Anki's own statistics filter on `type = 1'; learning, relearning and manual
 reschedule entries share the table but are not answers about recall, and
 counting them would make every due-date change look like a lapse."
-  (let ((r (emacs-anki-stats--retention
+  (let ((r (emacs-anki-stats-retention
             '(((type . 0) (ease . 1) (lastIvl . 30))   ; learning
               ((type . 4) (ease . 0) (lastIvl . 30))   ; manual reschedule
               ((type . 1) (ease . 3) (lastIvl . 30)))))) ; the only review
@@ -89,13 +89,13 @@ counting them would make every due-date change look like a lapse."
                         `((id . ,(truncate (* 1000 t0))))
                         ;; nothing on day 2
                         `((id . ,(truncate (* 1000 (+ t0 (* 2 day))))))))
-         (days (emacs-anki-stats--daily entries)))
+         (days (emacs-anki-stats-daily entries)))
     (should (= (length days) 3))
     (should (equal (mapcar #'cdr days) '(2 0 1)))))
 
 (ert-deftest emacs-anki-stats-native-test-daily-handles-empty ()
   "No reviews yields no days rather than a fabricated range."
-  (should (null (emacs-anki-stats--daily nil))))
+  (should (null (emacs-anki-stats-daily nil))))
 
 (provide 'emacs-anki-stats-native-test)
 ;;; emacs-anki-stats-native-test.el ends here

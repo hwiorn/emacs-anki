@@ -56,7 +56,7 @@ The current `stats_report` returns Anki's legacy rendered HTML (`scripts/emacs_a
                    ((ease . 1) (lastIvl . 9))    ; young fail
                    ((ease . 2) (lastIvl . 40))   ; mature pass
                    ((ease . 1) (lastIvl . 60)))) ; mature fail
-         (r (emacs-anki-stats--retention revlog)))
+         (r (emacs-anki-stats-retention revlog)))
     (should (= (plist-get r :young-total) 2))
     (should (= (plist-get r :young-passed) 1))
     (should (= (plist-get r :mature-total) 2))
@@ -64,14 +64,14 @@ The current `stats_report` returns Anki's legacy rendered HTML (`scripts/emacs_a
 
 (ert-deftest emacs-anki-stats-native-test-empty-is-not-zero ()
   "No reviews is reported as no reviews, not as a retention of zero."
-  (let ((r (emacs-anki-stats--retention nil)))
+  (let ((r (emacs-anki-stats-retention nil)))
     (should (null (plist-get r :young-rate)))
     (should (= (plist-get r :young-total) 0))))
 ```
 
 - [x] **Step 2: Run — must fail**
 Run: `emacs -Q --batch -L lisp -L test -l ert -l test/emacs-anki-stats-native-test.el -f ert-run-tests-batch-and-exit`
-Expected: FAIL, `emacs-anki-stats--retention` undefined.
+Expected: FAIL, `emacs-anki-stats-retention` undefined.
 
 - [x] **Step 3: Minimal implementation**
 
@@ -79,7 +79,7 @@ Expected: FAIL, `emacs-anki-stats--retention` undefined.
 (defconst emacs-anki-stats-mature-interval 21
   "Interval in days at or above which Anki considers a card mature.")
 
-(defun emacs-anki-stats--retention (entries)
+(defun emacs-anki-stats-retention (entries)
   "Split ENTRIES from the review log into young and mature pass rates.
 A rate is nil when nothing was reviewed in that class: no reviews is not the
 same answer as no successes."
@@ -110,7 +110,7 @@ git commit -m "feat(stats): report young and mature retention from the review lo
 
 **Files:** Modify `lisp/emacs-anki-stats-native.el`; create `lisp/emacs-anki-heatmap.el` and its test.
 
-- [x] **Step 1: Write the failing tests** — `emacs-anki-stats--daily` buckets review
+- [x] **Step 1: Write the failing tests** — `emacs-anki-stats-daily` buckets review
       timestamps into local days and returns a dense range with zero-filled gaps
       (a missing day is a real zero, unlike an empty period); `emacs-anki-heatmap--row`
       maps counts to block characters and returns the legend that explains the mapping,

@@ -10,8 +10,6 @@
 
 ;;; Code:
 
-(require 'cl-lib)
-
 (defconst emacs-anki-native-fixture-decks
   ;; `JP Extra' sorts between `JP' and `JP::Core' under plain string<, so a
   ;; fixture without it cannot tell hierarchy-preserving order from accidental
