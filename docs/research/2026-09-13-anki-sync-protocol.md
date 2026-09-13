@@ -784,6 +784,52 @@ module-file-suffix = .so    (동적 모듈 로드 가능)
 
 ---
 
+## 실측 부록 — 2026-09-14, 실제 클라이언트 통신 캡처
+
+Anki 26.8.1 클라이언트를 번들 레퍼런스 서버에 붙이고, 그 사이에 zstd를 푸는
+로깅 프록시를 두어 증분 동기화 전 단계를 캡처했다. 아래는 **추론이 아니라 관측된
+바이트**다. AnkiWeb 계정은 쓰지 않았다(로컬 `probe:probe`).
+
+```
+start        REQ {"minUsn":2,"lnewer":false,"graves":null}
+             RES {"cards":[],"decks":[],"notes":[]}
+applyGraves  REQ {"chunk":{"cards":[1789313144391],"decks":[],"notes":[1789313144391]}}
+             RES null
+applyChanges REQ {"changes":{conf,crt,decks,models,tags}}     ← lnewer=true일 때
+             RES {"decks":[[...],[...]],"models":[],"tags":[]} ← 서버가 최신이면 conf,crt 추가
+chunk        REQ {"_pad":null}
+             RES {"done":true,"cards":[...],"notes":[...]}     ← 빈 배열은 생략됨
+applyChunk   REQ {"chunk":{"done":true,"cards":[...],"notes":[...]}}
+sanityCheck2 REQ {"client":[[0,0,0],5,5,0,2,6,6,1]}
+             RES {"status":"ok","c":[...],"s":[...]}
+finish       REQ {"_pad":null}
+             RES 1789313154849                                  ← JSON 숫자 스칼라
+```
+
+이 캡처로 닫힌 미지 항목:
+
+- **#4 `conf`의 와이어 표현** — 임의 키를 가진 평범한 JSON 객체다(관측 21개 키,
+  `_deck_<id>_lastNotetype` 같은 동적 키 포함). 보내는 쪽이 최신일 때만 실린다.
+- **#5 Schema11 필드 목록** — 덱 키 관측:
+  `browserCollapsed collapsed conf desc desiredRetention dyn extendNew extendRev
+   id lrnToday mod name newLimit newLimitToday newToday revToday reviewLimit
+   reviewLimitToday timeToday usn`
+- **#8 sanity 카운트** — 8원소
+  `[[new,learn,review], cards, notes, revlog, graves, models, decks, deck_config]`.
+  서버가 응답에서 graves를 0으로 밀어버리는 것을 실제로 확인했다(요청 2 → 응답 0).
+
+조사에 **없던** 사실 두 가지:
+
+- `chunk`와 `finish`의 요청 본문은 `{}`가 아니라 **`{"_pad":null}`** 이다.
+- `Chunk`의 빈 배열은 생략된다. 서버가 보낼 것이 없으면 응답은 `{"done":true}` 하나뿐이다.
+
+`CardEntry`(18원소)와 `NoteEntry`(11원소)의 순서는 조사 기술과 일치했고,
+`NoteEntry`의 `sfld`/`csum`이 **빈 문자열로 전송**되며 `tags`가 양쪽에 공백을 두른
+문자열(`" mytag other::nested "`), `flds`가 U+001F로 이어진 문자열인 것도 관측됐다.
+
+여전히 미지: **#7 revlog PK 충돌 처리.** 캡처에서 revlog 행이 생기지 않아 관측하지
+못했다.
+
 ## 불명 / 추가 조사 필요
 
 1. **AnkiWeb 프로덕션 서버가 sync version 10(multipart+무압축)을 아직 수용하는가.**
