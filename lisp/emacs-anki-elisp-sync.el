@@ -37,6 +37,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'url)
+(require 'emacs-anki-elisp-db)
 
 (defgroup emacs-anki-sync nil
   "Talking to a sync server from Emacs alone."
@@ -182,6 +183,158 @@ multi-step protocol leaves no way to tell which of the steps produced it."
                              method
                              (truncate-string-to-width (string-trim reply) 120
                                                        nil nil t))))))))
+
+;;; Login
+
+(defconst emacs-anki-elisp-sync--max-clock-drift 300
+  "Seconds of clock difference the server tolerates before refusing a sync.
+Anki's own limit.  Checked here so the reason given is the clock rather than
+whatever the server says when it gives up.")
+
+(defun emacs-anki-elisp-sync-session-key ()
+  "Return a fresh session key.
+
+The server uses it to tell one client's sync from another's, and rejects a
+request that carries none.  Anki generates a random number and writes it in
+base 62; the alphabet matters less than that it is short and URL-safe."
+  (let ((alphabet "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        (key ""))
+    (dotimes (_ 8)
+      (setq key (concat key (string (aref alphabet (random 62))))))
+    key))
+
+(defun emacs-anki-elisp-sync-login (username password)
+  "Exchange USERNAME and PASSWORD for a host key.
+
+The host key is what every later request carries, so this is the only step
+that touches the password.  It takes the credentials as arguments rather than
+reading them from anywhere: the function that handles a password should have
+no second reason to exist, and where it came from is the caller's business.
+
+Nothing raised from here carries the password.  The pure Emacs backend exists
+to run where Anki cannot be installed, which is often a shared or logged
+machine, and a password in a backtrace outlives the session it was typed in."
+  (let ((payload (json-serialize `((u . ,username) (p . ,password)))))
+    (unwind-protect
+        (let ((reply (emacs-anki-elisp-sync--post-json "hostKey" nil payload)))
+          (or (alist-get 'key reply)
+              (signal 'emacs-anki-sync-failed
+                      (list "The sync server accepted the login but returned no key"))))
+      (ignore-errors (clear-string payload)))))
+
+;;; Meta, and the decision it drives
+
+(defun emacs-anki-elisp-sync-meta (host-key session-key)
+  "Ask the server for its collection metadata.
+
+Signals `emacs-anki-sync-failed' when the server says not to continue,
+carrying its own sentence, and when the clocks differ by more than
+`emacs-anki-elisp-sync--max-clock-drift'.  The server would refuse that sync
+anyway; naming the clock is the difference between a user fixing it in a
+minute and a user filing a bug."
+  (let* ((payload (json-serialize
+                   `((v . ,emacs-anki-elisp-sync-version)
+                     (cv . ,(format "emacs-anki,%s,%s"
+                                    (or (ignore-errors emacs-version) "?")
+                                    (symbol-name system-type))))))
+         (meta (emacs-anki-elisp-sync--post-json
+                "meta" `(("k" . ,host-key) ("s" . ,session-key)) payload)))
+    (unless (alist-get 'cont meta)
+      (signal 'emacs-anki-sync-failed
+              (list (let ((msg (alist-get 'msg meta)))
+                      (if (and msg (> (length msg) 0))
+                          (format "The sync server stopped the sync: %s" msg)
+                        "The sync server stopped the sync without saying why")))))
+    (let ((drift (abs (- (or (alist-get 'ts meta) 0) (truncate (float-time))))))
+      (when (> drift emacs-anki-elisp-sync--max-clock-drift)
+        (signal 'emacs-anki-sync-failed
+                (list (format "This machine's clock is %d seconds from the server's; \
+Anki refuses to sync past %d.  Fix the clock and try again"
+                              drift emacs-anki-elisp-sync--max-clock-drift)))))
+    meta))
+
+(defun emacs-anki-elisp-sync--decide (meta local-mod local-scm local-empty)
+  "Return what the sync needs, given META and the local stamps.
+
+LOCAL-MOD and LOCAL-SCM are the collection's own modification and schema
+times; LOCAL-EMPTY says whether it holds any cards.  One of:
+
+  `no-changes'          the two sides already agree
+  `full-download'       the schemas differ and there is nothing local to lose
+  `full-sync-required'  the schemas differ and both sides hold content, so
+                        which copy wins is the user's decision, not this
+                        backend's
+  `normal-sync-required' the usual incremental exchange
+
+Anki decides this the same way, from the same two stamps."
+  (cond
+   ((equal (alist-get 'mod meta) local-mod) 'no-changes)
+   ((not (equal (alist-get 'scm meta) local-scm))
+    (if local-empty 'full-download 'full-sync-required))
+   (t 'normal-sync-required)))
+
+;;; Full download
+
+(defconst emacs-anki-elisp-sync--sqlite-magic "SQLite format 3\0"
+  "The first sixteen bytes of every SQLite file.")
+
+(defun emacs-anki-elisp-sync--check-collection (path)
+  "Signal unless PATH holds a collection this backend can open.
+
+Checked before the file is installed, never after.  Writing a collection the
+backend then refuses by version on every open would leave the user with a
+file and no way back, and an error page written over a real collection is the
+one unrecoverable mistake available on this path."
+  (let ((version
+         (condition-case err
+             (let ((db (sqlite-open path)))
+               (unwind-protect
+                   (caar (sqlite-select db "select ver from col"))
+                 (sqlite-close db)))
+           (error
+            (signal 'emacs-anki-sync-failed
+                    (list (format "The downloaded file is not a readable collection: %s"
+                                  (error-message-string err))))))))
+    (unless (equal version emacs-anki-elisp-db-schema-version)
+      (signal 'emacs-anki-sync-failed
+              (list (format "The server sent a schema %s collection; this backend \
+owns schema %d.  Sync version %d should have produced schema %d -- the server may \
+have stopped serving it"
+                            version emacs-anki-elisp-db-schema-version
+                            emacs-anki-elisp-sync-version
+                            emacs-anki-elisp-db-schema-version))))))
+
+(defun emacs-anki-elisp-sync-download (host-key session-key path)
+  "Download the server's collection and install it at PATH.
+
+Written to a temporary file beside PATH and renamed into place, so an
+interrupted transfer cannot leave half a collection where a whole one was.
+`ls' is set to `mod' afterwards, as Anki does, so the next sync knows what
+point this copy started from.
+
+This replaces PATH entirely.  It is the caller's job to have established that
+losing what is there is what the user wants."
+  (let ((body (emacs-anki-elisp-sync--post
+               "download" `(("k" . ,host-key) ("s" . ,session-key)) "{}")))
+    (unless (and body (string-prefix-p emacs-anki-elisp-sync--sqlite-magic body))
+      (signal 'emacs-anki-sync-failed
+              (list (format "The server's reply was not a collection file (%d bytes)"
+                            (length (or body ""))))))
+    (let ((temp (make-temp-file (concat (file-name-directory path) "download-")
+                                nil ".anki2")))
+      (unwind-protect
+          (progn
+            (let ((coding-system-for-write 'binary))
+              (write-region body nil temp nil :silent))
+            (emacs-anki-elisp-sync--check-collection temp)
+            (let ((db (sqlite-open temp)))
+              (unwind-protect
+                  (sqlite-execute db "update col set ls = mod")
+                (sqlite-close db)))
+            (rename-file temp path t)
+            (setq temp nil)
+            path)
+        (when (and temp (file-exists-p temp)) (delete-file temp))))))
 
 (provide 'emacs-anki-elisp-sync)
 ;;; emacs-anki-elisp-sync.el ends here

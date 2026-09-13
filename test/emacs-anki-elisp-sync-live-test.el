@@ -28,6 +28,7 @@
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki-elisp-sync)
+(require 'emacs-anki-elisp-db)
 
 (defun emacs-anki-elisp-sync-live-test--endpoint ()
   "Return the test server's endpoint, or nil when none was configured."
@@ -92,6 +93,49 @@ checking the bytes here is what distinguishes a protocol change from a bug."
                   (should (= (caar (sqlite-select db "select ver from col")) 11))
                 (sqlite-close db))))
         (delete-file path)))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-login-and-meta-work-together ()
+  "The production login and meta functions work against a real server.
+
+The stubbed tests fix the shapes this code expects; this one proves a real
+Anki server produces them -- including `cont\=' being a true value that
+survives `json-parse-string\=', which is the kind of thing a stub can get
+wrong in the same direction as the code."
+  (emacs-anki-elisp-sync-live-test--with
+    (let* ((key (emacs-anki-elisp-sync-login "probe" "probe"))
+           (meta (emacs-anki-elisp-sync-meta key (emacs-anki-elisp-sync-session-key))))
+      (should (stringp key))
+      (should (integerp (alist-get 'mod meta)))
+      (should (integerp (alist-get 'scm meta)))
+      ;; A fresh server holds nothing, so the decision is to take its copy
+      ;; only once there is a local collection to compare; with none, the
+      ;; caller downloads.
+      (should (memq (emacs-anki-elisp-sync--decide meta 0 0 t)
+                    '(no-changes full-download))))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-download-produces-an-openable-collection ()
+  "A real download lands as a collection the backend can actually open.
+
+This is the end of the line the whole backend was missing: before this it
+could read a collection but had no way to obtain one, so effectively nobody
+could use it.  The check is not that bytes arrived but that
+`emacs-anki-elisp-db-open\=' accepts what arrived."
+  (emacs-anki-elisp-sync-live-test--with
+    (let* ((key (emacs-anki-elisp-sync-login "probe" "probe"))
+           (skey (emacs-anki-elisp-sync-session-key))
+           (dir (make-temp-file "emacs-anki-live-dir" t))
+           (path (expand-file-name "collection.anki2" dir)))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-sync-download key skey path)
+            (let ((db (emacs-anki-elisp-db-open path)))
+              (unwind-protect
+                  (progn
+                    (should (emacs-anki-elisp-db-handle db))
+                    ;; A real collection from a real server has real decks.
+                    (should (emacs-anki-elisp-db-deck-names db)))
+                (emacs-anki-elisp-db-close db))))
+        (delete-directory dir t)))))
 
 (provide 'emacs-anki-elisp-sync-live-test)
 ;;; emacs-anki-elisp-sync-live-test.el ends here

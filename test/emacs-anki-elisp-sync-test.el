@@ -87,5 +87,192 @@ way to tell which request went wrong."
                              :type 'emacs-anki-sync-failed)))
       (should (string-match-p "meta" (format "%s" err))))))
 
+;;; Login
+
+(ert-deftest emacs-anki-elisp-sync-test-login-returns-the-host-key ()
+  "A successful login yields the key the rest of the protocol carries."
+  (let (sent)
+    (let ((emacs-anki-elisp-sync--transport
+           (lambda (_url body) (setq sent body) (cons 200 "{\"key\":\"HOSTKEY\"}"))))
+      (should (equal (emacs-anki-elisp-sync-login "someone@example.com" "pw") "HOSTKEY"))
+      ;; The credentials go in the payload, as the protocol requires.
+      (should (string-match-p "someone@example.com" sent)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-login-rejection-says-so ()
+  "Wrong credentials are reported as that, and yield no key.
+
+The server answers a bad login with HTTP 403, so the message the user sees
+comes from the server rather than from a guess about what went wrong."
+  (let ((emacs-anki-elisp-sync--transport
+         (lambda (&rest _) (cons 403 "invalid username or password"))))
+    (let ((err (should-error (emacs-anki-elisp-sync-login "a@b.c" "wrong")
+                             :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "invalid username or password" (format "%s" err))))))
+
+(ert-deftest emacs-anki-elisp-sync-test-login-keeps-the-password-out-of-errors ()
+  "No error raised by a login carries the password.
+
+The whole point of the pure Emacs backend is that it runs where Anki cannot
+be installed -- often a shared or logged machine.  A password in a backtrace
+outlives the session it was typed in."
+  (let ((emacs-anki-elisp-sync--transport
+         (lambda (&rest _) (cons 500 "internal error"))))
+    (let ((err (should-error (emacs-anki-elisp-sync-login "a@b.c" "hunter2")
+                             :type 'emacs-anki-sync-failed)))
+      (should-not (string-match-p "hunter2" (format "%S" err))))))
+
+;;; Meta, and the decision it drives
+
+(defun emacs-anki-elisp-sync-test--meta-transport (meta)
+  "Return a transport answering every request with META, a JSON string."
+  (lambda (&rest _) (cons 200 meta)))
+
+(ert-deftest emacs-anki-elisp-sync-test-meta-is-read ()
+  "Meta comes back with the fields the decision needs."
+  (let ((emacs-anki-elisp-sync--transport
+         (emacs-anki-elisp-sync-test--meta-transport
+          ;; `ts' must be near now: the clock check is real, and a fixture
+          ;; frozen at some past second would trip it.
+          (format "{\"mod\":5,\"scm\":7,\"usn\":2,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                  (truncate (float-time))))))
+    (let ((meta (emacs-anki-elisp-sync-meta "KEY" "SKEY")))
+      (should (= (alist-get 'mod meta) 5))
+      (should (= (alist-get 'scm meta) 7))
+      (should (eq (alist-get 'cont meta) t)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-server-can-stop-the-sync ()
+  "`cont\=' false stops with the server\='s own message.
+The server uses this to turn away clients it will not serve, and its sentence
+is the only explanation there is."
+  (let ((emacs-anki-elisp-sync--transport
+         (emacs-anki-elisp-sync-test--meta-transport
+          (format "{\"mod\":0,\"scm\":0,\"usn\":0,\"ts\":%d,\"msg\":\"Please upgrade your client\",\"cont\":false,\"empty\":true,\"media_usn\":0}"
+                  (truncate (float-time))))))
+    (let ((err (should-error (emacs-anki-elisp-sync-meta "KEY" "SKEY")
+                             :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "Please upgrade your client" (format "%s" err))))))
+
+(ert-deftest emacs-anki-elisp-sync-test-clock-drift-is-named ()
+  "A clock more than five minutes out stops, saying so.
+
+The server rejects such a sync anyway.  Naming the clock is the difference
+between a user fixing it in a minute and a user filing a bug."
+  (let ((emacs-anki-elisp-sync--transport
+         (emacs-anki-elisp-sync-test--meta-transport
+          (format "{\"mod\":0,\"scm\":0,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":true,\"media_usn\":0}"
+                  (+ (truncate (float-time)) 4000)))))
+    (let ((err (should-error (emacs-anki-elisp-sync-meta "KEY" "SKEY")
+                             :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "clock" (format "%s" err))))))
+
+(ert-deftest emacs-anki-elisp-sync-test-decides-what-the-sync-needs ()
+  "The local and server stamps decide which of the four cases this is."
+  ;; Same modification time: nothing to do.
+  (should (eq (emacs-anki-elisp-sync--decide '((mod . 5) (scm . 7) (empty . nil))
+                                             5 7 nil)
+              'no-changes))
+  ;; Different schema stamp and nothing local: the server's copy is taken.
+  (should (eq (emacs-anki-elisp-sync--decide '((mod . 9) (scm . 8) (empty . nil))
+                                             5 7 t)
+              'full-download))
+  ;; Different schema stamp with local content: a full sync either way, and
+  ;; which way is the user's decision, not this backend's.
+  (should (eq (emacs-anki-elisp-sync--decide '((mod . 9) (scm . 8) (empty . nil))
+                                             5 7 nil)
+              'full-sync-required))
+  ;; Same schema, different mod: incremental, which is not implemented.
+  (should (eq (emacs-anki-elisp-sync--decide '((mod . 9) (scm . 7) (empty . nil))
+                                             5 7 nil)
+              'normal-sync-required)))
+
+;;; Full download
+
+(defun emacs-anki-elisp-sync-test--schema-11-bytes ()
+  "Return the bytes of a minimal schema-11 collection."
+  (let ((path (make-temp-file "emacs-anki-sync" nil ".anki2")))
+    (let ((db (sqlite-open path)))
+      (sqlite-execute db "create table col (id integer primary key, crt integer, \
+mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, \
+conf text, models text, decks text, dconf text, tags text)")
+      (sqlite-execute db "insert into col values (1,0,42,7,11,0,0,0,'{}','{}','{}','{}','{}')")
+      (sqlite-close db))
+    (unwind-protect
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (let ((coding-system-for-read 'binary))
+            (insert-file-contents-literally path))
+          (buffer-substring-no-properties (point-min) (point-max)))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-sync-test-download-writes-the-collection ()
+  "A downloaded collection lands at the configured path, at schema 11.
+Anki sets `ls' to `mod' after a download so the next sync knows where it
+started; this does the same."
+  (let* ((bytes (emacs-anki-elisp-sync-test--schema-11-bytes))
+         (dir (make-temp-file "emacs-anki-sync-dir" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+          (should (file-exists-p path))
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (progn
+                  (should (= (caar (sqlite-select db "select ver from col")) 11))
+                  (should (= (caar (sqlite-select db "select ls from col"))
+                             (caar (sqlite-select db "select mod from col")))))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-download-refuses-a-non-collection ()
+  "A reply that is not a collection leaves the existing one untouched.
+
+A truncated transfer or an error page written over someone's collection is
+the one unrecoverable mistake available here, so the bytes are checked before
+anything is replaced."
+  (let* ((dir (make-temp-file "emacs-anki-sync-dir" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'binary))
+            (write-region "ORIGINAL" nil path nil :silent))
+          (dolist (reply (list "<html>error</html>" "" "SQLite format 3 but truncated"))
+            (let ((emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 reply))))
+              (should-error (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+                            :type 'emacs-anki-sync-failed))
+            (with-temp-buffer
+              (insert-file-contents-literally path)
+              (should (equal (buffer-string) "ORIGINAL")))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-download-refuses-a-foreign-schema ()
+  "A collection at a schema this backend cannot open is refused before install.
+
+Writing it would leave the user with a file the backend then rejects by
+version on every subsequent open, with no way back."
+  (let* ((path18 (make-temp-file "emacs-anki-sync18" nil ".anki2"))
+         (bytes (progn
+                  (let ((db (sqlite-open path18)))
+                    (sqlite-execute db "create table col (id integer primary key, \
+mod integer, ver integer, ls integer)")
+                    (sqlite-execute db "insert into col values (1,42,18,0)")
+                    (sqlite-close db))
+                  (with-temp-buffer
+                    (set-buffer-multibyte nil)
+                    (let ((coding-system-for-read 'binary))
+                      (insert-file-contents-literally path18))
+                    (buffer-substring-no-properties (point-min) (point-max)))))
+         (dir (make-temp-file "emacs-anki-sync-dir" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+    (unwind-protect
+        (let ((err (should-error (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+                                 :type 'emacs-anki-sync-failed)))
+          (should (string-match-p "18" (format "%s" err)))
+          (should-not (file-exists-p path)))
+      (delete-file path18)
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here
