@@ -513,6 +513,37 @@ Nothing of this collection's own goes up: empty lists, and no `conf' or
                                  (tags . []))))
                    :null-object nil :false-object :false)))
 
+(defconst emacs-anki-elisp-sync-chunk-limit 10000
+  "Most chunks one sync will accept before giving up.
+
+A chunk carries at most 250 rows, so this is room for two and a half million
+of them -- past any real collection and short of for ever.  Without a bound a
+server answering `done' false repeatedly, whether through a bug on its end or
+a proxy repeating a cached reply, loops until something else breaks.")
+
+(defun emacs-anki-elisp-sync-chunks (host-key session-key)
+  "Collect every chunk the server has, oldest first.
+
+Fetched before the collection is opened for writing.  Each request would
+otherwise be time the collection is locked against everything else, and how
+many there are is the server's decision rather than this side's.
+
+Signals when the server passes `emacs-anki-elisp-sync-chunk-limit' without
+saying it is done."
+  (let ((chunks nil)
+        (done nil)
+        (asked 0))
+    (while (not done)
+      (when (> (cl-incf asked) emacs-anki-elisp-sync-chunk-limit)
+        (signal 'emacs-anki-sync-failed
+                (list (format "The server never said it was done sending, after \
+%d chunks.  The sync was stopped rather than left running"
+                              emacs-anki-elisp-sync-chunk-limit))))
+      (let ((chunk (emacs-anki-elisp-sync-chunk host-key session-key)))
+        (push chunk chunks)
+        (setq done (and (alist-get 'done chunk) t))))
+    (nreverse chunks)))
+
 (defun emacs-anki-elisp-sync-chunk (host-key session-key)
   "Ask for the next chunk of cards, notes and review history.
 

@@ -245,35 +245,38 @@ collection that is neither the one that was here nor the one over there."
                                            "select usn from col"))
                       0))
          (server-usn (or (alist-get 'usn meta) 0))
-         (pulled 0))
+         (pulled 0)
+         ;; Everything the server has, fetched before the collection is opened
+         ;; for writing.  A request made inside the transaction is time the
+         ;; collection is locked against everything else, and how many chunk
+         ;; requests there are is the server's decision rather than this
+         ;; side's.  Only the sanity check and `finish' have to stay inside,
+         ;; because the counts they carry are of the applied state.
+         (graves (emacs-anki-elisp-sync-start key session min-usn))
+         (changes (progn
+                    ;; Nothing of ours to send -- this backend deletes nothing
+                    ;; -- but the step is still made, because skipping one is
+                    ;; how a protocol stops matching the one on the other end.
+                    (emacs-anki-elisp-sync-send-graves
+                     key session '((cards . []) (notes . []) (decks . [])))
+                    (emacs-anki-elisp-sync-exchange-changes key session)))
+         (chunks (emacs-anki-elisp-sync-chunks key session)))
+    (emacs-anki-elisp-sync-send-chunk-done key session)
     (emacs-anki-elisp-sync-apply-transaction
      db
      (lambda ()
-       (emacs-anki-elisp-sync-apply-graves
-        db (emacs-anki-elisp-sync-start key session min-usn))
-       ;; Nothing of ours to send -- this backend deletes nothing -- but the
-       ;; step is still made, because skipping one is how a protocol stops
-       ;; matching the one on the other end.
-       (emacs-anki-elisp-sync-send-graves
-        key session '((cards . []) (notes . []) (decks . [])))
-       (emacs-anki-elisp-sync-apply-changes
-        db (emacs-anki-elisp-sync-exchange-changes key session))
-       ;; Until the server says it is done: stopping at the first chunk would
-       ;; leave the collection quietly missing whatever came after it.
-       (let ((done nil))
-         (while (not done)
-           (let ((chunk (emacs-anki-elisp-sync-chunk key session)))
-             (emacs-anki-elisp-sync-apply-cards
-              db (append (alist-get 'cards chunk) nil))
-             (emacs-anki-elisp-sync-apply-notes
-              db (append (alist-get 'notes chunk) nil))
-             (emacs-anki-elisp-sync-apply-revlog
-              db (append (alist-get 'revlog chunk) nil))
-             (cl-incf pulled (+ (length (alist-get 'cards chunk))
-                                (length (alist-get 'notes chunk))
-                                (length (alist-get 'revlog chunk))))
-             (setq done (and (alist-get 'done chunk) t)))))
-       (emacs-anki-elisp-sync-send-chunk-done key session)
+       (emacs-anki-elisp-sync-apply-graves db graves)
+       (emacs-anki-elisp-sync-apply-changes db changes)
+       (dolist (chunk chunks)
+         (emacs-anki-elisp-sync-apply-cards
+          db (append (alist-get 'cards chunk) nil))
+         (emacs-anki-elisp-sync-apply-notes
+          db (append (alist-get 'notes chunk) nil))
+         (emacs-anki-elisp-sync-apply-revlog
+          db (append (alist-get 'revlog chunk) nil))
+         (cl-incf pulled (+ (length (alist-get 'cards chunk))
+                            (length (alist-get 'notes chunk))
+                            (length (alist-get 'revlog chunk)))))
        (emacs-anki-elisp-sync-sanity-check
         key session (emacs-anki-elisp-sync-apply-counts db))
        (emacs-anki-elisp-sync-apply-finish

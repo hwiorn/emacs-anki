@@ -936,5 +936,90 @@ the one the user had rather than a half-merged one."
               (sqlite-close db))))
       (delete-directory dir t))))
 
+(ert-deftest emacs-anki-elisp-test-a-server-that-never-finishes-is-stopped ()
+  "A server that keeps saying it has more never hangs the sync.
+
+`done' arriving false for ever -- a bug on the other end, a proxy repeating a
+cached reply -- would otherwise loop without limit, inside an open
+transaction, growing the collection until something else broke."
+  (let* ((dir (make-temp-file "emacs-anki-runaway" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (asked 0))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path)
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (lambda (url _body)
+                   (let ((method (file-name-nondirectory url)))
+                     (when (equal method "chunk") (cl-incf asked))
+                     (cons 200
+                           (pcase method
+                             ("hostKey" "{\"key\":\"K\"}")
+                             ("meta" (format "{\"mod\":999,\"scm\":7,\"usn\":4,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                             (truncate (float-time))))
+                             ("start" "{\"cards\":[],\"decks\":[],\"notes\":[]}")
+                             ("applyChanges" "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}")
+                             ;; Never done.
+                             ("chunk" "{\"done\":false}")
+                             (_ "null")))))))
+            (let ((err (should-error (emacs-anki-elisp-dispatch
+                                      "sync_run" '((email . "a@b.c") (password . "pw")))
+                                     :type 'emacs-anki-sync-failed)))
+              (should (string-match-p "never said it was done" (format "%s" err))))
+            (should (<= asked (1+ emacs-anki-elisp-sync-chunk-limit)))
+            (emacs-anki-elisp-close)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-chunks-are-fetched-before-the-write-lock ()
+  "The collection is not held locked while chunks are downloaded.
+
+Every request inside the transaction is time the user's collection cannot be
+written by anything else, and a chunk download is the unbounded part of a
+sync.  They are collected first; the transaction covers applying them."
+  (let* ((dir (make-temp-file "emacs-anki-lock" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (in-transaction nil)
+         (chunk-during-transaction nil))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path)
+          (cl-letf* ((real-tx (symbol-function 'emacs-anki-elisp-sync-apply-transaction))
+                     ((symbol-function 'emacs-anki-elisp-sync-apply-transaction)
+                      (lambda (db thunk)
+                        (setq in-transaction t)
+                        (unwind-protect (funcall real-tx db thunk)
+                          (setq in-transaction nil)))))
+            (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                  (emacs-anki-collection-path path)
+                  (emacs-anki-elisp--db nil)
+                  (emacs-anki-elisp-sync--transport
+                   (lambda (url _body)
+                     (let ((method (file-name-nondirectory url)))
+                       (when (and (equal method "chunk") in-transaction)
+                         (setq chunk-during-transaction t))
+                       (cons 200
+                             (pcase method
+                               ("hostKey" "{\"key\":\"K\"}")
+                               ("meta" (format "{\"mod\":999,\"scm\":7,\"usn\":4,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                               (truncate (float-time))))
+                               ("start" "{\"cards\":[],\"decks\":[],\"notes\":[]}")
+                               ("applyChanges" "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}")
+                               ("chunk" "{\"done\":true,\"notes\":[[5,\"g5\",7,0,4,\"\",\"x\",\"\",\"\",0,\"\"]]}")
+                               ("sanityCheck2" "{\"status\":\"ok\",\"c\":null,\"s\":null}")
+                               ("finish" "1789313154849")
+                               (_ "null")))))))
+              (emacs-anki-elisp-dispatch "sync_run" '((email . "a@b.c") (password . "pw")))
+              (emacs-anki-elisp-close)))
+          (should-not chunk-during-transaction)
+          ;; And the note still arrived.
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (should (= (caar (sqlite-select db "select count(*) from notes")) 1))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

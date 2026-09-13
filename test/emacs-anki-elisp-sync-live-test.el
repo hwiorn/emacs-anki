@@ -203,6 +203,13 @@ exchange."
           (let ((emacs-anki-backend 'emacs-anki)
                 (emacs-anki-collection-path path)
                 (emacs-anki-elisp--db nil))
+            ;; Establish the server first.  Against an empty one Anki's client
+            ;; answers "full sync required" and uploads its whole collection,
+            ;; which replaces the server's schema stamp -- so the next sync is
+            ;; a full one and there is no incremental exchange to test.  The
+            ;; case that matters is the ordinary one: a server that already
+            ;; holds a collection, and a change arriving into it.
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-note "seed")))
             ;; Start from the server's copy.
             (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
               (emacs-anki-elisp-sync-download
@@ -240,7 +247,13 @@ needs no Anki installed on the machine running the tests."
             (insert (format "col = Collection(%S)\n"
                             (expand-file-name "collection.anki2" dir)))
             (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
-            (insert "col.full_upload_or_download(auth=auth, server_usn=None, upload=False)\n")
+            ;; Take the server's copy if it has one; an empty server leaves
+            ;; this client with its own fresh collection, which the upload
+            ;; below then establishes.
+            (insert "try:\n")
+            (insert "    col.full_upload_or_download(auth=auth, server_usn=None, upload=False)\n")
+            (insert "except Exception:\n")
+            (insert "    pass\n")
             (insert "col.close()\n")
             (insert (format "col = Collection(%S)\n"
                             (expand-file-name "collection.anki2" dir)))
@@ -250,7 +263,12 @@ needs no Anki installed on the machine running the tests."
             (insert (format "n['Front'] = %S\n" marker))
             (insert "n['Back'] = 'back'\n")
             (insert "col.add_note(n, col.decks.id('Pulled'))\n")
-            (insert "col.sync_collection(auth, True)\n")
+            ;; A server holding nothing answers "full sync required", and the
+            ;; note would never arrive -- which made this test pass only when
+            ;; something else had populated the server first.
+            (insert "out = col.sync_collection(auth, True)\n")
+            (insert "if out.required != 0:\n")
+            (insert "    col.full_upload_or_download(auth=auth, server_usn=None, upload=True)\n")
             (insert "col.close()\n"))
           (let ((process-environment
                  (cons (concat "PYTHONPATH=" packages) process-environment)))
