@@ -304,6 +304,23 @@ have stopped serving it"
                             emacs-anki-elisp-sync-version
                             emacs-anki-elisp-db-schema-version))))))
 
+(defun emacs-anki-elisp-sync--assert-replaceable (path)
+  "Signal unless PATH is absent or holds a collection this backend owns.
+
+`emacs-anki-collection-path' is set by hand, and a path that points at
+something else -- a typo, a reused variable, a directory someone keeps notes
+in -- would otherwise have that file silently become a collection.  There is
+no undo for that and no warning before it.
+
+Checked before the request goes out, not after: a download that cannot be
+installed should not be made."
+  (when (file-exists-p path)
+    (condition-case nil
+        (emacs-anki-elisp-sync--check-collection path)
+      (emacs-anki-sync-failed
+       (signal 'emacs-anki-sync-failed
+               (list (format "%s exists and is not a collection this backend owns, so it will not be replaced.  Point `emacs-anki-collection-path' at a new file, or move that one aside" path)))))))
+
 (defun emacs-anki-elisp-sync-download (host-key session-key path)
   "Download the server's collection and install it at PATH.
 
@@ -314,6 +331,7 @@ point this copy started from.
 
 This replaces PATH entirely.  It is the caller's job to have established that
 losing what is there is what the user wants."
+  (emacs-anki-elisp-sync--assert-replaceable path)
   (let ((body (emacs-anki-elisp-sync--post
                "download" `(("k" . ,host-key) ("s" . ,session-key)) "{}")))
     (unless (and body (string-prefix-p emacs-anki-elisp-sync--sqlite-magic body))

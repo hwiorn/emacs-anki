@@ -318,5 +318,42 @@ A trailing slash or an http:// spelling is still AnkiWeb."
       (should-error (emacs-anki-elisp-sync--assert-endpoint-usable)
                     :type 'emacs-anki-sync-failed))))
 
+(ert-deftest emacs-anki-elisp-sync-test-download-refuses-to-replace-a-stranger ()
+  "A file at the target path that is not a collection is never replaced.
+
+`emacs-anki-collection-path' is set by hand, and a path that points at
+something else -- a typo, a reused variable, a directory the user keeps notes
+in -- would otherwise have that file silently become a collection.  There is
+no undo for it and no warning before it.  An empty collection is a thing the
+backend may replace; a stranger is not."
+  (let* ((bytes (emacs-anki-elisp-sync-test--schema-11-bytes))
+         (dir (make-temp-file "emacs-anki-sync-dir" t))
+         (path (expand-file-name "important-notes.txt" dir))
+         (emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+    (unwind-protect
+        (progn
+          (write-region "MY IRREPLACEABLE NOTES" nil path nil :silent)
+          (let ((err (should-error (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+                                   :type 'emacs-anki-sync-failed)))
+            (should (string-match-p "not a collection" (format "%s" err))))
+          (with-temp-buffer
+            (insert-file-contents-literally path)
+            (should (equal (buffer-string) "MY IRREPLACEABLE NOTES"))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-download-replaces-a-collection ()
+  "A collection this backend owns is replaced, which is the whole point."
+  (let* ((bytes (emacs-anki-elisp-sync-test--schema-11-bytes))
+         (dir (make-temp-file "emacs-anki-sync-dir" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'binary))
+            (write-region bytes nil path nil :silent))
+          (should (emacs-anki-elisp-sync-download "KEY" "SKEY" path))
+          (should (file-exists-p path)))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here
