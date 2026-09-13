@@ -29,6 +29,8 @@
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-elisp-db)
+(require 'emacs-anki)
+(require 'emacs-anki-elisp)
 
 (defun emacs-anki-elisp-sync-live-test--endpoint ()
   "Return the test server's endpoint, or nil when none was configured."
@@ -135,6 +137,37 @@ could use it.  The check is not that bytes arrived but that
                     ;; A real collection from a real server has real decks.
                     (should (emacs-anki-elisp-db-deck-names db)))
                 (emacs-anki-elisp-db-close db))))
+        (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-the-user-command-completes ()
+  "`emacs-anki-sync\\=' finishes against a real server and leaves nothing behind.
+
+The path a user actually takes, end to end: the command downloads, the
+collection is readable through the RPC layer immediately afterwards, no poll
+timer is left running, and a second sync is not refused as already running.
+Every one of those was broken while the download itself worked, which is why
+this is asserted here rather than only in a stub."
+  (emacs-anki-elisp-sync-live-test--with
+    (let* ((dir (make-temp-file "emacs-anki-live-e2e" t))
+           (path (expand-file-name "collection.anki2" dir)))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki--sync-running nil)
+                (emacs-anki--sync-poll-timer nil))
+            (cl-letf (((symbol-function 'emacs-anki--sync-credentials)
+                       (lambda (&rest _) (list "probe" (copy-sequence "probe") nil)))
+                      ((symbol-function 'display-buffer) #'ignore))
+              (should (equal (emacs-anki-sync-start) "downloaded"))
+              (should (file-exists-p path))
+              (should-not emacs-anki--sync-running)
+              (should-not emacs-anki--sync-poll-timer)
+              ;; Usable at once, through the same dispatch every screen uses.
+              (should (emacs-anki--rpc "deck_tree_flat"))
+              ;; And syncing again is allowed, rather than refused as running.
+              (should (equal (emacs-anki-sync-start) "no-changes"))
+              (emacs-anki-elisp-close)))
         (delete-directory dir t)))))
 
 (provide 'emacs-anki-elisp-sync-live-test)
