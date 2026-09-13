@@ -15,6 +15,10 @@ entity ElispStudy keeps-state-where-anki-keeps-it: a card is answered → its st
 
 entity ElispStudy records-every-review: a card is answered → a review-log row is written carrying the button pressed, the interval before and after, and when it happened
 
+entity ElispStudy keeps-every-review-distinct: several cards are answered inside one second → each answer leaves its own review-log row, because a review id is a millisecond and several cards a second is ordinary study
+
+entity ElispStudy never-drops-a-local-review: a review cannot be written where it was meant to go → the answer fails and rolls back, rather than the review being discarded quietly
+
 entity ElispStudy uses-the-unit-the-queue-uses: a card is scheduled → its due value is written in the unit its queue requires, seconds for a learning card and a day number for a review card
 
 entity ElispStudy marks-the-review-unsent: a card is answered → the rows it changed are marked as changed here and not yet synced, so a later sync can carry them
