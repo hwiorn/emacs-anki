@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-repair-test.el --- IR defect repair contract -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-13-verified-defect-repairs.allium (D3, D4)
@@ -99,6 +100,43 @@ message, not a raw `cl-no-applicable-method' signal."
     (should (= calls 0))
     (should told)
     (should (string-match-p "does not support splitting" told))))
+
+(ert-deftest emacs-anki-ir-repair-test-split-passes-distinct-regions ()
+  "Split hands each segment's own text to extract, with no mock in between.
+
+The counting test above proves only that extract was called the right number
+of times.  This one runs the real extract against the real org backend, with
+only the RPC boundary stubbed, so a region that was never set or that repeated
+itself would show up here.  It also covers `transient-mark-mode' being off,
+which is the state `emacs -Q' starts in."
+  (let ((captured nil)
+        (transient-mark-mode nil))
+    (cl-letf (((symbol-function 'emacs-anki-ir--rpc)
+               (lambda (api args &optional _timeout)
+                 (when (member api '("notes_create" "note_create"))
+                   (push (alist-get 'fields args) captured))
+                 '((noteId . 1) (cardId . 1))))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api _args &optional _timeout) '((noteId . 1) (cardId . 1))))
+              ((symbol-function 'emacs-anki-ir--ensure-meta-model) (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki-ir-dashboard-sidebar-refresh) (lambda () nil)))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Source\n** Alpha\nalpha body\n** Beta\nbeta body\n** Gamma\ngamma body\n")
+        (goto-char (point-min))
+        (emacs-anki-ir-split)
+        ;; One extract per segment, each quoting its own segment and no other.
+        (let ((quoted nil)
+              (text (buffer-string)))
+          (with-temp-buffer
+            (insert text)
+            (goto-char (point-min))
+            (while (re-search-forward "#\\+BEGIN_QUOTE\n\\(\\(?:.\\|\n\\)*?\\)#\\+END_QUOTE" nil t)
+              (push (string-trim (match-string 1)) quoted)))
+          (setq quoted (nreverse quoted))
+          (should (equal quoted '("alpha body" "beta body" "gamma body")))
+          ;; And the heading line itself must not have been dragged in.
+          (should-not (cl-some (lambda (q) (string-match-p "^\\*+ " q)) quoted)))))))
 
 ;;; D4 — A-factor
 

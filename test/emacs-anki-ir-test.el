@@ -1,5 +1,6 @@
 ;; test/emacs-anki-ir-test.el
 ;;; emacs-anki-ir-test.el --- Tests for IR (v2) -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Tests updated for v2 architecture:

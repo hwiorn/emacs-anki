@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-backend-org.el --- Org backend for IR -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Org-mode backend for incremental reading.

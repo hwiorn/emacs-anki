@@ -1,4 +1,5 @@
 ;;; emacs-anki-io-builtin-test.el --- Built-in Image Occlusion contract -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-13-verified-defect-repairs.allium (D1, D2)
@@ -95,6 +96,22 @@
         (should (equal mode
                        (plist-get (emacs-anki-io--parse-builtin-cloze cloze 800 600)
                                   :mode)))))))
+
+(ert-deftest emacs-anki-io-builtin-test-reads-legacy-emacs-anki-mode ()
+  "Notes written by earlier emacs-anki are still read as the mode they meant.
+Earlier versions emitted `oi=1' unconditionally and marked hide-one with
+`hideinactive=0', a key Anki itself never writes.  Going by `oi' alone would
+silently turn every such note into hide-all."
+  (should (equal "oa"
+                 (plist-get (emacs-anki-io--parse-builtin-cloze
+                             (concat "{{c1::image-occlusion:rect:left=.1:top=.1"
+                                     ":width=.2:height=.2:oi=1:hideinactive=0}}"))
+                            :mode)))
+  (should (equal "ao"
+                 (plist-get (emacs-anki-io--parse-builtin-cloze
+                             (concat "{{c1::image-occlusion:rect:left=.1:top=.1"
+                                     ":width=.2:height=.2:oi=1}}"))
+                            :mode))))
 
 (ert-deftest emacs-anki-io-builtin-test-reads-anki-authored-mode ()
   "Anki-authored notes: oi=1 means hide-all, a missing oi key means hide-one."

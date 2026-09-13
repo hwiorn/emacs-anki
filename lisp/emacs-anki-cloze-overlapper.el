@@ -1,4 +1,5 @@
 ;;; emacs-anki-cloze-overlapper.el --- Cloze overlapper style/model helpers -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;; Author: emacs-anki contributors
 

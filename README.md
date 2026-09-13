@@ -242,6 +242,10 @@ Two note formats are supported:
   direction.
 - **Image Occlusion Enhanced** (SVG mask files), kept for compatibility.
 
+Notes written by earlier emacs-anki versions used a non-standard marker for
+hide-one and are still read as the mode they meant, so no re-creation is
+needed. New notes use Anki's encoding.
+
 Masks are composited to SVG for review. Authoring masks currently needs a
 graphical frame; a terminal authoring path is not yet available.
 

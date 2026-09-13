@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-dashboard-test.el --- ERT tests for IR Dashboard -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Tests for Tasks 2 & 3: data layer, tree assembly, filters and ewoc renderer.

@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-backend-test.el --- Tests for IR backends -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 (require 'ert)
 (require 'emacs-anki-ir-backend)

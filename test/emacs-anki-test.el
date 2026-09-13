@@ -1,4 +1,5 @@
 ;;; emacs-anki-test.el --- Tests for emacs-anki -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 (require 'ert)
 (setq load-prefer-newer t)

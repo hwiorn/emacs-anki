@@ -1,4 +1,5 @@
 ;;; emacs-anki-image-occlusion.el --- Image Occlusion support -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;; Author: emacs-anki contributors
 
 (require 'cl-lib)
@@ -285,7 +286,8 @@ the note hides the inactive masks, and omits the key entirely otherwise."
          (h (float (or img-height 1)))
          (mode "ao")
          (saw-shape nil)
-         (saw-occlude-inactive nil))
+         (saw-occlude-inactive nil)
+         (saw-legacy-hide-one nil))
     ;; Find all {{cN::image-occlusion:...}} tokens
     (while (string-match "{{c\\([0-9]+\\)::\\(image-occlusion:[^}]*\\)}}" cloze-string pos)
       (let* ((ordinal (string-to-number (match-string 1 cloze-string)))
@@ -306,6 +308,12 @@ the note hides the inactive masks, and omits the key entirely otherwise."
         (setq saw-shape t)
         (when (equal (cdr (assoc "oi" param-alist)) "1")
           (setq saw-occlude-inactive t))
+        ;; Earlier emacs-anki versions emitted oi=1 for both modes and marked
+        ;; hide-one with hideinactive=0.  Anki writes no such key, so finding
+        ;; one identifies a note this program wrote before the encoding was
+        ;; corrected, and its intent takes precedence over the oi it also set.
+        (when (equal (cdr (assoc "hideinactive" param-alist)) "0")
+          (setq saw-legacy-hide-one t))
         ;; Build mask plist
         (let* ((shape (intern (or shape-type "rect")))
                (mask
@@ -344,7 +352,9 @@ the note hides the inactive masks, and omits the key entirely otherwise."
             (push mask masks)))
         (setq pos next-pos)))
     (when saw-shape
-      (setq mode (if saw-occlude-inactive "ao" "oa")))
+      (setq mode (cond (saw-legacy-hide-one "oa")
+                       (saw-occlude-inactive "ao")
+                       (t "oa"))))
     (list :mode mode
           :coords (if scaled 'pixels 'normalized)
           :masks (nreverse masks))))
@@ -756,8 +766,15 @@ Returns propertized string with image, or nil if rendering not possible."
                   (bh (or (cdr-safe size) 600))
                   (parsed (emacs-anki-io--parse-builtin-cloze (or occlusion "") bw bh))
                   (card-ord (1+ (or (alist-get 'ord card nil nil #'equal) 0))))
-             (setq masks (plist-get parsed :masks)
-                   mode (plist-get parsed :mode)
+             ;; Masks are drawn onto a viewBox measured in image pixels.  If the
+             ;; parser reports anything else, drawing them would silently place
+             ;; every mask in the wrong spot, which is worse than not drawing.
+             (if (eq (plist-get parsed :coords) 'pixels)
+                 (setq masks (plist-get parsed :masks))
+               (message "[emacs-anki] occlusion geometry is %s, not pixels; masks skipped"
+                        (plist-get parsed :coords))
+               (setq masks nil))
+             (setq mode (plist-get parsed :mode)
                    img-width bw
                    img-height bh
                    target-idx card-ord))))

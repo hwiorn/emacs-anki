@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir.el --- Incremental reading for emacs-anki -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; SuperMemo-grade incremental reading with a 2-layer architecture:
@@ -152,13 +153,6 @@ TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fie
     (if (and val (not (string-empty-p val)))
         (string-to-number val)
       emacs-anki-ir-initial-interval)))
-
-(defun emacs-anki-ir--card-a-factor (card)
-  "Get current A-factor from CARD as float."
-  (let ((val (emacs-anki-ir--card-field card "IRAFactor")))
-    (if (and val (not (string-empty-p val)))
-        (string-to-number val)
-      emacs-anki-ir-default-a-factor)))
 
 (defun emacs-anki-ir--priority-to-a-factor (priority)
   "Map PRIORITY to an interval growth multiplier.
@@ -976,11 +970,22 @@ their own equivalents."
       (unless regions
         (user-error "No split point found in this source"))
       ;; Work back to front so that creating an extract cannot shift the
-      ;; positions of the segments still to be processed.
-      (dolist (region (reverse regions))
-        (goto-char (car region))
-        (push-mark (cdr region) t t)
-        (emacs-anki-ir-extract))
+      ;; positions of the segments still to be processed.  `transient-mark-mode'
+      ;; is bound because `emacs-anki-ir-extract' gates on `use-region-p': with
+      ;; the mode off it would reject the region this command just set, and tell
+      ;; the user they had selected nothing.
+      (let ((transient-mark-mode t))
+        (dolist (region (reverse regions))
+          (goto-char (car region))
+          ;; The Org backend reports the start of each child heading, so the
+          ;; segment begins on the heading line itself.  Extracting that line
+          ;; too would put its stars and its title inside the extract, and the
+          ;; extract already becomes a child of that heading.  Take the body.
+          (when (and (derived-mode-p 'org-mode) (org-at-heading-p))
+            (forward-line 1))
+          (when (< (point) (cdr region))
+            (push-mark (cdr region) t t)
+            (emacs-anki-ir-extract))))
       (message "Split created %d extract%s"
                (length regions) (if (= (length regions) 1) "" "s")))))
 

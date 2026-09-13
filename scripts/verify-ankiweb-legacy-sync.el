@@ -47,6 +47,15 @@
 (require 'auth-source)
 (require 'cl-lib)
 
+;; A batch Emacs prints a backtrace on an unhandled error, and a backtrace
+;; prints the arguments of every frame.  The request body passed through this
+;; script contains the account password, so a backtrace here would put it on
+;; stdout -- and the likeliest trigger is simply being offline.  Every error
+;; path below is handled, and this disables the printer as well, because the
+;; promise this script makes about the password has to hold even if a later
+;; edit introduces an error path that was not anticipated.
+(setq backtrace-on-error-noninteractive nil)
+
 (defconst verify-ankiweb--base "https://sync.ankiweb.net/sync/"
   "Legacy sync endpoint.  Newer clients are redirected from here by the server.")
 
@@ -76,24 +85,40 @@ tells the server to expect."
     (encode-coding-string (apply #'concat (nreverse parts)) 'binary t)))
 
 (defun verify-ankiweb--post (method vars payload)
-  "POST PAYLOAD to METHOD with form VARS.  Return (STATUS . BODY)."
-  (let* ((url-request-method "POST")
+  "POST PAYLOAD to METHOD with form VARS.  Return (STATUS . BODY).
+STATUS is 0 when the request could not be made at all.  PAYLOAD may hold a
+credential: the assembled request body is wiped before returning, the reply
+buffer is killed on every path, and no error carrying the body escapes."
+  (let* ((body-bytes (verify-ankiweb--multipart vars payload))
+         (url-request-method "POST")
          (url-request-extra-headers
           `(("Content-Type" . ,(concat "multipart/form-data; boundary="
                                        verify-ankiweb--boundary))))
-         (url-request-data (verify-ankiweb--multipart vars payload))
+         (url-request-data body-bytes)
          (url-show-status nil)
-         status body)
-    (with-current-buffer
-        (url-retrieve-synchronously (concat verify-ankiweb--base method) t t 30)
-      (goto-char (point-min))
-      (setq status (if (re-search-forward "^HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
-                       (string-to-number (match-string 1))
-                     0))
-      (goto-char (point-min))
-      (when (re-search-forward "\r?\n\r?\n" nil t)
-        (setq body (buffer-substring-no-properties (point) (point-max))))
-      (kill-buffer))
+         (buf nil)
+         (status 0)
+         (body nil))
+    (unwind-protect
+        (progn
+          ;; A failure here must not propagate: the signal's frames would
+          ;; carry the request body.  Offline, DNS failure and timeout all
+          ;; land on a nil buffer rather than an error, so check for both.
+          (setq buf (condition-case nil
+                        (url-retrieve-synchronously
+                         (concat verify-ankiweb--base method) t t 30)
+                      (error nil)))
+          (when (buffer-live-p buf)
+            (with-current-buffer buf
+              (goto-char (point-min))
+              (setq status (if (re-search-forward "^HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
+                               (string-to-number (match-string 1))
+                             0))
+              (goto-char (point-min))
+              (when (re-search-forward "\r?\n\r?\n" nil t)
+                (setq body (buffer-substring-no-properties (point) (point-max)))))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (ignore-errors (clear-string body-bytes)))
     (cons status body)))
 
 (defun verify-ankiweb--credentials ()
@@ -126,12 +151,21 @@ tells the server to expect."
          (verdict 'unknown))
     ;; Step 1 -- hostKey. 403 here means the credentials were rejected, which
     ;; is a different answer from the protocol being rejected.
-    (let* ((res (verify-ankiweb--post
-                 "hostKey" '(("c" . "0"))
-                 (json-encode `((u . ,(car creds)) (p . ,(cdr creds))))))
+    (let* ((payload (json-encode `((u . ,(car creds)) (p . ,(cdr creds)))))
+           (res (unwind-protect
+                    (verify-ankiweb--post "hostKey" '(("c" . "0")) payload)
+                  ;; The password has served its only purpose; do not leave it
+                  ;; readable in this process for the rest of the run.
+                  (ignore-errors (clear-string payload))
+                  (ignore-errors (clear-string (cdr creds)))
+                  (setcdr creds nil)))
            (status (car res))
            (body (cdr res)))
       (cond
+       ((= status 0)
+        (verify-ankiweb--report "hostKey (legacy multipart)" nil
+                                "no reply -- offline, DNS failure, or timeout")
+        (setq verdict 'unreachable))
        ((= status 200)
         (setq hostkey (condition-case nil
                           (alist-get 'key (json-parse-string body :object-type 'alist))
@@ -189,6 +223,9 @@ tells the server to expect."
        (princ "AnkiWeb REJECTS legacy sync.\n")
        (princ "  The pure-Emacs backend then needs sync version 11, which means an\n")
        (princ "  external zstd binary, because Emacs cannot compress in Lisp.\n"))
+      ('unreachable
+       (princ "INCONCLUSIVE -- the server never answered.\n")
+       (princ "  Nothing was learned about the protocol. Check connectivity and re-run.\n"))
       (_
        (princ "INCONCLUSIVE.\n")))
     (princ "\nNothing was uploaded, downloaded, or modified.\n\n")))

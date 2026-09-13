@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-backend-eww.el --- EWW backend for IR -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; EWW (Emacs Web Wowser) backend for web page reading.

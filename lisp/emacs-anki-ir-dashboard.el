@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-dashboard.el --- IR Dashboard data layer and ewoc renderer -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Tasks 2 & 3: data structures, fetch/cache, tree assembly, view filters,

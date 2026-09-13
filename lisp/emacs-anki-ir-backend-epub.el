@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-backend-epub.el --- EPUB backend for IR -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; EPUB backend for incremental reading using nov.el.

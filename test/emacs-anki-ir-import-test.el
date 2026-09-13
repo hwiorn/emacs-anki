@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-import-test.el --- Tests for IR import (v2) -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; v2 import tests.  Per-article file creation, standard org-id only.

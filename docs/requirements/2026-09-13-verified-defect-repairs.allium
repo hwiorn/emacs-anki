@@ -41,6 +41,8 @@ entity BuiltinOcclusionParser mode-round-trips: built-in occlusion cloze generat
 
 entity BuiltinOcclusionParser reads-anki-authored-mode: built-in occlusion cloze authored by Anki parsed → mode is hide-all when oi=1 is present and hide-one when the oi key is absent
 
+entity BuiltinOcclusionParser reads-legacy-emacs-anki-mode: built-in occlusion cloze carrying the hideinactive key this program used to emit → mode is the one that key recorded, not the one its unconditional oi=1 would imply
+
 # --- D3: split ------------------------------------------------------------------
 
 entity IrSplit produces-extracts: split invoked on a source whose backend reports split points → one extract created per split segment
@@ -68,6 +70,8 @@ default no-silent-repair: any repaired path encounters input it cannot interpret
 #
 # ✓ denormalises-on-read          emacs-anki-io-builtin-test-denormalises-with-dimensions
 # ✓ declares-coordinate-space     emacs-anki-io-builtin-test-declares-normalised-without-dimensions
+#                                   consumed by render-card, which skips masks it is not told
+#                                   are in pixels rather than drawing them in the wrong place
 # ✓ geometry-round-trips          emacs-anki-io-builtin-test-geometry-round-trips
 #                                 emacs-anki-io-builtin-test-ellipse-denormalises
 # ✓ hide-all-carries-oi           emacs-anki-io-builtin-test-hide-all-carries-oi
@@ -75,7 +79,10 @@ default no-silent-repair: any repaired path encounters input it cannot interpret
 # ✓ no-unknown-keys               emacs-anki-io-builtin-test-emits-no-unknown-keys
 # ✓ mode-round-trips              emacs-anki-io-builtin-test-mode-round-trips
 # ✓ reads-anki-authored-mode      emacs-anki-io-builtin-test-reads-anki-authored-mode
+# ✓ reads-legacy-emacs-anki-mode  emacs-anki-io-builtin-test-reads-legacy-emacs-anki-mode
 # ✓ produces-extracts             emacs-anki-ir-repair-test-split-creates-one-extract-per-segment
+#                                 emacs-anki-ir-repair-test-split-passes-distinct-regions
+#                                   (runs the real extract, no mock between split and org)
 #                                 emacs-anki-ir-repair-test-split-regions-* (4 tests)
 # ✓ reports-absence               emacs-anki-ir-repair-test-split-reports-absence
 # ✓ refuses-unsupported-backend   emacs-anki-ir-repair-test-split-refuses-unsupported-backend
@@ -88,4 +95,12 @@ default no-silent-repair: any repaired path encounters input it cannot interpret
 # ✓ no-silent-repair              covered by declares-coordinate-space, reports-absence,
 #                                 refuses-unsupported-backend
 #
-# Suite after repair: 388 tests, 0 unexpected (was 367). Byte-compile: no errors.
+# Suite after repair: 390 tests, 0 unexpected (was 367). Byte-compile: no errors.
+#
+# Review 2026-09-13 (GStack, independent): REQUEST CHANGES, both items fixed here.
+#   BLOCKER  the AnkiWeb probe printed the password in a backtrace when the
+#            server could not be reached. Demonstrated, then closed and
+#            re-checked across three failure paths.
+#   MAJOR    this contract had no rule for notes earlier emacs-anki wrote, and
+#            the new oi reading turned every one of their hide-one notes into
+#            hide-all. Rule reads-legacy-emacs-anki-mode added above.

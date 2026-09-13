@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-state.el --- IR configuration and org-id helper -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Minimal module retained from v1.  Provides:

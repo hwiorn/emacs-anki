@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-state-test.el --- Tests for IR state module -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Tests for the minimal ir-state module retained after v2 refactor.

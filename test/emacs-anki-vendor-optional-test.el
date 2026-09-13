@@ -1,4 +1,5 @@
 ;;; emacs-anki-vendor-optional-test.el --- Optional vendor dependency tests -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; emacs-anki ships optional vendored packages under lisp/vendor.  Those

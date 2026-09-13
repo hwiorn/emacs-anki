@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-backend.el --- Backend registry for IR -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; Extensible backend system for incremental reading.

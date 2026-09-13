@@ -1,4 +1,5 @@
 ;;; emacs-anki-ir-backend-pdf.el --- PDF backend for IR -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 ;; PDF backend for incremental reading, using pdf-tools for viewing
