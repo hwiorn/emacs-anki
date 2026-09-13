@@ -325,5 +325,37 @@ sync appeared to hang and every later one was refused as already running."
         (should-not emacs-anki--sync-running)
         (should-not emacs-anki--sync-poll-timer)))))
 
+(ert-deftest emacs-anki-backend-wiring-test-a-failed-sync-does-not-look-like-one-that-worked ()
+  "A sync that failed reports failure, rather than returning a string saying so.
+
+The synchronous path caught every error and returned \"failed: ...\" -- a
+non-empty string, indistinguishable by truth value from \"downloaded\".  A
+caller checking the return value read a failure as a success.  The buffer
+still records what happened; the error still reaches the user."
+  (require 'emacs-anki-elisp-sync)
+  (cl-letf (((symbol-function 'emacs-anki--sync-credentials)
+             (lambda (&rest _) (list "a@b.c" "pw" nil)))
+            ((symbol-function 'display-buffer) #'ignore)
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (if (equal api "sync_run")
+                   (signal 'emacs-anki-sync-failed (list "the server said no"))
+                 (signal 'emacs-anki-unsupported (list api)))))
+            ((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (api &rest _) (member api '("sync_start" "sync_run")))))
+    (let ((emacs-anki-backend 'emacs-anki)
+          ;; Past the endpoint gate, which is a different refusal and is
+          ;; tested separately.
+          (emacs-anki-sync-ankiweb-verified t)
+          (emacs-anki--sync-running nil)
+          (emacs-anki--sync-poll-timer nil))
+      (let ((err (should-error (emacs-anki-sync-start) :type 'emacs-anki-sync-failed)))
+        (should (string-match-p "the server said no" (format "%s" err))))
+      ;; And it still left nothing behind.
+      (should-not emacs-anki--sync-running)
+      ;; The buffer says what happened, as the asynchronous path's log does.
+      (with-current-buffer (emacs-anki--sync-buffer)
+        (should (string-match-p "the server said no" (buffer-string)))))))
+
 (provide 'emacs-anki-backend-wiring-test)
 ;;; emacs-anki-backend-wiring-test.el ends here

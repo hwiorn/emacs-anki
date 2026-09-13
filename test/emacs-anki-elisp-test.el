@@ -14,11 +14,15 @@
 
 (require 'ert)
 (require 'cl-lib)
-(let ((root (file-name-directory (directory-file-name
-                                  (file-name-directory
-                                   (or load-file-name (buffer-file-name)))))))
-  (when (and root (file-directory-p (expand-file-name "lisp" root)))
-    (add-to-list 'load-path (expand-file-name "lisp" root))))
+(defconst emacs-anki-elisp-test--root
+  (file-name-directory (directory-file-name
+                        (file-name-directory
+                         (or load-file-name (buffer-file-name)))))
+  "Repository root, captured at load time.
+`load-file-name' is nil while a test runs, so a test needing the root has to
+take it here.")
+(when (file-directory-p (expand-file-name "lisp" emacs-anki-elisp-test--root))
+  (add-to-list 'load-path (expand-file-name "lisp" emacs-anki-elisp-test--root)))
 ;; `emacs-anki' owns `emacs-anki-collection-path' and is what loads the backend
 ;; in practice, so load it here too: a `defvar' with no value makes a variable
 ;; special only inside its own file, and without the real defcustom the `let'
@@ -471,14 +475,46 @@ zip export is."
     (should (string-match-p "yet" (nth 2 planned)))
     (should-not (string-match-p "yet" (nth 2 never)))))
 
-(defun emacs-anki-elisp-test--write-schema-11 (path)
-  "Create a minimal schema-11 collection at PATH with mod 42 and scm 7."
+(defun emacs-anki-elisp-test--write-collection (path &rest rows)
+  "Create a schema-11 collection at PATH containing ROWS.
+ROWS is a plist of :cards, :notes and :revlog counts."
   (let ((db (sqlite-open path)))
     (sqlite-execute db "create table col (id integer primary key, crt integer, \
 mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, \
 conf text, models text, decks text, dconf text, tags text)")
+    (sqlite-execute db "create table cards (id integer primary key, nid integer, \
+did integer, ord integer, mod integer, usn integer, type integer, queue integer, \
+due integer, ivl integer, factor integer, reps integer, lapses integer, \
+left integer, odue integer, odid integer, flags integer, data text)")
+    (sqlite-execute db "create table notes (id integer primary key, guid text, \
+mid integer, mod integer, usn integer, tags text, flds text, sfld integer, \
+csum integer, flags integer, data text)")
+    (sqlite-execute db "create table revlog (id integer primary key, cid integer, \
+usn integer, ease integer, ivl integer, lastIvl integer, factor integer, \
+time integer, type integer)")
+    (sqlite-execute db "create table graves (usn integer, oid integer, type integer)")
     (sqlite-execute db "insert into col values (1,0,42,7,11,0,0,0,'{}','{}','{}','{}','{}')")
+    (dotimes (i (or (plist-get rows :cards) 0))
+      (sqlite-execute db (format "insert into cards (id,nid,did,ord,mod,usn,type,\
+queue,due,ivl,factor,reps,lapses,left,odue,odid,flags,data) \
+values (%d,%d,1,0,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')" (+ 500 i) (+ 500 i))))
+    (dotimes (i (or (plist-get rows :notes) 0))
+      (sqlite-execute db (format "insert into notes (id,guid,mid,mod,usn,tags,flds,\
+sfld,csum,flags,data) values (%d,'g%d',7,0,-1,'','f%d',%d,0,0,'')"
+                                 (+ 700 i) i i i)))
+    (dotimes (i (or (plist-get rows :revlog) 0))
+      (sqlite-execute db (format "insert into revlog values (%d,1,-1,3,10,10,2500,100,1)"
+                                 (+ 900 i))))
     (sqlite-close db)))
+
+(defun emacs-anki-elisp-test--write-schema-11 (path &rest rows)
+  "Create a schema-11 collection at PATH with mod 42 and scm 7.
+
+Every table a real collection has, because the code that decides whether a
+download would destroy anything reads cards, notes and revlog -- a fixture
+missing them tests a shape that cannot exist.  ROWS is passed through to
+`emacs-anki-elisp-test--write-collection\='."
+  (apply #'emacs-anki-elisp-test--write-collection path rows))
 
 (defun emacs-anki-elisp-test--schema-11-bytes ()
   "Return the bytes of a minimal schema-11 collection."
@@ -553,7 +589,7 @@ changed locally, which is the opposite of what they asked for."
          (path (expand-file-name "collection.anki2" dir)))
     (unwind-protect
         (progn
-          (emacs-anki-elisp-test--write-schema-11 path)
+          (emacs-anki-elisp-test--write-schema-11 path :cards 3 :notes 3)
           (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
                 (emacs-anki-collection-path path)
                 (emacs-anki-elisp--db nil)
@@ -572,6 +608,134 @@ changed locally, which is the opposite of what they asked for."
                         :type 'emacs-anki-sync-failed)))
               (should (string-match-p "incremental" (format "%s" err))))))
       (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-content-is-more-than-cards ()
+  "Notes and review history count as content, not just cards.
+
+A download replaces the collection.  Deciding it is safe because there are no
+*cards* threw away 300 notes in testing -- a collection mid-import, or one
+whose cards were all deleted, holds work that took longer to make than the
+cards did."
+  (let* ((dir (make-temp-file "emacs-anki-content" t)))
+    (unwind-protect
+        (dolist (case '((:cards 1) (:notes 1) (:revlog 1)))
+          (let ((path (expand-file-name (format "c%s.anki2" (car case)) dir)))
+            (apply #'emacs-anki-elisp-test--write-collection path case)
+            (let ((emacs-anki-collection-path path)
+                  (emacs-anki-elisp--db nil))
+              (unwind-protect
+                  (should-not (emacs-anki-elisp--collection-empty-p))
+                (emacs-anki-elisp-close)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-truly-empty-collection-is-empty ()
+  "A collection with nothing in it, and a path with no file, are both empty.
+Otherwise the first sync of a new install would refuse to fetch anything."
+  (let ((dir (make-temp-file "emacs-anki-content" t)))
+    (unwind-protect
+        (progn
+          (let ((emacs-anki-collection-path (expand-file-name "absent.anki2" dir))
+                (emacs-anki-elisp--db nil))
+            (should (emacs-anki-elisp--collection-empty-p)))
+          (let ((path (expand-file-name "empty.anki2" dir)))
+            (emacs-anki-elisp-test--write-collection path)
+            (let ((emacs-anki-collection-path path)
+                  (emacs-anki-elisp--db nil))
+              (unwind-protect
+                  (should (emacs-anki-elisp--collection-empty-p))
+                (emacs-anki-elisp-close)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-unreadable-collection-is-not-called-empty ()
+  "A collection that cannot be read is not reported as having nothing in it.
+
+It was.  `condition-case' turned every failure -- including a desktop Anki
+collection at schema 18 -- into \"empty\", which decided a full download,
+which replaced it.  For an operation with no undo the answer to \"I cannot
+tell\" has to be no."
+  (let* ((dir (make-temp-file "emacs-anki-content" t))
+         (path (expand-file-name "schema18.anki2" dir)))
+    (unwind-protect
+        (progn
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "create table col (id integer primary key, \
+mod integer, scm integer, ver integer, ls integer)")
+            (sqlite-execute db "insert into col values (1,42,7,18,0)")
+            (sqlite-close db))
+          (let ((emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (should-error (emacs-anki-elisp--collection-empty-p))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-sync-refuses-a-collection-it-cannot-read ()
+  "Sync stops rather than replacing a collection it could not understand."
+  (let* ((dir (make-temp-file "emacs-anki-content" t))
+         (path (expand-file-name "schema18.anki2" dir)))
+    (unwind-protect
+        (progn
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "create table col (id integer primary key, \
+mod integer, scm integer, ver integer, ls integer)")
+            (sqlite-execute db "insert into col values (1,42,7,18,0)")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (lambda (url _b)
+                   (cond
+                    ((string-suffix-p "hostKey" url) (cons 200 "{\"key\":\"K\"}"))
+                    ((string-suffix-p "meta" url)
+                     (cons 200 (format "{\"mod\":9,\"scm\":8,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                       (truncate (float-time)))))
+                    (t (cons 500 "must not be reached"))))))
+            (should-error (emacs-anki-elisp-dispatch
+                           "sync_run" '((email . "a@b.c") (password . "pw"))))
+            ;; And the file is exactly as it was.
+            (let ((db (sqlite-open path)))
+              (unwind-protect
+                  (should (= (caar (sqlite-select db "select ver from col")) 18))
+                (sqlite-close db)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-crash-does-not-print-the-password ()
+  "No failure inside a sync prints the password.
+
+Emacs prints a backtrace on an unhandled error in batch, and a backtrace
+carries every frame's arguments -- which for a login is the password itself.
+Measured before this guard: five occurrences in one crash.  The probe script
+already defended against exactly this; the path a user runs every day did
+not."
+  (let* ((script (make-temp-file "emacs-anki-crash" nil ".el"))
+         (errfile (make-temp-file "emacs-anki-crash-err"))
+         (output nil))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert (format "(add-to-list 'load-path %S)\n"
+                            (expand-file-name "lisp" emacs-anki-elisp-test--root)))
+            (insert "(require 'emacs-anki-elisp)\n")
+            (insert "(require 'emacs-anki-elisp-sync)\n")
+            (insert "(setq emacs-anki-sync-endpoint \"http://127.0.0.1:1/\")\n")
+            (insert "(setq emacs-anki-elisp-sync--transport\n")
+            (insert "      (lambda (&rest _) (error \"transport blew up\")))\n")
+            (insert "(emacs-anki-elisp-dispatch \"sync_login\"\n")
+            (insert "  '((email . \"victim@example.com\") (password . \"S3cretHunter2\")))\n"))
+          ;; Both streams: a backtrace goes to stderr, which is exactly where
+          ;; a test capturing only stdout would miss it.
+          (setq output
+                (with-temp-buffer
+                  (call-process (expand-file-name invocation-name
+                                                  invocation-directory)
+                                nil (list (current-buffer) errfile) nil
+                                "-Q" "--batch" "-l" script)
+                  (goto-char (point-max))
+                  (insert-file-contents errfile)
+                  (buffer-string)))
+          (should (string-match-p "transport blew up" output))
+          (should-not (string-match-p "S3cretHunter2" output)))
+      (delete-file script)
+      (delete-file errfile))))
 
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

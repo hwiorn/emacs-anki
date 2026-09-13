@@ -2318,23 +2318,34 @@ When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
 Used for a backend with no job runner.  The result goes to the same buffer
 the asynchronous path writes to, so the user reads the outcome in the place
 they already look for it."
-  (let ((outcome
-         (condition-case err
-             (let ((reply (emacs-anki--rpc "sync_run"
-                                           `((email . ,email) (password . ,password))
-                                           emacs-anki-sync-timeout)))
-               (or (alist-get 'status reply nil nil #'equal) "done"))
-           (error (format "failed: %s" (error-message-string err))))))
-    (with-current-buffer (emacs-anki--sync-buffer)
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert (format "Sync at %s\n\n" (format-time-string "%F %T")))
-        (insert (format "Result: %s\n" outcome)))
-      (emacs-anki-sync-mode))
-    (display-buffer (emacs-anki--sync-buffer))
-    (emacs-anki--set-mode-line-sync nil)
-    (message "Sync: %s" outcome)
-    outcome))
+  (cl-flet ((report (line)
+              (with-current-buffer (emacs-anki--sync-buffer)
+                (let ((inhibit-read-only t))
+                  (erase-buffer)
+                  (insert (format "Sync at %s\n\n" (format-time-string "%F %T")))
+                  (insert line))
+                (emacs-anki-sync-mode))
+              (display-buffer (emacs-anki--sync-buffer))
+              (emacs-anki--set-mode-line-sync nil)))
+    (condition-case err
+        (let* ((reply (emacs-anki--rpc "sync_run"
+                                       `((email . ,email) (password . ,password))
+                                       emacs-anki-sync-timeout))
+               (outcome (or (alist-get 'status reply nil nil #'equal) "done")))
+          (report (format "Result: %s\n" outcome))
+          (emacs-anki--sync-log-final-status "COMPLETED" outcome)
+          (setq emacs-anki--sync-dirty nil
+                emacs-anki--sync-last-dirty-at nil
+                emacs-anki--sync-last-dirty-reason nil)
+          (message "Sync: %s" outcome)
+          outcome)
+      (error
+       ;; Reported, then re-raised.  Returning the failure as a string made it
+       ;; a non-empty value indistinguishable from a successful status, so a
+       ;; caller testing the return value read a failure as a success.
+       (report (format "Failed: %s\n" (error-message-string err)))
+       (emacs-anki--sync-log-final-status "FAILED" (error-message-string err))
+       (signal (car err) (cdr err))))))
 
 (defun emacs-anki-sync ()
   "Interactive sync entrypoint.

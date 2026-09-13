@@ -91,6 +91,14 @@ entity NativeSync downloads-before-uploading: first sync of a collection the bac
 
 entity NativeSync reports-refusal-reason: server declines to continue a sync → the server's stated reason reaches the user rather than a generic failure
 
+entity NativeSync replaces-only-what-is-known-lost: full download about to replace a local collection → it holds nothing the user would lose, and a collection that cannot be read counts as something to lose rather than as nothing
+
+entity NativeSync keeps-what-it-replaces: local collection replaced by a download → the previous file is kept, because every judgement ahead of that replacement can be wrong and there is no undo
+
+entity NativeSync keeps-credentials-out-of-diagnostics: a sync step fails while holding a password → nothing printed or raised carries the password, including the frames behind the error
+
+entity NativeSync failure-is-not-a-result: a sync fails → the failure is raised, not returned as a value a caller could mistake for a successful outcome
+
 # --- shared -----------------------------------------------------------------
 
 default no-silent-divergence: native backend cannot do what the bridge would have done → it says so and stops, rather than doing something close and reporting success
@@ -140,13 +148,28 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 # ✓ refuses-unverified-server
 #     emacs-anki-elisp-test-sync-run-refuses-ankiweb-before-using-credentials
 #     (asserts the order, not just the error: refusing after sending is not
-#     refusing) and emacs-anki-backend-wiring-test-sync-refuses-before-asking
-#     (the refusal precedes the password prompt)
+#     refusing), emacs-anki-backend-wiring-test-sync-refuses-before-asking
+#     (the refusal precedes the password prompt), and
+#     emacs-anki-elisp-sync-test-gate-survives-host-spellings (a trailing dot
+#     is the same host and used to walk straight past the gate)
 # ✓ downloads-before-uploading
 #     emacs-anki-elisp-test-sync-run-downloads-when-nothing-is-held
 # ✓ reports-refusal-reason
 #     emacs-anki-elisp-sync-test-server-message-reaches-the-user, and
 #     -unreachable-server-is-not-a-refusal for the case that is not a refusal
+# ✓ replaces-only-what-is-known-lost
+#     emacs-anki-elisp-test-content-is-more-than-cards,
+#     -unreadable-collection-is-not-called-empty,
+#     -sync-refuses-a-collection-it-cannot-read, and
+#     emacs-anki-elisp-sync-test-download-refuses-to-replace-a-stranger
+# ✓ keeps-what-it-replaces
+#     emacs-anki-elisp-sync-test-download-keeps-the-previous-collection
+# ✓ keeps-credentials-out-of-diagnostics
+#     emacs-anki-elisp-test-a-crash-does-not-print-the-password
+#     (runs a child Emacs and reads both its streams, because a backtrace
+#     goes to stderr -- where a test watching stdout would miss it)
+# ✓ failure-is-not-a-result
+#     emacs-anki-backend-wiring-test-a-failed-sync-does-not-look-like-one-that-worked
 #
 # Live evidence, same date:
 #   emacs-anki-elisp-sync-live-test-server-accepts-the-uncompressed-path

@@ -162,29 +162,51 @@ key itself.  A host key is a bearer credential for the account, and there is
 no reason for it to travel back through the RPC layer and into whatever a
 caller decides to log."
   (emacs-anki-elisp-sync--assert-endpoint-usable)
-  (let ((key (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
-                                          (or (alist-get 'password args) ""))))
-    `((ok . ,(and key t)))))
+  (emacs-anki-elisp-sync-with-credentials
+    (let ((key (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
+                                            (or (alist-get 'password args) ""))))
+      `((ok . ,(and key t))))))
+
+(defconst emacs-anki-elisp--content-tables '("cards" "notes" "revlog")
+  "Tables whose contents a full download would destroy.
+
+Cards alone are not the answer.  A collection part-way through an import, or
+one whose cards were deleted but whose notes remain, holds work that took
+longer to make than the cards did -- and a download replaces all of it.")
 
 (defun emacs-anki-elisp--collection-empty-p ()
-  "Return non-nil when this backend holds no collection, or an empty one."
+  "Return non-nil when there is nothing here that a download would destroy.
+
+An absent file is empty: that is the first sync of a new install, and it has
+to be allowed to fetch.
+
+A collection that cannot be read is **not** empty -- the error propagates.
+It used to be swallowed, so a desktop Anki collection at schema 18 read as
+empty, decided a full download, and was replaced.  For an operation with no
+undo, the answer to \"I cannot tell\" has to be no."
   (let ((path (and (boundp 'emacs-anki-collection-path) emacs-anki-collection-path)))
     (or (null path) (string-empty-p path) (not (file-exists-p path))
-        (condition-case nil
-            (let ((db (emacs-anki-elisp--db)))
-              (zerop (or (caar (sqlite-select (emacs-anki-elisp-db-handle db)
-                                              "select count(*) from cards"))
-                         0)))
-          (error t)))))
+        (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))))
+          (cl-every (lambda (table)
+                      (zerop (or (caar (sqlite-select
+                                        handle
+                                        (format "select count(*) from %s" table)))
+                                 0)))
+                    emacs-anki-elisp--content-tables)))))
 
 (defun emacs-anki-elisp--local-stamps ()
-  "Return (MOD SCM) from the held collection, or (nil nil) when there is none."
-  (condition-case nil
-      (let* ((db (emacs-anki-elisp--db))
-             (row (car (sqlite-select (emacs-anki-elisp-db-handle db)
-                                      "select mod, scm from col"))))
-        (list (nth 0 row) (nth 1 row)))
-    (error (list nil nil))))
+  "Return (MOD SCM) from the held collection, or (nil nil) when there is no file.
+
+A file that exists but cannot be read signals rather than reporting nil
+stamps: nil compares equal to a missing server stamp, which would read as
+\"nothing to do\" for a collection nobody could open."
+  (let ((path (and (boundp 'emacs-anki-collection-path) emacs-anki-collection-path)))
+    (if (or (null path) (string-empty-p path) (not (file-exists-p path)))
+        (list nil nil)
+      (let ((row (car (sqlite-select
+                       (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                       "select mod, scm from col"))))
+        (list (nth 0 row) (nth 1 row))))))
 
 (defun emacs-anki-elisp--sync-run (args)
   "Answer `sync_run' for ARGS.
@@ -194,8 +216,9 @@ it cannot serve rather than doing something close to them.  An incremental
 sync approximated by a full download would discard whatever the user changed
 locally, which is the opposite of what they asked for."
   (emacs-anki-elisp-sync--assert-endpoint-usable)
-  (let* ((key (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
-                                           (or (alist-get 'password args) "")))
+  (let* ((key (emacs-anki-elisp-sync-with-credentials
+                (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
+                                             (or (alist-get 'password args) ""))))
          (session (emacs-anki-elisp-sync-session-key))
          (meta (emacs-anki-elisp-sync-meta key session))
          (stamps (emacs-anki-elisp--local-stamps))

@@ -196,6 +196,24 @@ multi-step protocol leaves no way to tell which of the steps produced it."
 
 ;;; Login
 
+(defmacro emacs-anki-elisp-sync-with-credentials (&rest body)
+  "Run BODY with backtraces suppressed, because its frames carry a password.
+
+Emacs prints a backtrace on an unhandled error, and a backtrace carries every
+frame\='s arguments.  A login\='s argument is the password: measured, one crash
+put it on stdout five times.  The errors this module raises are written to be
+safe to show; the frames behind them are not, and no amount of care in the
+messages changes that.
+
+The backend exists to run where Anki cannot be installed, which is often a
+shared or logged machine.  A password in a crash dump outlives the session it
+was typed in, so debugging output is the thing that gives way here."
+  (declare (indent 0) (debug t))
+  `(let ((backtrace-on-error-noninteractive nil)
+         (debug-on-error nil)
+         (debug-on-signal nil))
+     ,@body))
+
 (defconst emacs-anki-elisp-sync--max-clock-drift 300
   "Seconds of clock difference the server tolerates before refusing a sync.
 Anki's own limit.  Checked here so the reason given is the clock rather than
@@ -255,7 +273,15 @@ minute and a user filing a bug."
                       (if (and msg (> (length msg) 0))
                           (format "The sync server stopped the sync: %s" msg)
                         "The sync server stopped the sync without saying why")))))
-    (let ((drift (abs (- (or (alist-get 'ts meta) 0) (truncate (float-time))))))
+    ;; The decision ahead reads these.  A reply missing one compares nil
+    ;; against a missing local stamp, which comes out as "nothing to do" --
+    ;; so a machine holding no collection would be told there is nothing to
+    ;; fetch.
+    (dolist (field '(mod scm ts))
+      (unless (integerp (alist-get field meta))
+        (signal 'emacs-anki-sync-failed
+                (list (format "The sync server's metadata has no `%s', so there is no way to tell what this sync needs" field)))))
+    (let ((drift (abs (- (alist-get 'ts meta) (truncate (float-time))))))
       (when (> drift emacs-anki-elisp-sync--max-clock-drift)
         (signal 'emacs-anki-sync-failed
                 (list (format "This machine's clock is %d seconds from the server's; \
@@ -341,15 +367,21 @@ point this copy started from.
 
 This replaces PATH entirely.  It is the caller's job to have established that
 losing what is there is what the user wants."
-  (emacs-anki-elisp-sync--assert-replaceable path)
+  (emacs-anki-elisp-sync--assert-replaceable (expand-file-name path))
   (let ((body (emacs-anki-elisp-sync--post
                "download" `(("k" . ,host-key) ("s" . ,session-key)) "{}")))
     (unless (and body (string-prefix-p emacs-anki-elisp-sync--sqlite-magic body))
       (signal 'emacs-anki-sync-failed
               (list (format "The server's reply was not a collection file (%d bytes)"
                             (length (or body ""))))))
-    (let ((temp (make-temp-file (concat (file-name-directory path) "download-")
-                                nil ".anki2")))
+    (let* ((full (expand-file-name path))
+           ;; Expanded, because `file-name-directory' answers nil for a bare
+           ;; filename and the download would land in the system temporary
+           ;; directory.  The rename would then cross filesystems, becoming a
+           ;; copy -- and a copy that fails partway has already destroyed what
+           ;; was there, which is the failure the rename was chosen to avoid.
+           (temp (make-temp-file (concat (file-name-directory full) "download-")
+                                 nil ".anki2")))
       (unwind-protect
           (progn
             (let ((coding-system-for-write 'binary))
@@ -359,10 +391,18 @@ losing what is there is what the user wants."
               (unwind-protect
                   (sqlite-execute db "update col set ls = mod")
                 (sqlite-close db)))
-            (rename-file temp path t)
-            (setq temp nil)
-            path)
-        (when (and temp (file-exists-p temp)) (delete-file temp))))))
+            ;; Keep what is being replaced.  Every judgement ahead of this
+            ;; one can be wrong, and there is no undo; Anki keeps a backup
+            ;; before a full download for the same reason.
+            (when (file-exists-p full)
+              (rename-file full (format "%s.pre-sync-%s" full
+                                        (format-time-string "%Y%m%dT%H%M%S"))
+                           t))
+            (rename-file temp full t)
+            full)
+        ;; No flag to clear: a successful rename leaves nothing at `temp\=',
+        ;; so the same guard covers both outcomes.
+        (when (file-exists-p temp) (delete-file temp))))))
 
 ;;; The AnkiWeb gate
 
@@ -392,10 +432,17 @@ question this gate asks."
 
 (defun emacs-anki-elisp-sync--ankiweb-p (endpoint)
   "Return non-nil when ENDPOINT names AnkiWeb.
-Matched on the host so a trailing slash or a different scheme is still
-AnkiWeb; comparing the whole string would let a spelling past the gate."
+
+Matched on the host, normalised, so a trailing slash, a different scheme, a
+port, credentials in the URL, or the trailing dot of a fully qualified name
+are all still AnkiWeb.  Comparing the spelling let `sync.ankiweb.net.\=' --
+the same host, resolving to the same addresses -- disable the gate with one
+character."
   (let ((host (url-host (url-generic-parse-url endpoint))))
-    (and host (string-equal-ignore-case host emacs-anki-elisp-sync--ankiweb-host))))
+    (and host
+         (string-equal-ignore-case
+          (replace-regexp-in-string "\\.+\\'" "" host)
+          emacs-anki-elisp-sync--ankiweb-host))))
 
 (defun emacs-anki-elisp-sync--assert-endpoint-usable ()
   "Signal unless the configured endpoint may be contacted.  Return t otherwise."

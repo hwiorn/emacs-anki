@@ -383,5 +383,199 @@ that has no certificate to check."
                                             (copy-sequence "body")))
     (should (equal seen '(:bound nil)))))
 
+;;; Defects the review found
+
+(ert-deftest emacs-anki-elisp-sync-test-gate-survives-host-spellings ()
+  "A trailing dot does not get past the gate.
+
+`sync.ankiweb.net.' is a fully qualified name for the same host and resolves
+to the same addresses.  Comparing the spelling let one character disable the
+gate entirely, which would have sent a real password to AnkiWeb over a
+protocol nobody had shown it accepts."
+  (dolist (endpoint '("https://sync.ankiweb.net/" "https://sync.ankiweb.net./"
+                      "https://SYNC.ANKIWEB.NET./" "https://sync.ankiweb.net.:443/"
+                      "https://user:pw@sync.ankiweb.net./"))
+    (let ((emacs-anki-sync-endpoint endpoint)
+          (emacs-anki-sync-ankiweb-verified nil))
+      (should-error (emacs-anki-elisp-sync--assert-endpoint-usable)
+                    :type 'emacs-anki-sync-failed))))
+
+(ert-deftest emacs-anki-elisp-sync-test-meta-must-carry-its-stamps ()
+  "A meta reply without the stamps the decision needs is refused.
+
+Without `mod' the comparison was nil against nil for a machine holding no
+collection, which came out as `no-changes' -- so the user with nothing was
+told there was nothing to fetch."
+  (let ((emacs-anki-elisp-sync--transport
+         (lambda (&rest _)
+           (cons 200 (format "{\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true}"
+                             (truncate (float-time)))))))
+    (let ((err (should-error (emacs-anki-elisp-sync-meta "K" "S")
+                             :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "mod" (format "%s" err))))))
+
+(ert-deftest emacs-anki-elisp-sync-test-download-keeps-the-previous-collection ()
+  "The collection being replaced is kept, so a wrong decision is recoverable.
+
+Every judgement ahead of this one can be wrong, and the operation has no
+undo.  Anki keeps a backup before a full download; so does this."
+  (let* ((bytes (emacs-anki-elisp-sync-test--schema-11-bytes))
+         (dir (make-temp-file "emacs-anki-backup" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'binary))
+            (write-region bytes nil path nil :silent))
+          (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+          (let ((kept (directory-files dir nil "\\.pre-sync-")))
+            (should kept)
+            ;; And what was kept is a collection, not a fragment.
+            (let ((db (sqlite-open (expand-file-name (car kept) dir))))
+              (unwind-protect
+                  (should (= (caar (sqlite-select db "select ver from col")) 11))
+                (sqlite-close db)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-download-stays-on-one-filesystem ()
+  "The temporary file is created beside the target even for a relative path.
+
+`file-name-directory' answers nil for a bare filename, which put the download
+in the system temporary directory.  The rename across filesystems is then a
+copy, and a copy that fails partway has already destroyed what was there --
+the exact failure the rename was chosen to avoid."
+  (let* ((dir (make-temp-file "emacs-anki-rel" t))
+         (default-directory (file-name-as-directory dir))
+         (bytes (emacs-anki-elisp-sync-test--schema-11-bytes))
+         (seen nil))
+    (unwind-protect
+        (cl-letf* ((real (symbol-function 'make-temp-file))
+                   ((symbol-function 'make-temp-file)
+                    (lambda (prefix &rest args)
+                      (setq seen prefix)
+                      (apply real prefix args)))
+                   ((symbol-function 'emacs-anki-elisp-sync--transport)
+                    (lambda (&rest _) (cons 200 bytes))))
+          (let ((emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+            (emacs-anki-elisp-sync-download "KEY" "SKEY" "collection.anki2"))
+          (should (file-name-absolute-p seen))
+          (should (string-prefix-p (expand-file-name dir) (expand-file-name seen))))
+      (delete-directory dir t))))
+
+;;; What the mutation survivors were hiding
+
+(ert-deftest emacs-anki-elisp-sync-test-failed-download-leaves-no-temporary ()
+  "A refused download leaves nothing behind beside the collection.
+Deleting the cleanup entirely left every test passing, so a failed sync could
+have littered a user's collection directory with partial downloads."
+  (let* ((dir (make-temp-file "emacs-anki-temp" t))
+         (path (expand-file-name "collection.anki2" dir))
+         ;; Valid SQLite, wrong schema: gets far enough to write the temporary
+         ;; file, then fails.  A non-SQLite body fails before that and cannot
+         ;; exercise the cleanup at all.
+         (bytes (let ((p18 (make-temp-file "s18" nil ".anki2")))
+                  (let ((db (sqlite-open p18)))
+                    (sqlite-execute db "create table col (id integer primary key, \
+mod integer, ver integer, ls integer)")
+                    (sqlite-execute db "insert into col values (1,42,18,0)")
+                    (sqlite-close db))
+                  (prog1 (with-temp-buffer
+                           (set-buffer-multibyte nil)
+                           (let ((coding-system-for-read 'binary))
+                             (insert-file-contents-literally p18))
+                           (buffer-substring-no-properties (point-min) (point-max)))
+                    (delete-file p18)))))
+    (unwind-protect
+        (let ((emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+          (should-error (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+                        :type 'emacs-anki-sync-failed)
+          (should-not (directory-files dir nil "\\`download-")))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-clock-check-is-symmetric-and-bounded ()
+  "The clock check catches a server behind as well as ahead, at the stated limit.
+
+Only a server 4000 seconds ahead was tested, so removing `abs' passed, and so
+did moving the limit from 300 to 3000 -- while the docstring and the message
+to the user both promise five minutes."
+  (cl-flet ((drift (seconds)
+              (let ((emacs-anki-elisp-sync--transport
+                     (lambda (&rest _)
+                       (cons 200 (format "{\"mod\":1,\"scm\":1,\"usn\":0,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":true,\"media_usn\":0}"
+                                         (+ (truncate (float-time)) seconds))))))
+                (condition-case err
+                    (progn (emacs-anki-elisp-sync-meta "K" "S") nil)
+                  (emacs-anki-sync-failed (format "%s" err))))))
+    ;; Behind, not only ahead.
+    (should (string-match-p "clock" (drift -4000)))
+    ;; Inside the limit, both directions.
+    (should-not (drift 290))
+    (should-not (drift -290))
+    ;; Outside it, just.
+    (should (string-match-p "clock" (drift 400)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-session-keys-differ ()
+  "Session keys are the length and alphabet the server expects, and vary.
+
+Nothing tested this, so a key of eight identical characters -- or an empty
+one, which the server rejects outright -- would have shipped, and the user
+would have seen the server's refusal with no hint that the cause was here."
+  (let ((keys (cl-loop repeat 20 collect (emacs-anki-elisp-sync-session-key))))
+    (dolist (key keys)
+      (should (= (length key) 8))
+      (should (string-match-p "\\`[a-zA-Z0-9]+\\'" key)))
+    ;; Twenty draws from 62^8 landing on one value would be a broken generator.
+    (should (> (length (delete-dups (copy-sequence keys))) 1))))
+
+(ert-deftest emacs-anki-elisp-sync-test-valid-sqlite-that-is-not-a-collection ()
+  "A well-formed SQLite file that is not a collection is refused by name.
+
+The magic-byte check and the schema check both reject the obvious cases, so
+weakening either left the suite green.  This case separates them: it passes
+the magic bytes and has to be caught by reading the collection."
+  (let* ((dir (make-temp-file "emacs-anki-sqlite" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (other (make-temp-file "other" nil ".db"))
+         (bytes (progn
+                  (let ((db (sqlite-open other)))
+                    (sqlite-execute db "create table unrelated (x integer)")
+                    (sqlite-close db))
+                  (with-temp-buffer
+                    (set-buffer-multibyte nil)
+                    (let ((coding-system-for-read 'binary))
+                      (insert-file-contents-literally other))
+                    (buffer-substring-no-properties (point-min) (point-max))))))
+    (unwind-protect
+        (let ((emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 bytes))))
+          (should (string-prefix-p "SQLite format 3" bytes))
+          (let ((err (should-error (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+                                   :type 'emacs-anki-sync-failed)))
+            (should (string-match-p "not a readable collection" (format "%s" err))))
+          (should-not (file-exists-p path)))
+      (delete-file other)
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-test-magic-check-earns-its-place ()
+  "A body that starts like SQLite but is not is refused before anything is written.
+
+Both the magic bytes and the schema read reject an HTML error page, so
+weakening either left the suite green.  This is the case only the magic check
+sees: the prefix is close enough to pass a loose comparison, and the message
+has to be the one about the reply not being a collection file -- naming the
+size, which is what tells a user their proxy returned something short."
+  (let* ((dir (make-temp-file "emacs-anki-magic" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (body "SQLite format 2\0 not really")
+         (emacs-anki-elisp-sync--transport (lambda (&rest _) (cons 200 body))))
+    (unwind-protect
+        (let ((err (should-error (emacs-anki-elisp-sync-download "KEY" "SKEY" path)
+                                 :type 'emacs-anki-sync-failed)))
+          (should (string-match-p "not a collection file" (format "%s" err)))
+          (should (string-match-p (number-to-string (length body))
+                                  (format "%s" err)))
+          ;; Refused before a temporary file was written for it.
+          (should-not (directory-files dir nil "\\`download-")))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here
