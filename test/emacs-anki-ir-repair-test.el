@@ -138,6 +138,37 @@ which is the state `emacs -Q' starts in."
           ;; And the heading line itself must not have been dragged in.
           (should-not (cl-some (lambda (q) (string-match-p "^\\*+ " q)) quoted)))))))
 
+(ert-deftest emacs-anki-ir-repair-test-split-reports-what-it-made ()
+  "Split reports extracts it actually created, not segments it considered.
+
+A heading with no body under it yields an empty segment, which is skipped.
+Counting candidates instead of results would claim extracts that do not
+exist, and on a pure outline would report success having made nothing."
+  (let ((calls 0) (said nil))
+    (cl-letf (((symbol-function 'emacs-anki-ir-extract) (lambda () (cl-incf calls)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Parent\n** Alpha\nalpha body\n** Empty\n** Gamma\ngamma body\n")
+        (goto-char (point-min))
+        (emacs-anki-ir-split)))
+    (should (= calls 2))
+    (should (string-match-p "2 extracts" said))))
+
+(ert-deftest emacs-anki-ir-repair-test-split-outline-makes-nothing ()
+  "An outline whose headings have no bodies produces nothing, and says so."
+  (let ((calls 0) (told nil))
+    (cl-letf (((symbol-function 'emacs-anki-ir-extract) (lambda () (cl-incf calls))))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Parent\n** Alpha\n** Beta\n")
+        (goto-char (point-min))
+        (condition-case err (emacs-anki-ir-split)
+          (user-error (setq told (error-message-string err))))))
+    (should (= calls 0))
+    (should told)))
+
 ;;; D4 — A-factor
 
 (ert-deftest emacs-anki-ir-repair-test-a-factor-tracks-priority ()

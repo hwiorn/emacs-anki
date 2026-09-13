@@ -974,7 +974,8 @@ their own equivalents."
       ;; is bound because `emacs-anki-ir-extract' gates on `use-region-p': with
       ;; the mode off it would reject the region this command just set, and tell
       ;; the user they had selected nothing.
-      (let ((transient-mark-mode t))
+      (let ((transient-mark-mode t)
+            (made 0))
         (dolist (region (reverse regions))
           (goto-char (car region))
           ;; The Org backend reports the start of each child heading, so the
@@ -983,11 +984,16 @@ their own equivalents."
           ;; extract already becomes a child of that heading.  Take the body.
           (when (and (derived-mode-p 'org-mode) (org-at-heading-p))
             (forward-line 1))
+          ;; A heading with nothing under it leaves an empty segment.  Skip it,
+          ;; and count only what was really made: reporting the candidates
+          ;; would claim extracts that do not exist.
           (when (< (point) (cdr region))
             (push-mark (cdr region) t t)
-            (emacs-anki-ir-extract))))
-      (message "Split created %d extract%s"
-               (length regions) (if (= (length regions) 1) "" "s")))))
+            (emacs-anki-ir-extract)
+            (cl-incf made)))
+        (when (zerop made)
+          (user-error "Every split segment was empty; no extract created"))
+        (message "Split created %d extract%s" made (if (= made 1) "" "s"))))))
 
 (defun emacs-anki-ir-read-point (force)
   "Set read-point at cursor, or jump to existing read-point.

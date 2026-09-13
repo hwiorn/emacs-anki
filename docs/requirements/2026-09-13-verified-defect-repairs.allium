@@ -85,6 +85,8 @@ default no-silent-repair: any repaired path encounters input it cannot interpret
 #                                   (runs the real extract, no mock between split and org)
 #                                 emacs-anki-ir-repair-test-split-regions-* (4 tests)
 # ✓ reports-absence               emacs-anki-ir-repair-test-split-reports-absence
+#                                 emacs-anki-ir-repair-test-split-outline-makes-nothing
+#                                 emacs-anki-ir-repair-test-split-reports-what-it-made
 # ✓ refuses-unsupported-backend   emacs-anki-ir-repair-test-split-refuses-unsupported-backend
 #                                 emacs-anki-ir-repair-test-split-refuses-backend-without-method
 # ✓ persists-a-factor             emacs-anki-ir-repair-test-good-persists-a-factor
@@ -95,7 +97,7 @@ default no-silent-repair: any repaired path encounters input it cannot interpret
 # ✓ no-silent-repair              covered by declares-coordinate-space, reports-absence,
 #                                 refuses-unsupported-backend
 #
-# Suite after repair: 390 tests, 0 unexpected (was 367). Byte-compile: no errors.
+# Suite after repair: 392 tests, 0 unexpected (was 367). Byte-compile: no errors.
 #
 # Review 2026-09-13 (GStack, independent): REQUEST CHANGES, both items fixed here.
 #   BLOCKER  the AnkiWeb probe printed the password in a backtrace when the
@@ -104,3 +106,10 @@ default no-silent-repair: any repaired path encounters input it cannot interpret
 #   MAJOR    this contract had no rule for notes earlier emacs-anki wrote, and
 #            the new oi reading turned every one of their hide-one notes into
 #            hide-all. Rule reads-legacy-emacs-anki-mode added above.
+#
+# Re-review 2026-09-13: APPROVED. Both items reproduced as fixed, and the
+# legacy-marker premise was checked against the Anki 26.8.1 tree rather than
+# taken on trust. It found one defect the first round of fixes introduced:
+# split reported the segments it considered instead of the extracts it made,
+# so an outline with no bodies reported success having created nothing. Fixed
+# under no-silent-repair, which is the rule it broke.
