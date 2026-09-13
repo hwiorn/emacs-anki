@@ -66,7 +66,7 @@ which the caller caches and resolves media against."
 
 ;;; Reads
 
-(defun emacs-anki-native--config-get ()
+(defun emacs-anki-native--config-get (_args)
   "Answer `config_get' in the shape the bridge uses."
   (let* ((db (emacs-anki-native--db))
          (conf (emacs-anki-native-db-config db))
@@ -78,7 +78,7 @@ which the caller caches and resolves media against."
                            ""))
       (collectionPath . ,(emacs-anki-native-db-path db)))))
 
-(defun emacs-anki-native--deck-tree-flat ()
+(defun emacs-anki-native--deck-tree-flat (_args)
   "Answer `deck_tree_flat' in the shape the deck table reads.
 
 Counts are measured from the cards table, and a parent deck's include its
@@ -105,7 +105,7 @@ here."
           (sqlite-select (emacs-anki-native-db-handle (emacs-anki-native--db))
                          "select id, ease, lastIvl, type from revlog order by id")))
 
-(defun emacs-anki-native--stats-report ()
+(defun emacs-anki-native--stats-report (_args)
   "Answer `stats_report' from the review log.
 
 The bridge returns a page Anki rendered.  This backend has no Anki to render
@@ -128,13 +128,14 @@ question the rendered page cannot be asked: what the mature retention is."
 
 (defconst emacs-anki-native--implemented
   '(("bridge_ping" . emacs-anki-native--ping)
+    ("browser_search" . emacs-anki-native--browser-search)
     ("config_get" . emacs-anki-native--config-get)
     ("deck_tree_flat" . emacs-anki-native--deck-tree-flat)
     ("stats_report" . emacs-anki-native--stats-report))
   "API names this backend serves, and the function that serves each.
 Everything else in the contract refuses until it is added here.")
 
-(defun emacs-anki-native--ping ()
+(defun emacs-anki-native--ping (_args)
   "Answer the health check without touching a collection."
   t)
 
@@ -150,14 +151,165 @@ whether to offer a command needs to know what works now, not what is planned."
 
 Signals `emacs-anki-unsupported' naming API when this backend does not serve
 it, whether because it never will or because it does not yet."
-  (ignore args timeout)
+  (ignore timeout)
   (let ((handler (cdr (assoc api emacs-anki-native--implemented))))
     (unless handler
       (signal 'emacs-anki-unsupported
               (list api (if (emacs-anki-backend-supports-p api 'emacs-anki)
                             "not implemented in the pure Emacs backend yet"
                           "not available in the pure Emacs backend"))))
-    (funcall handler)))
+    (funcall handler args)))
+
+;;; Search
+
+(defconst emacs-anki-native--search-states
+  ;; Anki's own definitions, from rslib's search compiler: `new', `learn' and
+  ;; `review' ask about the card's type, while `suspended' and `buried' ask
+  ;; about the queue it currently sits in.  The two are not interchangeable --
+  ;; a review card that was suspended still has type 2 -- so each term uses
+  ;; the column Anki uses for it.
+  '(("new" . "c.type = 0")
+    ("learn" . "c.type in (1, 3)")
+    ("review" . "c.type = 2")
+    ("suspended" . "c.queue = -1")
+    ("buried" . "c.queue in (-2, -3)"))
+  "Card states this backend compiles, and the condition each becomes.")
+
+(defun emacs-anki-native--search-refuse (term)
+  "Refuse search TERM by name.
+
+Named rather than dropped.  A dropped term answers a different question than
+the one asked and reports it as success: the caller gets a plausible result
+set with no way to tell it is the wrong one."
+  (signal 'emacs-anki-unsupported
+          (list "browser_search"
+                (format "the pure Emacs backend cannot compile `%s' in a search"
+                        term))))
+
+(defun emacs-anki-native--search-escape (text)
+  "Escape TEXT for use inside a SQL LIKE pattern.
+Without this a tag or word containing % or _ would match more than itself."
+  (replace-regexp-in-string "[\\%_]" "\\\\\\&" text))
+
+(defun emacs-anki-native--search-tokens (query)
+  "Split QUERY into terms, keeping double-quoted runs whole.
+
+A quoted phrase split on its spaces would quietly become several independent
+terms and match fewer notes than were asked for, so quoting is honoured here.
+An unclosed quote is refused rather than guessed at."
+  (let ((tokens nil) (current nil) (quoted nil) (i 0) (n (length query)))
+    (while (< i n)
+      (let ((ch (aref query i)))
+        (cond
+         ((eq ch ?\")
+          (setq quoted (not quoted))
+          (unless current (setq current "")))
+         ((and (memq ch '(?\s ?\t ?\n)) (not quoted))
+          (when current (push current tokens) (setq current nil)))
+         (t (setq current (concat (or current "") (char-to-string ch))))))
+      (cl-incf i))
+    (when quoted
+      (emacs-anki-native--search-refuse (concat "\"" (or current ""))))
+    (when current (push current tokens))
+    (nreverse tokens)))
+
+(defun emacs-anki-native--search-deck-ids (db name)
+  "Return the id of the deck called NAME in DB and of every deck beneath it.
+
+Anki matches a deck term against the whole subtree, so `deck:JP' finds cards
+filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
+  (let ((want (downcase name)) (ids nil))
+    (dolist (entry (emacs-anki-native-db-decks db))
+      (let ((deck-name (downcase (or (alist-get 'name (cdr entry)) ""))))
+        (when (or (equal deck-name want)
+                  (string-prefix-p (concat want "::") deck-name))
+          (push (alist-get 'id (cdr entry)) ids))))
+    ids))
+
+(defun emacs-anki-native--search-term (db term)
+  "Compile one search TERM against DB into a (SQL . PARAMS) cons."
+  (cond
+   ((string-prefix-p "deck:" term)
+    (let ((ids (emacs-anki-native--search-deck-ids db (substring term 5))))
+      ;; A name no deck has is an empty result rather than an error: asking
+      ;; whether a deck holds anything is a reasonable thing to ask.
+      (if ids
+          (cons (format "c.did in (%s)" (mapconcat #'number-to-string ids ", "))
+                nil)
+        (cons "0" nil))))
+   ((string-prefix-p "tag:" term)
+    ;; Schema 11 stores tags space-padded on both sides.  Matching with those
+    ;; spaces included is what keeps `tag:kan' from matching `kanji'.
+    (cons "n.tags like ? escape '\\'"
+          (list (format "%% %s %%"
+                        (emacs-anki-native--search-escape (substring term 4))))))
+   ((string-prefix-p "is:" term)
+    (let* ((state (substring term 3))
+           (condition (cdr (assoc state emacs-anki-native--search-states))))
+      (cond
+       (condition (cons condition nil))
+       ((equal state "due")
+        (cons "((c.queue in (2, 3) and c.due <= ?) or (c.queue = 1 and c.due <= ?))"
+              (list (emacs-anki-native-db-today db)
+                    (emacs-anki-native-db-learn-cutoff db))))
+       (t (emacs-anki-native--search-refuse term)))))
+   ((string-match-p ":" term)
+    (emacs-anki-native--search-refuse term))
+   (t
+    (cons "n.flds like ? escape '\\'"
+          (list (format "%%%s%%" (emacs-anki-native--search-escape term)))))))
+
+(defun emacs-anki-native--compile-query (db query)
+  "Compile QUERY against DB into a (SQL . PARAMS) cons for the where clause.
+
+Terms are joined with AND, as Anki joins them, and a term may be negated with
+a leading `-'.  Anything this backend cannot compile is refused by name."
+  (let ((clauses nil) (params nil))
+    (dolist (token (emacs-anki-native--search-tokens (or query "")))
+      (let* ((negated (and (> (length token) 1) (string-prefix-p "-" token)))
+             (body (if negated (substring token 1) token))
+             (compiled (emacs-anki-native--search-term db body)))
+        (push (if negated (format "not (%s)" (car compiled)) (car compiled))
+              clauses)
+        (setq params (append params (cdr compiled)))))
+    (cons (if clauses (mapconcat #'identity (nreverse clauses) " and ") "1")
+          params)))
+
+(defun emacs-anki-native--browser-search (args)
+  "Answer `browser_search' for ARGS in the shape the browser reads.
+
+`total' counts every match and the rows are the requested page of them, as
+the bridge does, so a browser paging through a large result sees the same
+numbers under either backend."
+  (let* ((db (emacs-anki-native--db))
+         (handle (emacs-anki-native-db-handle db))
+         (compiled (emacs-anki-native--compile-query db (alist-get 'query args)))
+         (offset (or (alist-get 'offset args) 0))
+         (limit (or (alist-get 'limit args) 200))
+         (total (or (caar (sqlite-select
+                           handle
+                           (format "select count(*) from cards c \
+join notes n on n.id = c.nid where %s" (car compiled))
+                           (cdr compiled)))
+                    0))
+         (rows (sqlite-select
+                handle
+                (format "select c.id, c.nid, c.did, c.queue, c.due, n.flds \
+from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset ?"
+                        (car compiled))
+                (append (cdr compiled) (list limit offset)))))
+    `((total . ,total)
+      (rows . ,(mapcar
+                (lambda (row)
+                  `((cardId . ,(nth 0 row))
+                    (noteId . ,(nth 1 row))
+                    (deck . ,(or (alist-get 'name
+                                            (emacs-anki-native-db-deck db (nth 2 row)))
+                                 ""))
+                    (front . ,(car (split-string (or (nth 5 row) "") "\037")))
+                    (queue . ,(nth 3 row))
+                    (due . ,(nth 4 row))))
+                rows)))))
 
 (provide 'emacs-anki-native)
 ;;; emacs-anki-native.el ends here

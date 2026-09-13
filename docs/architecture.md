@@ -110,9 +110,9 @@ Changing the backend releases whatever the previous one held, and the bridge
 process starts only when the bridge is selected.
 
 The native backend keeps an Anki **schema 11** collection in Emacs's built-in
-SQLite. It serves 4 of the 47 API names the bridge dispatches -- `bridge_ping`,
-`config_get`, `deck_tree_flat` and `stats_report` -- and refuses the rest by
-name; `emacs-anki-backend-supports-p` answers about what works today, not what
+SQLite. It serves 5 of the 47 API names the bridge dispatches -- `bridge_ping`,
+`config_get`, `deck_tree_flat`, `stats_report` and `browser_search` -- and
+refuses the rest by name; `emacs-anki-backend-supports-p` answers about what works today, not what
 is planned, so the dashboard only offers what will succeed. Sync is still to
 come, over the legacy multipart path, which needs neither zstd nor protobuf.
 Rationale, evidence and phasing are in

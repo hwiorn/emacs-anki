@@ -269,5 +269,138 @@ values (?,1,-1,?,0,?,2500,1000,?)"
               (emacs-anki-native-close))))
       (delete-file path))))
 
+(defun emacs-anki-native-test--add-notes (path did specs)
+  "Insert a note and its card into PATH\='s deck DID for each of SPECS.
+Each spec is (FRONT TAGS QUEUE), where TAGS is a list of tag names.  Schema 11
+joins fields with U+001F and stores tags space-padded on both sides, which is
+what `tag:\=' has to match against."
+  (let* ((db (sqlite-open path))
+         ;; Continue from whatever is already there: a test that fills two
+         ;; decks calls this twice, and restarting the ids would collide.
+         (id (max 9000 (or (caar (sqlite-select db "select max(id) from notes")) 0))))
+    (dolist (spec specs)
+      (cl-incf id)
+      (let ((front (nth 0 spec))
+            (tags (nth 1 spec))
+            (queue (nth 2 spec)))
+        (sqlite-execute
+         db "insert into notes (id,guid,mid,mod,usn,tags,flds,sfld,csum,flags,data) \
+values (?,?,7,0,-1,?,?,?,0,0,'')"
+         (list id (format "g%d" id)
+               (if tags (concat " " (string-join tags " ") " ") "")
+               (concat front "\x1f" "back")
+               front))
+        (sqlite-execute
+         db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,0,0,2500,0,0,0,0,0,0,'')"
+         (list id id did queue))))
+    (sqlite-close db)))
+
+(defmacro emacs-anki-native-test--searching (path &rest body)
+  "Run BODY with the native backend serving the collection at PATH."
+  (declare (indent 1))
+  `(let ((emacs-anki-native--db nil)
+         (emacs-anki-collection-path ,path))
+     (unwind-protect (progn ,@body)
+       (emacs-anki-native-close))))
+
+(ert-deftest emacs-anki-native-test-search-filters-by-deck ()
+  "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-notes path 2 '(("core one" nil 0)
+                                                      ("core two" nil 0)))
+          (emacs-anki-native-test--add-notes path 1 '(("elsewhere" nil 0)))
+          (emacs-anki-native-test--searching path
+            (let ((result (emacs-anki-native-dispatch
+                           "browser_search" '((query . "deck:JP::Core")))))
+              (should (= (alist-get 'total result) 2))
+              (should (equal (sort (mapcar (lambda (r) (alist-get 'front r))
+                                           (alist-get 'rows result))
+                                   #'string<)
+                             '("core one" "core two"))))
+            ;; The parent selects the child too; a deck with no cards of its
+            ;; own would otherwise look empty while holding a full subtree.
+            (should (= (alist-get 'total (emacs-anki-native-dispatch
+                                          "browser_search" '((query . "deck:JP"))))
+                       2))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-search-filters-by-tag-and-text ()
+  "`tag:\=', bare text and negation each narrow the result."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-notes
+           path 2 '(("kanji card" ("kanji" "jp") 0)
+                    ("vocab card" ("vocab") 0)
+                    ("kanji extra" ("kanji") 0)))
+          (emacs-anki-native-test--searching path
+            (let ((tagged (emacs-anki-native-dispatch
+                           "browser_search" '((query . "tag:kanji")))))
+              (should (= (alist-get 'total tagged) 2)))
+            ;; A tag that is a prefix of another must not match it.
+            (should (= (alist-get 'total (emacs-anki-native-dispatch
+                                          "browser_search" '((query . "tag:kan"))))
+                       0))
+            (should (= (alist-get 'total (emacs-anki-native-dispatch
+                                          "browser_search" '((query . "vocab"))))
+                       1))
+            (should (= (alist-get 'total (emacs-anki-native-dispatch
+                                          "browser_search" '((query . "-tag:kanji"))))
+                       1))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-search-row-shape-matches-the-bridge ()
+  "A row carries the field names the browser reads, whichever backend answered."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-notes path 2 '(("only" nil 0)))
+          (emacs-anki-native-test--searching path
+            (let ((row (car (alist-get 'rows (emacs-anki-native-dispatch
+                                              "browser_search" '((query . "")))))))
+              (dolist (field '(cardId noteId deck front queue due))
+                (should (assq field row)))
+              (should (equal (alist-get 'deck row) "JP::Core"))
+              (should (equal (alist-get 'front row) "only"))
+              (should (integerp (alist-get 'cardId row))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-search-refuses-what-it-cannot-compile ()
+  "An unsupported search term is named and refused, not silently dropped.
+
+Dropping `prop:lapses>7\=' would answer a different question than the one
+asked and report it as success -- the caller sees a plausible result set and
+has no way to tell it is the wrong one."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-notes path 2 '(("only" nil 0)))
+          (emacs-anki-native-test--searching path
+            (let ((err (should-error
+                        (emacs-anki-native-dispatch
+                         "browser_search" '((query . "deck:JP prop:lapses>7")))
+                        :type 'emacs-anki-unsupported)))
+              (should (cl-some (lambda (part)
+                                 (and (stringp part) (string-match-p "prop:" part)))
+                               (cdr err))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-search-limits-and-offsets ()
+  "`limit\=' and `offset\=' page the rows while `total\=' stays the whole count."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-notes
+           path 2 '(("a" nil 0) ("b" nil 0) ("c" nil 0)))
+          (emacs-anki-native-test--searching path
+            (let ((page (emacs-anki-native-dispatch
+                         "browser_search" '((query . "") (offset . 1) (limit . 1)))))
+              (should (= (alist-get 'total page) 3))
+              (should (= (length (alist-get 'rows page)) 1)))))
+      (delete-file path))))
+
 (provide 'emacs-anki-native-test)
 ;;; emacs-anki-native-test.el ends here

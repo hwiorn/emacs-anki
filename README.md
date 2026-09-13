@@ -263,10 +263,19 @@ Requirements.
 
 The pure Emacs backend needs no Python and no Anki installation. It reads a
 collection with Emacs 29's built-in SQLite, and it owns **schema 11** -- the
-format the legacy AnkiWeb sync path hands back. Set
-`emacs-anki-collection-path` for it: unlike the bridge, it cannot discover a
-collection on its own, because discovery means reading Anki's own profile
-database.
+format the legacy AnkiWeb sync path hands back.
+
+**It cannot yet obtain a collection of its own.** That sync path is designed
+but not implemented: `sync_start` and `sync_run` are refused. So this backend
+is usable today only by someone who already has a schema-11 `.anki2` file from
+somewhere else. Until sync lands, it does not yet meet the goal it exists for
+-- running Anki where Anki cannot be installed.
+
+Set `emacs-anki-collection-path` for it: unlike the bridge, it cannot discover
+a collection on its own, because discovery means reading Anki's own profile
+database. **Set `emacs-anki-backend` first.** The default backend is the
+bridge, and pointing the bridge at a schema-11 file upgrades that file to
+schema 18 permanently -- destroying the one thing this backend can read.
 
 Two limits worth knowing before switching:
 
@@ -276,10 +285,15 @@ Two limits worth knowing before switching:
   to schema 18 permanently**, and the Emacs backend then refuses it. There is no
   way back for that file.
 
-It currently serves 4 of the 47 API names the bridge dispatches: `bridge_ping`,
-`config_get`, `deck_tree_flat` and `stats_report`. Every other operation is
-refused by name rather than answered with something empty; studying, browsing
-and syncing still need the bridge.
+It currently serves 5 of the 47 API names the bridge dispatches: `bridge_ping`,
+`config_get`, `deck_tree_flat`, `stats_report` and `browser_search`. Every
+other operation is refused by name rather than answered with something empty;
+studying, editing and syncing still need the bridge.
+
+Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
+`-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
+among them, by naming the term. A term it cannot compile is never dropped: a
+dropped term answers a different question and reports it as success.
 
 Deck counts match Anki's in one way and differ in another, and both matter when
 reading the table:

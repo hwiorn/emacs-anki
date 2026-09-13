@@ -204,6 +204,45 @@ declined here rather than half-rendered.
 - [ ] Implement note type and ordering.
 - [ ] Commit `feat(palace): ordered loci with explicit binding`
 
+## Task 12: Image Occlusion masks proposed by an LLM
+
+The user asked for this by name, and it is the one requested item that had a
+design document but no place in any plan. Recorded here rather than left to be
+remembered.
+
+**Spec:** `docs/research/2026-09-13-image-occlusion-llm-design.md` (a full ADR:
+backend contract, provider comparison, cost and privacy, fallback, integration
+points, config variables, file list).
+
+The design's own conclusion is that the LLM must not be trusted with
+coordinates -- OCR finds the boxes, the model decides what is worth hiding --
+but it records that judgment as unmeasured. So the first step is the
+measurement, not the code.
+
+- [ ] **Step 0 (gate): measure before committing to the design.** 10-20 real
+      images from this project's own material, `ocr+llm` against `llm` alone,
+      compared by IoU. If the model grounds coordinates better than assumed,
+      the ADR's central recommendation is wrong and the design changes before
+      anything is built. Record the numbers in the research document.
+- [ ] **Prerequisites** named by the ADR, each already a known defect or gap:
+      the `display-graphic-p` guard on `image-type-available-p`, and a README
+      Image Occlusion section. (The two parsing defects it also lists were
+      repaired in `51738a9`.)
+- [ ] **Allium first:** `docs/requirements/2026-09-13-image-occlusion-llm.allium`.
+      Behaviour that sends a user's images to a third party is exactly the kind
+      this project writes a contract for. `emacs-anki-io-llm-enabled` defaults
+      to nil and nothing leaves the machine until it is set.
+- [ ] Tests with a stub backend, so the whole pipeline -- parsing, clamping,
+      normalise round-trip, IoU, area filter, reading-order sort, OCR TSV --
+      is verified without a network.
+- [ ] Implement `lisp/emacs-anki-io-llm.el` (backend contract + 4 backends) and
+      `lisp/emacs-anki-io-review.el` (the proposal review buffer, which the
+      OCR-only strategy needs too).
+- [ ] Commit `feat(io): propose occlusion masks, with the user approving each`
+
+**Not started.** The gate above is deliberate: building on an unmeasured
+assumption is how the read-parity error happened.
+
 ## Declined, with reasons
 
 | Candidate | Why not |

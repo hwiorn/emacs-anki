@@ -161,6 +161,17 @@ for review and day-learning queues are day numbers relative to it."
                  0)))
     (floor (- (float-time) crt) 86400)))
 
+(defun emacs-anki-native-db-learn-cutoff (db)
+  "Return the wall-clock second up to which a queue-1 card counts as due in DB.
+
+Anki treats a learning card coming up within `collapseTime\=' as due now, so a
+session is not left waiting on a card a few minutes out.  Defined once because
+both the deck counts and `is:due\=' in search have to agree about it."
+  (let ((conf (emacs-anki-native-db-config db)))
+    (+ (truncate (float-time))
+       (or (alist-get 'collapseTime conf)
+           emacs-anki-native-db-default-collapse-time))))
+
 (defun emacs-anki-native-db-due-counts (db)
   "Return due counts per deck id, as an alist of id to a plist.
 
@@ -179,10 +190,7 @@ deck's configured daily limit, which this does not do, so a deck over its
 limit reports more here than the bridge would."
   (let* ((handle (emacs-anki-native-db-handle db))
          (today (emacs-anki-native-db-today db))
-         (conf (emacs-anki-native-db-config db))
-         (collapse (or (alist-get 'collapseTime conf)
-                       emacs-anki-native-db-default-collapse-time))
-         (cutoff (+ (truncate (float-time)) collapse))
+         (cutoff (emacs-anki-native-db-learn-cutoff db))
          (counts (make-hash-table :test #'eql)))
     (cl-flet ((bump (rows key)
                 (dolist (row rows)

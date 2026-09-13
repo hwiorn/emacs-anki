@@ -241,10 +241,15 @@ Anki's query language is large. This task implements `deck:`, `tag:`, `is:`, `-`
 bare text, and **refuses** anything else by naming the unsupported term rather than
 silently returning a wrong result set.
 
-- [ ] Test that a supported query returns the right ids, and that `prop:lapses>7`
+**Done.** `deck:`, `tag:`, `is:`, `-` negation, quoted phrases and bare text
+compile; `is:` states follow rslib's own split between `type` and `queue`.
+Anything else -- `prop:`, `re:`, `added:`, an unclosed quote -- is refused by
+name.
+
+- [x] Test that a supported query returns the right ids, and that `prop:lapses>7`
       raises `emacs-anki-unsupported` naming `prop:`.
-- [ ] Implement the compiler for the supported subset.
-- [ ] Commit `feat(native): compile the query subset it can answer, refuse the rest`
+- [x] Implement the compiler for the supported subset.
+- [x] Commit `feat(native): compile the query subset it can answer, refuse the rest`
 
 ### Review gate
 
@@ -307,5 +312,4 @@ Run the probe, record the verdict here, then plan Phase 3.
 - `study_undo` needs an undo stack the bridge gets from the Anki library.
 - `export_file` and `import_file` need zip, which Emacs cannot write. External binary
   or permanently unsupported on this backend.
-- `stats_report` returns Anki's rendered HTML today. The native path needs its own
-  aggregation, which the addon plan's statistics task builds first.
+- `note_update` and the rest of note CRUD wait on Phase 5; the backend reads only.

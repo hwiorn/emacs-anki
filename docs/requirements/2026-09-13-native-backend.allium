@@ -77,6 +77,12 @@ entity NativeBackend states-count-divergence: due counts reported → any rule t
 
 entity NativeBackend parent-counts-include-descendants: deck due counts reported for a deck with children → the counts include what is due beneath it, as the bridge's do
 
+# --- search -----------------------------------------------------------------
+
+entity NativeBackend compiles-or-refuses-search: a search term the backend cannot compile → the term is named and the search refuses, rather than the term being dropped and a result returned
+
+entity NativeBackend search-scopes-deck-subtree: search names a deck → cards in decks beneath it are included, as Anki's own deck term does
+
 # --- sync -------------------------------------------------------------------
 
 entity NativeSync refuses-unverified-server: sync requested AND the server has not been shown to accept the legacy protocol → user told to run the verification probe first, and nothing is sent
@@ -91,7 +97,7 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 
 # --- validation, 2026-09-13 --------------------------------------------------
 #
-# Suite: 449 tests, 0 unexpected, in one Emacs process.  Byte-compile: clean.
+# Suite: 454 tests, 0 unexpected, in one Emacs process.  Byte-compile: clean.
 # The one-process figure is the honest one: three test files used to share a
 # fixture by requiring each other, so they could not be loaded together and
 # per-file totals counted the shared tests more than once.  The fixture now
@@ -103,6 +109,8 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 # ✓ bridge-starts-only-for-its-own-backend
 #                                      emacs-anki-backend-wiring-test-* (home, sync-start)
 # ✓ serves-the-configured-collection    emacs-anki-native-test-refuses-foreign-collection
+# ✓ compiles-or-refuses-search         emacs-anki-native-test-search-refuses-what-it-cannot-compile
+# ✓ search-scopes-deck-subtree         emacs-anki-native-test-search-filters-by-deck
 #
 # Rules covering writes and sync are unvalidated because neither is implemented.
 # They are listed above as the contract for that work, not as claims about it.
