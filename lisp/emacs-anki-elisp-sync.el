@@ -152,6 +152,12 @@ Indirect so the protocol can be tested without a server.  The shapes on the
 wire are fixed by Anki's source; a test that needs a network is a test that
 gets skipped.")
 
+(defun emacs-anki-elisp-sync-endpoint-url (method)
+  "Return the URL for sync METHOD on the configured endpoint.
+Shared with the probe script so the two cannot build different URLs for the
+same call."
+  (concat (file-name-as-directory emacs-anki-sync-endpoint) "sync/" method))
+
 (defun emacs-anki-elisp-sync--post (method vars payload)
   "Send PAYLOAD to sync METHOD with form VARS.  Return the reply body.
 
@@ -159,8 +165,7 @@ Signals `emacs-anki-sync-failed' carrying the server's own words when the
 server refuses -- contract rule `reports-refusal-reason' -- and a distinct
 message when nothing was reached at all, because a user told the server
 refused would go looking at their account instead of their network."
-  (let* ((url (concat (file-name-as-directory emacs-anki-sync-endpoint)
-                      "sync/" method))
+  (let* ((url (emacs-anki-elisp-sync-endpoint-url method))
          (result (funcall emacs-anki-elisp-sync--transport
                           url (emacs-anki-elisp-sync--multipart vars payload)))
          (status (car result))

@@ -245,8 +245,7 @@ made here")))
 has to be chosen over the other.  The pure Emacs backend cannot upload yet; to \
 take the server's copy and lose local changes, move the collection aside and \
 sync again")))
-      (_ (signal 'emacs-anki-sync-failed
-                 (list (format "Unexpected sync decision %S" decision)))))))
+)))
 
 ;;; Dispatch
 

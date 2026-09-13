@@ -14,8 +14,10 @@
 ;;     -c 'from anki.syncserver import run_sync_server; run_sync_server()'
 ;;
 ;; and the endpoint in EMACS_ANKI_TEST_SYNC_ENDPOINT.  With no server they
-;; skip, so the suite stays green offline -- but a skipped run does not
-;; satisfy the plan's review gate.  No AnkiWeb account is involved: the
+;; skip, so the suite stays green offline.  A skipped run is not evidence, so
+;; set EMACS_ANKI_REQUIRE_LIVE_SYNC as well when running the review gate:
+;; these then fail rather than skip, and "the gate ran" becomes checkable
+;; instead of being a sentence in a commit message.  No AnkiWeb account is involved: the
 ;; credentials are the throwaway pair the local server was started with.
 
 ;;; Code:
@@ -38,10 +40,17 @@
     (and v (not (string-empty-p v)) v)))
 
 (defmacro emacs-anki-elisp-sync-live-test--with (&rest body)
-  "Run BODY against the configured test server, or skip."
+  "Run BODY against the configured test server, or skip.
+
+With EMACS_ANKI_REQUIRE_LIVE_SYNC set, a missing server fails instead of
+skipping.  A skipped test is green, which makes this file useless as a
+release gate unless something can insist it actually ran -- and there is no
+CI here to insist on its own."
   (declare (indent 0))
   `(let ((endpoint (emacs-anki-elisp-sync-live-test--endpoint)))
-     (skip-unless endpoint)
+     (if (getenv "EMACS_ANKI_REQUIRE_LIVE_SYNC")
+         (should endpoint)
+       (skip-unless endpoint))
      (let ((emacs-anki-sync-endpoint endpoint))
        ,@body)))
 

@@ -79,7 +79,7 @@ body, kills the reply buffer on every path, and lets no error escape carrying
 the request in its frames."
   (let ((emacs-anki-sync-endpoint verify-ankiweb--base))
     (funcall emacs-anki-elisp-sync--transport
-             (concat (file-name-as-directory verify-ankiweb--base) "sync/" method)
+             (emacs-anki-elisp-sync-endpoint-url method)
              (emacs-anki-elisp-sync--multipart vars payload))))
 
 (defun verify-ankiweb--credentials ()
@@ -90,9 +90,13 @@ the request in its frames."
                    (getenv "EMACS_ANKI_VERIFY_USER")
                    (read-string "AnkiWeb email: ")))
          (secret (plist-get found :secret))
-         (pass (cond ((functionp secret) (funcall secret))
-                     (secret secret)
-                     (t (read-passwd "AnkiWeb password (not stored, not echoed): ")))))
+         ;; Copied before it is handed on.  An auth-source secret can be the
+         ;; very string auth-source keeps in its own cache, and clearing that
+         ;; in place would break every other consumer in this Emacs.
+         (pass (copy-sequence
+                (cond ((functionp secret) (funcall secret))
+                      (secret secret)
+                      (t (read-passwd "AnkiWeb password (not stored, not echoed): "))))))
     (when found
       (message "Using credentials from auth-source for %s" user))
     (cons user pass)))
@@ -154,7 +158,10 @@ the request in its frames."
              (body (cdr res))
              (meta (and (= status 200)
                         (condition-case nil
-                            (json-parse-string body :object-type 'alist)
+                            ;; Same false convention as the backend, so `cont'
+                            ;; means the same thing in both.
+                            (json-parse-string body :object-type 'alist
+                                               :null-object nil :false-object nil)
                           (error nil)))))
         (verify-ankiweb--report "meta (protocol call)" meta
                                 (if meta "server answered"
@@ -164,7 +171,7 @@ the request in its frames."
           (princ (format "\n  server reported: scm=%s usn=%s mod=%s cont=%s\n"
                          (alist-get 'scm meta) (alist-get 'usn meta)
                          (alist-get 'mod meta) (alist-get 'cont meta)))
-          (when (eq (alist-get 'cont meta) :false)
+          (unless (alist-get 'cont meta)
             (princ (format "  server refused to continue: %s\n"
                            (or (alist-get 'msg meta) "no reason given")))
             (setq verdict 'refused)))))

@@ -164,9 +164,21 @@ in Emacs, refreshed by downloading again. Not yet a two-way sync.
 ## Review gate
 
 After Task 4 and again after Task 6: full suite, byte-compile, and the live
-test against a local reference server started as shown above. The live file
-skips itself when nothing is listening, so the suite stays green offline, but
-the gate is not satisfied by a skipped run -- start the server.
+test against a local reference server started as shown above.
+
+The live file skips itself when nothing is listening, so the suite stays green
+offline. A skipped run is not evidence, and "start the server" written in a
+plan enforces nothing, so the gate is run with both variables set:
+
+```bash
+EMACS_ANKI_REQUIRE_LIVE_SYNC=1 \
+EMACS_ANKI_TEST_SYNC_ENDPOINT=http://127.0.0.1:28451/ \
+  emacs -Q --batch -L lisp -L test -l ert $(for f in test/*-test.el; do \
+    printf ' -l %s' "$f"; done) -f ert-run-tests-batch-and-exit
+```
+
+With the first variable set the live tests fail rather than skip when no
+server answers, so a green run proves the gate actually ran.
 
 ## Known gaps
 
