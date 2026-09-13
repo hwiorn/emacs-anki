@@ -19,7 +19,6 @@
 (require 'emacs-anki-backend)
 (require 'emacs-anki-native-db)
 
-(declare-function emacs-anki--collection-path "emacs-anki" ())
 (defvar emacs-anki-collection-path)
 
 (defvar emacs-anki-native--db nil
@@ -41,11 +40,20 @@ cannot discover a collection on its own"))
     path))
 
 (defun emacs-anki-native--db ()
-  "Return the open collection, opening it if needed."
-  (unless (and emacs-anki-native--db
-               (emacs-anki-native-db-handle emacs-anki-native--db))
-    (setq emacs-anki-native--db
-          (emacs-anki-native-db-open (emacs-anki-native--collection-path))))
+  "Return the collection named by the configuration, opening it if needed.
+
+The held path is compared, not merely its existence.  Keeping a handle open
+after the configured path changed would answer questions about a collection
+the user did not ask about, and `config_get' would report that other path,
+which the caller caches and resolves media against."
+  (let ((want (emacs-anki-native--collection-path)))
+    (when (and emacs-anki-native--db
+               (emacs-anki-native-db-handle emacs-anki-native--db)
+               (not (equal (emacs-anki-native-db-path emacs-anki-native--db) want)))
+      (emacs-anki-native-close))
+    (unless (and emacs-anki-native--db
+                 (emacs-anki-native-db-handle emacs-anki-native--db))
+      (setq emacs-anki-native--db (emacs-anki-native-db-open want))))
   emacs-anki-native--db)
 
 (defun emacs-anki-native-close ()
@@ -71,17 +79,29 @@ cannot discover a collection on its own"))
 (defun emacs-anki-native--deck-tree-flat ()
   "Answer `deck_tree_flat' in the shape the deck table reads.
 
-Counts are zero until the scheduler lands in a later phase.  They are real
-zeroes for an empty collection rather than placeholders: a deck with nothing
-due and a deck whose counts are unknown look the same to a caller, so this
-must not ship alongside a collection that has cards until the queue
-arithmetic is implemented."
-  (let ((db (emacs-anki-native--db)))
+Counts are measured from the cards table.  A zero here means nothing is due,
+which is the same thing it means coming from the bridge.
+
+One divergence, stated because a reader of these numbers cannot see it: Anki
+caps each deck's counts at its configured daily limit and this does not, so a
+deck holding more than its limit reports the larger true number here."
+  (let* ((db (emacs-anki-native--db))
+         (decks (emacs-anki-native-db-decks db))
+         (counts (emacs-anki-native-db-due-counts db))
+         (by-name (make-hash-table :test #'equal)))
+    ;; Counts arrive keyed by deck id; the table wants them by full name.
+    (dolist (entry decks)
+      (let* ((id (string-to-number (symbol-name (car entry))))
+             (name (alist-get 'name (cdr entry)))
+             (plist (cdr (assq id counts))))
+        (when name
+          (puthash name (or plist '(:new 0 :learn 0 :review 0)) by-name))))
     (mapcar (lambda (name)
-              `((fullname . ,name)
-                (newCount . 0)
-                (lrnCount . 0)
-                (revCount . 0)))
+              (let ((plist (gethash name by-name '(:new 0 :learn 0 :review 0))))
+                `((fullname . ,name)
+                  (newCount . ,(plist-get plist :new))
+                  (lrnCount . ,(plist-get plist :learn))
+                  (revCount . ,(plist-get plist :review)))))
             (emacs-anki-native-db-deck-names db))))
 
 ;;; Dispatch
@@ -106,9 +126,9 @@ it, whether because it never will or because it does not yet."
   (let ((handler (cdr (assoc api emacs-anki-native--implemented))))
     (unless handler
       (signal 'emacs-anki-unsupported
-              (list api (if (member api emacs-anki-backend--native-cannot)
-                            "not available in the pure Emacs backend"
-                          "not implemented in the pure Emacs backend yet"))))
+              (list api (if (emacs-anki-backend-supports-p api 'emacs-anki)
+                            "not implemented in the pure Emacs backend yet"
+                          "not available in the pure Emacs backend"))))
     (funcall handler)))
 
 (provide 'emacs-anki-native)

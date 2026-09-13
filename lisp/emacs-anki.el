@@ -19,6 +19,12 @@
 ;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (require 'json)
+;; Owns `emacs-anki--rpc' and the backend choice.  Required up here because
+;; `emacs-anki--ensure-backend-ready' reads `emacs-anki-backend' and would
+;; otherwise compile against an unknown variable.  `emacs-anki--request' below
+;; stays the bridge implementation and keeps its name, so the tests that mock
+;; the RPC boundary are unaffected.
+(require 'emacs-anki-backend)
 (require 'cl-lib)
 (require 'tabulated-list)
 (require 'shr)
@@ -1626,6 +1632,16 @@ back to vertical for that render."
 (defun emacs-anki--next-id ()
   (setq emacs-anki--seq (1+ emacs-anki--seq)))
 
+(defun emacs-anki--ensure-backend-ready ()
+  "Prepare whichever backend is selected to serve a request.
+
+Only the bridge backend has a process to start.  Starting it regardless would
+put a Python process and an Emacs SQLite handle on one collection at the same
+time, which is the two-writer case the backend layer exists to prevent."
+  (when (eq emacs-anki-backend 'anki-native)
+    (unless (emacs-anki--process-live-p)
+      (emacs-anki-start))))
+
 (defun emacs-anki--request (api &optional args timeout)
   (emacs-anki--maybe-restart-stale-bridge)
   (unless (emacs-anki--process-live-p)
@@ -1646,11 +1662,6 @@ back to vertical for that render."
       (error "%s" (or (aref ticket 3) "Unknown backend error")))
      (t (aref ticket 2)))))
 
-;; `emacs-anki--rpc' now lives in emacs-anki-backend.el, which chooses between
-;; this bridge and the pure Emacs backend.  `emacs-anki--request' below stays
-;; the bridge implementation and keeps its name, so the call sites that mock it
-;; are unaffected.
-(require 'emacs-anki-backend)
 
 (defun emacs-anki--auth-source-enabled-p ()
   (and emacs-anki-use-auth-source
@@ -2148,8 +2159,7 @@ back to vertical for that render."
 When AUTO is non-nil, do not prompt for missing credentials.
 When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
   (interactive)
-  (unless (emacs-anki--process-live-p)
-    (emacs-anki-start))
+  (emacs-anki--ensure-backend-ready)
   (when emacs-anki--sync-running
     (user-error "Sync already running"))
   (let* ((creds (emacs-anki--sync-credentials auto))
@@ -7403,7 +7413,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (defun emacs-anki-home ()
   "Open emacs-anki dashboard." 
   (interactive)
-  (emacs-anki-start)
+  (emacs-anki--ensure-backend-ready)
   (let* ((config (emacs-anki--rpc "config_get" nil 20))
          (_ (setq emacs-anki--collection-path-cache
                   (alist-get 'collectionPath config nil nil #'equal)))

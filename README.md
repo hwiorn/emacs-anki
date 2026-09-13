@@ -249,6 +249,39 @@ needed. New notes use Anki's encoding.
 Masks are composited to SVG for review. Authoring masks currently needs a
 graphical frame; a terminal authoring path is not yet available.
 
+## Backends
+
+`emacs-anki` can reach a collection two ways.
+
+```elisp
+(setq emacs-anki-backend 'anki-native)  ; default: Python bridge, official anki package
+(setq emacs-anki-backend 'emacs-anki)   ; pure Emacs Lisp, no Python at all
+```
+
+The default is unchanged and needs the Python bridge described under
+Requirements.
+
+The pure Emacs backend needs no Python and no Anki installation. It reads a
+collection with Emacs 29's built-in SQLite, and it owns **schema 11** -- the
+format the legacy AnkiWeb sync path hands back. Set
+`emacs-anki-collection-path` for it: unlike the bridge, it cannot discover a
+collection on its own, because discovery means reading Anki's own profile
+database.
+
+Two limits worth knowing before switching:
+
+- **A collection made by desktop Anki is schema 18 and is refused**, by version
+  number, naming the backend that can serve it.
+- **Opening a schema-11 collection with desktop Anki or the bridge upgrades it
+  to schema 18 permanently**, and the Emacs backend then refuses it. There is no
+  way back for that file.
+
+It currently serves `bridge_ping`, `config_get` and `deck_tree_flat`. Every other
+operation is refused by name rather than answered with something empty; studying,
+browsing and syncing still need the bridge. Deck counts are true due counts and
+are not capped at a deck's configured daily limit, which Anki's own deck list
+does apply.
+
 ## License
 
 emacs-anki is licensed under the **GNU Affero General Public License, version 3

@@ -33,6 +33,10 @@ entity BackendDispatch never-silently-falls-back: native-selected AND the native
 
 entity BackendDispatch one-owner-at-a-time: backend changed while a collection is open → the previous backend releases the collection before the new one opens it
 
+entity BackendDispatch bridge-starts-only-for-its-own-backend: a command needing a collection runs → the Python bridge process starts only when the bridge is the selected backend
+
+entity NativeBackend serves-the-configured-collection: configured collection path changes while this backend holds another → the held collection is released and the configured one opened, so no reply describes a collection the user did not ask for
+
 # --- collection ownership ---------------------------------------------------
 
 entity NativeBackend opens-owned-schema: native-selected AND owned-schema → collection opens and serves requests
@@ -55,7 +59,18 @@ entity NativeBackend preserves-unread-card-state: native backend writes a card �
 
 # --- reads agree with the bridge -------------------------------------------
 
-entity NativeBackend read-parity: native-selected AND a read request served for a collection the bridge can also read → the result carries the same fields, with the same names and types, as the bridge returns for that collection
+entity NativeBackend read-parity: native-selected AND a read request served → the result carries the same field names and types the bridge returns for the same request
+
+# The obvious way to check that rule -- run both backends over one collection
+# and compare -- does not exist.  Measured 2026-09-13 against the bundled Anki
+# 26.8.1: opening a schema-11 collection with the official package upgrades it
+# to schema 18 in place and permanently, and this backend then refuses it by
+# version.  Parity is therefore pinned per field name against the bridge's own
+# response shape, not by running the two side by side.
+
+entity NativeBackend counts-are-measured-or-absent: deck due counts requested → the numbers were counted from the collection, and a count this backend cannot compute is refused rather than reported as zero
+
+entity NativeBackend states-count-divergence: due counts reported → any rule the bridge applies to them that this backend does not, such as a deck's daily limit, is recorded where a reader of the counts will find it
 
 # --- sync -------------------------------------------------------------------
 

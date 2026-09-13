@@ -52,6 +52,9 @@
 
 (ert-deftest emacs-anki-backend-test-routes-to-native ()
   "Selecting the native backend sends the request there and not to the bridge."
+  ;; The dispatch loads the native backend on demand, and that load would
+  ;; replace the stub below with the real function.  Load it first.
+  (require 'emacs-anki-native)
   (let ((emacs-anki-backend 'emacs-anki)
         (bridged nil)
         seen)
@@ -116,7 +119,7 @@
   "Every API name the bridge dispatches is known to the capability table.
 The table is the contract between the two backends; a name missing from it
 would make `emacs-anki-backend-supports-p' answer nil for an API that works."
-  (let ((declared (emacs-anki-backend--api-names))
+  (let ((declared emacs-anki-backend--api-names)
         (bridge-dispatch
          ;; Extracted from scripts/emacs_anki_bridge.py's dispatch branches.
          '("bridge_ping" "config_get" "deck_tree_flat" "deck_set_current"

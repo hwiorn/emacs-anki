@@ -179,7 +179,10 @@ Read-only. Nothing in this phase writes, so nothing in it can corrupt a collecti
 
 **Files:** Create `lisp/emacs-anki-native-db.el`, `test/emacs-anki-native-db-test.el`
 
-- [ ] **Step 1: Write the failing tests**
+**Done** (`44b93a1`, plus the review round). Tests in
+`test/emacs-anki-native-db-test.el`.
+
+- [x] **Step 1: Write the failing tests**
 
 ```elisp
 (ert-deftest emacs-anki-native-db-test-opens-schema-11 ()
@@ -219,10 +222,18 @@ Schema 11 keeps decks, notetypes and config as JSON in `col`. This task reads th
 
 ### Task 5: Due counts from cards
 
-- [ ] Test that per-deck new/learn/review counts match the bridge's for the same
-      fixture, then implement the queue arithmetic. The feasibility study measured
-      this read at 0.3 ms over 50,000 cards, so it is not a performance risk.
-- [ ] Commit `feat(native): count what is due`
+**Done.** Counts come from the cards table: new is queue 0, learning is queue 1 due
+by wall clock or queue 3 due by day number, review is queue 2 due by day number.
+Suspended and buried cards sit in negative queues and are excluded.
+
+One divergence is stated rather than hidden: Anki caps each deck's counts at its
+configured daily limit and this does not, so a deck holding more than its limit
+reports the larger true number. Recorded in the contract as
+`states-count-divergence`.
+
+- [x] Counts measured, with a test that fails if any of the three is replaced by
+      a constant -- the earlier version asserted only `integerp`, which is how a
+      placeholder zero passed review.
 
 ### Task 6: `browser_search`, the subset that is honest
 
@@ -237,8 +248,20 @@ silently returning a wrong result set.
 
 ### Review gate
 
-After Task 6: full suite, byte-compile, and a read-parity run comparing native and
-bridge output over the same collection. Do not start Phase 3 with any failure open.
+After Task 6: full suite and byte-compile.
+
+The read-parity run this gate originally asked for -- native and bridge over one
+collection -- **cannot be done, and the reason is worth keeping**. Measured
+2026-09-13 against the bundled Anki 26.8.1: the official package opens a
+schema-11 collection and upgrades it to schema 18 in place, permanently, after
+which the native backend refuses it by version. A faithful schema-11 fixture
+built from pylib's own defaults went in at `ver 11` with five tables and came
+out at `ver 18` with fourteen.
+
+Two consequences. Parity is pinned per field name against the bridge's response
+shape instead, which is what the native tests do. And opening a native
+collection with the bridge is a **one-way door** for the user: there is no way
+back to the Emacs backend for that file.
 
 ---
 

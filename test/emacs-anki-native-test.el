@@ -72,6 +72,56 @@ something empty that a caller reads as success."
       (should (assq 'currentDeck conf))
       (should (equal (alist-get 'currentDeck conf) "JP::Core")))))
 
+(defun emacs-anki-native-test--add-cards (path did specs)
+  "Insert cards into PATH's deck DID.  SPECS is a list of (QUEUE . DUE)."
+  (let ((db (sqlite-open path))
+        (id 5000))
+    (sqlite-execute db "update col set crt = ?" (list (- (truncate (float-time))
+                                                         (* 10 86400))))
+    (dolist (spec specs)
+      (cl-incf id)
+      (sqlite-execute
+       db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,?,0,2500,0,0,0,0,0,0,'')"
+       (list id id did (car spec) (cdr spec))))
+    (sqlite-close db)))
+
+(ert-deftest emacs-anki-native-test-counts-are-measured ()
+  "Counts come from the cards table, not from a constant.
+A test asserting only that the values are integers would pass against any
+number, which is how a placeholder zero survives review."
+  (let ((path (emacs-anki-native-db-test--make 11)))
+    (unwind-protect
+        (progn
+          ;; deck 2 = JP::Core: 3 new, 2 learning due now, 1 review due today,
+          ;; plus cards that must not count -- suspended, buried, and a review
+          ;; not due until later.
+          (emacs-anki-native-test--add-cards
+           path 2 (append (make-list 3 '(0 . 0))
+                          (list (cons 1 (truncate (float-time)))
+                                (cons 1 (truncate (float-time)))
+                                (cons 2 0)
+                                (cons 2 9999)
+                                (cons -1 0)
+                                (cons -2 0))))
+          (let ((emacs-anki-native--db nil)
+                (emacs-anki-collection-path path))
+            (unwind-protect
+                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                       (core (cl-find "JP::Core" rows
+                                      :key (lambda (r) (alist-get (quote fullname) r))
+                                      :test #'equal))
+                       (other (cl-find "Default" rows
+                                       :key (lambda (r) (alist-get (quote fullname) r))
+                                       :test #'equal)))
+                  (should (= (alist-get (quote newCount) core) 3))
+                  (should (= (alist-get (quote lrnCount) core) 2))
+                  (should (= (alist-get (quote revCount) core) 1))
+                  ;; A deck with no cards really is all zeroes.
+                  (should (= (alist-get (quote newCount) other) 0)))
+              (emacs-anki-native-close))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-native-test-deck-tree-flat-shape ()
   "deck_tree_flat returns the field names the deck table reads.
 `emacs-anki--deck-entry' takes fullname, newCount, lrnCount and revCount, so
@@ -79,11 +129,11 @@ those are the contract, not an implementation detail of the bridge."
   (emacs-anki-native-test--with-collection _path
     (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
            (row (car rows)))
-      (should (= (length rows) 2))
+      (should (= (length rows) 4))
       (dolist (field '(fullname newCount lrnCount revCount))
         (should (assq field row)))
       (should (equal (mapcar (lambda (r) (alist-get 'fullname r)) rows)
-                     '("Default" "JP::Core")))
+                     '("Default" "JP" "JP::Core" "JP Extra")))
       (should (cl-every #'integerp
                         (mapcar (lambda (f) (alist-get f row))
                                 '(newCount lrnCount revCount)))))))

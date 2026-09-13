@@ -23,7 +23,13 @@
 (require 'emacs-anki-native-db)
 
 (defconst emacs-anki-native-db-test--decks
-  "{\"1\":{\"id\":1,\"name\":\"Default\"},\"2\":{\"id\":2,\"name\":\"JP::Core\"}}")
+  ;; `JP Extra' sorts between `JP' and `JP::Core' under plain string<, so a
+  ;; fixture without it cannot tell hierarchy-preserving order from accidental
+  ;; alphabetical order.
+  (concat "{\"1\":{\"id\":1,\"name\":\"Default\"},"
+          "\"2\":{\"id\":2,\"name\":\"JP::Core\"},"
+          "\"3\":{\"id\":3,\"name\":\"JP\"},"
+          "\"4\":{\"id\":4,\"name\":\"JP Extra\"}}"))
 
 (defconst emacs-anki-native-db-test--models
   "{\"7\":{\"id\":7,\"name\":\"Basic\",\"flds\":[{\"name\":\"Front\"},{\"name\":\"Back\"}]}}")
@@ -103,19 +109,22 @@ values (1,0,0,0,?,0,0,0,'{\"curDeck\":2}',?,?,'{}','{}')"
         (emacs-anki-native-db-close db)))))
 
 (ert-deftest emacs-anki-native-db-test-deck-names-are-sorted-hierarchically ()
-  "Deck names come back in the order the deck table renders them."
+  "A child follows its parent immediately, ahead of a sibling that sorts between.
+`JP Extra' falls between `JP' and `JP::Core' alphabetically, so plain name
+ordering would split the JP subtree.  Ordering on the segment sequence keeps
+it together, which is what the deck table renders."
   (emacs-anki-native-db-test--with 11 path
     (let ((db (emacs-anki-native-db-open path)))
       (unwind-protect
           (should (equal (emacs-anki-native-db-deck-names db)
-                         '("Default" "JP::Core")))
+                         '("Default" "JP" "JP::Core" "JP Extra")))
         (emacs-anki-native-db-close db)))))
 
 ;;; Write bookkeeping
 
 (ert-deftest emacs-anki-native-db-test-marks-local-changes ()
   "A row written by this backend is marked as a local change awaiting sync."
-  (should (= (emacs-anki-native-db-local-usn) -1)))
+  (should (= emacs-anki-native-db-local-usn -1)))
 
 (ert-deftest emacs-anki-native-db-test-stamps-collection-modified ()
   "Touching the collection advances its modification time."
@@ -128,6 +137,39 @@ values (1,0,0,0,?,0,0,0,'{\"curDeck\":2}',?,?,'{}','{}')"
             (should (> (caar (sqlite-select (emacs-anki-native-db-handle db)
                                             "select mod from col"))
                        before)))
+        (emacs-anki-native-db-close db)))))
+
+(ert-deftest emacs-anki-native-db-test-touch-never-goes-backwards ()
+  "Touching advances the stamp even when the stored one is ahead of the clock.
+A collection synced from a machine whose clock runs fast carries a future
+`mod\='.  Writing the current time there would move it backwards, and Anki
+uses it to decide what changed."
+  (emacs-anki-native-db-test--with 11 path
+    (let* ((db (emacs-anki-native-db-open path))
+           (h (emacs-anki-native-db-handle db))
+           (future (+ (truncate (* 1000 (float-time))) 86400000)))
+      (unwind-protect
+          (progn
+            (sqlite-execute h "update col set mod = ?" (list future))
+            (emacs-anki-native-db-touch db)
+            (should (> (caar (sqlite-select h "select mod from col")) future)))
+        (emacs-anki-native-db-close db)))))
+
+(ert-deftest emacs-anki-native-db-test-write-blob-refuses-non-blob ()
+  "A non-blob parameter is refused rather than cast into a silent no-op."
+  (emacs-anki-native-db-test--with 11 path
+    (let* ((db (emacs-anki-native-db-open path))
+           (h (emacs-anki-native-db-handle db)))
+      (unwind-protect
+          (progn
+            (sqlite-execute h "create table bt (id integer primary key, v blob)")
+            (sqlite-execute h "insert into bt (id,v) values (1,'orig')")
+            (should-error (emacs-anki-native-db-write-blob
+                           h "update bt set v=? where id=?"
+                           (list (unibyte-string 1 2 3) 1)))
+            ;; And the row is untouched, which is what the refusal protects.
+            (should (equal (caar (sqlite-select h "select v from bt where id=1"))
+                           "orig")))
         (emacs-anki-native-db-close db)))))
 
 (ert-deftest emacs-anki-native-db-test-blob-round-trips ()

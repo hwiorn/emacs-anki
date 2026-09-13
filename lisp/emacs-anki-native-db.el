@@ -41,10 +41,6 @@ Anki's own convention; a sync assigns the real number when it accepts the row.")
   handle
   path)
 
-(defun emacs-anki-native-db-local-usn ()
-  "Return the update sequence number that marks a row as a local change."
-  emacs-anki-native-db-local-usn)
-
 (defun emacs-anki-native-db-open (path)
   "Open the collection at PATH and return an `emacs-anki-native-db'.
 
@@ -52,8 +48,15 @@ Refuses, without creating or modifying anything, when PATH holds no
 collection or holds one whose schema this backend does not own."
   (unless (file-exists-p path)
     (user-error "No collection at %s" path))
-  (let ((handle (sqlite-open path))
+  (let ((handle (condition-case err (sqlite-open path)
+                  (error (user-error "Cannot open %s: %s"
+                                     path (error-message-string err)))))
         ver)
+    ;; `sqlite-open' answers nil for a path it cannot use, such as a directory.
+    ;; Without this the next call fails on nil, and the handler below would
+    ;; then fail again trying to close it, so the clear message never arrives.
+    (unless (sqlitep handle)
+      (user-error "Cannot open %s as a database" path))
     (condition-case err
         (setq ver (caar (sqlite-select handle "select ver from col")))
       (error
@@ -82,7 +85,14 @@ Use `anki-native' for this collection"
                                   (format "select %s from col" column)))))
     (if (or (null raw) (string-empty-p raw))
         nil
-      (json-parse-string raw :object-type 'alist :array-type 'list))))
+      (condition-case err
+          (json-parse-string raw :object-type 'alist :array-type 'list)
+        (error
+         ;; Name the column and the collection: the bare parser error says only
+         ;; that some JSON somewhere was malformed.
+         (user-error "Collection %s has unreadable JSON in col.%s: %s"
+                     (emacs-anki-native-db-path db) column
+                     (error-message-string err)))))))
 
 (defun emacs-anki-native-db-decks (db)
   "Return DB's decks, keyed by deck id as a symbol."
@@ -113,13 +123,73 @@ rather than the number 2.  ID may be a number, a string or that symbol."
   "Return the notetype with ID from DB, or nil."
   (emacs-anki-native-db--by-id (emacs-anki-native-db-models db) id))
 
+(defun emacs-anki-native-db--name-lessp (a b)
+  "Return non-nil when deck name A sorts before B in the deck tree.
+
+Comparison is per `::' segment rather than over the whole string.  Sorting
+the raw names would put `JP Extra' between `JP' and `JP::Core', splitting a
+subtree apart, because a space sorts below a colon."
+  (let ((sa (split-string a "::"))
+        (sb (split-string b "::")))
+    (catch 'done
+      (while (and sa sb)
+        (let ((x (pop sa)) (y (pop sb)))
+          (unless (string= x y)
+            (throw 'done (string< x y)))))
+      ;; One name is a prefix of the other: the parent comes first.
+      (and (null sa) (consp sb)))))
+
 (defun emacs-anki-native-db-deck-names (db)
-  "Return DB's deck names, ordered the way the deck table renders them.
-Sorting on the full name keeps a parent immediately before its children,
-because `::' sorts below any character a name segment may start with."
+  "Return DB's deck names, ordered the way the deck table renders them."
   (sort (mapcar (lambda (entry) (alist-get 'name (cdr entry)))
                 (emacs-anki-native-db-decks db))
-        #'string<))
+        #'emacs-anki-native-db--name-lessp))
+
+(defun emacs-anki-native-db-today (db)
+  "Return the current day number for DB, counted from its creation day.
+`col.crt' is the collection's creation time in seconds, and card due dates
+for review and day-learning queues are day numbers relative to it."
+  (let ((crt (or (caar (sqlite-select (emacs-anki-native-db-handle db)
+                                      "select crt from col"))
+                 0)))
+    (floor (- (float-time) crt) 86400)))
+
+(defun emacs-anki-native-db-due-counts (db)
+  "Return due counts per deck id, as an alist of id to a plist.
+
+The plist carries `:new', `:learn' and `:review'.  Counts are of cards
+actually due: suspended and buried cards sit in negative queues and are
+excluded, learning cards are due by wall clock while review and day-learning
+cards are due by day number.
+
+These are raw counts.  Anki's own deck tree additionally caps them at each
+deck's configured daily limit, which this does not do, so a deck over its
+limit reports more here than the bridge would."
+  (let ((handle (emacs-anki-native-db-handle db))
+        (today (emacs-anki-native-db-today db))
+        (now (truncate (float-time)))
+        (counts (make-hash-table :test #'eql)))
+    (cl-flet ((bump (rows key)
+                (dolist (row rows)
+                  (let* ((did (nth 0 row))
+                         (plist (gethash did counts '(:new 0 :learn 0 :review 0))))
+                    (puthash did
+                             (plist-put (copy-sequence plist) key (nth 1 row))
+                             counts)))))
+      (bump (sqlite-select handle "select did, count(*) from cards \
+where queue = 0 group by did")
+            :new)
+      (bump (sqlite-select handle "select did, count(*) from cards \
+where (queue = 1 and due <= ?) or (queue = 3 and due <= ?) group by did"
+                           (list now today))
+            :learn)
+      (bump (sqlite-select handle "select did, count(*) from cards \
+where queue = 2 and due <= ? group by did"
+                           (list today))
+            :review))
+    (let (result)
+      (maphash (lambda (did plist) (push (cons did plist) result)) counts)
+      result)))
 
 ;;; Writes
 
@@ -139,7 +209,15 @@ Anki uses it to notice that the collection changed."
 
 Binding a unibyte string directly stores it as TEXT, and reading it back
 decodes it as multibyte, so the bytes no longer match.  STATEMENT must use
-positional parameters."
+positional parameters, and every one of them must be a blob.
+
+A non-blob parameter is refused rather than cast.  Casting an integer key
+produces `CAST(1 AS BLOB)', which SQLite's type ordering never matches
+against an integer column, so the statement would affect no rows and report
+nothing wrong -- a write that silently does not happen."
+  (unless (cl-every #'stringp values)
+    (error "Every value must be a blob string; got %S.  Casting a non-blob \
+parameter makes the statement match nothing without reporting it" values))
   (let ((cast (replace-regexp-in-string "?" "CAST(? AS BLOB)" statement t t)))
     (sqlite-execute handle cast values)))
 

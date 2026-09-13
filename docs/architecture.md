@@ -91,17 +91,23 @@ The bridge uses official `anki` Python APIs and communicates with Emacs over JSO
 - Emacs batch execution for byte-compile and ERT run.
 - Python `py_compile` and bridge smoke execution for backend validation.
 
-## Backend Selection (planned)
+## Backend Selection
 
-Today every call reaches the Python bridge. `emacs-anki--rpc` is the single
-dispatch boundary for all 63 call sites, and `emacs-anki--request` beneath it is
-the only place the bridge process is touched, so a second backend goes in there
-without changing any call site.
+Every call reaches `emacs-anki--rpc`, the single dispatch boundary; 55 call
+sites name an API literally, and `emacs-anki--request` beneath it is the only
+place the bridge process is touched. The backend choice went in there and no
+call site changed.
 
 ```
-emacs-anki--rpc  ─┬─ 'anki-native → emacs-anki--request       (Python bridge, today)
-                  └─ 'emacs-anki  → native dispatch           (pure Emacs Lisp, planned)
+emacs-anki--rpc  ─┬─ 'anki-native → emacs-anki--request       (Python bridge, default)
+                  └─ 'emacs-anki  → emacs-anki-native-dispatch (pure Emacs Lisp)
 ```
+
+A request the chosen backend cannot serve is refused by name and never handed
+to the other one: a fallback would put a Python process and an Emacs SQLite
+handle on one collection, and two writers lose data without reporting it.
+Changing the backend releases whatever the previous one held, and the bridge
+process starts only when the bridge is selected.
 
 The planned native backend keeps an Anki **schema 11** collection in Emacs's
 built-in SQLite and syncs over the legacy multipart path, which needs neither

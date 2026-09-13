@@ -22,9 +22,22 @@
 (declare-function emacs-anki--request "emacs-anki" (api &optional args timeout))
 (declare-function emacs-anki-native-dispatch "emacs-anki-native" (api &optional args timeout))
 
-(defgroup emacs-anki-backend nil
+(defgroup emacs-anki-backends nil
   "Which backend serves collection requests."
   :group 'emacs-anki)
+
+(defun emacs-anki-backend--release-all ()
+  "Make every backend let go of whatever collection it holds.
+Called before a switch takes effect.  One collection must never be held by a
+Python process and an Emacs SQLite handle at once: that is two writers, and
+two writers lose data without reporting it."
+  (when (fboundp 'emacs-anki-native-close)
+    (emacs-anki-native-close)))
+
+(defun emacs-anki-backend--set (symbol value)
+  "Set SYMBOL to VALUE after releasing the collection the old backend held."
+  (emacs-anki-backend--release-all)
+  (set-default symbol value))
 
 (defcustom emacs-anki-backend 'anki-native
   "Backend used to reach the Anki collection.
@@ -38,7 +51,8 @@ over the legacy AnkiWeb sync path.  A collection created by desktop Anki is
 schema 18 and is not served by it; see `emacs-anki-native-db-open'."
   :type '(choice (const :tag "Python bridge (official anki package)" anki-native)
                  (const :tag "Pure Emacs Lisp (no Python)" emacs-anki))
-  :group 'emacs-anki-backend)
+  :set #'emacs-anki-backend--set
+  :group 'emacs-anki-backends)
 
 (define-error 'emacs-anki-unsupported
   "This emacs-anki backend does not implement that operation")
@@ -85,10 +99,6 @@ have.  An API that is merely unimplemented still signals the unsupported
 error when called, but it is absent from this list, because it is expected
 to arrive.")
 
-(defun emacs-anki-backend--api-names ()
-  "Return every API name in the backend contract."
-  emacs-anki-backend--api-names)
-
 (defun emacs-anki-backend-supports-p (api &optional backend)
   "Return non-nil when BACKEND is expected to serve API.
 BACKEND defaults to `emacs-anki-backend'.  An API outside the contract is
@@ -112,9 +122,16 @@ case is retried against the other backend."
     ('anki-native
      (emacs-anki--request api args timeout))
     ('emacs-anki
+     ;; Loaded on demand rather than at the top of the file: the bridge backend
+     ;; is the default and has no reason to carry the SQLite layer, and a
+     ;; top-level require here would point back at a file that requires this
+     ;; one.  Nothing else loads it, so without this line the whole backend is
+     ;; unreachable while looking entirely present.
+     (unless (featurep 'emacs-anki-native)
+       (require 'emacs-anki-native nil t))
      (unless (fboundp 'emacs-anki-native-dispatch)
        (signal 'emacs-anki-unsupported
-               (list api "the pure Emacs backend is not installed in this build")))
+               (list api "the pure Emacs backend failed to load")))
      (emacs-anki-native-dispatch api args timeout))
     (other
      (user-error "Unknown `emacs-anki-backend' %S; expected anki-native or emacs-anki"
