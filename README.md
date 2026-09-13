@@ -291,16 +291,44 @@ Two limits worth knowing before switching:
   to schema 18 permanently**, and the Emacs backend then refuses it. There is no
   way back for that file.
 
-It currently serves 8 of the 47 API names the bridge dispatches: `bridge_ping`,
-`config_get`, `deck_tree_flat`, `stats_report`, `browser_search`,
-`sync_login`, `sync_start` and `sync_run`. Every other operation is refused by
-name rather than answered with something empty; studying and editing still
-need the bridge.
+**It can be studied from.** `study_next` and `study_answer` are served, so a
+collection can be reviewed with no Anki installed at all. Scheduling is FSRS,
+from the reference implementation vendored at `lisp/vendor/fsrs.el`, and it
+agrees with Anki 26.8.1 to four decimal places on every button -- the
+comparison is in `docs/research/2026-09-14-fsrs-in-anki-schema.md`. The state
+it writes is the state Anki keeps: the memory state in `cards.data`, the day
+number or epoch second in `cards.due` that the card's queue calls for, and a
+row in `revlog` for every answer.
+
+One difference on purpose: Anki spreads each interval by a random few percent
+so that cards learned together do not return together, and this does not. The
+interval given is the centre of what Anki would draw.
+
+Cards are rendered from the notetype's own templates, and the six constructs
+the default notetypes use -- `{{Field}}`, `{{FrontSide}}`, both conditionals,
+`{{cloze:}}` and `{{type:}}` -- come out byte for byte as Anki renders them.
+A template asking for anything else, `{{furigana:}}` among them, is refused by
+name rather than shown with a hole where the filter was.
+
+It currently serves 10 of the 47 API names the bridge dispatches:
+`bridge_ping`, `config_get`, `deck_tree_flat`, `stats_report`,
+`browser_search`, `study_next`, `study_answer`, `sync_login`, `sync_start`
+and `sync_run`. Every other operation is refused by name rather than answered
+with something empty; editing still needs the bridge.
 
 Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
 `-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
 among them, by naming the term. A term it cannot compile is never dropped: a
 dropped term answers a different question and reports it as success.
+
+**Studying makes a collection unsyncable until uploading is implemented.**
+Every card answered and every review written is marked as changed here and not
+yet sent, and this backend can only download. Sync refuses rather than finish,
+because finishing would record those rows as sent when nothing sent them and
+put them beyond the reach of every later sync. The refusal says how many rows
+are waiting. Nothing is lost -- the reviews are in the collection file, and
+they stay there until the upload half exists -- but a collection you study
+here cannot be synced here in the meantime.
 
 Deck counts match Anki's in one way and differ in another, and both matter when
 reading the table:

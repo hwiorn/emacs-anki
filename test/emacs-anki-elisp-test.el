@@ -507,9 +507,10 @@ values (%d,%d,1,0,0,0,0,0,0,0,2500,0,0,0,0,0,0,'')" (+ 500 i) (+ 500 i))))
 sfld,csum,flags,data) values (%d,'g%d',7,0,0,'','f%d',%d,0,0,'')"
                                  (+ 700 i) i i i)))
     (dotimes (i (or (plist-get rows :revlog) 0))
-      (sqlite-execute db (format "insert into revlog values (%d,1,-1,3,10,10,2500,100,1)"
+      (sqlite-execute db (format "insert into revlog values (%d,1,0,3,10,10,2500,100,1)"
                                  (+ 900 i))))
-    (sqlite-close db)))
+    (sqlite-close db)
+    path))
 
 (defun emacs-anki-elisp-test--write-schema-11 (path &rest rows)
   "Create a schema-11 collection at PATH with mod 42 and scm 7.
@@ -1049,6 +1050,40 @@ synced those deletions away."
             (should-not sent)
             (emacs-anki-elisp-close)))
       (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-the-sync-refusal-accounts-for-studying ()
+  "The refusal says what is waiting and does not send the user to Anki.
+
+Studying here is what now creates unsent rows, and this backend exists for
+people who cannot install Anki.  Telling them to sync with Anki first is
+advice they cannot take, and it hides the real state: their reviews are on
+disk and safe, and what is missing is the upload half of sync."
+  (let ((path (emacs-anki-elisp-test--write-collection
+               (make-temp-file "emacs-anki-pending" nil ".anki2")
+               :cards 2 :notes 1)))
+    (should (stringp path))
+    (unwind-protect
+        (let ((emacs-anki-elisp--db nil)
+              (emacs-anki-collection-path path))
+          (unwind-protect
+              (progn
+                (sqlite-execute (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                "update cards set usn = -1")
+                ;; Past the AnkiWeb gate, which refuses earlier and for a
+                ;; different reason; this test is about the refusal that
+                ;; follows it.
+                (setq emacs-anki-sync-ankiweb-verified t)
+                (let* ((err (should-error
+                             (emacs-anki-elisp-dispatch
+                              "sync_run" '((email . "a@b.c") (password . "x")))
+                             :type 'emacs-anki-sync-failed))
+                       (message (format "%s" (cdr err))))
+                  (setq emacs-anki-sync-ankiweb-verified nil)
+                  (should (string-match-p "2" message))
+                  (should (string-match-p "upload" message))
+                  (should-not (string-match-p "with Anki first" message))))
+            (emacs-anki-elisp-close)))
+      (when (file-exists-p path) (delete-file path)))))
 
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

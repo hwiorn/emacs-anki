@@ -223,23 +223,29 @@ A sync replaces it with the number the server assigns.")
     (and path (not (string-empty-p path)) (file-exists-p path))))
 
 (defun emacs-anki-elisp--pending-local-changes-p ()
-  "Return non-nil when the collection holds changes no server has taken.
+  "Return how many rows the collection holds that no server has taken.
+
+Nil when there are none, not zero: zero is true in Lisp, and a predicate
+answering it would have every caller believe there was something waiting.
 
 This backend cannot upload.  A sync that finished anyway would record these
 rows as sent when nothing sent them, putting them beyond the reach of every
 later sync -- so finding them is what makes refusing possible.
 
-There is no write path here yet, so this finds nothing today.  It is written
-now because it is cheap now and because the reason is visible now."
-  (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))))
-    (cl-some (lambda (table)
-               (> (or (caar (sqlite-select
-                             handle
-                             (format "select count(*) from %s where usn = ?" table)
-                             (list emacs-anki-elisp--pending-usn)))
-                      0)
-                  0))
-             '("cards" "notes" "graves"))))
+Studying is what creates them: a card answered here and the review written
+for it are both marked as changed here and not yet sent.  Counting rather
+than merely answering yes lets the refusal say how much is waiting, which is
+the difference between a warning and a number the user can weigh."
+  (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db)))
+        (total 0))
+    (dolist (table '("cards" "notes" "revlog" "graves"))
+      (setq total (+ total
+                     (or (caar (sqlite-select
+                                handle
+                                (format "select count(*) from %s where usn = ?" table)
+                                (list emacs-anki-elisp--pending-usn)))
+                         0))))
+    (and (> total 0) total)))
 
 (defun emacs-anki-elisp--sync-incrementally (key session meta)
   "Exchange only what changed with the server, and apply it.
@@ -306,10 +312,16 @@ locally, which is the opposite of what they asked for."
   ;; Asked of every collection that exists, not only of one with content.  A
   ;; collection whose cards and notes were all deleted here holds nothing but
   ;; deletions -- which counted as empty, skipped this, and synced them away.
-  (when (and (emacs-anki-elisp--collection-exists-p)
-             (emacs-anki-elisp--pending-local-changes-p))
-    (signal 'emacs-anki-sync-failed
-            (list "This collection holds changes that have not reached a server, and the pure Emacs backend cannot upload them yet.  Syncing now would record them as sent and lose them.  Sync this collection with Anki first")))
+  (let ((pending (and (emacs-anki-elisp--collection-exists-p)
+                      (emacs-anki-elisp--pending-local-changes-p))))
+    (when pending
+      ;; Deliberately not "sync with Anki first": this backend is for people
+      ;; who cannot install Anki, so that is advice they cannot take, and it
+      ;; describes the wrong problem.  Nothing is lost -- the reviews are on
+      ;; disk -- and what is missing is the upload half of sync.
+      (signal 'emacs-anki-sync-failed
+              (list (format "%d row%s here have not reached a server, and the pure Emacs backend cannot upload yet.  Syncing now would mark them as sent and strand them, so it stops instead.  Your reviews are safe in the collection file; they stay there until uploading is implemented"
+                            pending (if (= pending 1) "" "s"))))))
   (let* ((key (emacs-anki-elisp-sync-with-credentials
                 (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
                                              (or (alist-get 'password args) ""))))
