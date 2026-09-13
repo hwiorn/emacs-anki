@@ -201,3 +201,17 @@ If auth credentials are in a non-standard authinfo file, set:
 ```bash
 EMACS_ANKI_AUTHINFO_FILE=/absolute/path/to/.authinfo.gpg ./scripts/run_vanilla.sh
 ```
+
+## License
+
+emacs-anki is licensed under the **GNU Affero General Public License, version 3
+or later** (`LICENSE`).
+
+Anki itself is AGPL-3.0-or-later, and the planned pure-Emacs backend follows
+Anki's collection schema and sync protocol, so the project adopts the same
+licence rather than a weaker one. Any code derived from Anki or from a
+third-party Anki implementation must keep its original copyright and licence
+notices alongside the derived work.
+
+Vendored third-party files under `lisp/vendor/` keep the licence they shipped
+with; see each file's own header.
