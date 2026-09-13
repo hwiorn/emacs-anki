@@ -28,6 +28,14 @@
 
 (require 'cl-lib)
 (require 'json)
+
+;; FSRS ships in `lisp/vendor', and this file is loadable without the
+;; frontend that puts that directory on the load path.  A backend that cannot
+;; be required on its own is a backend nothing but the frontend can test.
+(let* ((base (file-name-directory (or load-file-name buffer-file-name)))
+       (vendor (and base (expand-file-name "vendor" base))))
+  (when (and vendor (file-directory-p vendor))
+    (add-to-list 'load-path vendor)))
 (require 'fsrs)
 
 (defconst emacs-anki-elisp-sched--ratings

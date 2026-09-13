@@ -18,6 +18,10 @@
 (require 'cl-lib)
 (require 'emacs-anki-backend)
 (require 'emacs-anki-elisp-db)
+(require 'emacs-anki-elisp-queue)
+(require 'emacs-anki-elisp-render)
+(require 'emacs-anki-elisp-sched)
+(require 'emacs-anki-elisp-study)
 (require 'emacs-anki-stats-native)
 (require 'emacs-anki-heatmap)
 (require 'emacs-anki-elisp-sync)
@@ -333,6 +337,192 @@ take the server's copy and lose local changes, move the collection aside and \
 sync again")))
 )))
 
+;;; Studying
+
+(defconst emacs-anki-elisp--study-ratings
+  '((1 . :again) (2 . :hard) (3 . :good) (4 . :easy))
+  "The button the frontend sends, and the rating the scheduler names.")
+
+(defconst emacs-anki-elisp--study-rating-labels
+  '((1 "again" "Again") (2 "hard" "Hard") (3 "good" "Good") (4 "easy" "Easy"))
+  "Each button's number, the name the frontend keys on, and its label.")
+
+(defun emacs-anki-elisp--study-deck-id (db name)
+  "Return the id of the deck called NAME in DB, or nil for no deck at all.
+
+An empty name is not a missing deck: it is the whole collection, which is
+what the frontend sends before the user has chosen one."
+  (when (and name (not (string-empty-p name)))
+    (let ((found nil))
+      (dolist (entry (emacs-anki-elisp-db-decks db) found)
+        (when (and (not found) (equal (alist-get 'name (cdr entry)) name))
+          (setq found (string-to-number (symbol-name (car entry))))))
+      (unless found
+        (user-error "No deck named %s in this collection" name))
+      found)))
+
+(defun emacs-anki-elisp--study-note (db note-id)
+  "Return NOTE-ID's notetype id, field contents and tags from DB."
+  (let ((row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                 "select mid, flds, tags from notes where id = ?"
+                                 (list note-id)))))
+    (unless row
+      (error "Card %s points at note %s, which this collection does not hold"
+             note-id note-id))
+    (list :model-id (nth 0 row)
+          ;; Anki joins a note's fields with U+001F.  `split-string' without
+          ;; OMIT-NULLS keeps an empty field in its place, which matters:
+          ;; dropping it would shift every field after it by one.
+          :fields (split-string (or (nth 1 row) "") (string 31))
+          :tags (split-string (or (nth 2 row) "") " " t))))
+
+(defun emacs-anki-elisp--study-field-alist (model contents)
+  "Pair MODEL's field names with CONTENTS, in the notetype's own order."
+  (let ((names (mapcar (lambda (field) (alist-get 'name field))
+                       (sort (copy-sequence (alist-get 'flds model))
+                             (lambda (a b) (< (or (alist-get 'ord a) 0)
+                                              (or (alist-get 'ord b) 0))))))
+        (result nil))
+    (dolist (name names (nreverse result))
+      (push (cons name (or (pop contents) "")) result))))
+
+(defun emacs-anki-elisp--study-template (model ord)
+  "Return the template MODEL uses for a card at ORD.
+
+A cloze notetype has one template however many deletions a note carries, and
+indexing it by the card's ordinal would run off the end on the second cloze."
+  (let ((templates (alist-get 'tmpls model)))
+    (if (eql (alist-get 'type model) 1)
+        (car templates)
+      (or (nth ord templates)
+          (error "This notetype has no template %d" ord)))))
+
+(defun emacs-anki-elisp--study-interval-label (seconds)
+  "Return SECONDS as the interval label an answer button shows.
+
+The thresholds are Anki's, read off its own labels: under a day it shows
+minutes with a leading `<', then whole days to a month, then months to a
+year, then years.  A month is a twelfth of a year, which is what makes 228
+days read as 7.5mo the way Anki prints it."
+  (let ((days (/ (float seconds) 86400)))
+    (cond
+     ((< days 1) (format "<%dm" (max 1 (ceiling (/ (float seconds) 60)))))
+     ((< days 30) (format "%dd" (round days)))
+     ((< days 365) (format "%.1fmo" (/ days (/ 365.0 12))))
+     (t (format "%.1fy" (/ days 365.0))))))
+
+(defun emacs-anki-elisp--study-answer-options (db card-id)
+  "Return the answer buttons for CARD-ID in DB, each with its own interval.
+
+Every label is the scheduler's actual answer for that button, obtained by
+scheduling the card four times and writing none of them.  A fixed table would
+be a guess shown to the user at the moment they are deciding."
+  (let* ((row (car (sqlite-select
+                    (emacs-anki-elisp-db-handle db)
+                    "select did, data from cards where id = ?" (list card-id))))
+         (settings (emacs-anki-elisp-study-parameters db (nth 0 row)))
+         (memory (emacs-anki-elisp-sched-memory-state (nth 1 row)))
+         (now (truncate (float-time))))
+    (mapcar
+     (lambda (entry)
+       (let* ((ease (nth 0 entry))
+              (scheduled (apply #'emacs-anki-elisp-sched-answer
+                                :memory-state memory
+                                :rating (alist-get ease emacs-anki-elisp--study-ratings)
+                                :now now
+                                (append
+                                 (when (plist-get settings :desired-retention)
+                                   (list :desired-retention
+                                         (plist-get settings :desired-retention)))
+                                 (when (plist-get settings :parameters)
+                                   (list :parameters
+                                         (plist-get settings :parameters)))))))
+         `((ease . ,ease)
+           (rating . ,(nth 1 entry))
+           (label . ,(nth 2 entry))
+           (interval . ,(emacs-anki-elisp--study-interval-label
+                         (- (plist-get scheduled :due-seconds) now))))))
+     emacs-anki-elisp--study-rating-labels)))
+
+(defun emacs-anki-elisp--study-payload (db card remaining)
+  "Return the study reply for CARD in DB, with REMAINING already counted.
+
+CARD is what the queue answered.  Rendering may signal, and it is allowed to:
+a template this backend cannot handle is reported by name rather than shown
+as a card with a hole in it."
+  (let* ((card-id (plist-get card :card-id))
+         (row (car (sqlite-select
+                    (emacs-anki-elisp-db-handle db)
+                    "select nid, did, ord, flags from cards where id = ?"
+                    (list card-id))))
+         (note (emacs-anki-elisp--study-note db (nth 0 row)))
+         (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
+         (cloze (eql (alist-get 'type model) 1))
+         (ord (nth 2 row))
+         (template (emacs-anki-elisp--study-template model ord))
+         (fields (emacs-anki-elisp--study-field-alist model (plist-get note :fields)))
+         (tags (plist-get note :tags))
+         (rendered (emacs-anki-elisp-render
+                    :question-template (alist-get 'qfmt template)
+                    :answer-template (alist-get 'afmt template)
+                    :fields fields
+                    :css (alist-get 'css model)
+                    :cloze-ordinal (and cloze (1+ ord))))
+         (front (plist-get rendered :question))
+         (back (plist-get rendered :answer))
+         (typed (and (string-match "\\[\\[type:\\(.*?\\)\\]\\]" front)
+                     (match-string 1 front))))
+    `((cardId . ,card-id)
+      (noteId . ,(nth 0 row))
+      (deckId . ,(nth 1 row))
+      (ord . ,ord)
+      (cardType . ,(if cloze "cloze" "basic"))
+      (clozeIndex . ,(and cloze (1+ ord)))
+      (noteType . ,(alist-get 'name model))
+      (typedAnswerRequired . ,(and typed t))
+      (typedAnswerPrompt . ,(or typed ""))
+      (typedAnswerExpected . ,(if typed (or (cdr (assoc typed fields)) "") ""))
+      (flag . ,(logand (or (nth 3 row) 0) 7))
+      (marked . ,(and (member "marked" (mapcar #'downcase tags)) t))
+      (leech . ,(and (member "leech" (mapcar #'downcase tags)) t))
+      (fields . ,fields)
+      (tags . ,tags)
+      (front . ,front)
+      (back . ,back)
+      (ansButtonCount . ,(length emacs-anki-elisp--study-rating-labels))
+      (answerOptions . ,(emacs-anki-elisp--study-answer-options db card-id))
+      ;; Media is a separate endpoint family this backend does not serve, so
+      ;; there is nothing to play rather than something omitted.
+      (questionAudio . ,nil)
+      (answerAudio . ,nil)
+      (replayQuestionAudioOnAnswer . ,nil)
+      (remaining . ((newCount . ,(plist-get remaining :new))
+                    (lrnCount . ,(plist-get remaining :learning))
+                    (revCount . ,(plist-get remaining :review)))))))
+
+(defun emacs-anki-elisp--study-next (args)
+  "Answer `study_next' for ARGS, or nil when nothing is due."
+  (let* ((db (emacs-anki-elisp--db))
+         (deck-id (emacs-anki-elisp--study-deck-id db (alist-get 'deckName args)))
+         (card (emacs-anki-elisp-queue-next db :deck-id deck-id)))
+    (when card
+      (emacs-anki-elisp--study-payload db card (plist-get card :remaining)))))
+
+(defun emacs-anki-elisp--study-answer (args)
+  "Answer `study_answer' for ARGS and reply with whatever comes next.
+
+The button is checked before the collection is touched.  A number outside one
+to four is not a rating, and scheduling something with it would write a
+review nobody can read back."
+  (let* ((db (emacs-anki-elisp--db))
+         (card-id (alist-get 'cardId args))
+         (ease (alist-get 'ease args))
+         (rating (alist-get ease emacs-anki-elisp--study-ratings)))
+    (unless rating
+      (user-error "Ease %s is not a button; Anki has 1 to 4" ease))
+    (emacs-anki-elisp-study-answer db card-id rating)
+    (emacs-anki-elisp--study-next args)))
+
 ;;; Dispatch
 
 (defconst emacs-anki-elisp--implemented
@@ -341,6 +531,8 @@ sync again")))
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("stats_report" . emacs-anki-elisp--stats-report)
+    ("study_answer" . emacs-anki-elisp--study-answer)
+    ("study_next" . emacs-anki-elisp--study-next)
     ("sync_login" . emacs-anki-elisp--sync-login)
     ("sync_run" . emacs-anki-elisp--sync-run)
     ("sync_start" . emacs-anki-elisp--sync-run))

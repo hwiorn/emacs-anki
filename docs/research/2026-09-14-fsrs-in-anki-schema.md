@@ -62,3 +62,42 @@ rating은 API에서 0-기반(`AGAIN=0, HARD=1, GOOD=2, EASY=3`)이지만 **저�
 - `refs/anki-linux/python/bin/python3` + `anki.collection.Collection`
 - `col.set_config("fsrs", True)` 후 `col.sched.build_answer` / `answer_card`
 - `col.close(downgrade=True)`로 schema 11로 내린 뒤에도 `data` 컬럼은 그대로 남았다
+
+
+## Checking the scheduler against Anki's (2026-09-14)
+
+With FSRS enabled, one fresh collection per button, reading the stability and
+difficulty Anki stored in `cards.data`:
+
+| button | Anki | this backend |
+|---|---|---|
+| again | s=0.2120 d=6.4130 | s=0.2120 d=6.4133 |
+| hard  | s=1.2931 d=5.1120 | s=1.2931 d=5.1122 |
+| good  | s=2.3065 d=2.1180 | s=2.3065 d=2.1181 |
+| easy  | s=8.2956 d=1.0000 | s=8.2956 d=1.0000 |
+
+Anki rounds what it writes to four significant figures, which is the whole of
+the remaining difference. `good` leaves the card in learning on both sides;
+only `easy` graduates it.
+
+### The axis that makes the comparison possible
+
+`col.sched.build_answer(rating=N)` takes **N zero-based** -- 0 is Again, and
+4 is rejected as an invalid rating -- while `revlog.ease` stores **1 to 4**.
+Comparing this backend's `:again` against `build_answer(rating=1)` lines every
+row up against its neighbour, and a correct scheduler then looks exactly one
+button wrong: Anki's row for `hard` matches this backend's row for `good`, and
+so on down the table. The mismatch is convincing, which is what makes it
+worth writing down.
+
+### Fuzz is the only difference left
+
+Six fresh cards answered `easy`, all with stability 8.2956, were given
+intervals of 7, 9, 6, 9, 7 and 8 days. Anki spreads an interval by a random
+few percent so that cards learned together do not come back together.
+
+This backend does not, and `:enable-fuzzing-p nil` says so where it is
+switched off: a scheduler whose answer changes between identical runs cannot
+be compared against Anki's at all. Its 8 days is `round(8.2956)`, the centre
+of what Anki drew. The spreading is a nicety; agreeing with Anki about when
+the card is actually due is not.

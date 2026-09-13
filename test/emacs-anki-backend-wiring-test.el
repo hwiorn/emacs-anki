@@ -167,8 +167,11 @@ the user reads goes wrong."
     (should (member "d" bridge))
     (should (member "r" bridge))
     (should (member "d" native))
-    ;; Studying needs an API the Emacs backend does not serve yet.
-    (should-not (member "r" native))
+    ;; Studying is served by the Emacs backend now, so it is offered.
+    (should (member "r" native))
+    ;; The plugin list still needs the bridge, and is not offered without it.
+    (should (member "p" bridge))
+    (should-not (member "p" native))
     (should (< (length native) (length bridge)))))
 
 (ert-deftest emacs-anki-backend-wiring-test-hint-never-leaves-a-label-alone ()

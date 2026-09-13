@@ -226,5 +226,28 @@ scheduled under the user's own, and afterwards nothing else records which."
     (should-not (equal (plist-get with-own :stability)
                        (plist-get with-defaults :stability)))))
 
+(ert-deftest emacs-anki-elisp-sched-test-every-button-matches-anki ()
+  "Each button schedules a first review exactly as Anki 26.8.1 does.
+
+Measured on four fresh collections with FSRS enabled, one per button, reading
+the stability and difficulty Anki stored in the card's data column.  Anki
+rounds what it stores to four significant figures, which is why the
+comparison is to four places and not to the bit.
+
+The axis that makes this comparison possible is worth stating, because
+getting it wrong makes a correct scheduler look one button out: Anki's
+`build_answer' takes the rating 0-based -- 0 is Again, and 4 is rejected --
+while `revlog.ease' stores 1 to 4.  Comparing against `build_answer(1)'
+expecting Again lines every row up against its neighbour."
+  (dolist (case '((:again 0.2120 6.4130 :learning)
+                  (:hard 1.2931 5.1120 :learning)
+                  (:good 2.3065 2.1180 :learning)
+                  (:easy 8.2956 1.0000 :review)))
+    (let ((out (emacs-anki-elisp-sched-answer
+                :memory-state nil :rating (nth 0 case) :now 1789317122)))
+      (should (< (abs (- (plist-get out :stability) (nth 1 case))) 0.0001))
+      (should (< (abs (- (plist-get out :difficulty) (nth 2 case))) 0.001))
+      (should (eq (plist-get out :state) (nth 3 case))))))
+
 (provide 'emacs-anki-elisp-sched-test)
 ;;; emacs-anki-elisp-sched-test.el ends here

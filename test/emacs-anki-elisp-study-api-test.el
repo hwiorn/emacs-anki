@@ -1,0 +1,172 @@
+;;; emacs-anki-elisp-study-api-test.el --- Studying through the dispatch -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-09-14-elisp-study.allium
+;;
+;; The scheduler, the renderer and the queue are each tested next to their own
+;; code.  What is tested here is that they are reachable: the frontend asks
+;; `study_next' and `study_answer', and until those are served the whole thing
+;; is a library nobody can call.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(defconst emacs-anki-elisp-study-api-test--root
+  (file-name-directory (directory-file-name
+                        (file-name-directory
+                         (or load-file-name (buffer-file-name))))))
+(dolist (dir '("lisp" "lisp/vendor" "test"))
+  (add-to-list 'load-path (expand-file-name dir emacs-anki-elisp-study-api-test--root)))
+;; The frontend defines `emacs-anki-collection-path'.  Without it loaded the
+;; `let' below makes a lexical binding the backend cannot see, and every test
+;; here fails saying the path was never set.
+(require 'emacs-anki)
+(require 'emacs-anki-elisp)
+(require 'emacs-anki-elisp-fixture)
+
+(defmacro emacs-anki-elisp-study-api-test--with (&rest body)
+  "Run BODY against a collection holding one Basic card in deck `JP::Core'."
+  (declare (indent 0))
+  `(let ((path (emacs-anki-elisp-fixture-make 11)))
+     (unwind-protect
+         (let ((emacs-anki-elisp--db nil)
+               (emacs-anki-collection-path path))
+           (unwind-protect
+               (let ((db (emacs-anki-elisp--db)))
+                 (sqlite-execute (emacs-anki-elisp-db-handle db)
+                                 "update col set crt = ?"
+                                 (list (- (truncate (float-time)) (* 30 86400))))
+                 (sqlite-execute
+                  (emacs-anki-elisp-db-handle db)
+                  "update col set models = ?"
+                  (list "{\"7\":{\"id\":7,\"name\":\"Basic\",\"type\":0,\
+\"css\":\".card {}\",\
+\"flds\":[{\"name\":\"Front\",\"ord\":0},{\"name\":\"Back\",\"ord\":1}],\
+\"tmpls\":[{\"name\":\"Card 1\",\"ord\":0,\"qfmt\":\"{{Front}}\",\
+\"afmt\":\"{{FrontSide}}<hr id=answer>{{Back}}\"}]}}"))
+                 (sqlite-execute
+                  (emacs-anki-elisp-db-handle db)
+                  "insert into notes (id,guid,mid,mod,usn,tags,flds,sfld,csum,\
+flags,data) values (200,'g200',7,0,5,' marked ',?,'front',0,0,'')"
+                  ;; Built rather than written inline: Emacs reads a hex
+                  ;; escape greedily, so "front\x1fback" is `front', U+1FBAC
+                  ;; and `k' -- not two fields.
+                  (list (concat "front" (string 31) "back")))
+                 (sqlite-execute
+                  (emacs-anki-elisp-db-handle db)
+                  "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) \
+values (100,200,2,0,0,5,0,0,1,0,2500,0,0,0,0,0,0,'{}')")
+                 ,@body)
+             (emacs-anki-elisp-close)))
+       (when (file-exists-p path) (delete-file path)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-the-study-apis-are-served ()
+  "`study_next' and `study_answer' are answered, not refused."
+  (should (emacs-anki-elisp-serves-p "study_next"))
+  (should (emacs-anki-elisp-serves-p "study_answer")))
+
+(ert-deftest emacs-anki-elisp-study-api-test-the-next-card-is-rendered ()
+  "`study_next' answers with the card rendered and identified."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((card (emacs-anki-elisp-dispatch "study_next" '((deckName . "JP::Core")))))
+      (should (= (alist-get 'cardId card) 100))
+      (should (= (alist-get 'noteId card) 200))
+      (should (= (alist-get 'deckId card) 2))
+      (should (equal (alist-get 'front card) "<style>.card {}</style>front"))
+      (should (equal (alist-get 'back card)
+                     "<style>.card {}</style>front<hr id=answer>back"))
+      (should (equal (alist-get 'noteType card) "Basic"))
+      (should (equal (alist-get 'fields card) '(("Front" . "front") ("Back" . "back")))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-the-card-carries-what-is-left ()
+  "The reply says how much of the day remains, as the frontend displays it."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((remaining (alist-get 'remaining
+                                (emacs-anki-elisp-dispatch
+                                 "study_next" '((deckName . "JP::Core"))))))
+      (should (= (alist-get 'newCount remaining) 1))
+      (should (= (alist-get 'lrnCount remaining) 0))
+      (should (= (alist-get 'revCount remaining) 0)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-the-buttons-carry-their-intervals ()
+  "Four buttons, each with the interval answering it would give.
+
+The label is what the user reads before choosing, so it is the scheduler's
+own answer for that button rather than a fixed table."
+  (emacs-anki-elisp-study-api-test--with
+    (let* ((card (emacs-anki-elisp-dispatch "study_next" '((deckName . "JP::Core"))))
+           (options (alist-get 'answerOptions card)))
+      (should (= (alist-get 'ansButtonCount card) 4))
+      (should (= (length options) 4))
+      (should (equal (mapcar (lambda (o) (alist-get 'ease o)) options) '(1 2 3 4)))
+      (should (equal (mapcar (lambda (o) (alist-get 'rating o)) options)
+                     '("again" "hard" "good" "easy")))
+      (dolist (option options)
+        (should (stringp (alist-get 'interval option)))
+        (should (string-match-p "[0-9]" (alist-get 'interval option))))
+      ;; Easy on a card never seen is further out than Again on the same card.
+      (should-not (equal (alist-get 'interval (nth 0 options))
+                         (alist-get 'interval (nth 3 options)))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-a-marked-note-says-so ()
+  "The note's tags reach the reply, and `marked' is read from them."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((card (emacs-anki-elisp-dispatch "study_next" '((deckName . "JP::Core")))))
+      (should (equal (alist-get 'tags card) '("marked")))
+      (should (eq (alist-get 'marked card) t))
+      (should (null (alist-get 'leech card))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-answering-schedules-and-moves-on ()
+  "`study_answer' writes the answer and replies with what comes next."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((next (emacs-anki-elisp-dispatch
+                 "study_answer" '((cardId . 100) (ease . 3)))))
+      ;; Measured: Anki keeps a new card answered Good in learning rather
+      ;; than graduating it, and a learning card inside the collapse window
+      ;; is due.  With one card in the collection it comes straight back.
+      (should (= (alist-get 'cardId next) 100))
+      (let ((row (car (sqlite-select
+                       (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                       "select type, queue, reps, usn from cards where id = 100"))))
+        (should (= (nth 2 row) 1))
+        (should (= (nth 3 row) -1)))
+      (should (= (caar (sqlite-select
+                        (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                        "select count(*) from revlog")) 1)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-an-impossible-button-is-refused ()
+  "A button number outside one to four is refused before anything is written."
+  (emacs-anki-elisp-study-api-test--with
+    (should-error (emacs-anki-elisp-dispatch
+                   "study_answer" '((cardId . 100) (ease . 9))))
+    (should (= (caar (sqlite-select
+                      (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                      "select count(*) from revlog")) 0))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-nothing-due-is-nothing ()
+  "A deck with nothing due answers nil, which is what the frontend expects."
+  (emacs-anki-elisp-study-api-test--with
+    (sqlite-execute (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                    "update cards set queue = -1 where id = 100")
+    (should (null (emacs-anki-elisp-dispatch "study_next"
+                                             '((deckName . "JP::Core")))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-an-unrenderable-card-is-named ()
+  "A template this backend cannot render is reported, not shown half-empty."
+  (emacs-anki-elisp-study-api-test--with
+    (sqlite-execute
+     (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+     "update col set models = ?"
+     (list "{\"7\":{\"id\":7,\"name\":\"Basic\",\"type\":0,\"css\":\"\",\
+\"flds\":[{\"name\":\"Front\",\"ord\":0},{\"name\":\"Back\",\"ord\":1}],\
+\"tmpls\":[{\"name\":\"Card 1\",\"ord\":0,\"qfmt\":\"{{furigana:Front}}\",\
+\"afmt\":\"{{Back}}\"}]}}"))
+    (let ((err (should-error (emacs-anki-elisp-dispatch
+                              "study_next" '((deckName . "JP::Core"))))))
+      (should (string-match-p "furigana" (format "%S" err))))))
+
+(provide 'emacs-anki-elisp-study-api-test)
+;;; emacs-anki-elisp-study-api-test.el ends here

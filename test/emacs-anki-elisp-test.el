@@ -64,9 +64,9 @@ take it here.")
   "An API expected to arrive later still refuses today, by name.
 `declines-rather-than-degrades': an unimplemented API must not answer with
 something empty that a caller reads as success."
-  (let ((err (should-error (emacs-anki-elisp-dispatch "study_next")
+  (let ((err (should-error (emacs-anki-elisp-dispatch "plugins_list")
                            :type 'emacs-anki-unsupported)))
-    (should (member "study_next" (cdr err)))))
+    (should (member "plugins_list" (cdr err)))))
 
 ;;; Reads, in the bridge's shape
 
@@ -468,7 +468,7 @@ believes it is this month\='s."
 `emacs-anki-backend--native-cannot' draws that distinction deliberately.  A
 user waiting for sync should not be told it is unavailable in the sense that
 zip export is."
-  (let ((planned (should-error (emacs-anki-elisp-dispatch "study_next")
+  (let ((planned (should-error (emacs-anki-elisp-dispatch "plugins_list")
                                :type 'emacs-anki-unsupported))
         (never (should-error (emacs-anki-elisp-dispatch "import_file")
                              :type 'emacs-anki-unsupported)))
