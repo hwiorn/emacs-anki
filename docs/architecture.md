@@ -90,3 +90,40 @@ The bridge uses official `anki` Python APIs and communicates with Emacs over JSO
 - ERT unit tests with RPC boundary mocking for deterministic UI-flow tests.
 - Emacs batch execution for byte-compile and ERT run.
 - Python `py_compile` and bridge smoke execution for backend validation.
+
+## Backend Selection (planned)
+
+Today every call reaches the Python bridge. `emacs-anki--rpc` is the single
+dispatch boundary for all 63 call sites, and `emacs-anki--request` beneath it is
+the only place the bridge process is touched, so a second backend goes in there
+without changing any call site.
+
+```
+emacs-anki--rpc  ─┬─ 'anki-native → emacs-anki--request       (Python bridge, today)
+                  └─ 'emacs-anki  → native dispatch           (pure Emacs Lisp, planned)
+```
+
+The planned native backend keeps an Anki **schema 11** collection in Emacs's
+built-in SQLite and syncs over the legacy multipart path, which needs neither
+zstd nor protobuf. Rationale, evidence and phasing are in
+`docs/plans/2026-09-13-backend-split-plan.md`; the protocol and feasibility
+evidence is under `docs/research/`.
+
+One fact is unresolved and gates the sync phase: whether the production AnkiWeb
+server still accepts the legacy protocol. `scripts/verify-ankiweb-legacy-sync.el`
+answers it against a real account, read-only.
+
+## Incremental Reading
+
+`emacs-anki-ir.el` drives sessions; SRS state lives in Anki "IR Meta" cards
+rather than Org properties. Sources are handled by `cl-defgeneric` backends
+(`emacs-anki-ir-backend.el`) with implementations for Org, PDF, EPUB and EWW,
+each supplying region text, source reference, read point and split points.
+`emacs-anki-ir-dashboard.el` renders the queue and tree.
+
+## Image Occlusion
+
+`emacs-anki-image-occlusion.el` parses and generates both Anki's built-in
+`Occlusion` cloze format (geometry normalised 0.0-1.0, `oi=1` marking hide-all)
+and Image Occlusion Enhanced SVG masks. `emacs-anki-io-editor.el` provides mask
+editing. Cards are composited to SVG for review.

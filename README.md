@@ -202,6 +202,49 @@ If auth credentials are in a non-standard authinfo file, set:
 EMACS_ANKI_AUTHINFO_FILE=/absolute/path/to/.authinfo.gpg ./scripts/run_vanilla.sh
 ```
 
+## Incremental Reading
+
+Read a long source, pull the parts worth keeping into extracts, and turn those
+into cards, with everything scheduled by Anki.
+
+- Start a session: `M-x emacs-anki-ir-read` (or `-read-articles`,
+  `-read-extracts` to filter the queue)
+- Sources: Org buffers, PDF (`pdf-view-mode`), EPUB (`nov-mode`), and web pages
+  (`eww-mode`); each backend supplies its own region, read-point and split
+  handling
+- During a session: `C-c i e` extract, `C-c i c` cloze, `C-c i q` QA,
+  `C-c i h` highlight, `C-c i x` ignore, `C-c i s` split
+- Grading: `C-c g` good, `C-c a` again, `C-c l` later today
+- Priority: `C-c i +` more important, `C-c i -` less important (0-100, lower is
+  more important)
+- Dashboard sidebar and `` ` `` for the session menu
+
+**Splitting** (`C-c i s`) asks the active backend where the source divides — for
+Org that is the child headings — and makes one extract per segment. Sources
+whose backend reports no split points, and buffers with no IR backend at all,
+say so rather than doing nothing.
+
+**Priority drives review frequency**, not just today's ordering. Grading Good
+grows the interval by a multiplier derived from the item's current priority, so
+important material comes back sooner and background reading spreads out. The
+multiplier spans `emacs-anki-ir-a-factor-min` to `emacs-anki-ir-a-factor-max`
+(1.2 to 6.9 by default); that range is the empirical one mir.el and org-inc
+both arrived at, not a published SuperMemo formula.
+
+## Image Occlusion
+
+Two note formats are supported:
+
+- **Anki's built-in Image Occlusion** (`Occlusion` field). Geometry is stored
+  normalised to 0.0-1.0 against the image, and `oi=1` on every shape means
+  "hide the other masks too"; the key is absent for "hide only this one". Both
+  conventions follow Anki's own encoder, so notes round-trip in either
+  direction.
+- **Image Occlusion Enhanced** (SVG mask files), kept for compatibility.
+
+Masks are composited to SVG for review. Authoring masks currently needs a
+graphical frame; a terminal authoring path is not yet available.
+
 ## License
 
 emacs-anki is licensed under the **GNU Affero General Public License, version 3
