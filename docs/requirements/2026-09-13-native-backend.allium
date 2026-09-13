@@ -1,0 +1,70 @@
+# native backend requirements
+
+# The second backend: emacs-anki serves a collection with no Python and no
+# Anki installation, using Emacs 29's built-in SQLite and the legacy AnkiWeb
+# sync path (multipart, uncompressed, schema 11).
+#
+# Plan:     docs/plans/2026-09-13-native-backend-plan.md
+# Research: docs/research/2026-09-13-anki-sync-protocol.md
+#           docs/research/2026-09-13-elisp-backend-feasibility.md
+#           docs/research/2026-09-13-alt-anki-implementations.md
+#
+# Two schemas are in play and the difference decides what is possible.
+# A collection this backend obtained itself, by legacy full download, is
+# schema 11: five tables, no custom collation, notetypes and decks as JSON in
+# the col row.  A collection made by desktop Anki is schema 18: six further
+# tables carry a `unicase' collation that Emacs's SQLite cannot resolve, and
+# extension loading is blocked, so structural writes there are impossible.
+# The backend therefore owns schema 11 and refuses to guess about schema 18.
+
+rule native-selected: emacs-anki-backend is emacs-anki
+rule owned-schema: collection reports schema version 11
+rule structural-write: operation creates or renames a deck, notetype, field or template
+
+# --- backend selection ------------------------------------------------------
+
+default backend-defaults-to-bridge: emacs-anki loaded with no backend configured → requests go to the Python bridge exactly as before
+
+entity BackendDispatch honours-selection: backend set to a known value AND request issued → request is served by that backend and no other
+
+entity BackendDispatch rejects-unknown-backend: backend set to a value that names no backend AND request issued → user told which backends exist, and no request is sent anywhere
+
+entity BackendDispatch never-silently-falls-back: native-selected AND the native backend cannot serve the request → the API that is unsupported is named to the user, and the request is not quietly rerouted to the bridge
+
+entity BackendDispatch one-owner-at-a-time: backend changed while a collection is open → the previous backend releases the collection before the new one opens it
+
+# --- collection ownership ---------------------------------------------------
+
+entity NativeBackend opens-owned-schema: native-selected AND owned-schema → collection opens and serves requests
+
+entity NativeBackend refuses-foreign-schema: native-selected AND collection reports a schema version other than 11 → user told the version found and which backend can serve it, and the collection is not opened
+
+entity NativeBackend refuses-structural-write-outside-owned-schema: structural-write AND NOT owned-schema → refused with the reason, rather than attempted and half-applied
+
+entity NativeBackend refuses-while-anki-runs: native-selected AND desktop Anki holds the collection → write requests are refused, because two writers corrupt a collection silently
+
+# --- what a write must record ----------------------------------------------
+
+entity NativeBackend marks-local-changes: native backend writes a row → that row's update sequence number marks it as a local change awaiting sync
+
+entity NativeBackend records-deletions: native backend deletes a note or card → the deletion is recorded so a later sync can propagate it
+
+entity NativeBackend stamps-collection-modified: native backend writes anything → the collection's modification time advances
+
+entity NativeBackend preserves-unread-card-state: native backend writes a card → state it does not itself interpret, including scheduler data it did not set, survives the write byte for byte
+
+# --- reads agree with the bridge -------------------------------------------
+
+entity NativeBackend read-parity: native-selected AND a read request served for a collection the bridge can also read → the result carries the same fields, with the same names and types, as the bridge returns for that collection
+
+# --- sync -------------------------------------------------------------------
+
+entity NativeSync refuses-unverified-server: sync requested AND the server has not been shown to accept the legacy protocol → user told to run the verification probe first, and nothing is sent
+
+entity NativeSync downloads-before-uploading: first sync of a collection the backend does not yet hold → the collection is fetched, never pushed, because an upload cannot be undone from here
+
+entity NativeSync reports-refusal-reason: server declines to continue a sync → the server's stated reason reaches the user rather than a generic failure
+
+# --- shared -----------------------------------------------------------------
+
+default no-silent-divergence: native backend cannot do what the bridge would have done → it says so and stops, rather than doing something close and reporting success

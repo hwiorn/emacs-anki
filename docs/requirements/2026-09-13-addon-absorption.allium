@@ -1,0 +1,82 @@
+# addon absorption requirements
+
+# Behaviour contracts for the Anki addon capabilities emacs-anki takes on.
+# Ranked and filtered in docs/research/2026-09-13-addon-absorption-candidates.md;
+# the memory-palace, cloze and mindmap group is in
+# docs/research/2026-09-13-memory-palace-and-text-features.md.
+#
+# Plan: docs/plans/2026-09-13-addon-absorption-plan.md
+#
+# Two things shape every rule below.  First, this is a terminal-first program:
+# a capability that only exists behind a graphical widget is reduced until it
+# works in a terminal, or it is declined.  Second, a capability that the Python
+# bridge owns must say so rather than pretending the native backend has it.
+
+rule backend-owned: capability depends on the Anki library that only the bridge has
+rule graphical-only: capability cannot be rendered in a text terminal
+
+# --- statistics (revlog is the shared source) -------------------------------
+
+entity Stats reports-true-retention: statistics requested → retention is reported separately for young and mature cards over the chosen period, from the review log rather than a rendered page
+
+entity Stats separates-periods: statistics requested for a period → every figure covers that period, and the period is stated alongside them
+
+entity Stats reports-empty-honestly: statistics requested for a period with no reviews → the report says there were none rather than showing zeroes that read as results
+
+entity Heatmap renders-in-terminal: review history requested → activity per day is legible without a graphical frame, and the scale that maps counts to marks is shown
+
+# --- browser ----------------------------------------------------------------
+
+entity Browser columns-are-configurable: browser opened → the columns shown are the configured ones, and a configuration naming an unavailable column says which
+
+entity Browser sorts-by-any-column: browser column selected for sorting → rows order by that column's own type, so numbers order numerically and dates chronologically
+
+# --- study ------------------------------------------------------------------
+
+entity SpeedFocus warns-then-acts: card shown AND its time limit passes → the configured action happens, and the user was warned before it did
+
+entity SpeedFocus stays-out-of-the-way: no time limit configured → study behaves exactly as it did before
+
+# --- scheduling surface -----------------------------------------------------
+
+entity Fsrs exposes-parameters-when-available: backend-owned AND scheduling parameters requested → the collection's own parameters are shown
+
+entity Fsrs declines-when-unavailable: scheduling parameters requested from a backend that does not own them → the user is told which backend does, rather than shown defaults that are not in effect
+
+# --- search -----------------------------------------------------------------
+
+entity QueryBuilder produces-runnable-query: query built through the builder → the result is a query the browser accepts unchanged
+
+entity QueryBuilder round-trips-existing-query: existing query opened in the builder → the builder shows that query's terms, and leaving without edits returns it unchanged
+
+# --- interoperability -------------------------------------------------------
+
+entity ConnectShim answers-known-actions: request naming an action the shim implements → it is served from the active backend and answered in the shape the caller expects
+
+entity ConnectShim refuses-unknown-actions: request naming an action the shim does not implement → refused by name, rather than answered with an empty result that reads as success
+
+entity ConnectShim binds-locally-by-default: shim started with no address configured → it listens only on the loopback interface
+
+# --- navigation -------------------------------------------------------------
+
+entity TagTree shows-hierarchy: tags requested → tags sharing a prefix appear under it, and a tag used by no note is distinguishable from one that is
+
+entity Lookup finds-existing-notes: lookup requested for a term while reading → notes in the collection containing that term are shown without leaving the reading buffer
+
+entity Lookup reports-absence: lookup requested for a term no note contains → the user is told the collection has nothing, which is itself the answer
+
+# --- text and memory features ----------------------------------------------
+
+entity EnhancedCloze reveals-incrementally: card with several cloze deletions answered → previously revealed deletions stay revealed while the rest stay hidden
+
+entity EnhancedCloze does-not-duplicate-text: note authored with several cloze deletions → the note stores its text once, whatever the number of deletions
+
+entity MemoryPalace orders-loci: palace opened → its locations appear in their defined order, because the order is what makes a palace a palace
+
+entity MemoryPalace binds-one-item-per-locus: item placed at a locus already holding one → the user is told, rather than the existing binding being replaced silently
+
+# --- shared -----------------------------------------------------------------
+
+default declines-rather-than-degrades: graphical-only AND capability requested in a terminal → the user is told what is unavailable and why, rather than shown a silently reduced result presented as the whole
+
+default absorbed-not-copied: capability already provided by emacs-anki → it is extended, and no second implementation of it is added

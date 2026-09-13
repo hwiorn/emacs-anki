@@ -3,7 +3,8 @@
 **Research:** `docs/research/2026-09-13-anki-sync-protocol.md`,
 `2026-09-13-elisp-backend-feasibility.md`, `2026-09-13-alt-anki-implementations.md`
 **Allium (repairs already done):** `docs/requirements/2026-09-13-verified-defect-repairs.allium`
-**Allium (this plan):** to be written before Phase 2 lands — see "Contract" below.
+**Allium:** `docs/requirements/2026-09-13-native-backend.allium`
+**Implementation plan:** `docs/plans/2026-09-13-native-backend-plan.md`
 
 ## Why
 
@@ -133,10 +134,15 @@ Each phase ships on its own and is reversible.
 
 ## Contract
 
-Phase 1 is dispatch plumbing with no observable change and needs no `.allium`.
-Phase 2 onward changes what a user observes and must be paired with
-`docs/requirements/2026-09-13-native-backend.allium` before implementation
-planning closes. That file does not exist yet and is the gate on starting Phase 2.
+Phase 1 is dispatch plumbing with no observable change. Phase 2 onward changes
+what a user observes, and is paired with
+`docs/requirements/2026-09-13-native-backend.allium`, written 2026-09-13. The
+step-by-step plan built on it is `docs/plans/2026-09-13-native-backend-plan.md`.
+
+That contract also settles a question this document left open. The feasibility
+study's `unicase` blocker applies to schema 18, not to the schema 11 this
+backend owns, so deck and notetype creation — listed as impossible there — are
+possible here: on schema 11 they are JSON inside the `col` row.
 
 ## Risks carried forward
 
