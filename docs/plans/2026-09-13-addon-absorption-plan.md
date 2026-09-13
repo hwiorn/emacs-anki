@@ -122,16 +122,18 @@ git commit -m "feat(stats): report young and mature retention from the review lo
 
 ## Task 3: Configurable browser columns
 
-Columns are fixed at `lisp/emacs-anki.el:5911`.
+**Done** (`a690309`). `emacs-anki-browser-columns` holds the column ids; the
+default is the table that existed before. Both backends' `browser_search` was
+widened with lapses, interval, ease and reps.
 
-- [ ] **Step 1: Write the failing tests** — a defcustom listing column ids produces the
+- [x] **Step 1: Write the failing tests** — a defcustom listing column ids produces the
       matching `tabulated-list-format`; sorting a numeric column orders numerically, not
       lexically; a configured column the backend cannot supply is named to the user.
-- [ ] **Step 2: Run — must fail**
-- [ ] **Step 3: Implement** the column registry and widen `browser_search` results with
+- [x] **Step 2: Run — must fail**
+- [x] **Step 3: Implement** the column registry and widen `browser_search` results with
       lapses, interval, ease and reps.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(browser): make the columns configurable`
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(browser): make the columns configurable`
 
 ## Task 4: Speed focus timer
 
