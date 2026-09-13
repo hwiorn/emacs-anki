@@ -1,0 +1,91 @@
+# verified defect repairs requirements
+
+# Scope: four defects confirmed against source before contracting.
+#   D1 built-in Image Occlusion cloze coordinates are written normalised but parsed raw
+#   D2 built-in Image Occlusion mode flag uses a key Anki does not define
+#   D3 IR split is bound to a key but its body is a stub
+#   D4 IR A-factor is stored once and never updated, so priority cannot affect frequency
+#
+# Evidence:
+#   D1 lisp/emacs-anki-image-occlusion.el:475-477 divides by image width/height;
+#      :298-301 feeds string-to-number straight into :x/:y/:width/:height.
+#      Anki reviewer.js Xt/$t/Kt/Jt confirm normalisation is canonical.
+#   D2 lisp/emacs-anki-image-occlusion.el:478-481 always appends oi=1 and encodes
+#      oa as ":hideinactive=0". "hideinactive" appears zero times in the Anki 26.8.1
+#      tree; Anki's to-cloze.ts emits oi=1 only when occludeInactive holds.
+#   D3 lisp/emacs-anki-ir.el:515 binds C-c i s; :926-929 signals user-error.
+#      All four backends implement emacs-anki-ir-backend-split-points.
+#   D4 lisp/emacs-anki-ir.el:560-568 reads IRAFactor and writes back only
+#      IRInterval and IRReviewCount. No code path writes IRAFactor after creation.
+
+rule normalised-coordinate: coordinate value lies between 0 and 1 inclusive
+rule occlude-inactive-note: note hides every mask except the asked one
+
+# --- D1: coordinate round-trip -------------------------------------------------
+
+entity BuiltinOcclusionParser denormalises-on-read: normalised-coordinate AND built-in occlusion cloze parsed with known image dimensions → mask geometry expressed in absolute image pixels
+
+entity BuiltinOcclusionParser declares-coordinate-space: built-in occlusion cloze parsed → result states whether the returned geometry is in normalised or pixel units, so no caller can read normalised values as pixels
+
+entity BuiltinOcclusion geometry-round-trips: mask set generated to built-in occlusion cloze and parsed back with the same image dimensions → recovered geometry equals the original within one pixel
+
+# --- D2: mode encoding ---------------------------------------------------------
+
+entity BuiltinOcclusionGenerator hide-all-carries-oi: occlude-inactive-note AND built-in occlusion cloze generated → every shape carries oi=1
+
+entity BuiltinOcclusionGenerator hide-one-omits-oi: note reveals the other masks AND built-in occlusion cloze generated → no shape carries an oi key
+
+entity BuiltinOcclusionGenerator no-unknown-keys: built-in occlusion cloze generated → emitted key set contains no key absent from Anki's own encoder
+
+entity BuiltinOcclusionParser mode-round-trips: built-in occlusion cloze generated in either mode and parsed back → recovered mode equals the generated mode
+
+entity BuiltinOcclusionParser reads-anki-authored-mode: built-in occlusion cloze authored by Anki parsed → mode is hide-all when oi=1 is present and hide-one when the oi key is absent
+
+# --- D3: split ------------------------------------------------------------------
+
+entity IrSplit produces-extracts: split invoked on a source whose backend reports split points → one extract created per split segment
+
+entity IrSplit reports-absence: split invoked on a source whose backend reports no split points → user told no split points were found and no extract is created
+
+entity IrSplit refuses-unsupported-backend: split invoked on a source whose backend does not implement split points → user told the backend does not support splitting and no extract is created
+
+# --- D4: A-factor ----------------------------------------------------------------
+
+entity IrScheduler persists-a-factor: IR meta card graded Good → stored A-factor reflects the card's current priority
+
+entity IrScheduler priority-changes-frequency: two IR meta cards with different priorities graded Good the same number of times → the card with the higher priority number ends with the longer interval
+
+entity IrScheduler a-factor-stays-bounded: IR meta card graded Good at any priority → stored A-factor lies between the configured minimum and maximum inclusive
+
+entity IrScheduler interval-still-grows: IR meta card graded Good → new interval is strictly greater than the previous interval
+
+# --- shared ----------------------------------------------------------------------
+
+default no-silent-repair: any repaired path encounters input it cannot interpret → it reports the condition rather than substituting a default value
+
+# --- validation 2026-09-13 ------------------------------------------------------
+# Run: emacs -Q --batch -L lisp -L test -l ert -l <file> -f ert-run-tests-batch-and-exit
+#
+# ✓ denormalises-on-read          emacs-anki-io-builtin-test-denormalises-with-dimensions
+# ✓ declares-coordinate-space     emacs-anki-io-builtin-test-declares-normalised-without-dimensions
+# ✓ geometry-round-trips          emacs-anki-io-builtin-test-geometry-round-trips
+#                                 emacs-anki-io-builtin-test-ellipse-denormalises
+# ✓ hide-all-carries-oi           emacs-anki-io-builtin-test-hide-all-carries-oi
+# ✓ hide-one-omits-oi             emacs-anki-io-builtin-test-hide-one-omits-oi
+# ✓ no-unknown-keys               emacs-anki-io-builtin-test-emits-no-unknown-keys
+# ✓ mode-round-trips              emacs-anki-io-builtin-test-mode-round-trips
+# ✓ reads-anki-authored-mode      emacs-anki-io-builtin-test-reads-anki-authored-mode
+# ✓ produces-extracts             emacs-anki-ir-repair-test-split-creates-one-extract-per-segment
+#                                 emacs-anki-ir-repair-test-split-regions-* (4 tests)
+# ✓ reports-absence               emacs-anki-ir-repair-test-split-reports-absence
+# ✓ refuses-unsupported-backend   emacs-anki-ir-repair-test-split-refuses-unsupported-backend
+#                                 emacs-anki-ir-repair-test-split-refuses-backend-without-method
+# ✓ persists-a-factor             emacs-anki-ir-repair-test-good-persists-a-factor
+# ✓ priority-changes-frequency    emacs-anki-ir-repair-test-priority-changes-frequency
+#                                 emacs-anki-ir-repair-test-a-factor-tracks-priority
+# ✓ a-factor-stays-bounded        emacs-anki-ir-repair-test-a-factor-stays-bounded
+# ✓ interval-still-grows          emacs-anki-ir-repair-test-priority-changes-frequency
+# ✓ no-silent-repair              covered by declares-coordinate-space, reports-absence,
+#                                 refuses-unsupported-backend
+#
+# Suite after repair: 388 tests, 0 unexpected (was 367). Byte-compile: no errors.

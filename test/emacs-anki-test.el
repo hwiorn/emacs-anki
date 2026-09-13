@@ -4690,8 +4690,8 @@
       (should (> (plist-get m :height) 0)))))
 
 (ert-deftest emacs-anki-io-parse-builtin-cloze-detects-oa-mode ()
-  "parse-builtin-cloze detects oa mode from hideinactive=0."
-  (let* ((cloze "{{c1::image-occlusion:rect:left=10:top=10:width=50:height=50:fill=#ffeba2:hideinactive=0}}")
+  "parse-builtin-cloze reports oa mode when no shape carries an oi key."
+  (let* ((cloze "{{c1::image-occlusion:rect:left=10:top=10:width=50:height=50:fill=#ffeba2}}")
          (result (emacs-anki-io--parse-builtin-cloze cloze)))
     (should (equal (plist-get result :mode) "oa"))))
 
@@ -4766,12 +4766,13 @@
     (should-not (string-match-p "hideinactive" cloze))))
 
 (ert-deftest emacs-anki-io-generate-builtin-cloze-oa-mode ()
-  "generate-builtin-cloze oa mode adds hideinactive=0."
+  "generate-builtin-cloze oa mode omits the oi key, as Anki's encoder does."
   (let* ((masks (list (list :type 'rect :ordinal 1
                             :x 10 :y 10 :width 50 :height 50
                             :fill "#FFEBA2")))
          (cloze (emacs-anki-io--generate-builtin-cloze masks "oa")))
-    (should (string-match-p "hideinactive=0" cloze))))
+    (should-not (string-match-p "oi=" cloze))
+    (should-not (string-match-p "hideinactive" cloze))))
 
 ;; Round-trips
 

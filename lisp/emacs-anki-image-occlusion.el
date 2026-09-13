@@ -267,11 +267,25 @@ Returns plist (:uuid :mode :image-width :image-height :masks)."
 
 ;;; Built-in IO Cloze Parser
 
-(defun emacs-anki-io--parse-builtin-cloze (cloze-string)
-  "Parse Anki built-in IO cloze text into list of mask plists."
-  (let ((masks nil)
-        (pos 0)
-        (mode "ao"))
+(defun emacs-anki-io--parse-builtin-cloze (cloze-string &optional img-width img-height)
+  "Parse Anki built-in IO cloze text into list of mask plists.
+
+Anki stores the geometry normalised to 0.0-1.0.  When IMG-WIDTH and
+IMG-HEIGHT are supplied the masks come back in absolute image pixels and
+the result carries `:coords' `pixels'; otherwise the normalised values are
+returned unchanged and `:coords' is `normalized', so a caller cannot mistake
+one for the other.
+
+The mode follows Anki's own encoder: it writes `oi=1' on every shape when
+the note hides the inactive masks, and omits the key entirely otherwise."
+  (let* ((masks nil)
+         (pos 0)
+         (scaled (and img-width img-height))
+         (w (float (or img-width 1)))
+         (h (float (or img-height 1)))
+         (mode "ao")
+         (saw-shape nil)
+         (saw-occlude-inactive nil))
     ;; Find all {{cN::image-occlusion:...}} tokens
     (while (string-match "{{c\\([0-9]+\\)::\\(image-occlusion:[^}]*\\)}}" cloze-string pos)
       (let* ((ordinal (string-to-number (match-string 1 cloze-string)))
@@ -287,35 +301,37 @@ Returns plist (:uuid :mode :image-width :image-height :masks)."
         (dolist (kv params)
           (when (string-match "\\([^=]+\\)=\\(.*\\)" kv)
             (push (cons (match-string 1 kv) (match-string 2 kv)) param-alist)))
-        ;; Detect oa mode: hideinactive=0 means oa
-        (when (equal (cdr (assoc "hideinactive" param-alist)) "0")
-          (setq mode "oa"))
+        ;; Mode: Anki marks hide-all with oi=1 on every shape and writes no
+        ;; oi key at all for hide-one.  Value 0 is never emitted upstream.
+        (setq saw-shape t)
+        (when (equal (cdr (assoc "oi" param-alist)) "1")
+          (setq saw-occlude-inactive t))
         ;; Build mask plist
         (let* ((shape (intern (or shape-type "rect")))
                (mask
                 (pcase shape
                   ('rect
-                   (let ((x (string-to-number (or (cdr (assoc "left" param-alist)) "0")))
-                         (y (string-to-number (or (cdr (assoc "top" param-alist)) "0")))
-                         (w (string-to-number (or (cdr (assoc "width" param-alist)) "0")))
-                         (h (string-to-number (or (cdr (assoc "height" param-alist)) "0")))
+                   (let ((x (* w (string-to-number (or (cdr (assoc "left" param-alist)) "0"))))
+                         (y (* h (string-to-number (or (cdr (assoc "top" param-alist)) "0"))))
+                         (mw (* w (string-to-number (or (cdr (assoc "width" param-alist)) "0"))))
+                         (mh (* h (string-to-number (or (cdr (assoc "height" param-alist)) "0"))))
                          (fill (cdr (assoc "fill" param-alist))))
                      (list :type 'rect
                            :ordinal ordinal
                            :x x :y y
-                           :width w :height h
+                           :width mw :height mh
                            :fill fill)))
                   ('ellipse
                    ;; built-in IO uses left/top/width/height bounding box for ellipse
-                   (let* ((left (string-to-number (or (cdr (assoc "left" param-alist)) "0")))
-                          (top (string-to-number (or (cdr (assoc "top" param-alist)) "0")))
-                          (w (string-to-number (or (cdr (assoc "width" param-alist)) "0")))
-                          (h (string-to-number (or (cdr (assoc "height" param-alist)) "0")))
+                   (let* ((left (* w (string-to-number (or (cdr (assoc "left" param-alist)) "0"))))
+                          (top (* h (string-to-number (or (cdr (assoc "top" param-alist)) "0"))))
+                          (mw (* w (string-to-number (or (cdr (assoc "width" param-alist)) "0"))))
+                          (mh (* h (string-to-number (or (cdr (assoc "height" param-alist)) "0"))))
                           (fill (cdr (assoc "fill" param-alist)))
-                          (cx (+ left (/ w 2.0)))
-                          (cy (+ top (/ h 2.0)))
-                          (rx (/ w 2.0))
-                          (ry (/ h 2.0)))
+                          (cx (+ left (/ mw 2.0)))
+                          (cy (+ top (/ mh 2.0)))
+                          (rx (/ mw 2.0))
+                          (ry (/ mh 2.0)))
                      (list :type 'ellipse
                            :ordinal ordinal
                            :cx cx :cy cy
@@ -327,7 +343,10 @@ Returns plist (:uuid :mode :image-width :image-height :masks)."
           (when mask
             (push mask masks)))
         (setq pos next-pos)))
+    (when saw-shape
+      (setq mode (if saw-occlude-inactive "ao" "oa")))
     (list :mode mode
+          :coords (if scaled 'pixels 'normalized)
           :masks (nreverse masks))))
 
 ;;; IOE SVG Generator
@@ -475,9 +494,11 @@ Coordinates are normalized to 0.0-1.0 relative to IMG-WIDTH/IMG-HEIGHT."
               (top (if bounds (/ (float (nth 1 bounds)) h) 0))
               (mw (if bounds (/ (float (- (nth 2 bounds) (nth 0 bounds))) w) 0))
               (mh (if bounds (/ (float (- (nth 3 bounds) (nth 1 bounds))) h) 0))
-              (hideinactive-part (if oa-p ":hideinactive=0" "")))
-         (format "{{c%d::image-occlusion:rect:left=%s:top=%s:width=%s:height=%s:oi=1%s}}"
-                 ordinal left top mw mh hideinactive-part)))
+              ;; Anki writes oi=1 on every shape to hide the inactive masks and
+              ;; omits the key for hide-one.  It never writes oi=0.
+              (occlude-inactive-part (if oa-p "" ":oi=1")))
+         (format "{{c%d::image-occlusion:rect:left=%s:top=%s:width=%s:height=%s%s}}"
+                 ordinal left top mw mh occlude-inactive-part)))
      masks
      "<br>")))
 
@@ -728,10 +749,17 @@ Returns propertized string with image, or nil if rendering not possible."
           ('builtin
            (let* ((occlusion (or (alist-get "Occlusion" fields nil nil #'equal)
                                  (alist-get 'Occlusion fields nil nil #'equal)))
-                  (parsed (emacs-anki-io--parse-builtin-cloze (or occlusion "")))
+                  ;; Built-in geometry is normalised, so the image must be
+                  ;; measured before parsing rather than after.
+                  (size (emacs-anki-io--image-dimensions image-path))
+                  (bw (or (car-safe size) 800))
+                  (bh (or (cdr-safe size) 600))
+                  (parsed (emacs-anki-io--parse-builtin-cloze (or occlusion "") bw bh))
                   (card-ord (1+ (or (alist-get 'ord card nil nil #'equal) 0))))
              (setq masks (plist-get parsed :masks)
                    mode (plist-get parsed :mode)
+                   img-width bw
+                   img-height bh
                    target-idx card-ord))))
         ;; Get image dimensions if not from SVG
         (unless (and img-width img-height)

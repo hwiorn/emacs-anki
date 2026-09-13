@@ -160,6 +160,22 @@ TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fie
         (string-to-number val)
       emacs-anki-ir-default-a-factor)))
 
+(defun emacs-anki-ir--priority-to-a-factor (priority)
+  "Map PRIORITY to an interval growth multiplier.
+Priority runs 0-100 with lower meaning more important, so an important item
+gets the smaller multiplier and comes back sooner.  PRIORITY outside that
+range is clamped rather than extrapolated."
+  (let* ((p (max 0 (min 100 (or priority emacs-anki-ir-default-priority))))
+         (span (- emacs-anki-ir-a-factor-max emacs-anki-ir-a-factor-min)))
+    (+ emacs-anki-ir-a-factor-min (* span (/ p 100.0)))))
+
+(defun emacs-anki-ir--card-priority (card)
+  "Get priority from CARD, falling back to the configured default."
+  (let ((val (emacs-anki-ir--card-field card "IRPriority")))
+    (if (and val (not (string-empty-p val)))
+        (string-to-number val)
+      (or (alist-get 'irPriority card) emacs-anki-ir-default-priority))))
+
 (defun emacs-anki-ir--card-review-count (card)
   "Get review count from CARD as integer."
   (let ((val (emacs-anki-ir--card-field card "IRReviewCount")))
@@ -557,7 +573,12 @@ Calculates new interval from card alist fields.  Updates Anki via RPC only."
               (card (emacs-anki-ir-session-current-card session)))
     ;; Calculate new scheduling values from card fields
     (let* ((interval (emacs-anki-ir--card-interval card))
-           (a-factor (emacs-anki-ir--card-a-factor card))
+           ;; Derive the multiplier from the card's current priority so that
+           ;; changing priority actually changes how often the item returns.
+           ;; Storing it keeps the field meaningful for the dashboard and for
+           ;; anything that reads scheduling state without recomputing it.
+           (a-factor (emacs-anki-ir--priority-to-a-factor
+                      (emacs-anki-ir--card-priority card)))
            (review-count (emacs-anki-ir--card-review-count card))
            (new-interval (* interval a-factor))
            (new-count (1+ review-count)))
@@ -565,6 +586,7 @@ Calculates new interval from card alist fields.  Updates Anki via RPC only."
       (emacs-anki-ir--update-meta-card-fields
        card
        `((IRInterval . ,(number-to-string new-interval))
+         (IRAFactor . ,(number-to-string a-factor))
          (IRReviewCount . ,(number-to-string new-count))))
       ;; Set due date in Anki
       (emacs-anki-ir--rpc "cards_set_due_date"
@@ -923,10 +945,44 @@ NO IR Meta card.  Works both during IR sessions and standalone in org buffers."
     (deactivate-mark)
     (message "Ignored")))
 
+(defun emacs-anki-ir--split-regions (points limit)
+  "Turn split POINTS into consecutive regions ending at LIMIT.
+Each region runs from one point to the next, and the last runs to LIMIT.
+Regions that would be empty are dropped, so coincident points and a point
+sitting on LIMIT do not produce extracts with no text."
+  (let (regions)
+    (while points
+      (let ((beg (car points))
+            (end (or (cadr points) limit)))
+        (when (< beg end)
+          (push (cons beg end) regions)))
+      (setq points (cdr points)))
+    (nreverse regions)))
+
 (defun emacs-anki-ir-split ()
-  "Split article at delimiter points."
+  "Split the current source into one extract per split point.
+The active backend decides where the split points are; for an org buffer
+they are the child headings, and the PDF, EPUB and EWW backends report
+their own equivalents."
   (interactive)
-  (user-error "Split: not yet implemented"))
+  (let ((backend (emacs-anki-ir-backend--current)))
+    (unless backend
+      (user-error "No IR backend for this buffer; splitting needs a backend"))
+    (let* ((points (condition-case nil
+                       (emacs-anki-ir-backend-split-points backend)
+                     (cl-no-applicable-method
+                      (user-error "Backend %s does not support splitting" backend))))
+           (regions (emacs-anki-ir--split-regions points (point-max))))
+      (unless regions
+        (user-error "No split point found in this source"))
+      ;; Work back to front so that creating an extract cannot shift the
+      ;; positions of the segments still to be processed.
+      (dolist (region (reverse regions))
+        (goto-char (car region))
+        (push-mark (cdr region) t t)
+        (emacs-anki-ir-extract))
+      (message "Split created %d extract%s"
+               (length regions) (if (= (length regions) 1) "" "s")))))
 
 (defun emacs-anki-ir-read-point (force)
   "Set read-point at cursor, or jump to existing read-point.

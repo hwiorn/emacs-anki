@@ -39,6 +39,19 @@ Lower number = higher importance."
   "Default interval growth multiplier."
   :type 'float :group 'emacs-anki-ir)
 
+(defcustom emacs-anki-ir-a-factor-min 1.2
+  "Interval growth multiplier for the most important material.
+Priority 0 maps here.  Values at or below 1.0 would stop an item's interval
+from growing at all, so the multiplier is never allowed below this."
+  :type 'float :group 'emacs-anki-ir)
+
+(defcustom emacs-anki-ir-a-factor-max 6.9
+  "Interval growth multiplier for the least important material.
+Priority 100 maps here.  The range 1.2-6.9 is the empirical span that mir.el
+and org-inc both settled on; it is not taken from any published SuperMemo
+formula."
+  :type 'float :group 'emacs-anki-ir)
+
 (defcustom emacs-anki-ir-again-interval 1
   "Interval in days for Again grading."
   :type 'integer :group 'emacs-anki-ir)
