@@ -1,0 +1,40 @@
+# studying in the pure Emacs backend
+
+# The backend can read a collection and keep it current with a server.  It
+# cannot yet be studied from, which is the thing a flashcard program is for.
+# These rules are about scheduling with FSRS and writing the result where Anki
+# keeps it -- because a study record written somewhere else is a study record
+# Anki will disagree with, and the disagreement travels to every device the
+# collection syncs to.
+
+# --- what a review does -----------------------------------------------------
+
+entity ElispStudy schedules-with-fsrs: a card is answered → the next interval comes from FSRS applied to that card's own memory state, not from a fixed table
+
+entity ElispStudy keeps-state-where-anki-keeps-it: a card is answered → its stability, difficulty and last review time are stored in the card's data column in the shape Anki writes, so Anki reads the same card the same way
+
+entity ElispStudy records-every-review: a card is answered → a review-log row is written carrying the button pressed, the interval before and after, and when it happened
+
+entity ElispStudy uses-the-unit-the-queue-uses: a card is scheduled → its due value is written in the unit its queue requires, seconds for a learning card and a day number for a review card
+
+entity ElispStudy marks-the-review-unsent: a card is answered → the rows it changed are marked as changed here and not yet synced, so a later sync can carry them
+
+# --- what it refuses to do --------------------------------------------------
+
+entity ElispStudy refuses-a-collection-it-would-corrupt: the collection is not one this backend owns → answering refuses before writing anything
+
+entity ElispStudy answers-one-card-at-a-time: an answer is given for a card the backend did not present → it is refused, because scheduling depends on the state the card had when it was shown
+
+entity ElispStudy leaves-nothing-half-written: writing a review fails partway → the card and the review log are both as they were before the answer
+
+# --- what the user sees -----------------------------------------------------
+
+entity ElispStudy shows-what-comes-next: the next card is requested → it is the one Anki's own ordering would show, drawn from the decks that are due
+
+entity ElispStudy states-what-it-cannot-render: a card's template needs a feature this backend does not implement → that is said, rather than a card being shown with parts of it missing
+
+# --- the parameters ---------------------------------------------------------
+
+entity ElispStudy takes-parameters-from-the-collection: a card is scheduled → the FSRS parameters and desired retention are the ones the collection's deck configuration holds, and the built-in defaults are used only when it holds none
+
+entity ElispStudy says-whose-parameters-it-used: scheduling happens → which parameters were applied is answerable, because a review scheduled under defaults is not the same as one scheduled under the user's own
