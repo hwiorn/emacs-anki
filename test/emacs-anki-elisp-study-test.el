@@ -222,5 +222,24 @@ values (?,?,?,?,?,?,?,?,?)"
                                       "select min(id) from revlog where usn = -1"))
                  (1+ taken))))))
 
+(ert-deftest emacs-anki-elisp-study-test-the-days-progress-is-recorded ()
+  "Answering counts against the deck's allowance for the day.
+
+Schema 11 keeps the tally on the deck, Anki reads it, and the daily limit is
+only a limit while something maintains it: without this the queue recomputes
+the same allowance from the same stale count every time and goes on offering
+new cards until the deck runs out of them."
+  (emacs-anki-elisp-study-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update col set decks = ?"
+                    (list "{\"2\":{\"id\":2,\"name\":\"JP::Core\",\"conf\":1}}"))
+    (emacs-anki-elisp-study-answer db 100 :good)
+    (let* ((decks (emacs-anki-elisp-db--col-json db "decks"))
+           (deck (emacs-anki-elisp-db--by-id decks 2))
+           (today (emacs-anki-elisp-db-today db))
+           (entry (alist-get 'newToday deck)))
+      ;; Card 100 is new, so it is the new tally that moves.
+      (should (equal (append entry nil) (list today 1))))))
+
 (provide 'emacs-anki-elisp-study-test)
 ;;; emacs-anki-elisp-study-test.el ends here

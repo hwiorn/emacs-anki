@@ -16,6 +16,7 @@
 
 (require 'cl-lib)
 (require 'emacs-anki-elisp-db)
+(require 'emacs-anki-elisp-queue)
 (require 'emacs-anki-elisp-sched)
 (require 'emacs-anki-elisp-sync-apply)
 
@@ -161,6 +162,11 @@ lapses = ?, mod = ?, usn = ?, data = ? where id = ?"
                 (emacs-anki-elisp-sched-store-memory-state data scheduled)
                 card-id))
          (emacs-anki-elisp-study--write-review db review)
+         ;; What the card was before this answer is what it counts against:
+         ;; a new card answered is a new card studied today, however it is
+         ;; scheduled afterwards.
+         (emacs-anki-elisp-queue-record-studied
+          db deck-id (cond ((= queue 0) 'new) ((= queue 2) 'review) (t 'learning)))
          (emacs-anki-elisp-db-touch db)
          (list :state (plist-get scheduled :state)
                :due (plist-get columns :due)

@@ -35,6 +35,10 @@ entity ElispStudy leaves-nothing-half-written: writing a review fails partway �
 
 entity ElispStudy shows-what-comes-next: the next card is requested → it is the one Anki's own ordering would show, drawn from the decks that are due
 
+entity ElispStudy honours-the-daily-limit: a deck has studied its configured number of new or review cards today → no more of that kind are offered until tomorrow
+
+entity ElispStudy records-the-days-progress: a card is answered → the deck's tally for today is advanced where Anki keeps it, so the limit holds across restarts and Anki agrees the day was studied
+
 entity ElispStudy states-what-it-cannot-render: a card's template needs a feature this backend does not implement → that is said, rather than a card being shown with parts of it missing
 
 # --- the parameters ---------------------------------------------------------
