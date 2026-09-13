@@ -2280,6 +2280,13 @@ When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
           (emacs-anki--sync-log-final-status "SKIPPED" "login required")
           (setq emacs-anki--sync-running nil)
           nil)
+      (if (not (emacs-anki-backend-supports-p "sync_poll"))
+          ;; No job runner behind this backend: it syncs and returns.  Driving
+          ;; it through the job path left a poll timer chasing a `jobId' that
+          ;; was never issued, and `emacs-anki--sync-running' true for ever,
+          ;; so the first sync looked like a hang and every later one was
+          ;; refused as already running.
+          (emacs-anki--sync-synchronously email password)
       (let* ((response (emacs-anki--rpc "sync_start"
                                         `((email . ,email)
                                           (password . ,password)
@@ -2303,7 +2310,31 @@ When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
         (emacs-anki--cancel-sync-poll)
         (setq emacs-anki--sync-poll-timer
               (run-at-time 0 emacs-anki-sync-poll-interval #'emacs-anki--sync-poll))
-        job-id))))
+        job-id)))))
+
+(defun emacs-anki--sync-synchronously (email password)
+  "Run a sync that finishes before it returns, and report what it did.
+
+Used for a backend with no job runner.  The result goes to the same buffer
+the asynchronous path writes to, so the user reads the outcome in the place
+they already look for it."
+  (let ((outcome
+         (condition-case err
+             (let ((reply (emacs-anki--rpc "sync_run"
+                                           `((email . ,email) (password . ,password))
+                                           emacs-anki-sync-timeout)))
+               (or (alist-get 'status reply nil nil #'equal) "done"))
+           (error (format "failed: %s" (error-message-string err))))))
+    (with-current-buffer (emacs-anki--sync-buffer)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "Sync at %s\n\n" (format-time-string "%F %T")))
+        (insert (format "Result: %s\n" outcome)))
+      (emacs-anki-sync-mode))
+    (display-buffer (emacs-anki--sync-buffer))
+    (emacs-anki--set-mode-line-sync nil)
+    (message "Sync: %s" outcome)
+    outcome))
 
 (defun emacs-anki-sync ()
   "Interactive sync entrypoint.

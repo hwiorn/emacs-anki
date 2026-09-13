@@ -305,7 +305,7 @@ with desktop Anki leaves no way back to the Emacs backend for that file.
 detail yet, and writing speculative steps for them would be inventing decisions.**
 
 Phase 3 depends on one fact nobody has: whether production AnkiWeb still accepts the
-legacy protocol. `scripts/verify-ankiweb-legacy-sync.el` answers it against a real
+legacy protocol. `scripts/verify-ankiweb-sync-path.el` answers it against a real
 account, read-only. Its verdict decides the shape of everything downstream:
 
 - **accepts** — Phase 3 proceeds as the sync research describes: `hostKey`, `meta`,

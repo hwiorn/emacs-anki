@@ -126,7 +126,7 @@ evidence is under `docs/research/`.
 One fact is unresolved and gates AnkiWeb specifically: whether the production
 server still accepts that older request shape. Anki's own sync server does --
 measured 2026-09-13, end to end, including a download that this backend then
-opened. `scripts/verify-ankiweb-legacy-sync.el` answers it for AnkiWeb against
+opened. `scripts/verify-ankiweb-sync-path.el` answers it for AnkiWeb against
 a real account, read-only, and through the production transport so a pass
 means the code that will sync works.
 

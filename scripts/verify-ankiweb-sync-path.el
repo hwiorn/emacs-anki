@@ -1,4 +1,4 @@
-;;; verify-ankiweb-legacy-sync.el --- Does AnkiWeb accept the uncompressed path? -*- lexical-binding: t; -*-
+;;; verify-ankiweb-sync-path.el --- Does AnkiWeb accept the uncompressed path? -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -35,7 +35,7 @@
 ;;
 ;; Usage:
 ;;
-;;   emacs -Q --batch -l scripts/verify-ankiweb-legacy-sync.el
+;;   emacs -Q --batch -l scripts/verify-ankiweb-sync-path.el
 ;;
 ;; Credentials come from auth-source if a matching entry exists, otherwise
 ;; from an unechoed prompt.  The password is never written to disk, never
@@ -202,5 +202,5 @@ the request in its frames."
                    (mapcar #'expand-file-name command-line-args)))
   (verify-ankiweb-run))
 
-(provide 'verify-ankiweb-legacy-sync)
-;;; verify-ankiweb-legacy-sync.el ends here
+(provide 'verify-ankiweb-sync-path)
+;;; verify-ankiweb-sync-path.el ends here

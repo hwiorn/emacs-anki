@@ -293,5 +293,37 @@ and nothing ever appeared on screen.  This asserts the buffer."
         (should-not (string-match-p "daily limit" (buffer-string)))))
     (kill-buffer "*emacs-anki-deck*")))
 
+(ert-deftest emacs-anki-backend-wiring-test-sync-without-a-job-runner-completes ()
+  "A backend that syncs synchronously does not leave the UI waiting on a job.
+
+The bridge starts a background job and returns a `jobId' the poll timer
+follows.  The Emacs backend has no job runner: it syncs and returns.  Wiring
+it to the job path left `emacs-anki--sync-running' true for ever, with a
+timer polling `sync_poll' that this backend does not serve -- so the first
+sync appeared to hang and every later one was refused as already running."
+  (require 'emacs-anki-elisp-sync)
+  (let ((ran nil))
+    (cl-letf (((symbol-function 'emacs-anki--sync-credentials)
+               (lambda (&rest _) (list "a@b.c" "pw" nil)))
+              ((symbol-function 'display-buffer) #'ignore)
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _)
+                 (setq ran (cons api ran))
+                 (pcase api
+                   ("sync_run" '((status . "downloaded")))
+                   (_ (signal 'emacs-anki-unsupported (list api))))))
+              ((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (api &rest _) (member api '("sync_start" "sync_run")))))
+      (let ((emacs-anki-backend 'emacs-anki)
+            (emacs-anki-sync-ankiweb-verified t)
+            (emacs-anki--sync-running nil)
+            (emacs-anki--sync-poll-timer nil))
+        (emacs-anki-sync-start)
+        ;; It ran the synchronous call, not the job one.
+        (should (member "sync_run" ran))
+        ;; And it left nothing behind that would block the next sync.
+        (should-not emacs-anki--sync-running)
+        (should-not emacs-anki--sync-poll-timer)))))
+
 (provide 'emacs-anki-backend-wiring-test)
 ;;; emacs-anki-backend-wiring-test.el ends here

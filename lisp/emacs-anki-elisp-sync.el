@@ -3,7 +3,7 @@
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-13-native-backend.allium (NativeSync)
-;; Plan:     docs/plans/2026-09-13-legacy-sync-plan.md
+;; Plan:     docs/plans/2026-09-13-sync-path-plan.md
 ;;
 ;; This talks to AnkiWeb -- the current, live sync server.  What is old here is
 ;; not the server but the shape of the request.
@@ -29,7 +29,7 @@
 ;;
 ;; Whether *production AnkiWeb* still answers it cannot be settled from here --
 ;; it is closed source and free to drop old clients.
-;; `scripts/verify-ankiweb-legacy-sync.el' settles it against a real account,
+;; `scripts/verify-ankiweb-sync-path.el' settles it against a real account,
 ;; and until it has, this module sends AnkiWeb nothing.
 
 ;;; Code:
@@ -376,7 +376,7 @@ Sending a password to find out is the wrong way round.
 
 Settle it by running
 
-  emacs -Q --batch -l scripts/verify-ankiweb-legacy-sync.el
+  emacs -Q --batch -l scripts/verify-ankiweb-sync-path.el
 
 which asks AnkiWeb for a host key and then for metadata, changes nothing on
 the server or on disk, and never stores or prints the password.  Set this
@@ -404,7 +404,7 @@ AnkiWeb; comparing the whole string would let a spelling past the gate."
     (signal 'emacs-anki-sync-failed
             (list "AnkiWeb has not been shown to accept the uncompressed sync \
 path this backend must use.  Run `emacs -Q --batch -l \
-scripts/verify-ankiweb-legacy-sync.el' against your account, and set \
+scripts/verify-ankiweb-sync-path.el' against your account, and set \
 `emacs-anki-sync-ankiweb-verified' if it passes.  Nothing has been sent")))
   t)
 

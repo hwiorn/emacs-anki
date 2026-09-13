@@ -7,6 +7,10 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Use core Anki workflows from Emacs.
 - Preserve terminal usability first, while supporting GUI enhancements.
 - Reuse official Anki Python APIs through a persistent bridge.
+- Work where Anki cannot be installed: a second backend, written entirely in
+  Emacs Lisp, that needs no Python and no Anki. It reads a collection and
+  fetches one from a sync server; studying and editing still need the bridge.
+  See Backends.
 
 ## Feature Flow
 
@@ -263,11 +267,15 @@ Requirements.
 
 The pure Emacs backend needs no Python and no Anki installation. It reads a
 collection with Emacs 29's built-in SQLite, and it owns **schema 11** -- the
-format the legacy AnkiWeb sync path hands back.
+format a sync server hands back over the uncompressed request path (see
+Syncing without Anki; the server is current AnkiWeb, only the request shape
+is the older one).
 
 **It can fetch its own collection.** `sync_login`, `sync_start` and
-`sync_run` are served, so a fresh install with no collection downloads one.
-See Syncing below for what that does and does not cover.
+`sync_run` are served, so an install with no collection can download one --
+from a self-hosted server straight away, or from AnkiWeb once you have run
+the probe described under Syncing without Anki. Until then AnkiWeb is not
+contacted at all, which is deliberate: see that section for why.
 
 Set `emacs-anki-collection-path` for it: unlike the bridge, it cannot discover
 a collection on its own, because discovery means reading Anki's own profile
@@ -332,7 +340,7 @@ free to have dropped older clients. Sending your password to find out is the
 wrong way round, so the backend refuses first:
 
 ```bash
-emacs -Q --batch -l scripts/verify-ankiweb-legacy-sync.el
+emacs -Q --batch -l scripts/verify-ankiweb-sync-path.el
 ```
 
 The probe asks for a host key and then for metadata. It uploads nothing,
@@ -363,7 +371,8 @@ SYNC_USER1=me:secret SYNC_BASE=~/ankisync SYNC_HOST=127.0.0.1 SYNC_PORT=27701 \
   written beside the target and renamed, so an interrupted transfer cannot
   leave half a collection where a whole one was.
 - **Does not upload.** A collection edited in Emacs cannot be sent back yet.
-  Nothing here can lose data on the server, which is why it starts this way.
+  Nothing here can lose data on the server, because there is no path that
+  writes to it -- not because uploading is disabled somewhere.
 - **Does not sync incrementally.** When both sides have changed it says so
   and stops. It will not stand in a full download for an incremental sync:
   that would discard what you changed here.

@@ -3,7 +3,7 @@
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-13-native-backend.allium (NativeSync)
-;; Plan:     docs/plans/2026-09-13-legacy-sync-plan.md
+;; Plan:     docs/plans/2026-09-13-sync-path-plan.md
 ;;
 ;; Every test here runs through a stubbed transport.  The protocol is worth
 ;; testing without a server: the shapes are fixed by Anki's source, and a test
@@ -290,7 +290,7 @@ is the wrong order: the probe script settles it without this code guessing."
            (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
       (let ((err (should-error (emacs-anki-elisp-sync--assert-endpoint-usable)
                                :type 'emacs-anki-sync-failed)))
-        (should (string-match-p "verify-ankiweb-legacy-sync" (format "%s" err)))))
+        (should (string-match-p "verify-ankiweb-sync-path" (format "%s" err)))))
     (should-not sent)))
 
 (ert-deftest emacs-anki-elisp-sync-test-verified-ankiweb-proceeds ()

@@ -38,7 +38,7 @@ SYNC_USER1=probe:probe SYNC_BASE=<dir> SYNC_PORT=28451 SYNC_HOST=127.0.0.1 \
 
 **Still unknown, and it is the one that decides whether this reaches users:**
 whether *production AnkiWeb* accepts the legacy path. sync.ankiweb.net is
-closed source and may have dropped old clients. `scripts/verify-ankiweb-legacy-sync.el`
+closed source and may have dropped old clients. `scripts/verify-ankiweb-sync-path.el`
 settles it, and only the account holder can run it. Until it has been run, the
 backend refuses to talk to AnkiWeb rather than sending credentials to a server
 that may reject the protocol — contract rule `refuses-unverified-server`.
@@ -66,7 +66,7 @@ in Emacs, refreshed by downloading again. Not yet a two-way sync.
 |---|---|
 | `lisp/emacs-anki-elisp-sync.el` | Legacy multipart transport, the protocol steps built on it, and the endpoint gate. No SQLite, no UI. |
 | `lisp/emacs-anki-elisp.el` | Serves `sync_login`, `sync_start`, `sync_run` by calling the above. |
-| `scripts/verify-ankiweb-legacy-sync.el` | Uses the production transport instead of its own copy, so the probe proves the code that will run. |
+| `scripts/verify-ankiweb-sync-path.el` | Uses the production transport instead of its own copy, so the probe proves the code that will run. |
 | `test/emacs-anki-elisp-sync-test.el` | Protocol tests with a stub transport -- no network. |
 | `test/emacs-anki-elisp-sync-live-test.el` | The same flow against a local reference server, skipped when one is not running. |
 

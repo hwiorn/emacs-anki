@@ -70,7 +70,7 @@ and `DeckSchema11` JSON shapes are its `defaultModel`, `defaultField` and
 `sync.ankiweb.net` is closed source. Everything above says the reference server
 accepts sync version 9/10; nothing proves the production server does.
 
-`scripts/verify-ankiweb-legacy-sync.el` settles it with a real account. It is
+`scripts/verify-ankiweb-sync-path.el` settles it with a real account. It is
 read-only — a `hostKey` call and a `meta` call, no upload, no download — and it
 reads credentials from `auth-source` or an unechoed prompt, never storing or
 printing them. It also proves `url.el` can issue the exact multipart request,
@@ -78,7 +78,7 @@ which the backend needs anyway. Its multipart body was checked byte for byte
 against Anki's own `_buildPostData`.
 
 ```
-emacs -Q --batch -l scripts/verify-ankiweb-legacy-sync.el
+emacs -Q --batch -l scripts/verify-ankiweb-sync-path.el
 ```
 
 Its verdict decides Phase 3:

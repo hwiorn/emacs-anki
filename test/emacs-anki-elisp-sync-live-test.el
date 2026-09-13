@@ -3,7 +3,7 @@
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-13-native-backend.allium (NativeSync)
-;; Plan:     docs/plans/2026-09-13-legacy-sync-plan.md
+;; Plan:     docs/plans/2026-09-13-sync-path-plan.md
 ;;
 ;; The stubbed tests fix the shapes; these prove a real Anki server accepts
 ;; them.  They need Anki's own sync server, which the bundle can run:

@@ -2,9 +2,9 @@
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
-;; Plan: docs/plans/2026-09-13-legacy-sync-plan.md (Task 6)
+;; Plan: docs/plans/2026-09-13-sync-path-plan.md (Task 6)
 ;;
-;; `scripts/verify-ankiweb-legacy-sync.el' exists to answer one question with
+;; `scripts/verify-ankiweb-sync-path.el' exists to answer one question with
 ;; a real account: does AnkiWeb still accept the uncompressed request shape?
 ;; Its answer is only worth something if it asks the question the way the
 ;; backend will ask it.  With its own copy of the transport it drifted
@@ -22,7 +22,7 @@
 (require 'emacs-anki-elisp-sync)
 
 (defconst emacs-anki-verify-script-test--script
-  (expand-file-name "scripts/verify-ankiweb-legacy-sync.el"
+  (expand-file-name "scripts/verify-ankiweb-sync-path.el"
                     emacs-anki-verify-script-test--root))
 
 (ert-deftest emacs-anki-verify-script-test-loads-without-running ()
