@@ -168,5 +168,23 @@ own answer for that button rather than a fixed table."
                               "study_next" '((deckName . "JP::Core"))))))
       (should (string-match-p "furigana" (format "%S" err))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-interval-labels-match-ankis ()
+  "Each threshold prints the way Anki prints it.
+
+Measured from Anki 26.8.1's own button labels: `<10m', `3d', `7.5mo',
+`1.3y'.  Checked here across all four branches because the card tests above
+only ever reach the first two, and a month printed as 228 days or a year as
+13.0mo is a label the user reads and mistrusts."
+  (should (equal (emacs-anki-elisp--study-interval-label 60) "<1m"))
+  (should (equal (emacs-anki-elisp--study-interval-label 600) "<10m"))
+  ;; Under a minute still reads as a minute rather than as nothing.
+  (should (equal (emacs-anki-elisp--study-interval-label 5) "<1m"))
+  (should (equal (emacs-anki-elisp--study-interval-label (* 3 86400)) "3d"))
+  (should (equal (emacs-anki-elisp--study-interval-label (* 29 86400)) "29d"))
+  ;; 228 days is what Anki prints as 7.5mo, a month being a twelfth of a year.
+  (should (equal (emacs-anki-elisp--study-interval-label (* 228 86400)) "7.5mo"))
+  (should (equal (emacs-anki-elisp--study-interval-label (* 475 86400)) "1.3y"))
+  (should (equal (emacs-anki-elisp--study-interval-label (* 1022 86400)) "2.8y")))
+
 (provide 'emacs-anki-elisp-study-api-test)
 ;;; emacs-anki-elisp-study-api-test.el ends here
