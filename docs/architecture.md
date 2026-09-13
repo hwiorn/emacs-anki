@@ -109,9 +109,13 @@ handle on one collection, and two writers lose data without reporting it.
 Changing the backend releases whatever the previous one held, and the bridge
 process starts only when the bridge is selected.
 
-The planned native backend keeps an Anki **schema 11** collection in Emacs's
-built-in SQLite and syncs over the legacy multipart path, which needs neither
-zstd nor protobuf. Rationale, evidence and phasing are in
+The native backend keeps an Anki **schema 11** collection in Emacs's built-in
+SQLite. It serves 4 of the 47 API names the bridge dispatches -- `bridge_ping`,
+`config_get`, `deck_tree_flat` and `stats_report` -- and refuses the rest by
+name; `emacs-anki-backend-supports-p` answers about what works today, not what
+is planned, so the dashboard only offers what will succeed. Sync is still to
+come, over the legacy multipart path, which needs neither zstd nor protobuf.
+Rationale, evidence and phasing are in
 `docs/plans/2026-09-13-backend-split-plan.md`; the protocol and feasibility
 evidence is under `docs/research/`.
 

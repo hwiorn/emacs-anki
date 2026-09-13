@@ -61,7 +61,7 @@ passes unaltered and the only observable difference is that a new option exists.
 - Create: `test/emacs-anki-backend-test.el`
 - Modify: `lisp/emacs-anki.el`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```elisp
 (ert-deftest emacs-anki-backend-test-defaults-to-bridge ()
@@ -101,11 +101,11 @@ passes unaltered and the only observable difference is that a new option exists.
     (should-not sent)))
 ```
 
-- [ ] **Step 2: Run — must fail**
+- [x] **Step 2: Run — must fail**
 Run: `emacs -Q --batch -L lisp -L test -l ert -l test/emacs-anki-backend-test.el -f ert-run-tests-batch-and-exit`
 Expected: FAIL, `emacs-anki-backend` is not defined.
 
-- [ ] **Step 3: Minimal implementation**
+- [x] **Step 3: Minimal implementation**
 
 ```elisp
 (defcustom emacs-anki-backend 'anki-native
@@ -130,14 +130,14 @@ collections and needs no Python."
                        other))))
 ```
 
-- [ ] **Step 4: Run — must pass**
+- [x] **Step 4: Run — must pass**
 Run the same command. Expected: PASS.
 
-- [ ] **Step 5: Run the whole suite — no regression**
+- [x] **Step 5: Run the whole suite — no regression**
 Run: `for f in test/*.el; do emacs -Q --batch -L lisp -L test -l ert -l "$f" -f ert-run-tests-batch-and-exit; done`
 Expected: 392 + the new tests, 0 unexpected.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 ```bash
 git add lisp/emacs-anki-backend.el lisp/emacs-anki.el test/emacs-anki-backend-test.el
 git commit -m "feat(backend): add the backend option and its dispatch"
@@ -150,7 +150,7 @@ Callers need to ask before they offer a command the current backend cannot run.
 **Files:**
 - Modify: `lisp/emacs-anki-backend.el`, `test/emacs-anki-backend-test.el`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```elisp
 (ert-deftest emacs-anki-backend-test-capability-lookup ()
@@ -164,10 +164,10 @@ Callers need to ask before they offer a command the current backend cannot run.
   (should-not (emacs-anki-backend-supports-p "no_such_api")))
 ```
 
-- [ ] **Step 2: Run — must fail** (`emacs-anki-backend-supports-p` undefined)
-- [ ] **Step 3: Implement** the API name list and the per-backend unsupported set, deriving the bridge's set from the 47 names in the research inventory.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(backend): report what the active backend can serve`
+- [x] **Step 2: Run — must fail** (`emacs-anki-backend-supports-p` undefined)
+- [x] **Step 3: Implement** the API name list and the per-backend unsupported set, deriving the bridge's set from the 47 names in the research inventory.
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(backend): report what the active backend can serve`
 
 ---
 
@@ -203,22 +203,22 @@ Read-only. Nothing in this phase writes, so nothing in it can corrupt a collecti
       (delete-file f))))
 ```
 
-- [ ] **Step 2: Run — must fail**
-- [ ] **Step 3: Implement** `emacs-anki-native-db-open`, reading `select ver from col` and refusing anything but 11.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(native): open the collections this backend owns`
+- [x] **Step 2: Run — must fail**
+- [x] **Step 3: Implement** `emacs-anki-native-db-open`, reading `select ver from col` and refusing anything but 11.
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(native): open the collections this backend owns`
 
 ### Task 4: Decks and config, read from the col row
 
-Schema 11 keeps decks, notetypes and config as JSON in `col`. This task reads them.
+**Done** (`4c5dfd4`). Schema 11 keeps decks, notetypes and config as JSON in `col`.
 
-- [ ] **Step 1: Write the failing tests** for `config_get` and `deck_tree_flat` against a
+- [x] **Step 1: Write the failing tests** for `config_get` and `deck_tree_flat` against a
   fixture collection, asserting the same field names the bridge returns
   (`fullname`, `newCount`, `lrnCount`, `revCount`), per the `read-parity` rule.
-- [ ] **Step 2: Run — must fail**
-- [ ] **Step 3: Implement** the `col`-row JSON accessors and the deck-tree projection.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(native): serve config and the deck tree`
+- [x] **Step 2: Run — must fail**
+- [x] **Step 3: Implement** the `col`-row JSON accessors and the deck-tree projection.
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(native): serve config and the deck tree`
 
 ### Task 5: Due counts from cards
 
@@ -250,18 +250,30 @@ silently returning a wrong result set.
 
 After Task 6: full suite and byte-compile.
 
-The read-parity run this gate originally asked for -- native and bridge over one
-collection -- **cannot be done, and the reason is worth keeping**. Measured
-2026-09-13 against the bundled Anki 26.8.1: the official package opens a
-schema-11 collection and upgrades it to schema 18 in place, permanently, after
-which the native backend refuses it by version. A faithful schema-11 fixture
-built from pylib's own defaults went in at `ver 11` with five tables and came
-out at `ver 18` with fourteen.
+**The read-parity run was recorded here as impossible. That was wrong, and the
+error cost a defect.**
 
-Two consequences. Parity is pinned per field name against the bridge's response
-shape instead, which is what the native tests do. And opening a native
-collection with the bridge is a **one-way door** for the user: there is no way
-back to the Emacs backend for that file.
+What is true: the official Anki package opens a schema-11 collection and
+upgrades it to schema 18 in place, permanently, after which the native backend
+refuses it by version. A faithful schema-11 fixture built from pylib's own
+defaults went in at `ver 11` with five tables and came out at `ver 18` with
+fourteen, reproducibly, using the interpreter bundled at
+`refs/anki-linux/python/bin/python3`.
+
+What does not follow: that the comparison cannot be made. The file is one-way;
+copying it first costs nothing. Run each backend over its own copy:
+
+```
+cp collection.anki2 a.anki2 && cp collection.anki2 b.anki2
+# a.anki2 through the Emacs backend, b.anki2 through the bridge, compare
+```
+
+Recording the gate as unperformable let the parent-rollup divergence through --
+a parent deck reported zero while a child held forty, which is exactly what the
+gate existed to catch. The comparison takes minutes and found it immediately.
+
+For a user, the one-way property still matters: opening a native collection
+with desktop Anki leaves no way back to the Emacs backend for that file.
 
 ---
 

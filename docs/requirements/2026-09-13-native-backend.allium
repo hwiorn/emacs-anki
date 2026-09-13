@@ -61,16 +61,21 @@ entity NativeBackend preserves-unread-card-state: native backend writes a card �
 
 entity NativeBackend read-parity: native-selected AND a read request served → the result carries the same field names and types the bridge returns for the same request
 
-# The obvious way to check that rule -- run both backends over one collection
-# and compare -- does not exist.  Measured 2026-09-13 against the bundled Anki
-# 26.8.1: opening a schema-11 collection with the official package upgrades it
-# to schema 18 in place and permanently, and this backend then refuses it by
-# version.  Parity is therefore pinned per field name against the bridge's own
-# response shape, not by running the two side by side.
+# This was recorded here as uncheckable, and that was wrong.  Measured
+# 2026-09-13 against the bundled Anki 26.8.1: opening a schema-11 collection
+# with the official package upgrades it to schema 18 in place and permanently,
+# and this backend then refuses it by version.  That makes the file one-way; it
+# does not make the comparison impossible, because the file can be copied
+# first.  Give each backend its own copy and compare -- it takes minutes, and
+# it is what caught the parent-rollup divergence that
+# `parent-counts-include-descendants' now pins.  Parity is checked that way and
+# pinned per field name.
 
 entity NativeBackend counts-are-measured-or-absent: deck due counts requested → the numbers were counted from the collection, and a count this backend cannot compute is refused rather than reported as zero
 
 entity NativeBackend states-count-divergence: due counts reported → any rule the bridge applies to them that this backend does not, such as a deck's daily limit, is recorded where a reader of the counts will find it
+
+entity NativeBackend parent-counts-include-descendants: deck due counts reported for a deck with children → the counts include what is due beneath it, as the bridge's do
 
 # --- sync -------------------------------------------------------------------
 
@@ -83,3 +88,21 @@ entity NativeSync reports-refusal-reason: server declines to continue a sync →
 # --- shared -----------------------------------------------------------------
 
 default no-silent-divergence: native backend cannot do what the bridge would have done → it says so and stops, rather than doing something close and reporting success
+
+# --- validation, 2026-09-13 --------------------------------------------------
+#
+# Suite: 449 tests, 0 unexpected, in one Emacs process.  Byte-compile: clean.
+# The one-process figure is the honest one: three test files used to share a
+# fixture by requiring each other, so they could not be loaded together and
+# per-file totals counted the shared tests more than once.  The fixture now
+# lives in test/emacs-anki-native-fixture.el.
+#
+# ✓ parent-counts-include-descendants  emacs-anki-native-test-parent-rolls-up-children
+# ✓ counts-are-measured-or-absent      emacs-anki-native-test-counts-are-measured
+# ✓ states-count-divergence            emacs-anki-backend-wiring-test-deck-counts-state-their-divergence
+# ✓ bridge-starts-only-for-its-own-backend
+#                                      emacs-anki-backend-wiring-test-* (home, sync-start)
+# ✓ serves-the-configured-collection    emacs-anki-native-test-refuses-foreign-collection
+#
+# Rules covering writes and sync are unvalidated because neither is implemented.
+# They are listed above as the contract for that work, not as claims about it.

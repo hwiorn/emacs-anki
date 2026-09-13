@@ -276,18 +276,34 @@ Two limits worth knowing before switching:
   to schema 18 permanently**, and the Emacs backend then refuses it. There is no
   way back for that file.
 
-It currently serves `bridge_ping`, `config_get` and `deck_tree_flat`. Every other
-operation is refused by name rather than answered with something empty; studying,
-browsing and syncing still need the bridge. Deck counts are true due counts and
-are not capped at a deck's configured daily limit, which Anki's own deck list
-does apply.
+It currently serves 4 of the 47 API names the bridge dispatches: `bridge_ping`,
+`config_get`, `deck_tree_flat` and `stats_report`. Every other operation is
+refused by name rather than answered with something empty; studying, browsing
+and syncing still need the bridge.
+
+Deck counts match Anki's in one way and differ in another, and both matter when
+reading the table:
+
+- A parent deck's counts **include** what is due in its children, as Anki's do.
+- They are **not capped** at each deck's configured daily limit, which Anki's
+  deck list does apply. A deck holding more than its limit therefore shows the
+  larger, true number. The deck table says so in its header line while this
+  backend is active.
+
+The backend that holds the collection is enforced on every request, not when
+the option is assigned, so `setq`, `let` and Customize all behave the same way.
+Selecting the Emacs backend while the Python bridge is running is refused with
+a message naming `emacs-anki-stop`: the bridge may be midway through a sync,
+and killing it from inside a deck list would be the worse surprise. Selecting
+the bridge releases the Emacs backend's handle automatically, since it only
+reads.
 
 ## License
 
 emacs-anki is licensed under the **GNU Affero General Public License, version 3
 or later** (`LICENSE`).
 
-Anki itself is AGPL-3.0-or-later, and the planned pure-Emacs backend follows
+Anki itself is AGPL-3.0-or-later, and the pure-Emacs backend follows
 Anki's collection schema and sync protocol, so the project adopts the same
 licence rather than a weaker one. Any code derived from Anki or from a
 third-party Anki implementation must keep its original copyright and licence

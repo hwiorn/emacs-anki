@@ -45,7 +45,9 @@ The current `stats_report` returns Anki's legacy rendered HTML (`scripts/emacs_a
 
 **Files:** Create `lisp/emacs-anki-stats-native.el`, `test/emacs-anki-stats-native-test.el`
 
-- [ ] **Step 1: Write the failing test**
+**Done** (`44e6159`), wired to the native `stats_report`.
+
+- [x] **Step 1: Write the failing test**
 
 ```elisp
 (ert-deftest emacs-anki-stats-native-test-splits-young-and-mature ()
@@ -67,11 +69,11 @@ The current `stats_report` returns Anki's legacy rendered HTML (`scripts/emacs_a
     (should (= (plist-get r :young-total) 0))))
 ```
 
-- [ ] **Step 2: Run — must fail**
+- [x] **Step 2: Run — must fail**
 Run: `emacs -Q --batch -L lisp -L test -l ert -l test/emacs-anki-stats-native-test.el -f ert-run-tests-batch-and-exit`
 Expected: FAIL, `emacs-anki-stats--retention` undefined.
 
-- [ ] **Step 3: Minimal implementation**
+- [x] **Step 3: Minimal implementation**
 
 ```elisp
 (defconst emacs-anki-stats-mature-interval 21
@@ -95,8 +97,8 @@ same answer as no successes."
           :mature-rate (and (> mt 0) (/ (float mp) mt)))))
 ```
 
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit**
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit**
 ```bash
 git add lisp/emacs-anki-stats-native.el test/emacs-anki-stats-native-test.el
 git commit -m "feat(stats): report young and mature retention from the review log"
@@ -104,17 +106,19 @@ git commit -m "feat(stats): report young and mature retention from the review lo
 
 ## Task 2: A day histogram, and a terminal heatmap over it
 
+**Done** (`aea8f02`).
+
 **Files:** Modify `lisp/emacs-anki-stats-native.el`; create `lisp/emacs-anki-heatmap.el` and its test.
 
-- [ ] **Step 1: Write the failing tests** — `emacs-anki-stats--daily` buckets review
+- [x] **Step 1: Write the failing tests** — `emacs-anki-stats--daily` buckets review
       timestamps into local days and returns a dense range with zero-filled gaps
       (a missing day is a real zero, unlike an empty period); `emacs-anki-heatmap--row`
       maps counts to block characters and returns the legend that explains the mapping,
       per `renders-in-terminal`.
-- [ ] **Step 2: Run — must fail**
-- [ ] **Step 3: Implement** the bucketing and the block renderer.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(stats): render review history as a terminal heatmap`
+- [x] **Step 2: Run — must fail**
+- [x] **Step 3: Implement** the bucketing and the block renderer.
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(stats): render review history as a terminal heatmap`
 
 ## Task 3: Configurable browser columns
 
