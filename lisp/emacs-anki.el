@@ -1646,8 +1646,11 @@ back to vertical for that render."
       (error "%s" (or (aref ticket 3) "Unknown backend error")))
      (t (aref ticket 2)))))
 
-(defun emacs-anki--rpc (api &optional args timeout)
-  (emacs-anki--request api args timeout))
+;; `emacs-anki--rpc' now lives in emacs-anki-backend.el, which chooses between
+;; this bridge and the pure Emacs backend.  `emacs-anki--request' below stays
+;; the bridge implementation and keeps its name, so the call sites that mock it
+;; are unaffected.
+(require 'emacs-anki-backend)
 
 (defun emacs-anki--auth-source-enabled-p ()
   (and emacs-anki-use-auth-source
