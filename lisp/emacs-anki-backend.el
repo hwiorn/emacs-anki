@@ -26,17 +26,37 @@
   "Which backend serves collection requests."
   :group 'emacs-anki)
 
-(defun emacs-anki-backend--release-all ()
-  "Make every backend let go of whatever collection it holds.
-Called before a switch takes effect.  One collection must never be held by a
-Python process and an Emacs SQLite handle at once: that is two writers, and
-two writers lose data without reporting it."
+(defun emacs-anki-backend--release-native ()
+  "Release the collection the Emacs backend holds, if it holds one.
+Safe to do unasked: that backend serves reads only, so nothing is interrupted
+by closing its handle."
   (when (fboundp 'emacs-anki-native-close)
     (emacs-anki-native-close)))
 
+(defun emacs-anki-backend--assert-sole-owner (backend)
+  "Signal unless BACKEND can take the collection without a second owner.
+
+Enforced here, on every request, rather than when the option is assigned.  A
+`:set' handler runs for `customize-set-variable' and not for `setq', and
+`setq' is how this option is normally written -- so ownership checked at
+assignment is ownership that holds only on one of the two paths people use.
+
+The two directions are not symmetric.  Releasing the Emacs handle is free, so
+it happens.  Stopping the bridge is not: it may be midway through a sync, and
+killing it from inside somebody's deck list would be a worse surprise than
+refusing, so that case is reported and the user decides."
+  (pcase backend
+    ('emacs-anki
+     (when (and (fboundp 'emacs-anki--process-live-p)
+                (emacs-anki--process-live-p))
+       (user-error "The Python bridge still holds the collection; \
+run `emacs-anki-stop' before using the pure Emacs backend")))
+    ('anki-native
+     (emacs-anki-backend--release-native))))
+
 (defun emacs-anki-backend--set (symbol value)
-  "Set SYMBOL to VALUE after releasing the collection the old backend held."
-  (emacs-anki-backend--release-all)
+  "Set SYMBOL to VALUE, releasing the collection the Emacs backend held."
+  (emacs-anki-backend--release-native)
   (set-default symbol value))
 
 (defcustom emacs-anki-backend 'anki-native
@@ -100,13 +120,25 @@ error when called, but it is absent from this list, because it is expected
 to arrive.")
 
 (defun emacs-anki-backend-supports-p (api &optional backend)
-  "Return non-nil when BACKEND is expected to serve API.
+  "Return non-nil when BACKEND serves API right now.
+
 BACKEND defaults to `emacs-anki-backend'.  An API outside the contract is
-supported by no backend."
+served by no backend.
+
+This answers about today, not about intent.  A caller asks in order to decide
+whether to offer a command, and an API that is planned but unimplemented
+would be offered and then refused -- which is the overstatement the menu and
+the backend option were both making."
   (and (member api emacs-anki-backend--api-names)
        (pcase (or backend emacs-anki-backend)
          ('anki-native t)
-         ('emacs-anki (not (member api emacs-anki-backend--native-cannot)))
+         ('emacs-anki
+          (and (not (member api emacs-anki-backend--native-cannot))
+               (progn
+                 (unless (fboundp 'emacs-anki-native-serves-p)
+                   (require 'emacs-anki-native nil t))
+                 (and (fboundp 'emacs-anki-native-serves-p)
+                      (emacs-anki-native-serves-p api)))))
          (_ nil))
        t))
 
@@ -120,6 +152,7 @@ Signals `user-error' when `emacs-anki-backend' names no backend, and
 case is retried against the other backend."
   (pcase emacs-anki-backend
     ('anki-native
+     (emacs-anki-backend--assert-sole-owner 'anki-native)
      (emacs-anki--request api args timeout))
     ('emacs-anki
      ;; Loaded on demand rather than at the top of the file: the bridge backend
@@ -127,11 +160,19 @@ case is retried against the other backend."
      ;; top-level require here would point back at a file that requires this
      ;; one.  Nothing else loads it, so without this line the whole backend is
      ;; unreachable while looking entirely present.
-     (unless (featurep 'emacs-anki-native)
-       (require 'emacs-anki-native nil t))
+     ;;
+     ;; The guard is `fboundp' rather than `featurep', and the fallback is
+     ;; `load' rather than `require', because `require' does nothing once the
+     ;; feature is present.  A feature that is loaded while its entry point is
+     ;; unbound would otherwise refuse for the rest of the session.
+     (unless (fboundp 'emacs-anki-native-dispatch)
+       (require 'emacs-anki-native nil t)
+       (unless (fboundp 'emacs-anki-native-dispatch)
+         (load "emacs-anki-native" :noerror :nomessage)))
      (unless (fboundp 'emacs-anki-native-dispatch)
        (signal 'emacs-anki-unsupported
                (list api "the pure Emacs backend failed to load")))
+     (emacs-anki-backend--assert-sole-owner 'emacs-anki)
      (emacs-anki-native-dispatch api args timeout))
     (other
      (user-error "Unknown `emacs-anki-backend' %S; expected anki-native or emacs-anki"

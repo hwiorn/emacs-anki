@@ -105,12 +105,19 @@
 ;;; Capability lookup
 
 (ert-deftest emacs-anki-backend-test-capability-lookup ()
-  "Capability answers per backend; an unknown name is supported nowhere."
+  "Capability answers what a backend serves today, not what it may serve later.
+
+A caller asks in order to decide whether to offer a command.  Answering about
+intent would have it offer `study_next\=' on the Emacs backend, which then
+refuses -- the overstatement the menu was making."
   (let ((emacs-anki-backend 'anki-native))
     (should (emacs-anki-backend-supports-p "study_next"))
     (should (emacs-anki-backend-supports-p "import_file")))
   (let ((emacs-anki-backend 'emacs-anki))
-    (should (emacs-anki-backend-supports-p "study_next"))
+    (should (emacs-anki-backend-supports-p "deck_tree_flat"))
+    ;; Planned but unimplemented: not offered.
+    (should-not (emacs-anki-backend-supports-p "study_next"))
+    ;; Never coming: also not offered.
     (should-not (emacs-anki-backend-supports-p "import_file")))
   (let ((emacs-anki-backend 'anki-native))
     (should-not (emacs-anki-backend-supports-p "no_such_api"))))

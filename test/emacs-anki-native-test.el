@@ -25,12 +25,12 @@
 ;; below would bind lexically and the backend would never see it.
 (require 'emacs-anki)
 (require 'emacs-anki-native)
-(require 'emacs-anki-native-db-test)
+(require 'emacs-anki-native-fixture)
 
 (defmacro emacs-anki-native-test--with-collection (var &rest body)
   "Open a schema-11 fixture as the native collection for BODY, bound to VAR."
   (declare (indent 1))
-  `(let ((,var (emacs-anki-native-db-test--make 11)))
+  `(let ((,var (emacs-anki-native-fixture-make 11)))
      (unwind-protect
          (let ((emacs-anki-native--db nil)
                (emacs-anki-collection-path ,var))
@@ -90,7 +90,7 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,?,0,2500,0,0,0,0
   "Counts come from the cards table, not from a constant.
 A test asserting only that the values are integers would pass against any
 number, which is how a placeholder zero survives review."
-  (let ((path (emacs-anki-native-db-test--make 11)))
+  (let ((path (emacs-anki-native-fixture-make 11)))
     (unwind-protect
         (progn
           ;; deck 2 = JP::Core: 3 new, 2 learning due now, 1 review due today,
@@ -119,6 +119,83 @@ number, which is how a placeholder zero survives review."
                   (should (= (alist-get (quote revCount) core) 1))
                   ;; A deck with no cards really is all zeroes.
                   (should (= (alist-get (quote newCount) other) 0)))
+              (emacs-anki-native-close))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-parent-rolls-up-children ()
+  "A parent deck reports what is due beneath it, as Anki's deck tree does.
+Anki sums each deck with its descendants (schedv2 `_revForDeck' takes
+`childDids', and `_groupChildrenMain' adds each child into its parent), and
+the bridge copies those node counts. A parent showing zero while a child holds
+forty is the same defect as showing zero for the child, one level up."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-cards path 2 (make-list 40 (quote (0 . 0))))
+          (let ((emacs-anki-native--db nil)
+                (emacs-anki-collection-path path))
+            (unwind-protect
+                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                       (get (lambda (name field)
+                              (alist-get field
+                                         (cl-find name rows
+                                                  :key (lambda (r) (alist-get (quote fullname) r))
+                                                  :test #'equal)))))
+                  (should (= (funcall get "JP::Core" (quote newCount)) 40))
+                  (should (= (funcall get "JP" (quote newCount)) 40))
+                  ;; An unrelated deck is unaffected by the rollup.
+                  (should (= (funcall get "Default" (quote newCount)) 0))
+                  (should (= (funcall get "JP Extra" (quote newCount)) 0)))
+              (emacs-anki-native-close))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-learning-follows-anki-cutoff ()
+  "Learning counts use Anki's collapse window and include the preview queue.
+Anki counts queue 1 as due when `due < now + collapseTime' (twenty minutes by
+default) rather than at the exact second, and adds queue 4, the filtered-deck
+preview queue."
+  (let ((path (emacs-anki-native-fixture-make 11))
+        (now (truncate (float-time))))
+    (unwind-protect
+        (progn
+          (emacs-anki-native-test--add-cards
+           path 2 (list (cons 1 (+ now 600))    ; due in 10 min: inside the window
+                        (cons 1 (+ now 99999))  ; far future: outside
+                        (cons 4 0)))            ; preview queue: always counted
+          (let ((emacs-anki-native--db nil)
+                (emacs-anki-collection-path path))
+            (unwind-protect
+                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                       (core (cl-find "JP::Core" rows
+                                      :key (lambda (r) (alist-get (quote fullname) r))
+                                      :test #'equal)))
+                  (should (= (alist-get (quote lrnCount) core) 2)))
+              (emacs-anki-native-close))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-review-due-respects-the-day-boundary ()
+  "A review due today counts and one due tomorrow does not.
+`today' is what decides this, and a fixture using only long-past and
+far-future due values never exercises it."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (let* ((db (sqlite-open path))
+                 (crt (- (truncate (float-time)) (* 10 86400))))
+            (sqlite-execute db "update col set crt = ?" (list crt))
+            (sqlite-close db))
+          ;; crt is ten days ago, so today is day 10.
+          (emacs-anki-native-test--add-cards path 2 (list (cons 2 9)    ; yesterday
+                                                          (cons 2 10)   ; today
+                                                          (cons 2 11))) ; tomorrow
+          (let ((emacs-anki-native--db nil)
+                (emacs-anki-collection-path path))
+            (unwind-protect
+                (let* ((rows (emacs-anki-native-dispatch "deck_tree_flat"))
+                       (core (cl-find "JP::Core" rows
+                                      :key (lambda (r) (alist-get (quote fullname) r))
+                                      :test #'equal)))
+                  (should (= (alist-get (quote revCount) core) 2)))
               (emacs-anki-native-close))))
       (delete-file path))))
 
@@ -153,11 +230,43 @@ UI must not be able to tell which backend answered."
 
 (ert-deftest emacs-anki-native-test-refuses-foreign-collection ()
   "Pointing the native backend at a schema-18 collection refuses on open."
-  (let ((path (emacs-anki-native-db-test--make 18)))
+  (let ((path (emacs-anki-native-fixture-make 18)))
     (unwind-protect
         (let ((emacs-anki-native--db nil)
               (emacs-anki-collection-path path))
           (should-error (emacs-anki-native-dispatch "config_get") :type 'user-error))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-native-test-stats-report-is-served ()
+  "stats_report is answered from the review log, not refused.
+
+The bridge returns a page Anki rendered; this backend has no Anki, so its
+statistics come from the log. `emacs-anki-stats--retention' was committed for
+this and had no caller."
+  (let ((path (emacs-anki-native-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (let ((db (sqlite-open path))
+                (id 900000))
+            ;; Four reviews: one young pass, one young fail, one mature pass,
+            ;; one learning entry that must not count as a review.
+            (dolist (e '((1 3 5) (1 1 9) (1 2 40) (0 1 30)))
+              (cl-incf id)
+              (sqlite-execute
+               db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (?,1,-1,?,0,?,2500,1000,?)"
+               (list id (nth 1 e) (nth 2 e) (nth 0 e))))
+            (sqlite-close db))
+          (let ((emacs-anki-native--db nil)
+                (emacs-anki-collection-path path))
+            (unwind-protect
+                (let ((report (emacs-anki-native-dispatch "stats_report")))
+                  (should (stringp report))
+                  ;; Two young reviews, one passed.
+                  (should (string-match-p "50" report))
+                  (should (string-match-p "[Yy]oung" report))
+                  (should (string-match-p "[Mm]ature" report)))
+              (emacs-anki-native-close))))
       (delete-file path))))
 
 (provide 'emacs-anki-native-test)

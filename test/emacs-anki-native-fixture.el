@@ -1,0 +1,58 @@
+;;; emacs-anki-native-fixture.el --- A schema-11 collection to test against -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Three test files need a collection file at a chosen schema version.  The
+;; fixture lives here rather than in one of them because a test file that
+;; requires another test file cannot be loaded alongside it: ERT refuses a
+;; test defined twice, so the whole suite could not run in one process, and
+;; counting the files separately counted the shared tests more than once.
+
+;;; Code:
+
+(require 'cl-lib)
+
+(defconst emacs-anki-native-fixture-decks
+  ;; `JP Extra' sorts between `JP' and `JP::Core' under plain string<, so a
+  ;; fixture without it cannot tell hierarchy-preserving order from accidental
+  ;; alphabetical order.
+  (concat "{\"1\":{\"id\":1,\"name\":\"Default\"},"
+          "\"2\":{\"id\":2,\"name\":\"JP::Core\"},"
+          "\"3\":{\"id\":3,\"name\":\"JP\"},"
+          "\"4\":{\"id\":4,\"name\":\"JP Extra\"}}"))
+
+(defconst emacs-anki-native-fixture-models
+  "{\"7\":{\"id\":7,\"name\":\"Basic\",\"flds\":[{\"name\":\"Front\"},{\"name\":\"Back\"}]}}")
+
+(defun emacs-anki-native-fixture-make (ver)
+  "Write a collection file at schema VER and return its path."
+  (let* ((path (make-temp-file "emacs-anki-native-db" nil ".anki2"))
+         (db (sqlite-open path)))
+    (sqlite-execute db "create table col (id integer primary key, crt integer, mod integer, \
+scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, \
+decks text, dconf text, tags text)")
+    (sqlite-execute db "create table notes (id integer primary key, guid text, mid integer, \
+mod integer, usn integer, tags text, flds text, sfld integer, csum integer, flags integer, data text)")
+    (sqlite-execute db "create table cards (id integer primary key, nid integer, did integer, \
+ord integer, mod integer, usn integer, type integer, queue integer, due integer, ivl integer, \
+factor integer, reps integer, lapses integer, left integer, odue integer, odid integer, \
+flags integer, data text)")
+    (sqlite-execute db "create table revlog (id integer primary key, cid integer, usn integer, \
+ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer)")
+    (sqlite-execute db "create table graves (usn integer, oid integer, type integer)")
+    (sqlite-execute
+     db "insert into col (id,crt,mod,scm,ver,dty,usn,ls,conf,models,decks,dconf,tags) \
+values (1,0,0,0,?,0,0,0,'{\"curDeck\":2}',?,?,'{}','{}')"
+     (list ver emacs-anki-native-fixture-models emacs-anki-native-fixture-decks))
+    (sqlite-close db)
+    path))
+
+(defmacro emacs-anki-native-fixture-with (ver var &rest body)
+  "Bind VAR to a collection path at schema VER for BODY, then delete it."
+  (declare (indent 2))
+  `(let ((,var (emacs-anki-native-fixture-make ,ver)))
+     (unwind-protect (progn ,@body)
+       (when (file-exists-p ,var) (delete-file ,var)))))
+
+(provide 'emacs-anki-native-fixture)
+;;; emacs-anki-native-fixture.el ends here

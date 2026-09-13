@@ -18,6 +18,8 @@
 (require 'cl-lib)
 (require 'emacs-anki-backend)
 (require 'emacs-anki-native-db)
+(require 'emacs-anki-stats-native)
+(require 'emacs-anki-heatmap)
 
 (defvar emacs-anki-collection-path)
 
@@ -79,43 +81,69 @@ which the caller caches and resolves media against."
 (defun emacs-anki-native--deck-tree-flat ()
   "Answer `deck_tree_flat' in the shape the deck table reads.
 
-Counts are measured from the cards table.  A zero here means nothing is due,
-which is the same thing it means coming from the bridge.
+Counts are measured from the cards table, and a parent deck's include its
+descendants', as Anki's deck tree does.
 
-One divergence, stated because a reader of these numbers cannot see it: Anki
-caps each deck's counts at its configured daily limit and this does not, so a
-deck holding more than its limit reports the larger true number here."
-  (let* ((db (emacs-anki-native--db))
-         (decks (emacs-anki-native-db-decks db))
-         (counts (emacs-anki-native-db-due-counts db))
-         (by-name (make-hash-table :test #'equal)))
-    ;; Counts arrive keyed by deck id; the table wants them by full name.
-    (dolist (entry decks)
-      (let* ((id (string-to-number (symbol-name (car entry))))
-             (name (alist-get 'name (cdr entry)))
-             (plist (cdr (assq id counts))))
-        (when name
-          (puthash name (or plist '(:new 0 :learn 0 :review 0)) by-name))))
-    (mapcar (lambda (name)
-              (let ((plist (gethash name by-name '(:new 0 :learn 0 :review 0))))
-                `((fullname . ,name)
+One divergence remains, stated because a reader of these numbers cannot see
+it: Anki caps each deck's counts at its configured daily limit and this does
+not, so a deck holding more than its limit reports the larger true number
+here."
+  (let ((db (emacs-anki-native--db)))
+    (mapcar (lambda (entry)
+              (let ((plist (cdr entry)))
+                `((fullname . ,(car entry))
                   (newCount . ,(plist-get plist :new))
                   (lrnCount . ,(plist-get plist :learn))
                   (revCount . ,(plist-get plist :review)))))
-            (emacs-anki-native-db-deck-names db))))
+            (emacs-anki-native-db-deck-due-counts db))))
+
+(defun emacs-anki-native--revlog ()
+  "Return the review log as alists, in the shape the statistics reader takes."
+  (mapcar (lambda (row)
+            `((id . ,(nth 0 row)) (ease . ,(nth 1 row))
+              (lastIvl . ,(nth 2 row)) (type . ,(nth 3 row))))
+          (sqlite-select (emacs-anki-native-db-handle (emacs-anki-native--db))
+                         "select id, ease, lastIvl, type from revlog order by id")))
+
+(defun emacs-anki-native--stats-report ()
+  "Answer `stats_report' from the review log.
+
+The bridge returns a page Anki rendered.  This backend has no Anki to render
+one, so it reports the figures directly -- which is also the answer to the
+question the rendered page cannot be asked: what the mature retention is."
+  (let* ((entries (emacs-anki-native--revlog))
+         (r (emacs-anki-stats--retention entries))
+         (days (emacs-anki-stats--daily entries))
+         (rate (lambda (key total)
+                 (let ((v (plist-get r key)))
+                   (if v (format "%.0f%% of %d" (* 100 v) (plist-get r total))
+                     "no reviews")))))
+    (concat "<h2>Retention</h2>"
+            (format "<p>Young: %s</p>" (funcall rate :young-rate :young-total))
+            (format "<p>Mature: %s</p>" (funcall rate :mature-rate :mature-total))
+            "<h2>History</h2>"
+            (format "<pre>%s</pre>" (emacs-anki-heatmap-render days)))))
 
 ;;; Dispatch
 
 (defconst emacs-anki-native--implemented
   '(("bridge_ping" . emacs-anki-native--ping)
     ("config_get" . emacs-anki-native--config-get)
-    ("deck_tree_flat" . emacs-anki-native--deck-tree-flat))
+    ("deck_tree_flat" . emacs-anki-native--deck-tree-flat)
+    ("stats_report" . emacs-anki-native--stats-report))
   "API names this backend serves, and the function that serves each.
 Everything else in the contract refuses until it is added here.")
 
 (defun emacs-anki-native--ping ()
   "Answer the health check without touching a collection."
   t)
+
+(defun emacs-anki-native-serves-p (api)
+  "Return non-nil when this backend serves API today.
+
+Distinct from what it is expected to serve eventually: a caller deciding
+whether to offer a command needs to know what works now, not what is planned."
+  (and (assoc api emacs-anki-native--implemented) t))
 
 (defun emacs-anki-native-dispatch (api &optional args timeout)
   "Serve API with ARGS from Emacs alone.

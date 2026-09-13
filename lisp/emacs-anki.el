@@ -731,13 +731,62 @@ back to vertical for that render."
     ("cards_txt - Cards text export" . "cards_txt"))
   "Display labels for export format choice prompt.")
 
+(defconst emacs-anki--menu-key-apis
+  '(("d" . "deck_tree_flat")
+    ("r" . "study_next")
+    ("b" . "browser_search")
+    ("B" . "browser_search")
+    ("s" . "stats_report")
+    ("y" . "sync_start")
+    ("l" . "sync_login")
+    ("p" . "plugins_list")
+    ("i" . "note_create") ("x" . "export_start")
+    ("I" . "note_create") ("X" . "export_start")
+    ("P" . "filtered_deck_create")
+    ("R" . "filtered_deck_rebuild")
+    ("E" . "filtered_deck_empty")
+    ("O" . "filtered_deck_order_labels"))
+  "Menu key to the API it needs.
+Keys absent from this table need no backend and are always offered.")
+
+(defun emacs-anki--menu-key-available-p (key)
+  "Return non-nil when KEY's command can be served by the active backend."
+  (let ((api (cdr (assoc key emacs-anki--menu-key-apis))))
+    (or (null api) (emacs-anki-backend-supports-p api))))
+
+(defun emacs-anki--available-menu-keys ()
+  "Return the menu keys the active backend can actually serve."
+  (seq-filter #'emacs-anki--menu-key-available-p
+              (mapcar #'car emacs-anki--menu-key-apis)))
+
+(defun emacs-anki--filter-menu-hint (hint)
+  "Drop entries from HINT whose command the active backend cannot serve.
+
+A menu that lists what the backend refuses is the same overstatement as an
+option offering a backend nothing reaches: pressing the key does report the
+refusal by name, but the line promised it would work."
+  (mapconcat
+   #'identity
+   (seq-filter
+    (lambda (token)
+      (if (string-match "\\`\\[\\([^]]+\\)\\]\\'" token)
+          (let ((keys (split-string (match-string 1 token) "/" t)))
+            ;; A token whose content is only separators, such as `[/]', splits
+            ;; to nothing.  It names no command, so it stays.
+            (or (null keys)
+                (seq-some #'emacs-anki--menu-key-available-p keys)))
+        t))
+    (split-string hint " " t))
+   " "))
+
 (defun emacs-anki--menu-hint-for-mode (mode)
-  (cond
-   ((eq mode 'emacs-anki-study-mode) emacs-anki--menu-hint-study)
-   ((eq mode 'emacs-anki-browser-mode) emacs-anki--menu-hint-browser)
-   ((eq mode 'emacs-anki-deck-mode) emacs-anki--menu-hint-deck)
-   ((eq mode 'emacs-anki-decks-mode) emacs-anki--menu-hint-decks)
-   (t emacs-anki--menu-hint-default)))
+  (emacs-anki--filter-menu-hint
+   (cond
+    ((eq mode 'emacs-anki-study-mode) emacs-anki--menu-hint-study)
+    ((eq mode 'emacs-anki-browser-mode) emacs-anki--menu-hint-browser)
+    ((eq mode 'emacs-anki-deck-mode) emacs-anki--menu-hint-deck)
+    ((eq mode 'emacs-anki-decks-mode) emacs-anki--menu-hint-decks)
+    (t emacs-anki--menu-hint-default))))
 
 (defun emacs-anki--hint-key-token-p (token)
   (and (stringp token)
@@ -2160,6 +2209,13 @@ When AUTO is non-nil, do not prompt for missing credentials.
 When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
   (interactive)
   (emacs-anki--ensure-backend-ready)
+  ;; Refuse before the credential prompt, not after it.  Gating the bridge
+  ;; process stopped a process from starting; it did not stop the command, and
+  ;; the prompt sits ahead of the refusal -- so the user typed an AnkiWeb
+  ;; password for an operation that was never going to run.
+  (unless (emacs-anki-backend-supports-p "sync_start")
+    (signal 'emacs-anki-unsupported
+            (list "sync_start" "the active backend cannot sync")))
   (when emacs-anki--sync-running
     (user-error "Sync already running"))
   (let* ((creds (emacs-anki--sync-credentials auto))
@@ -2257,6 +2313,16 @@ Starts async sync job and streams progress to `*emacs-anki-sync*`."
             (aset rendered-columns 0 (concat prefix base-name))
             (push (list name rendered-columns) visible)))))
     (nreverse visible)))
+
+(defun emacs-anki--deck-counts-caveat ()
+  "Return how the active backend\='s deck counts differ from Anki\='s, or nil.
+
+The pure Emacs backend counts what is actually due; Anki caps each deck at its
+configured daily limit first.  A deck holding more than its limit therefore
+reports the larger, true number here.  Stated on the deck table rather than
+only in the README, because that is where someone reads the number."
+  (when (eq emacs-anki-backend 'emacs-anki)
+    "Counts are true due counts, not capped at each deck's daily limit."))
 
 (defun emacs-anki--decks-render ()
   (let ((anchor (and (tabulated-list-get-id)
@@ -2711,6 +2777,7 @@ This provides a deck-driven custom study workflow."
                                ("Review" 7 t)
                                ("Total" 7 t)])
   (setq tabulated-list-padding 2)
+  (setq header-line-format (emacs-anki--deck-counts-caveat))
   (add-hook 'tabulated-list-revert-hook #'emacs-anki-decks-refresh nil t)
   (tabulated-list-init-header))
 
@@ -7426,7 +7493,14 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
       (insert "emacs-anki\n\n")
       (insert (format "Current Deck : %s\n" (alist-get 'currentDeck config nil nil #'equal)))
       (insert (format "Current Model: %s\n" (alist-get 'currentModel config nil nil #'equal)))
-      (insert (format "Collection   : %s\n\n" (alist-get 'collectionPath config nil nil #'equal)))
+      (insert (format "Collection   : %s\n" (alist-get 'collectionPath config nil nil #'equal)))
+      ;; Which backend answered.  Without it, a session where two backends are
+      ;; both holding the collection looks exactly like one where they are not.
+      (insert (format "Backend      : %s\n\n"
+                      (pcase emacs-anki-backend
+                        ('anki-native "Python bridge (anki package)")
+                        ('emacs-anki "pure Emacs Lisp (schema 11, reads only)")
+                        (other (format "%s" other)))))
       (insert "Flow\n")
       (insert "  d  Decks -> RET for deck detail -> RET to Study\n")
       (insert "  r  Study (current deck)\n")

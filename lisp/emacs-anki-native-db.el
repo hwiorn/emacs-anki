@@ -31,9 +31,11 @@
 Schema 11 is what the legacy AnkiWeb sync path hands back.  Its DDL declares
 no collation, so every table is writable from Emacs.")
 
-(defconst emacs-anki-native-db-local-usn -1
-  "Update sequence number marking a row as changed locally and not yet synced.
-Anki's own convention; a sync assigns the real number when it accepts the row.")
+(defconst emacs-anki-native-db-default-collapse-time 1200
+  "Seconds ahead of now within which a learning card already counts as due.
+Anki's own default, from its collection configuration: a card coming up in
+the next twenty minutes is shown rather than left waiting.  Overridden by the
+collection's own `collapseTime' when it has one.")
 
 (cl-defstruct (emacs-anki-native-db (:constructor emacs-anki-native-db--create)
                                     (:copier nil))
@@ -123,21 +125,26 @@ rather than the number 2.  ID may be a number, a string or that symbol."
   "Return the notetype with ID from DB, or nil."
   (emacs-anki-native-db--by-id (emacs-anki-native-db-models db) id))
 
-(defun emacs-anki-native-db--name-lessp (a b)
-  "Return non-nil when deck name A sorts before B in the deck tree.
+(defun emacs-anki-native-db--sort-key (name)
+  "Return the ordering key for deck NAME.
 
-Comparison is per `::' segment rather than over the whole string.  Sorting
-the raw names would put `JP Extra' between `JP' and `JP::Core', splitting a
-subtree apart, because a space sorts below a colon."
-  (let ((sa (split-string a "::"))
-        (sb (split-string b "::")))
+The same key the bridge uses: the `::' segments, lowercased.  Comparing the
+raw name instead would put `JP Extra' between `JP' and `JP::Core' and split a
+subtree apart, and comparing case-sensitively would order `Banana' before
+`apple' where the bridge does not."
+  (mapcar #'downcase (split-string name "::")))
+
+(defun emacs-anki-native-db--name-lessp (a b)
+  "Return non-nil when deck name A sorts before B in the deck tree."
+  (let ((ka (emacs-anki-native-db--sort-key a))
+        (kb (emacs-anki-native-db--sort-key b)))
     (catch 'done
-      (while (and sa sb)
-        (let ((x (pop sa)) (y (pop sb)))
+      (while (and ka kb)
+        (let ((x (pop ka)) (y (pop kb)))
           (unless (string= x y)
             (throw 'done (string< x y)))))
       ;; One name is a prefix of the other: the parent comes first.
-      (and (null sa) (consp sb)))))
+      (and (null ka) (consp kb)))))
 
 (defun emacs-anki-native-db-deck-names (db)
   "Return DB's deck names, ordered the way the deck table renders them."
@@ -157,18 +164,26 @@ for review and day-learning queues are day numbers relative to it."
 (defun emacs-anki-native-db-due-counts (db)
   "Return due counts per deck id, as an alist of id to a plist.
 
-The plist carries `:new', `:learn' and `:review'.  Counts are of cards
-actually due: suspended and buried cards sit in negative queues and are
-excluded, learning cards are due by wall clock while review and day-learning
-cards are due by day number.
+The plist carries `:new', `:learn' and `:review'.  Counts are of the deck's
+own cards; `emacs-anki-native-db-deck-due-counts' adds the descendants.
+
+Queue semantics follow Anki's scheduler.  Suspended and buried cards sit in
+negative queues and are excluded.  Review and day-learning cards are due by
+day number.  Learning cards in queue 1 are due by wall clock, but against
+`collapseTime' ahead of now rather than the exact second -- Anki treats a card
+coming up within that window as due now so a session is not left waiting.
+Queue 4 is the filtered-deck preview queue and always counts.
 
 These are raw counts.  Anki's own deck tree additionally caps them at each
 deck's configured daily limit, which this does not do, so a deck over its
 limit reports more here than the bridge would."
-  (let ((handle (emacs-anki-native-db-handle db))
-        (today (emacs-anki-native-db-today db))
-        (now (truncate (float-time)))
-        (counts (make-hash-table :test #'eql)))
+  (let* ((handle (emacs-anki-native-db-handle db))
+         (today (emacs-anki-native-db-today db))
+         (conf (emacs-anki-native-db-config db))
+         (collapse (or (alist-get 'collapseTime conf)
+                       emacs-anki-native-db-default-collapse-time))
+         (cutoff (+ (truncate (float-time)) collapse))
+         (counts (make-hash-table :test #'eql)))
     (cl-flet ((bump (rows key)
                 (dolist (row rows)
                   (let* ((did (nth 0 row))
@@ -180,8 +195,9 @@ limit reports more here than the bridge would."
 where queue = 0 group by did")
             :new)
       (bump (sqlite-select handle "select did, count(*) from cards \
-where (queue = 1 and due <= ?) or (queue = 3 and due <= ?) group by did"
-                           (list now today))
+where (queue = 1 and due < ?) or (queue = 3 and due <= ?) or queue = 4 \
+group by did"
+                           (list cutoff today))
             :learn)
       (bump (sqlite-select handle "select did, count(*) from cards \
 where queue = 2 and due <= ? group by did"
@@ -190,6 +206,40 @@ where queue = 2 and due <= ? group by did"
     (let (result)
       (maphash (lambda (did plist) (push (cons did plist) result)) counts)
       result)))
+
+(defun emacs-anki-native-db--descendant-p (name ancestor)
+  "Return non-nil when deck NAME sits under ANCESTOR."
+  (string-prefix-p (concat ancestor "::") name))
+
+(defun emacs-anki-native-db-deck-due-counts (db)
+  "Return due counts per deck full name, each including its descendants.
+
+Anki reports a parent deck's counts with its children folded in -- its
+scheduler takes `childDids' for the deck and sums each child into its parent
+-- and the bridge copies those numbers straight out of the deck tree.  A
+parent that held no cards of its own would otherwise read as nothing due
+while a child beneath it had forty, which is the same misreport as showing
+zero for the child."
+  (let* ((by-id (emacs-anki-native-db-due-counts db))
+         (own (make-hash-table :test #'equal))
+         (names (emacs-anki-native-db-deck-names db))
+         (result nil))
+    (dolist (entry (emacs-anki-native-db-decks db))
+      (let ((id (string-to-number (symbol-name (car entry))))
+            (name (alist-get 'name (cdr entry))))
+        (when name
+          (puthash name (or (cdr (assq id by-id)) '(:new 0 :learn 0 :review 0)) own))))
+    (dolist (name names)
+      (let ((new 0) (learn 0) (review 0))
+        (maphash (lambda (other plist)
+                   (when (or (equal other name)
+                             (emacs-anki-native-db--descendant-p other name))
+                     (cl-incf new (plist-get plist :new))
+                     (cl-incf learn (plist-get plist :learn))
+                     (cl-incf review (plist-get plist :review))))
+                 own)
+        (push (cons name (list :new new :learn learn :review review)) result)))
+    (nreverse result)))
 
 ;;; Writes
 
