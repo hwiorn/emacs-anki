@@ -1,0 +1,91 @@
+;;; emacs-anki-heatmap-test.el --- Terminal review heatmap -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-09-13-addon-absorption.allium
+;; Plan:     docs/plans/2026-09-13-addon-absorption-plan.md (Task 2)
+;;
+;; The addon this comes from draws a calendar widget.  The widget is not the
+;; point: a streak is a two-dimensional array of day against count, and block
+;; characters carry that in a terminal.  What the original cannot do without a
+;; mouse, and this must, is say what the shading means -- a reader who cannot
+;; hover has no other way to turn a shade back into a number.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(let ((root (file-name-directory (directory-file-name
+                                  (file-name-directory
+                                   (or load-file-name (buffer-file-name)))))))
+  (when (and root (file-directory-p (expand-file-name "lisp" root)))
+    (add-to-list 'load-path (expand-file-name "lisp" root))))
+(require 'emacs-anki-heatmap)
+
+;;; Scale
+
+(ert-deftest emacs-anki-heatmap-test-zero-is-distinct-from-least ()
+  "A day with no reviews does not look like a day with the fewest.
+Otherwise a broken streak reads as an unbroken one, which is the single thing
+a heatmap exists to show."
+  (let ((scale (emacs-anki-heatmap--scale 10)))
+    (should-not (equal (emacs-anki-heatmap--glyph 0 scale)
+                       (emacs-anki-heatmap--glyph 1 scale))))
+  ;; And at a ratio where rounding down would erase the distinction: one
+  ;; review against a peak of ten thousand is still a day that happened.
+  (let ((scale (emacs-anki-heatmap--scale 10000)))
+    (should (= (emacs-anki-heatmap--level 0 scale) 0))
+    (should (>= (emacs-anki-heatmap--level 1 scale) 1))))
+
+(ert-deftest emacs-anki-heatmap-test-glyph-is-monotonic ()
+  "More reviews never produce a lighter mark."
+  (let* ((scale (emacs-anki-heatmap--scale 40))
+         (levels (mapcar (lambda (n) (emacs-anki-heatmap--level n scale))
+                         '(0 1 5 10 20 40))))
+    (should (equal levels (sort (copy-sequence levels) #'<)))
+    (should (= (car levels) 0))
+    (should (= (car (last levels)) (1- (length emacs-anki-heatmap-glyphs))))))
+
+(ert-deftest emacs-anki-heatmap-test-peak-is-the-top-level ()
+  "The busiest day in the range takes the darkest mark, whatever its size."
+  (dolist (peak '(1 3 250))
+    (let ((scale (emacs-anki-heatmap--scale peak)))
+      (should (= (emacs-anki-heatmap--level peak scale)
+                 (1- (length emacs-anki-heatmap-glyphs)))))))
+
+(ert-deftest emacs-anki-heatmap-test-empty-history-has-no-scale ()
+  "With nothing reviewed there is no peak to scale against."
+  (should (null (emacs-anki-heatmap--scale 0))))
+
+;;; Rendering
+
+(ert-deftest emacs-anki-heatmap-test-renders-one-glyph-per-day ()
+  "Every day in the range gets exactly one mark, gaps included."
+  (let* ((days '((100 . 3) (101 . 0) (102 . 7)))
+         (row (emacs-anki-heatmap--row days)))
+    (should (= (length row) 3))))
+
+(ert-deftest emacs-anki-heatmap-test-legend-explains-the-shading ()
+  "The legend names the range each mark stands for.
+In a terminal there is nothing to hover, so a shade the reader cannot decode
+is decoration rather than information."
+  (let ((legend (emacs-anki-heatmap--legend (emacs-anki-heatmap--scale 40))))
+    (should (stringp legend))
+    (should (string-match-p "0" legend))
+    (should (string-match-p "40" legend))
+    (dolist (glyph (append emacs-anki-heatmap-glyphs nil))
+      (should (string-match-p (regexp-quote (char-to-string glyph)) legend)))))
+
+(ert-deftest emacs-anki-heatmap-test-empty-history-says-so ()
+  "No reviews is reported in words, not as a row of empty marks."
+  (let ((rendered (emacs-anki-heatmap-render nil)))
+    (should (stringp rendered))
+    (should (string-match-p "No reviews" rendered))))
+
+(ert-deftest emacs-anki-heatmap-test-render-includes-legend ()
+  "A rendered heatmap carries its own legend."
+  (let ((rendered (emacs-anki-heatmap-render '((100 . 1) (101 . 4)))))
+    (should (string-match-p "4" rendered))))
+
+(provide 'emacs-anki-heatmap-test)
+;;; emacs-anki-heatmap-test.el ends here
