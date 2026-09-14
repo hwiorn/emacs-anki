@@ -28,7 +28,14 @@ entity NativeNote refuses-a-note-it-does-not-hold: an edit names a note the coll
 
 entity NativeNote refuses-a-field-the-notetype-lacks: an edit names a field the note's type does not have → it is refused naming the field, rather than dropped, because a caller who misspelled one would otherwise be told the edit worked
 
-entity NativeNote refuses-a-tag-it-cannot-store: a tag contains a space → it is refused, because tags are stored space separated and one with a space in it is two tags nobody asked for
+# SUPERSEDED 2026-09-14 by `stores-tags-the-way-anki-would-have' in
+# docs/requirements/2026-09-14-note-creation.allium.  Measured against Anki
+# 26.8.1: Anki accepts a tag with a space and makes two tags of it, so this
+# rule refused input Anki takes.  Kept here, struck through, because a rule
+# that was validated and then found wrong is worth more as a record than as a
+# deletion.
+#
+# entity NativeNote refuses-a-tag-it-cannot-store: a tag contains a space → it is refused, because tags are stored space separated and one with a space in it is two tags nobody asked for
 
 entity NativeNote leaves-nothing-half-written: an edit fails partway → the note's fields, its tags and its cards are all as they were before it began
 
@@ -51,7 +58,7 @@ entity NativeNote leaves-nothing-half-written: an edit fails partway → the not
 # ✓ puts-a-new-card-where-its-siblings-are an-edit-generates-the-card-it-earns
 # ✓ refuses-a-note-it-does-not-hold        a-note-it-does-not-hold-is-refused
 # ✓ refuses-a-field-the-notetype-lacks     a-field-the-notetype-lacks-is-refused
-# ✓ refuses-a-tag-it-cannot-store          a-tag-with-a-space-is-refused
+# ✗ refuses-a-tag-it-cannot-store          SUPERSEDED -- see above
 # ✓ leaves-nothing-half-written            a-failure-leaves-the-note-alone
 #
 # `derives-the-sort-field-as-anki-does' is the rule with the most behind it,
@@ -59,3 +66,19 @@ entity NativeNote leaves-nothing-half-written: an edit fails partway → the not
 # reported.  Its last witness is Anki's own database check finding nothing to
 # repair -- and that witness was checked by mutation: break the derivation and
 # the check repairs it, and the test fails.
+#
+# --- re-validated 2026-09-14, after review -----------------------------------
+#
+# Three-lens review of this slice found the witness was narrower than it
+# looked.  The rule says the *sort field* is derived as Anki derives it, and
+# it is; but the checksum beside it was being taken off the same value, and
+# Anki takes that off the note's first field instead.  Every notetype in the
+# corpus and in the interop test sorted on its first field, so both rules
+# produced the same number and the check had nothing to repair either way.
+#
+# A second interop test now uses a notetype that sorts on its second field,
+# which is the only shape that can tell the two apart.  It too was checked by
+# mutation: restoring the old rule fails it while the original interop test
+# still passes, which is the blind spot itself, reproduced.
+#
+# ✓ derives-the-sort-field-as-anki-does   anki-accepts-a-notetype-sorting-elsewhere

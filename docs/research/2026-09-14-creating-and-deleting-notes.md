@@ -163,34 +163,51 @@ must not be reproduced.
 6. Deletion is note row + card rows + one grave each at `usn = -1`, and is
    idempotent.
 
-## Defects found while measuring
+## Defects this measurement found, and what happened to them
 
-Measuring the add path made the edit path testable against the same rule, and
-two divergences fell out. Both are in the note editing already merged.
+Measuring the add path made the edit path checkable against the same rules,
+and two divergences fell out. A three-lens review of the same slice, run
+alongside, found four more. All six are fixed; they are recorded here because
+the reason each went unseen is more useful than the fix.
 
-**1. Tags are not normalised.** `emacs-anki-elisp-note--tags-string`
-(`lisp/emacs-anki-elisp-note.el:132`) joins what it is given with spaces after
-refusing any tag containing whitespace. Against the table above:
+**Tags were not normalised.** `emacs-anki-elisp-note--tags-string` joined what
+it was given and refused any tag holding whitespace. Anki splits on a space,
+deduplicates ignoring case keeping the first spelling, and sorts ignoring
+case. The refusal rejected input Anki accepts; the missing ordering wrote a
+value Anki rewrites the moment it opens the note.
 
-* `["dup", "dup"]` is stored as `" dup dup "`; Anki stores `" dup "`.
-* `["zebra", "apple"]` is stored in that order; Anki sorts, case-insensitively.
-* `["with space"]` raises `user-error`; Anki accepts it and makes two tags.
+**A new tag never reached the server.** Schema 11 keeps the tag list as a map
+of name to usn in the `col` row and the upload sends exactly the names marked
+unsent. A tag written only into `notes.tags` left the note wearing a tag the
+server had never been told exists.
 
-The refusal is deliberate and documented, and it is the defensible half -- a
-tag with a space in it is an ambiguity worth handing back to the caller rather
-than silently resolving. The missing deduplication and ordering are not
-defensible: they write a value Anki will rewrite the next time it touches the
-note, which is the same class of defect as the sort field found earlier in the
-same slice.
+**The checksum was read off the wrong field.** `sfld` comes from the field a
+notetype sorts on; `csum` comes from the note's **first** field. Both were
+being taken from the sort field. Every notetype in the 49-case differential
+corpus sorts on its first field, so the corpus agreed with the wrong rule as
+readily as the right one, and Anki's database check had nothing to repair
+either way. The sync path had the same bug pointing the other direction. A
+notetype sorting on its second field is the only shape that separates them,
+and one now sits in the interop test.
 
-**2. A new tag is never registered in the collection.** Schema 11 keeps the
-tag list as a map of name to usn in the `col` row, and
-`emacs-anki-elisp-sync-collect--changed-tags`
-(`lisp/emacs-anki-elisp-sync-collect.el:180`) uploads exactly the names marked
-`-1` there. `emacs-anki-elisp-note-update` writes the tag into `notes.tags` and
-touches that map nowhere, so **a tag created by editing a note is never sent to
-the server.** The note arrives tagged and the tag itself does not exist as far
-as the server is concerned, until something else rebuilds the list.
+**A missing notetype emptied the note.** With no notetype there are no field
+names, so an edit that asked only to change the tags joined an empty field
+list and committed the empty string over every field -- silently, marked
+unsent, uploaded on the next sync.
 
-Both are listed here rather than fixed here: they belong to the note editing
-contract, and that slice is under review as this is written.
+**A field value holding the separator broke the note's shape.** Nothing
+checked for U+001F, and writing one gave the note more fields than its type
+has. Anki's check "repairs" that by merging the extras with `; `, so the text
+is not merely misfiled afterwards, it is rewritten.
+
+**Five of the six in-tree callers could not use the feature at all.** The
+dashboard and the four reading backends build their payload in process with
+symbol keys and send a buffer position as a number; the handler matched only
+strings, and refused them by reporting that the notetype had no such field
+when it had it. Four of those callers wrap the call in `condition-case` and
+return nil, so a reading position simply vanished.
+
+The last one is the one worth keeping. Every other defect here was a
+disagreement with Anki, findable by measuring Anki. That one was a
+disagreement with this repository's own callers, and no amount of measuring
+Anki would have shown it -- only reading who calls the thing.
