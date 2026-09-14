@@ -533,6 +533,7 @@ Reads all state from the card alist, not org properties."
     (define-key map (kbd "C-c i P") #'emacs-anki-ir-goto-parent)
     (define-key map (kbd "C-c i t") #'emacs-anki-ir-locate-children)
     (define-key map (kbd "C-c i i") #'emacs-anki-ir-info)
+    (define-key map (kbd "C-c i l") #'emacs-anki-ir-lookup)
     (define-key map (kbd "C-c n") #'emacs-anki-ir-next)
     (define-key map (kbd "C-c N") #'emacs-anki-ir-previous)
     ;; Quick access
@@ -1228,9 +1229,11 @@ Uses org heading hierarchy (parent = enclosing heading)."
                "[IR] e:Extract c:Cloze q:QA h:Highlight x:Ignore\n"
                "     g:Good a:Again l:Later n:Next N:Prev\n"
                "     D:Done d:Dismiss p:Postpone +/-:Pri\n"
-               "     r:ReadPt R:ClearPt o:Source P:Parent t:Tree i:Info Q:Quit\n"
+               "     r:ReadPt R:ClearPt o:Source P:Parent t:Tree i:Info\n"
+               "     L:Lookup Q:Quit\n"
                ">> ")
-              '(?e ?E ?c ?q ?h ?x ?g ?a ?l ?D ?d ?p ?+ ?- ?r ?R ?o ?P ?t ?i ?n ?N ?Q))))
+              '(?e ?E ?c ?q ?h ?x ?g ?a ?l ?L ?D ?d ?p ?+ ?- ?r ?R ?o ?P ?t ?i
+                ?n ?N ?Q))))
     (pcase key
       (?e (call-interactively #'emacs-anki-ir-extract))
       (?E (call-interactively #'emacs-anki-ir-extract-scheduled))
@@ -1241,6 +1244,8 @@ Uses org heading hierarchy (parent = enclosing heading)."
       (?g (call-interactively #'emacs-anki-ir-good))
       (?a (call-interactively #'emacs-anki-ir-again))
       (?l (call-interactively #'emacs-anki-ir-later-today))
+      ;; `l' is already Later, so the menu spells lookup with a capital.
+      (?L (call-interactively #'emacs-anki-ir-lookup))
       (?D (call-interactively #'emacs-anki-ir-done))
       (?d (call-interactively #'emacs-anki-ir-dismiss))
       (?p (call-interactively #'emacs-anki-ir-postpone))
@@ -1289,6 +1294,7 @@ Uses org heading hierarchy (parent = enclosing heading)."
         (insert "  C-c i t    Show children tree\n")
         (insert "  C-c i o    Open source file\n")
         (insert "  C-c i i    Show metadata\n")
+        (insert "  C-c i l    Look up term at point in the collection\n")
         (insert "  C-c n/N    Next/Previous card\n")
         (insert "  C-c Q      Quit session\n")
         (goto-char (point-min))

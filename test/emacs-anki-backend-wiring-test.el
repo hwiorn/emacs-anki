@@ -27,6 +27,39 @@
 
 ;;; Reachability
 
+(ert-deftest emacs-anki-backend-wiring-test-absorbed-modules-are-reachable ()
+  "Loading `emacs-anki' is enough to reach every module absorbed into it.
+
+A module that is written, tested and never required is a feature that exists
+in its own test file and nowhere a user can get to it.  Each of these arrived
+as its own slice, and each one is reachable only because `emacs-anki' pulls
+it in -- an autoload cookie does nothing for someone who loaded this package
+from a directory rather than installing it."
+  ;; What a user types.
+  (dolist (command '(emacs-anki-palace-open
+                     emacs-anki-palace-bind-at-point
+                     emacs-anki-connect-start
+                     emacs-anki-connect-stop
+                     emacs-anki-ir-lookup))
+    (should (fboundp command))
+    (should (commandp command)))
+  ;; What the study path calls.  Not a command -- nobody invokes a reveal
+  ;; record by hand -- but just as dead if `emacs-anki' does not pull it in.
+  (dolist (fn '(emacs-anki-ovcloze-record-reveal
+                emacs-anki-ovcloze-revealed-ordinals
+                emacs-anki-palace-note-type-spec))
+    (should (fboundp fn))))
+
+(ert-deftest emacs-anki-backend-wiring-test-lookup-has-a-key ()
+  "Looking a term up while reading is bound in the mode that reads.
+
+It was defined and bound nowhere, which is the same defect as not being
+required: reachable in principle, unreachable in practice."
+  (with-temp-buffer
+    (emacs-anki-ir-reading-mode)
+    (should (eq (key-binding (kbd "C-c i l")) #'emacs-anki-ir-lookup))))
+
+
 (ert-deftest emacs-anki-backend-wiring-test-native-is-reachable ()
   "Selecting the Emacs backend reaches it, rather than reporting it absent.
 Loading `emacs-anki' alone must be enough: a user who sets the option from

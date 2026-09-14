@@ -383,7 +383,12 @@ Set to 0 to disable periodic sync."
   :group 'emacs-anki)
 
 (defcustom emacs-anki-org-ovcloze-max-fields 20
-  "Maximum number of `Qn' fields generated for ovcloze export."
+  "How many deletions around the active one an ovcloze card shows by default.
+
+It named the `Qn\=' fields the exporter used to generate, one per deletion,
+which stored the whole text once each.  Those fields are gone -- the text is
+stored once, in `Original\=' -- and this is now only the size of the window the
+renderer falls back to for deletions the reader has not answered yet."
   :type 'integer
   :group 'emacs-anki)
 
@@ -3350,7 +3355,14 @@ This provides a deck-driven custom study workflow."
         (match-string 1 value)
       value)))
 
-(defun emacs-anki--study-ovcloze-render-source (source config current-cloze is-back)
+(defun emacs-anki--study-ovcloze-render-source (source config current-cloze is-back
+                                                      &optional revealed)
+  "Render SOURCE for CURRENT-CLOZE under CONFIG, for the back when IS-BACK.
+
+REVEALED is the cloze numbers this note has already been answered on.  They
+stay visible however far back they are: the window in CONFIG is a default
+for deletions the reader has not reached yet, not a rule about what they
+have already earned."
   (let* ((tokens (emacs-anki--study-ovcloze-collect-tokens source))
          (count (length tokens)))
     (if (zerop count)
@@ -3378,8 +3390,9 @@ This provides a deck-driven custom study workflow."
                     (hint (alist-get 'hint token nil nil #'equal))
                     (gap-before (or (alist-get 'gapBefore token nil nil #'equal) 0))
                      (active (= (1+ cursor) idx))
-                     (context-visible (and (< cursor (1- idx))
-                                           (>= cursor (- (1- idx) context))))
+                     (context-visible (or (memql (1+ cursor) revealed)
+                                          (and (< cursor (1- idx))
+                                               (>= cursor (- (1- idx) context)))))
                      (shown (cond
                              (active
                               (if is-back
@@ -3434,6 +3447,30 @@ This provides a deck-driven custom study workflow."
             (string-join lines "\n")
           (format "<div class=\"ovcloze-sentence\">%s</div>" (string-join lines " ")))))))
 
+(defun emacs-anki--study-ovcloze-note-reveal (card)
+  "Remember that CARD\='s deletion has been shown, when CARD is one.
+
+Only overlapping-cloze notes keep this record, and only when the card
+carries both the note it belongs to and which deletion it is."
+  (let ((note (and card (alist-get 'noteId card nil nil #'equal)))
+        (index (and card (emacs-anki--study-cloze-index card)))
+        ;; What makes a card an overlapping cloze here is the same thing the
+        ;; renderer uses: a source field with something in it.  There is no
+        ;; separate predicate, and inventing one would be a second answer to
+        ;; a question already answered.
+        (source (and card (emacs-anki--study-ovcloze-source-from-fields card))))
+    (when (and note index (> index 0)
+               source (not (string-empty-p (string-trim source))))
+      (emacs-anki-ovcloze-record-reveal note index))))
+
+(defun emacs-anki--study-ovcloze-revealed (card)
+  "Return the cloze numbers already answered on CARD\='s note.
+
+A card with no note behind it -- a preview, a test fixture -- has no record
+and gets nil, which leaves the window in charge."
+  (let ((note (and card (alist-get 'noteId card nil nil #'equal))))
+    (and note (emacs-anki-ovcloze-revealed-ordinals note))))
+
 (defun emacs-anki--study-render-ovcloze-from-fields (&optional card is-back)
   (let* ((target (or card emacs-anki--study-card))
          (source (emacs-anki--study-ovcloze-source-from-fields target)))
@@ -3444,7 +3481,8 @@ This provides a deck-driven custom study workflow."
         (emacs-anki--study-ovcloze-parse-config
          (emacs-anki--study-ovcloze-config-from-fields target))
         (emacs-anki--study-cloze-index target)
-        is-back)
+        is-back
+        (emacs-anki--study-ovcloze-revealed target))
        target))))
 
 (defun emacs-anki--study-render-ovcloze-template-html (html &optional card is-back)
@@ -3458,7 +3496,8 @@ This provides a deck-driven custom study workflow."
           source
           (emacs-anki--study-ovcloze-parse-config settings)
           (emacs-anki--study-cloze-index target)
-          (or is-back (not (null (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-is-back")))))
+          (or is-back (not (null (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-is-back"))))
+          (emacs-anki--study-ovcloze-revealed target))
          target)
       raw)))
 
@@ -4646,6 +4685,11 @@ Note: Anki can also manage this tag automatically from lapse logic."
                   ease
                   (mapconcat #'number-to-string available ", "))))
   (let ((card-id (alist-get 'cardId emacs-anki--study-card nil nil #'equal)))
+    ;; Before the card is replaced: an overlapping cloze has just shown this
+    ;; deletion, and the reader has earned it for good.  The renderer reads
+    ;; this back so an answered deletion stays visible once the window has
+    ;; moved past it.
+    (emacs-anki--study-ovcloze-note-reveal emacs-anki--study-card)
     (setq emacs-anki--study-card
           (emacs-anki--rpc "study_answer"
                            `((cardId . ,card-id)
@@ -7710,6 +7754,8 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 ;; Incremental Reading
 (require 'emacs-anki-ir)
 (require 'emacs-anki-ir-dashboard)
+(require 'emacs-anki-palace)
+(require 'emacs-anki-connect)
 
 ;;;###autoload
 (defun emacs-anki-ir--fetch-due-cards ()

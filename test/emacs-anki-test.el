@@ -689,6 +689,99 @@
       (should-not (string-match-p (regexp-quote "[Beginning]") render-at-idx23))
       (should (string-match-p (regexp-quote "[End]") render-at-idx23)))))
 
+(ert-deftest emacs-anki-study-ovcloze-keeps-an-answered-deletion-revealed ()
+  "A deletion already answered stays revealed, however far back it is.
+
+The contract rule is `reveals-incrementally'.  The renderer's own rule is a
+window of the N deletions before the active one, which hides anything older
+-- so a note studied from the start shows less and less of what the reader
+has already earned.  The reveal record is what the window cannot know."
+  (let* ((source (mapconcat (lambda (idx) (format "{{c%d::Item %d}}" idx idx))
+                            (number-sequence 1 6) " "))
+         (config (emacs-anki--study-ovcloze-parse-config "1|list|line|20")))
+    (emacs-anki-ovcloze-forget-reveals)
+    ;; With nothing recorded, the window alone decides: item 5 is the one
+    ;; before the active item 6, and item 1 is long out of view.
+    (let ((plain (emacs-anki--study-ovcloze-render-source source config 6 nil)))
+      (should (string-match-p (regexp-quote "Item 5") plain))
+      (should-not (string-match-p (regexp-quote "Item 1") plain)))
+    ;; Once item 1 has been answered it stays visible, and an unanswered one
+    ;; outside the window stays hidden -- the rule is the record, not merely
+    ;; "show more".
+    (let ((revealed (emacs-anki--study-ovcloze-render-source source config 6 nil
+                                                             '(1))))
+      (should (string-match-p (regexp-quote "Item 1") revealed))
+      (should (string-match-p (regexp-quote "Item 5") revealed))
+      (should-not (string-match-p (regexp-quote "Item 3") revealed)))))
+
+(ert-deftest emacs-anki-study-ovcloze-render-reads-the-notes-reveal-record ()
+  "The card renderer looks the reveal record up by the card's note.
+
+Wiring the record into the renderer is the whole point: without it the
+functions exist and nothing calls them, which reads as a feature that is
+there and is not."
+  (let* ((source (mapconcat (lambda (idx) (format "{{c%d::Item %d}}" idx idx))
+                            (number-sequence 1 6) " "))
+         (emacs-anki--study-card
+          `((cardType . "cloze")
+            (clozeIndex . 6)
+            (noteId . 4242)
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . ,source)
+                       ("Settings" . "1|list|line|20"))))))
+    (emacs-anki-ovcloze-forget-reveals)
+    (should-not (string-match-p (regexp-quote "Item 1")
+                                (emacs-anki--study-question-html "<div>x</div>")))
+    (emacs-anki-ovcloze-record-reveal 4242 1)
+    (should (string-match-p (regexp-quote "Item 1")
+                            (emacs-anki--study-question-html "<div>x</div>")))
+    (emacs-anki-ovcloze-forget-reveals)))
+
+(ert-deftest emacs-anki-study-answering-an-ovcloze-card-records-the-reveal ()
+  "Answering an overlapping-cloze card remembers which deletion was answered.
+
+Without this the record is never written, so the renderer that reads it has
+nothing to read and the incremental reveal is a feature that exists only in
+its own tests."
+  (let* ((source "{{c1::Alpha}} {{c2::Beta}} {{c3::Gamma}}")
+         (emacs-anki--study-card
+          `((cardId . 11)
+            (cardType . "cloze")
+            (clozeIndex . 2)
+            (noteId . 777)
+            (noteType . "Cloze (ovcloze)")
+            (fields . (("Original" . ,source)
+                       ("Settings" . "1|list|line|20")))))
+         (emacs-anki--study-show-back t))
+    (emacs-anki-ovcloze-forget-reveals)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki--study-render) #'ignore)
+              ((symbol-function 'emacs-anki--mark-dirty) #'ignore)
+              ((symbol-function 'emacs-anki--study-answer-options)
+               (lambda (&rest _) '((3 "Good" nil nil "good")))))
+      (emacs-anki-study-answer 3))
+    (should (equal (emacs-anki-ovcloze-revealed-ordinals 777) '(2)))
+    (emacs-anki-ovcloze-forget-reveals)))
+
+(ert-deftest emacs-anki-study-answering-a-plain-card-records-nothing ()
+  "A card that is not an overlapping cloze leaves the reveal record alone."
+  (let* ((emacs-anki--study-card
+          `((cardId . 12)
+            (cardType . "basic")
+            (noteId . 778)
+            (noteType . "Basic")
+            (fields . (("Front" . "f")))))
+         (emacs-anki--study-show-back t))
+    (emacs-anki-ovcloze-forget-reveals)
+    (cl-letf (((symbol-function 'emacs-anki--rpc) (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki--study-render) #'ignore)
+              ((symbol-function 'emacs-anki--mark-dirty) #'ignore)
+              ((symbol-function 'emacs-anki--study-answer-options)
+               (lambda (&rest _) '((3 "Good" nil nil "good")))))
+      (emacs-anki-study-answer 3))
+    (should (null (emacs-anki-ovcloze-revealed-ordinals 778)))))
+
 (ert-deftest emacs-anki-study-answer-html-renders-ovcloze-from-fields-reveals-active-item ()
   (let* ((source "{{c1::Alpha}} {{c2::Beta::B?}} {{c3::Gamma}}")
          (emacs-anki--study-card
