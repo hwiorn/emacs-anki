@@ -26,6 +26,8 @@
 
 ;;; Code:
 
+(require 'emacs-anki-elisp-html)
+
 (require 'subr-x)
 
 (define-error 'emacs-anki-elisp-render-unsupported
@@ -54,20 +56,12 @@ shortcut.")
               (list (format "no field named %s on this note" name))))
     (or (cdr cell) "")))
 
-(defun emacs-anki-elisp-render--blank-p (value)
-  "Return non-nil when VALUE is what Anki counts as an empty field.
+(defalias 'emacs-anki-elisp-render--blank-p #'emacs-anki-elisp-html-blank-p
+  "What Anki counts as an empty field.
 
-Measured from Anki 26.8.1, which applies one rule to conditionals and to
-deciding which cards a note generates: strip the tags, and what is left
-counts unless it is only whitespace.  So `<br>\=' and `<div></div>\=' are
-empty and `&nbsp;\=' is not.
-
-That last one was assumed the other way here, on the reasoning that it is
-whitespace a user left behind.  It is text; Anki treats it as text; and a
-card whose conditional field held one rendered differently in Emacs than in
-Anki until this was measured."
-  (string-empty-p
-   (string-trim (replace-regexp-in-string "<[^>]*>" "" value))))
+One rule serves conditionals here and card generation next door, so it lives
+in one place: a renderer that disagreed with the generator about `&nbsp;'
+would show a card the collection says should not exist.")
 
 ;;; The attribute escaping Anki uses inside a cloze span
 

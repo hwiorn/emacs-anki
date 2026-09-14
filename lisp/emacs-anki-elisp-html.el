@@ -127,5 +127,16 @@ trim, and a field of spaces sorts under spaces."
     ;; tags out of text the user wrote.
     (emacs-anki-elisp-html--decode text)))
 
+(defun emacs-anki-elisp-html-blank-p (field)
+  "Return non-nil when FIELD is what Anki counts as empty.
+
+Strip the tags; what is left counts unless it is only whitespace.  So `<br>\='
+and `<div></div>\=' are empty and `&nbsp;\=' is not -- measured, and the one
+rule Anki uses both for `{{#Field}}\=' and for deciding which cards a note
+generates."
+  (string-empty-p
+   (string-trim (replace-regexp-in-string emacs-anki-elisp-html--tag ""
+                                          (or field "") t t))))
+
 (provide 'emacs-anki-elisp-html)
 ;;; emacs-anki-elisp-html.el ends here

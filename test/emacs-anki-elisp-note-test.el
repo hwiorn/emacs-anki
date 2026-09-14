@@ -78,5 +78,103 @@ compares against Anki's arithmetic rather than against a restatement of it."
                 differences))))
     (should (equal differences nil))))
 
+;;; Which cards a note should have
+
+(defconst emacs-anki-elisp-note-test--optional-reverse
+  '((type . 0) (sortf . 0)
+    (flds . (((name . "Front") (ord . 0))
+             ((name . "Back") (ord . 1))
+             ((name . "Add Reverse") (ord . 2))))
+    ;; Anki's own: card 0 needs the front, card 1 needs both of the others.
+    (req . ((0 "any" (0)) (1 "all" (1 2)))))
+  "`Basic (optional reversed card)', as schema 11 stores it.")
+
+(ert-deftest emacs-anki-elisp-note-test-any-needs-one-of-its-fields ()
+  "A template asking for any of its fields wants a card when one has content."
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--optional-reverse '("f" "" ""))
+                 '(0)))
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--optional-reverse '("" "" ""))
+                 nil)))
+
+(ert-deftest emacs-anki-elisp-note-test-all-needs-every-one-of-them ()
+  "A template asking for all of its fields wants a card only when none is empty."
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--optional-reverse '("f" "b" ""))
+                 '(0)))
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--optional-reverse '("f" "b" "y"))
+                 '(0 1)))
+  ;; The reverse needs the back as well as the flag.
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--optional-reverse '("f" "" "y"))
+                 '(0))))
+
+(ert-deftest emacs-anki-elisp-note-test-markup-alone-does-not-earn-a-card ()
+  "The emptiness rule is the one Anki uses, entity and all.
+
+Measured: `<br>' and `<div></div>' are empty, `&nbsp;' is not.  The same rule
+decides conditionals in the renderer, and it had `&nbsp;' the wrong way round
+until it was measured."
+  (dolist (case '(("" . (0)) (" " . (0)) ("<br>" . (0))
+                  ("<div></div>" . (0)) ("&nbsp;" . (0 1)) ("y" . (0 1))))
+    (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                    emacs-anki-elisp-note-test--optional-reverse
+                    (list "f" "b" (car case)))
+                   (cdr case)))))
+
+(defconst emacs-anki-elisp-note-test--cloze
+  '((type . 1) (sortf . 0)
+    (flds . (((name . "Text") (ord . 0)) ((name . "Back Extra") (ord . 1)))))
+  "A cloze notetype, which takes its ordinals from the markers rather than `req'.")
+
+(ert-deftest emacs-anki-elisp-note-test-cloze-ordinals-come-from-the-markers ()
+  "A cloze note wants a card for each deletion number it carries."
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--cloze
+                  '("{{c1::a}} and {{c2::b}}" ""))
+                 '(0 1)))
+  ;; Numbering is one-based on the wire and zero-based in the card.
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--cloze '("{{c3::a}}" ""))
+                 '(2)))
+  ;; Repeats are one card, not two.
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--cloze
+                  '("{{c1::a}} and {{c1::b}}" ""))
+                 '(0))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-marker-anywhere-in-the-note-counts ()
+  "A deletion in a field no cloze filter names still makes a card.
+
+Measured: a `{{c5::}}' placed in `Back Extra' produced a card at ordinal 4,
+although the template only clozes `Text'."
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--cloze
+                  '("{{c1::a}}" "{{c5::ignored}}"))
+                 '(0 4))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-cloze-note-with-no-markers-still-wants-one ()
+  "A cloze note carrying no deletion keeps a card rather than becoming unreachable.
+
+Measured: Anki generates one.  A note with no cards is a note nothing can
+find."
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  emacs-anki-elisp-note-test--cloze '("no markers" ""))
+                 '(0))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-notetype-with-no-rule-asks-for-nothing ()
+  "A standard notetype carrying no `req' generates no cards.
+
+Anki writes one into every notetype, so this is a collection something else
+has damaged.  Answering `no cards' leaves what is there alone, which is the
+safe direction: the alternative guesses, and a guess here creates cards the
+user did not ask for."
+  (should (equal (emacs-anki-elisp-note-wanted-ordinals
+                  '((type . 0) (flds . (((name . "Front") (ord . 0)))))
+                  '("f"))
+                 nil)))
+
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here
