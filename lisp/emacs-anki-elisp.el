@@ -20,6 +20,8 @@
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-queue)
 (require 'emacs-anki-elisp-sync-collect)
+(require 'emacs-anki-elisp-media)
+(require 'emacs-anki-elisp-zip)
 (require 'emacs-anki-elisp-render)
 (require 'emacs-anki-elisp-sched)
 (require 'emacs-anki-elisp-study)
@@ -322,6 +324,90 @@ collection that is neither the one that was here nor the one over there."
         db (emacs-anki-elisp-sync-finish key session) server-usn)))
     `((status . "synced") (rows . ,pulled) (sent . ,sent))))
 
+(defun emacs-anki-elisp--sync-media (key session)
+  "Bring the collection's media down.  Return a plist of what changed.
+
+`:downloaded' and `:removed'.  Signals when the exchange fails, which the
+caller turns into a note beside the collection's own result rather than over
+the top of it."
+  (let ((media (emacs-anki-elisp-media-open (emacs-anki-elisp--collection-path)))
+        (downloaded 0)
+        (removed 0))
+    (unwind-protect
+        (let ((server-usn (emacs-anki-elisp-sync-media-begin key session))
+              (highest (emacs-anki-elisp-media-last-usn media))
+              (wanted nil))
+          (when (/= server-usn highest)
+            ;; The server reports in pages, and the page after the last one is
+            ;; empty.  Asking once would leave a collection missing whatever
+            ;; did not fit.
+            (let ((more t))
+              (while more
+                (let ((changes (emacs-anki-elisp-sync-media-changes
+                                key session highest)))
+                  (if (null changes)
+                      (setq more nil)
+                    (dolist (change changes)
+                      (let ((name (nth 0 change))
+                            (usn (nth 1 change))
+                            (checksum (nth 2 change)))
+                        (setq highest (max highest (or usn 0)))
+                        (cond
+                         ;; No checksum means the file was deleted there.
+                         ((null checksum)
+                          (emacs-anki-elisp-media-remove media name)
+                          (cl-incf removed))
+                         ;; Already held, and the same file.
+                         ((equal (emacs-anki-elisp-media-checksum media name)
+                                 checksum))
+                         (t (push (cons name checksum) wanted)))))))))
+            (setq wanted (nreverse wanted))
+            (while wanted
+              (let* ((batch (seq-take wanted emacs-anki-elisp-sync-media-batch))
+                     (archive (emacs-anki-elisp-sync-media-download
+                               key session (mapcar #'car batch)))
+                     (entries (emacs-anki-elisp-zip-entries archive))
+                     ;; The archive names its entries by index and carries the
+                     ;; real filenames in `_meta'.
+                     (meta (json-parse-string
+                            (or (cdr (assoc "_meta" entries)) "{}")
+                            :object-type 'alist)))
+                (setq wanted (seq-drop wanted emacs-anki-elisp-sync-media-batch))
+                (dolist (pair meta)
+                  (let* ((name (cdr pair))
+                         (bytes (cdr (assoc (symbol-name (car pair)) entries)))
+                         (checksum (cdr (assoc name batch))))
+                    (when (and bytes checksum)
+                      (emacs-anki-elisp-media-store media name bytes checksum)
+                      (cl-incf downloaded))))))
+            (emacs-anki-elisp-media-set-last-usn media highest)
+            (let ((verdict (emacs-anki-elisp-sync-media-sanity
+                            key session (emacs-anki-elisp-media-count media))))
+              (unless (equal verdict "OK")
+                ;; What the server disagreed about is this backend's record of
+                ;; what it holds, so that is what gets thrown away.  The files
+                ;; stay; they are the user's.
+                (emacs-anki-elisp-media-forget-all media)
+                (signal 'emacs-anki-sync-failed
+                        (list "The server and this machine disagree about which \
+media files are here, so the local media record was rebuilt.  The next sync \
+will fetch them again")))))
+          (list :downloaded downloaded :removed removed))
+      (emacs-anki-elisp-media-close media))))
+
+(defun emacs-anki-elisp--sync-with-media (key session reply)
+  "Run a media sync and fold what happened into REPLY.
+
+A media failure is reported beside the collection's result rather than raised
+over it.  Losing a review is losing study history; a missing image is a card
+with a gap in it, and the two do not share an outcome."
+  (condition-case err
+      (let ((outcome (emacs-anki-elisp--sync-media key session)))
+        (append reply
+                `((mediaDownloaded . ,(plist-get outcome :downloaded))
+                  (mediaRemoved . ,(plist-get outcome :removed)))))
+    (error (append reply `((mediaError . ,(error-message-string err)))))))
+
 (defun emacs-anki-elisp--sync-run (args)
   "Answer `sync_run' for ARGS.
 
@@ -340,7 +426,10 @@ locally, which is the opposite of what they asked for."
          (decision (emacs-anki-elisp-sync--decide meta (nth 0 stamps) (nth 1 stamps)
                                                   empty)))
     (pcase decision
-      ('no-changes `((status . "no-changes")))
+      ('no-changes
+       ;; Media still, because a collection that is current can be missing
+       ;; every image in it.
+       (emacs-anki-elisp--sync-with-media key session '((status . "no-changes"))))
       ('full-download
        ;; An incremental sync carries local changes now.  A download does not
        ;; -- it replaces the file, and rows that reached nobody go with it --
@@ -366,9 +455,13 @@ is waiting"
        (emacs-anki-elisp-close)
        (emacs-anki-elisp-sync-download key session
                                        (emacs-anki-elisp--collection-path))
-       `((status . "downloaded")))
+       (emacs-anki-elisp--sync-with-media key session '((status . "downloaded"))))
       ('normal-sync-required
-       (emacs-anki-elisp--sync-incrementally key session meta))
+       ;; Media after the collection, and only after it commits: which files
+       ;; are needed is a question about a collection whose state would
+       ;; otherwise be unknown.
+       (emacs-anki-elisp--sync-with-media
+        key session (emacs-anki-elisp--sync-incrementally key session meta)))
       ('full-sync-required
        (signal 'emacs-anki-sync-failed
                (list "The schemas differ and both sides hold cards, so one copy \

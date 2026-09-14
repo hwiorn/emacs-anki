@@ -31,6 +31,7 @@ take it here.")
 (require 'emacs-anki-elisp)
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-elisp-fixture)
+(require 'emacs-anki-elisp-zip)
 
 (defmacro emacs-anki-elisp-test--with-collection (var &rest body)
   "Open a schema-11 fixture as the native collection for BODY, bound to VAR."
@@ -1199,6 +1200,248 @@ by a sync that did not finish is a row no later sync will ever look at."
                   (should (= (caar (sqlite-select db "select usn from cards")) -1))
                   (should (= (caar (sqlite-select db "select usn from notes")) -1)))
               (sqlite-close db))))
+      (delete-directory dir t))))
+
+(defun emacs-anki-elisp-test--media-archive ()
+  "Return the archive Anki's own sync server sent, as bytes."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally
+     (expand-file-name "test/data/media-download.zip"
+                       emacs-anki-elisp-test--root))
+    (buffer-string)))
+
+(defun emacs-anki-elisp-test--media-transport (&rest options)
+  "Return a transport playing a collection sync and then a media one.
+
+OPTIONS carries `:changes', the triples `mediaChanges' answers with, and
+`:sanity', what `mediaSanity' says.  The archive served is the real one."
+  (let ((inner (emacs-anki-elisp-test--incremental-transport))
+        (served nil))
+    (lambda (url body)
+      (let ((method (file-name-nondirectory url)))
+        (cond
+         ((not (string-match-p "/msync/" url)) (funcall inner url body))
+         ((equal method "begin")
+          (cons 200 "{\"data\":{\"usn\":9,\"sk\":\"K\"},\"err\":\"\"}"))
+         ((equal method "mediaChanges")
+          ;; Answered once; an empty list afterwards ends the loop.
+          (if served
+              (cons 200 "{\"data\":[],\"err\":\"\"}")
+            (setq served t)
+            ;; Vectors inside as well as out: `json-serialize' reads a list
+            ;; as an alist and demands symbol keys, so a change written as a
+            ;; list fails on its own filename.
+            ;; Vectors inside as well as out: `json-serialize' reads a list
+            ;; as an alist and demands symbol keys, so a change written as a
+            ;; list fails on its own filename.  And `:null-object nil' so a
+            ;; deletion goes out as the `null' the server really sends rather
+            ;; than as an empty array that happens to parse back the same.
+            (cons 200 (json-serialize
+                       `((data . ,(vconcat
+                                   (mapcar #'vconcat
+                                           (plist-get options :changes))))
+                         (err . ""))
+                       :null-object nil))))
+         ((equal method "downloadFiles")
+          (cons 200 (emacs-anki-elisp-test--media-archive)))
+         ((equal method "mediaSanity")
+          (cons 200 (format "{\"data\":\"%s\",\"err\":\"\"}"
+                            (or (plist-get options :sanity) "OK"))))
+         (t (cons 200 "{\"data\":null,\"err\":\"\"}")))))))
+
+(defun emacs-anki-elisp-test--archive-checksums ()
+  "Return the real filenames in the fixture archive and their checksums."
+  (let* ((entries (emacs-anki-elisp-zip-entries
+                   (emacs-anki-elisp-test--media-archive)))
+         (meta (json-parse-string (cdr (assoc "_meta" entries))
+                                  :object-type 'alist)))
+    ;; Computed from the archive rather than written down, so the test cannot
+    ;; drift away from the fixture it is about.
+    (mapcar (lambda (pair)
+              (let ((name (cdr pair))
+                    (bytes (cdr (assoc (symbol-name (car pair)) entries))))
+                (list name (secure-hash 'sha1 bytes))))
+            meta)))
+
+(ert-deftest emacs-anki-elisp-test-media-arrives-after-the-collection ()
+  "A sync brings the media down and says how many files came.
+
+The files land in the folder the frontend already resolves, so a card that
+references one displays it."
+  (let* ((dir (make-temp-file "emacs-anki-media-sync" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (checksums (emacs-anki-elisp-test--archive-checksums)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--media-transport
+                  :changes (list (list (nth 0 (nth 0 checksums)) 8
+                                       (nth 1 (nth 0 checksums)))
+                                 (list (nth 0 (nth 1 checksums)) 9
+                                       (nth 1 (nth 1 checksums)))))))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should (equal (alist-get 'status reply) "synced"))
+              (should (= (alist-get 'mediaDownloaded reply) 2))
+              (should-not (alist-get 'mediaError reply)))
+            (emacs-anki-elisp-close))
+          (let ((media-dir (expand-file-name "collection.media" dir)))
+            (should (file-directory-p media-dir))
+            (should (file-exists-p (expand-file-name "pic.png" media-dir)))
+            ;; The bytes, not just the name: a reader that drops the last byte
+            ;; of every entry passes "the file exists".
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert-file-contents-literally
+               (expand-file-name "pic.png" media-dir))
+              (should (= (length (buffer-string)) 75))
+              (should (equal (append (substring (buffer-string) 0 4) nil)
+                             '(137 80 78 71))))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-media-deletions-are-applied ()
+  "A file the server reports as deleted stops being here."
+  (let* ((dir (make-temp-file "emacs-anki-media-del" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (media-dir (expand-file-name "collection.media" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (make-directory media-dir t)
+          (with-temp-file (expand-file-name "old.png" media-dir) (insert "stale"))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--media-transport
+                  :changes (list (list "old.png" 9 nil)))))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should (= (alist-get 'mediaRemoved reply) 1)))
+            (emacs-anki-elisp-close))
+          (should-not (file-exists-p (expand-file-name "old.png" media-dir))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-media-failure-leaves-the-collection-synced ()
+  "Media failing does not undo a collection sync that worked.
+
+Losing a review is losing study history; a missing image is a card with a gap
+in it.  They are not the same loss and do not share an outcome."
+  (let* ((dir (make-temp-file "emacs-anki-media-fail" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let* ((inner (emacs-anki-elisp-test--incremental-transport))
+                 (emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                 (emacs-anki-collection-path path)
+                 (emacs-anki-elisp--db nil)
+                 (emacs-anki-elisp-sync--transport
+                  (lambda (url body)
+                    (if (string-match-p "/msync/" url)
+                        (cons 200 "{\"err\":\"media db locked\"}")
+                      (funcall inner url body)))))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should (equal (alist-get 'status reply) "synced"))
+              (should (string-match-p "media db locked"
+                                      (alist-get 'mediaError reply))))
+            (emacs-anki-elisp-close))
+          ;; The collection sync really did land.
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (should (= (caar (sqlite-select db "select ls from col"))
+                           1789313154849))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-failed-collection-sync-tries-no-media ()
+  "When the collection sync fails, no media call is made at all.
+
+Which files are needed is a question about a collection whose state is now
+unknown."
+  (let* ((dir (make-temp-file "emacs-anki-media-skip" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (media-called nil))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let* ((inner (emacs-anki-elisp-test--incremental-transport nil t))
+                 (emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                 (emacs-anki-collection-path path)
+                 (emacs-anki-elisp--db nil)
+                 (emacs-anki-elisp-sync--transport
+                  (lambda (url body)
+                    (when (string-match-p "/msync/" url) (setq media-called t))
+                    (funcall inner url body))))
+            (should-error (emacs-anki-elisp-dispatch
+                           "sync_run" '((email . "a@b.c") (password . "pw")))
+                          :type 'emacs-anki-sync-failed)
+            (should-not media-called)
+            (emacs-anki-elisp-close)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-bad-media-check-clears-the-record ()
+  "A sanity check the server calls bad rebuilds the local media record.
+
+The record is this backend's bookkeeping about what it holds.  When the
+server disagrees, the bookkeeping is what is wrong, and the next sync
+rebuilds it from the server rather than from the same wrong numbers."
+  (let* ((dir (make-temp-file "emacs-anki-media-sanity" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (checksums (emacs-anki-elisp-test--archive-checksums)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--media-transport
+                  :changes (list (list (nth 0 (nth 0 checksums)) 8
+                                       (nth 1 (nth 0 checksums))))
+                  :sanity "mediaSanity")))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should (equal (alist-get 'status reply) "synced"))
+              (should (string-match-p "rebuilt" (alist-get 'mediaError reply))))
+            (emacs-anki-elisp-close))
+          ;; The record was cleared; the files themselves were left alone.
+          (let ((record (sqlite-open (expand-file-name "collection.media.db2" dir))))
+            (unwind-protect
+                (progn
+                  (should (= (caar (sqlite-select record "select count(*) from media")) 0))
+                  (should (= (caar (sqlite-select record "select lastUsn from meta")) 0)))
+              (sqlite-close record)))
+          (should (file-exists-p
+                   (expand-file-name (concat "collection.media/"
+                                             (nth 0 (nth 0 checksums)))
+                                     dir))))
       (delete-directory dir t))))
 
 (provide 'emacs-anki-elisp-test)
