@@ -25,7 +25,6 @@
 (declare-function org-element-contents "org-element" (element))
 
 (declare-function emacs-anki--org-subtree-body-raw "emacs-anki" ())
-(declare-function emacs-anki--study-ovcloze-collect-tokens "emacs-anki" (original))
 
 (defconst emacs-anki-ovcloze-front-template
   (mapconcat
@@ -860,66 +859,6 @@ SETTINGS overrides what the entry\'s own properties would resolve to."
 This lives for the length of the Emacs session only.  Writing it to the
 collection would put study progress in the note, which is where the
 scheduler's own record already is.")
-
-(defun emacs-anki-ovcloze-cloze-number-from-ord (ord)
-  "Return the cloze number that the card ordinal ORD asks for.
-
-A card's `ord' counts from zero and the `{{cN::}}' marker counts from one.
-That off-by-one shows up as a note whose first deletion never appears, so
-it is spelled out here rather than done at each call site."
-  (unless (and (integerp ord) (>= ord 0))
-    (user-error "Ovcloze: %S is not a card ordinal" ord))
-  (1+ ord))
-
-(defun emacs-anki-ovcloze-reveal-plan (source number &optional revealed context)
-  "Return what each deletion of SOURCE shows while NUMBER is asked.
-
-SOURCE is the stored text, the one field that carries the `{{cN::}}'
-markers.  NUMBER is one-based, counting the deletions in the order they
-appear, which is how the study renderer already counts them; a number
-outside the note is clamped to it.
-
-REVEALED is the list of numbers already answered on this note: they stay
-revealed however far back they are.  CONTEXT keeps the older setting of
-the same name working, revealing that many deletions immediately before
-NUMBER even when they were never answered.
-
-Each entry is an alist of `number', `content', `hint' and `state', where
-state is `active', `revealed' or `hidden'.  A source with no deletion
-returns nil, which is the honest answer rather than an empty render."
-  (let* ((tokens (emacs-anki--study-ovcloze-collect-tokens (or source "")))
-         (count (length tokens))
-         (window (max 0 (or context 0)))
-         (current (and (> count 0) (max 1 (min count (or number 1)))))
-         (idx 0)
-         (plan nil))
-    (dolist (token tokens)
-      (setq idx (1+ idx))
-      (push `((number . ,idx)
-              (content . ,(or (alist-get 'content token nil nil #'equal) ""))
-              (hint . ,(or (alist-get 'hint token nil nil #'equal) "..."))
-              (state . ,(cond
-                         ((eq idx current) 'active)
-                         ((memql idx revealed) 'revealed)
-                         ((and (< idx current) (>= idx (- current window)))
-                          'revealed)
-                         (t 'hidden))))
-            plan))
-    (nreverse plan)))
-
-(defun emacs-anki-ovcloze-reveal-shown (entry &optional is-back)
-  "Return the text ENTRY of a reveal plan puts on the card.
-
-IS-BACK means the answer side, the one side on which the deletion being
-asked is readable."
-  (let ((state (alist-get 'state entry))
-        (content (or (alist-get 'content entry) ""))
-        (hint (or (alist-get 'hint entry) "...")))
-    (pcase state
-      ('revealed content)
-      ('active (if is-back content (format "[%s]" hint)))
-      ('hidden "[...]")
-      (_ (user-error "Ovcloze: unknown reveal state %S" state)))))
 
 (defun emacs-anki-ovcloze-revealed-ordinals (note)
   "Return the cloze numbers revealed so far on NOTE, in order.

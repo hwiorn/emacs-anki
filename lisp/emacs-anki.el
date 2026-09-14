@@ -3373,8 +3373,14 @@ have already earned."
              (window (alist-get 'window config nil nil #'equal))
              (idx (max 1 (min count current-cloze)))
              (range (emacs-anki--study-ovcloze-window-range count idx window context))
-             (start (car range))
-             (end (cdr range))
+             ;; The window decides what is shown around the active deletion,
+             ;; but it must not decide what the reader has already earned: an
+             ;; answered deletion outside it is walked to as well, and the
+             ;; ones in between stay hidden because they are not revealed.
+             (known (seq-filter (lambda (n) (and (integerp n) (<= 1 n count)))
+                                revealed))
+             (start (if known (min (car range) (1- (apply #'min known))) (car range)))
+             (end (if known (max (cdr range) (apply #'max known)) (cdr range)))
              (unordered-mode (string= mode "unordered"))
              (list-mode (or (string= mode "list") (string= mode "auto")))
              (line-mode (string= mode "line"))

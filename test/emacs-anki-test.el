@@ -714,6 +714,31 @@ has already earned.  The reveal record is what the window cannot know."
       (should (string-match-p (regexp-quote "Item 5") revealed))
       (should-not (string-match-p (regexp-quote "Item 3") revealed)))))
 
+(ert-deftest emacs-anki-study-ovcloze-reveals-past-the-render-window ()
+  "An answered deletion outside the render window is still shown.
+
+The first version of this test used six deletions against a window of twenty,
+so the window always covered everything and the rule could not fail.  Review
+reproduced the defect with thirty: deletion 1 answered, deletion 25 active,
+and deletion 1 never rendered, because the renderer only walks the window."
+  (let* ((case-fold-search nil)
+         (source (mapconcat (lambda (idx) (format "{{c%d::Item%02d}}" idx idx))
+                            (number-sequence 1 30) " "))
+         (config (emacs-anki--study-ovcloze-parse-config "1|list|line|20"))
+         (plain (emacs-anki--study-ovcloze-render-source source config 25 nil))
+         (revealed (emacs-anki--study-ovcloze-render-source source config 25 nil
+                                                            '(1 30))))
+    ;; The window alone does not reach the far ends.
+    (should-not (string-search "Item01" plain))
+    (should-not (string-search "Item30" plain))
+    ;; Answered deletions at both ends are shown anyway ...
+    (should (string-search "Item01" revealed))
+    (should (string-search "Item30" revealed))
+    ;; ... and the ones between them stay hidden rather than being revealed
+    ;; by being walked past.
+    (should-not (string-search "Item02" revealed))
+    (should-not (string-search "Item29" revealed))))
+
 (ert-deftest emacs-anki-study-ovcloze-render-reads-the-notes-reveal-record ()
   "The card renderer looks the reveal record up by the card's note.
 

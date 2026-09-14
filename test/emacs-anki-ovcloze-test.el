@@ -18,10 +18,6 @@
   "{{c1::alpha}}\n{{c2::beta}}\n{{c3::gamma}}\n{{c4::delta}}"
   "Four deletions, densely numbered, one per line.")
 
-(defun emacs-anki-ovcloze-test--states (plan)
-  "Return the state of every entry of PLAN, in order."
-  (mapcar (lambda (entry) (alist-get 'state entry)) plan))
-
 (defun emacs-anki-ovcloze-test--occurrences (text needle)
   "Return how many times NEEDLE occurs in TEXT."
   (let ((start 0)
@@ -53,24 +49,6 @@
 
 ;;; EnhancedCloze reveals-incrementally
 
-(ert-deftest emacs-anki-ovcloze-reveal-plan-keeps-answered-deletions-revealed ()
-  (let ((plan (emacs-anki-ovcloze-reveal-plan
-               emacs-anki-ovcloze-test--source 3 '(1) 0)))
-    (should (equal (emacs-anki-ovcloze-test--states plan)
-                   '(revealed hidden active hidden)))))
-
-(ert-deftest emacs-anki-ovcloze-reveal-plan-shows-revealed-content-and-hides-the-rest ()
-  (let ((plan (emacs-anki-ovcloze-reveal-plan
-               emacs-anki-ovcloze-test--source 3 '(1) 0)))
-    (should (equal (mapcar (lambda (entry)
-                             (emacs-anki-ovcloze-reveal-shown entry nil))
-                           plan)
-                   '("alpha" "[...]" "[...]" "[...]")))
-    (should (equal (mapcar (lambda (entry)
-                             (emacs-anki-ovcloze-reveal-shown entry t))
-                           plan)
-                   '("alpha" "[...]" "gamma" "[...]")))))
-
 (ert-deftest emacs-anki-ovcloze-recorded-reveals-accumulate-across-answers ()
   (unwind-protect
       (progn
@@ -78,14 +56,7 @@
         (emacs-anki-ovcloze-record-reveal 77 1)
         (emacs-anki-ovcloze-record-reveal 77 3)
         (emacs-anki-ovcloze-record-reveal 77 1)
-        (should (equal (emacs-anki-ovcloze-revealed-ordinals 77) '(1 3)))
-        (should (equal (emacs-anki-ovcloze-test--states
-                        (emacs-anki-ovcloze-reveal-plan
-                         emacs-anki-ovcloze-test--source
-                         2
-                         (emacs-anki-ovcloze-revealed-ordinals 77)
-                         0))
-                       '(revealed active revealed hidden))))
+        (should (equal (emacs-anki-ovcloze-revealed-ordinals 77) '(1 3))))
     (emacs-anki-ovcloze-forget-reveals 77)))
 
 (ert-deftest emacs-anki-ovcloze-forget-reveals-clears-one-note-and-then-all ()
@@ -103,26 +74,6 @@
 (ert-deftest emacs-anki-ovcloze-record-reveal-refuses-a-note-it-cannot-name ()
   (should-error (emacs-anki-ovcloze-record-reveal nil 1) :type 'user-error)
   (should-error (emacs-anki-ovcloze-record-reveal 90 0) :type 'user-error))
-
-(ert-deftest emacs-anki-ovcloze-reveal-plan-still-honours-the-context-window ()
-  (should (equal (emacs-anki-ovcloze-test--states
-                  (emacs-anki-ovcloze-reveal-plan
-                   emacs-anki-ovcloze-test--source 3 nil 1))
-                 '(hidden revealed active hidden))))
-
-(ert-deftest emacs-anki-ovcloze-reveal-plan-clamps-a-number-outside-the-note ()
-  (should (equal (emacs-anki-ovcloze-test--states
-                  (emacs-anki-ovcloze-reveal-plan
-                   emacs-anki-ovcloze-test--source 9 nil 0))
-                 '(hidden hidden hidden active)))
-  (should (equal (emacs-anki-ovcloze-reveal-plan "" 1 nil 0) '())))
-
-(ert-deftest emacs-anki-ovcloze-cloze-number-from-ord-undoes-the-off-by-one ()
-  (should (= (emacs-anki-ovcloze-cloze-number-from-ord 0) 1))
-  (should (= (emacs-anki-ovcloze-cloze-number-from-ord 3) 4))
-  (should-error (emacs-anki-ovcloze-cloze-number-from-ord -1) :type 'user-error))
-
-;;; EnhancedCloze does-not-duplicate-text
 
 (ert-deftest emacs-anki-ovcloze-note-stores-its-text-once-whatever-the-deletion-count ()
   (dolist (count '(2 20))
