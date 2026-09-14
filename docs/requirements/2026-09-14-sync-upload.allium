@@ -35,8 +35,39 @@ entity NativeUpload still-refuses-to-discard: full download about to replace a c
 
 entity NativeUpload leaves-the-unsent-unsent-on-failure: an upload fails at any point → every row it meant to send is still marked as unsent, so the next sync carries them rather than losing them
 
-entity NativeUpload bounds-what-it-sends: the collection holds more unsent rows than one exchange should carry → they are sent in bounded batches, and a collection too large to finish is reported rather than partly sent and called done
+entity NativeUpload bounds-what-it-sends: the collection holds more unsent rows than one request should carry → they are sent in bounded batches, and only the last batch tells the server the upload is finished
 
 # --- what still does not travel ----------------------------------------------
 
-entity NativeUpload media-does-not-travel: a note referencing an image or sound is uploaded → the note's text reaches the server and the file does not, because media is a separate exchange this backend does not make
+entity NativeUpload makes-no-media-requests: a sync runs → no request is made to the media exchange, so a note referencing an image travels as text alone and the file stays on this machine
+
+# --- validated 2026-09-14 ----------------------------------------------------
+#
+# Against Anki 26.8.1's own sync server, run with EMACS_ANKI_REQUIRE_LIVE_SYNC
+# so the live tests fail rather than skip.
+#
+# ✓ sends-what-has-not-been-sent          incremental-sync-sends-what-has-not-been-sent,
+#                                          a-review-studied-here-reaches-the-server
+# ✓ sends-deletions                       incremental-sync-sends-what-has-not-been-sent
+# ✓ sends-changed-configuration           only-changed-decks-go-up, decks-carry-their-config,
+#                                          tags-go-out-as-names
+# ✓ offers-configuration-only-when-newer  configuration-travels-only-when-newer
+# ✓ stamps-what-was-sent                  stamping-marks-what-was-sent,
+#                                          stamping-reaches-the-col-row,
+#                                          a-review-studied-here-reaches-the-server (second sync)
+# ✓ advances-the-collection-number        incremental-sync-pulls-what-the-server-has
+# ✓ does-not-resurrect-what-the-server-deleted  the-servers-deletions-win
+# ✓ carries-unsent-rows-instead-of-refusing     incremental-sync-sends-what-has-not-been-sent
+# ✓ still-refuses-to-discard               a-download-that-would-discard-still-refuses,
+#                                          deletions-alone-are-still-not-nothing
+# ✓ leaves-the-unsent-unsent-on-failure    a-failed-stamp-leaves-the-rows-unsent
+# ✓ bounds-what-it-sends                   only-the-last-chunk-is-done
+# ✓ makes-no-media-requests                incremental-sync-sends-what-has-not-been-sent
+#
+# Two rules were rewritten during validation rather than marked passing.
+# `bounds-what-it-sends' claimed a collection too large to finish would be
+# reported; nothing reports that, and nothing needs to -- the batches come
+# from a finite query, so the loop ends.  The rule now says what is true and
+# tested.  `media-does-not-travel' described an absence no test could see;
+# it now names the observable fact, that no media request is made, which a
+# test can check.

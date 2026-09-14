@@ -1034,5 +1034,172 @@ that is where the refusal stayed."
 ;; must not leave the collection stranded -- is pinned by
 ;; `incremental-sync-sends-what-has-not-been-sent'.
 
+(defun emacs-anki-elisp-test--recording-incremental (bodies)
+  "Return a transport playing an incremental exchange, recording into BODIES.
+BODIES is a cons cell whose car collects (METHOD . BODY) in order."
+  (let ((inner (emacs-anki-elisp-test--incremental-transport)))
+    (lambda (url body)
+      (push (cons (file-name-nondirectory url) body) (car bodies))
+      (funcall inner url body))))
+
+(ert-deftest emacs-anki-elisp-test-incremental-sync-sends-what-has-not-been-sent ()
+  "An incremental sync uploads the rows no server has, and marks them sent.
+
+This is the whole point of the upload half.  Before it, a collection that had
+been studied in Emacs could not be synced at all; the guard that said so is
+now narrowed to the one path that still discards."
+  (let* ((dir (make-temp-file "emacs-anki-up" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (bodies (cons nil nil)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1 :revlog 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = -1")
+            (sqlite-execute db "update notes set usn = -1")
+            (sqlite-execute db "update revlog set usn = -1")
+            (sqlite-execute db "insert into graves (usn, oid, type) values (-1, 77, 1)")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--recording-incremental bodies)))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should (equal (alist-get 'status reply) "synced"))
+              (should (= (alist-get 'sent reply) 3)))
+            (emacs-anki-elisp-close))
+          (let* ((sent (nreverse (car bodies)))
+                 (chunk (cdr (assoc "applyChunk" sent)))
+                 (graves (cdr (assoc "applyGraves" sent))))
+            ;; The rows went up, carrying the server's number rather than -1.
+            (should (string-match-p "\"cards\":\\[\\[500," chunk))
+            (should (string-match-p "\"notes\":\\[\\[700," chunk))
+            (should (string-match-p "\"revlog\":\\[\\[900," chunk))
+            (should (string-match-p "\"done\":true" chunk))
+            (should-not (string-match-p "-1" chunk))
+            ;; And so did the deletion.
+            (should (string-match-p "\"notes\":\\[77\\]" graves))
+            ;; Media is a separate exchange this backend does not make, so a
+            ;; note referencing an image travels as text and the file does not
+            ;; travel at all.  Asserted on the requests rather than left as a
+            ;; sentence in the README.
+            (dolist (call sent)
+              (should-not (string-match-p "msync\\|media" (car call)))))
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (dolist (table '("cards" "notes" "revlog" "graves"))
+                  (should (= (caar (sqlite-select
+                                    db (format "select usn from %s" table)))
+                             4)))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-nothing-to-send-still-says-done ()
+  "A collection with nothing unsent still tells the server it has finished.
+
+Skipping the step is how a protocol stops matching the one on the other end,
+and `applyChunk' is where the server stops waiting."
+  (let* ((dir (make-temp-file "emacs-anki-up" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (bodies (cons nil nil)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--recording-incremental bodies)))
+            (should (= (alist-get 'sent (emacs-anki-elisp-dispatch
+                                         "sync_run"
+                                         '((email . "a@b.c") (password . "pw"))))
+                       0))
+            (emacs-anki-elisp-close))
+          (let ((sent (nreverse (car bodies))))
+            (should (string-match-p "\"done\":true" (cdr (assoc "applyChunk" sent))))
+            ;; Nothing to delete, so the step for deletions is not made at all.
+            (should-not (assoc "applyGraves" sent))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-download-that-would-discard-still-refuses ()
+  "A full download is still refused while the collection holds unsent rows.
+
+A download replaces the file, and rows that reached nobody go with it.  The
+guard did not disappear when uploading arrived; it moved onto the one path
+where it is still true.  A collection holding only deletions is the case that
+makes this more than theory: it counts as empty, so it is exactly the one a
+download is offered for."
+  (let* ((dir (make-temp-file "emacs-anki-discard" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (sent nil))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "insert into graves (usn, oid, type) values (-1, 5, 1)")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (lambda (url body)
+                   (let ((method (file-name-nondirectory url)))
+                     (unless (member method '("hostKey" "meta"))
+                       (setq sent t))
+                     (ignore body)
+                     (cons 200
+                           (pcase method
+                             ("hostKey" "{\"key\":\"K\"}")
+                             ;; A different schema time, so the decision is a
+                             ;; full download.
+                             ("meta" (format "{\"mod\":999,\"scm\":12345,\"usn\":4,\"ts\":%d,\"msg\":\"\",\"cont\":true,\"empty\":false,\"media_usn\":0}"
+                                             (truncate (float-time))))
+                             (_ "null")))))))
+            (let ((err (should-error (emacs-anki-elisp-dispatch
+                                      "sync_run" '((email . "a@b.c") (password . "pw")))
+                                     :type 'emacs-anki-sync-failed)))
+              (should (string-match-p "1 row" (format "%s" err))))
+            (should-not sent)
+            (emacs-anki-elisp-close)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-failed-stamp-leaves-the-rows-unsent ()
+  "If the sync cannot finish, every row it meant to send is still unsent.
+
+That is the safe direction to fail in: the next sync carries them again and
+the server merges by id, so a resend is not a duplicate.  A row marked sent
+by a sync that did not finish is a row no later sync will ever look at."
+  (let* ((dir (make-temp-file "emacs-anki-up" t))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = -1")
+            (sqlite-execute db "update notes set usn = -1")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--incremental-transport nil t)))
+            (should-error (emacs-anki-elisp-dispatch
+                           "sync_run" '((email . "a@b.c") (password . "pw")))
+                          :type 'emacs-anki-sync-failed)
+            (emacs-anki-elisp-close))
+          (let ((db (sqlite-open path)))
+            (unwind-protect
+                (progn
+                  (should (= (caar (sqlite-select db "select usn from cards")) -1))
+                  (should (= (caar (sqlite-select db "select usn from notes")) -1)))
+              (sqlite-close db))))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here
