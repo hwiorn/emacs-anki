@@ -250,8 +250,33 @@ Notes written by earlier emacs-anki versions used a non-standard marker for
 hide-one and are still read as the mode they meant, so no re-creation is
 needed. New notes use Anki's encoding.
 
-Masks are composited to SVG for review. Authoring masks currently needs a
-graphical frame; a terminal authoring path is not yet available.
+In a graphical frame, masks are composited onto the image for review, and
+`M-x emacs-anki-image-occlusion-create` opens a mask editor (rectangles,
+ellipses and freehand paths drawn with the mouse; `#` sets cloze order, `g`
+groups, `?` lists the keys).
+
+In a terminal — including `emacs -nw` on a build that could draw images — the
+same card is shown as text: the image's name, which card of how many, the
+mode, and on the back the Remarks, Sources and Back Extra. You are asked about
+a region by its card number rather than by seeing it.
+
+Authoring in a terminal goes through org. Run
+`emacs-anki-image-occlusion-create` from an org buffer and it inserts a
+heading for the chosen image with an empty masks block. Write one mask per
+line, in image pixels, and export the heading as usual:
+
+```org
+#+begin_io_masks
+(:id 1 :type rect :x 240 :y 14 :width 217 :height 123)
+(:id 2 :type ellipse :cx 1142 :cy 70 :rx 66 :ry 67)
+#+end_io_masks
+```
+
+Outside org the command refuses and says so, rather than opening an editor
+that cannot draw. Proposing masks automatically, so they need not be measured
+by hand, is designed (`docs/research/2026-09-13-image-occlusion-llm-design.md`)
+but not built: it sends images to an external model, and its first step is a
+measurement you run with your own key.
 
 ## Backends
 
