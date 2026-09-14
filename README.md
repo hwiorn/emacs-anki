@@ -310,11 +310,24 @@ the default notetypes use -- `{{Field}}`, `{{FrontSide}}`, both conditionals,
 A template asking for anything else, `{{furigana:}}` among them, is refused by
 name rather than shown with a hole where the filter was.
 
-It currently serves 10 of the 47 API names the bridge dispatches:
+**It can be edited.** `note_update` changes a note's fields and tags, refiles
+it under the text Anki would sort it by, and generates the cards its new
+contents call for -- a cloze deletion added, a conditional field filled. It
+removes none: a card whose reason to exist an edit took away stays, because
+Anki keeps it too and deleting it is something a user asks for through a
+separate tool.
+
+Verified by letting Anki judge. Its database check is what notices a sort
+field derived the wrong way, a checksum that matches nothing, or a card that
+should exist and does not; a collection edited here gives it nothing to
+repair.
+
+It currently serves 11 of the 47 API names the bridge dispatches:
 `bridge_ping`, `config_get`, `deck_tree_flat`, `stats_report`,
-`browser_search`, `study_next`, `study_answer`, `sync_login`, `sync_start`
-and `sync_run`. Every other operation is refused by name rather than answered
-with something empty; editing still needs the bridge.
+`browser_search`, `study_next`, `study_answer`, `note_update`, `sync_login`,
+`sync_start` and `sync_run`. Every other operation is refused by name rather
+than answered with something empty; creating and deleting notes still need
+the bridge.
 
 Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
 `-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
