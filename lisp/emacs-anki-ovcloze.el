@@ -25,6 +25,7 @@
 (declare-function org-element-contents "org-element" (element))
 
 (declare-function emacs-anki--org-subtree-body-raw "emacs-anki" ())
+(declare-function emacs-anki--study-ovcloze-collect-tokens "emacs-anki" (original))
 
 (defconst emacs-anki-ovcloze-front-template
   (mapconcat
@@ -291,22 +292,21 @@
   "CSS for the generated ovcloze note type.")
 
 (defun emacs-anki-ovcloze-note-type-spec (&optional note-type-name)
-  "Return ovcloze note-type provisioning spec for the bridge."
+  "Return ovcloze note-type provisioning spec for the bridge.
+
+The templates render every card from `Original\' alone, so the note type
+carries no per-deletion field: a field per deletion would store the whole
+text once per deletion, which is what turns a long note into a huge one.
+`Full\' stays declared because notes written before that stored their text
+there, and the study renderer still falls back to it."
   (let* ((name (string-trim (or note-type-name emacs-anki-org-ovcloze-note-type "")))
          (resolved-name (if (string-empty-p name)
                             "Cloze (ovcloze)"
-                          name))
-         (max-fields (max 1 emacs-anki-org-ovcloze-max-fields))
-         q-fields
-         (idx 1))
-    (while (<= idx max-fields)
-      (push (format "Q%d" idx) q-fields)
-      (setq idx (1+ idx)))
+                          name)))
     `((name . ,resolved-name)
       (type . "cloze")
-      (fields . ,(append '("Title" "Front" "Original" "Sequence")
-                         (nreverse q-fields)
-                         '("Full" "Sources" "Remarks" "Settings" "Extra")))
+      (fields . ("Title" "Front" "Original" "Sequence"
+                 "Full" "Sources" "Remarks" "Settings" "Extra"))
       (templates . (((name . "Card 1")
                      (qfmt . ,emacs-anki-ovcloze-front-template)
                      (afmt . ,emacs-anki-ovcloze-back-template))))
@@ -740,24 +740,6 @@
          (row-body (string-join parts separator)))
     row-body))
 
-(defun emacs-anki--org-ovcloze-build-ovcloze-question-fields (segments context-size &optional template-style source-mode)
-  (let* ((max-fields (emacs-anki--org-ovcloze-window-size))
-         (idx 1)
-         fields)
-    (while (<= idx max-fields)
-      (push (cons (format "Q%d" idx)
-                  (if (<= idx (length segments))
-                      (emacs-anki--org-ovcloze-build-question-row
-                       segments
-                       idx
-                       context-size
-                       template-style
-                       source-mode)
-                    ""))
-            fields)
-      (setq idx (1+ idx)))
-    (nreverse fields)))
-
 (defun emacs-anki--org-overlap-settings-ovcloze-config (settings)
   (let* ((context (max 0 (or (alist-get 'context settings nil nil #'equal) 0)))
          (mode (or (alist-get 'mode settings nil nil #'equal) 'list))
@@ -774,6 +756,12 @@
         (assq-delete-all 'mode (copy-tree settings))))
 
 (defun emacs-anki--org-subtree-fields-ovcloze (&optional settings)
+  "Return the ovcloze fields, settings and segments of the subtree at point.
+
+The text lands in `Original\' and nowhere else, whatever the number of
+deletions: `Full\' is left empty because it held a second copy of the same
+text, and the per-deletion fields are gone because they held one copy each.
+SETTINGS overrides what the entry\'s own properties would resolve to."
   (let* ((body (emacs-anki--org-subtree-body-raw))
          (heading (string-trim (org-get-heading t t t t)))
          (raw-settings (or settings (emacs-anki--org-overlap-settings-from-entry)))
@@ -784,13 +772,8 @@
          (effective-settings (emacs-anki--org-overlap-settings-with-effective-mode
                               resolved-settings
                               effective-mode))
-         (context-size (max 0 (or (alist-get 'context effective-settings nil nil #'equal) 0)))
-         (template-style (alist-get 'templateStyle effective-settings nil nil #'equal))
          (segments (emacs-anki--org-ovcloze-segments body effective-mode line-end))
          (front (if (string-empty-p heading) "OVCloze" heading))
-         (full (if (memq effective-mode '(list unordered line))
-                   (string-join segments "\n")
-                   (string-join segments " ")))
          (fields nil))
     (push (cons "Title" front) fields)
     (push (cons "Front" front) fields)
@@ -798,13 +781,7 @@
                                 (emacs-anki--org-ovcloze-build-line-original body)
                               (emacs-anki--org-ovcloze-build-original segments effective-mode))) fields)
     (push (cons "Sequence" "001") fields)
-    (setq fields (append fields
-                         (emacs-anki--org-ovcloze-build-ovcloze-question-fields
-                          segments
-                          context-size
-                          template-style
-                          effective-mode)))
-    (push (cons "Full" full) fields)
+    (push (cons "Full" "") fields)
     (push (cons "Sources" (symbol-name effective-mode)) fields)
     (push (cons "Remarks" "") fields)
     (push (cons "Settings" (emacs-anki--org-overlap-settings-ovcloze-config effective-settings)) fields)
@@ -870,6 +847,107 @@
           (_
            (string-join items "\n")))
       "")))
+
+;;; Incremental reveal
+
+;; A deletion the learner has already answered stays readable; the ones
+;; still to come stay hidden.  The revealed set is what accumulates, so the
+;; text itself is stored once and only the small set of numbers grows.
+
+(defvar emacs-anki-ovcloze--revealed (make-hash-table :test #'equal)
+  "Cloze numbers already revealed, keyed by note.
+
+This lives for the length of the Emacs session only.  Writing it to the
+collection would put study progress in the note, which is where the
+scheduler's own record already is.")
+
+(defun emacs-anki-ovcloze-cloze-number-from-ord (ord)
+  "Return the cloze number that the card ordinal ORD asks for.
+
+A card's `ord' counts from zero and the `{{cN::}}' marker counts from one.
+That off-by-one shows up as a note whose first deletion never appears, so
+it is spelled out here rather than done at each call site."
+  (unless (and (integerp ord) (>= ord 0))
+    (user-error "Ovcloze: %S is not a card ordinal" ord))
+  (1+ ord))
+
+(defun emacs-anki-ovcloze-reveal-plan (source number &optional revealed context)
+  "Return what each deletion of SOURCE shows while NUMBER is asked.
+
+SOURCE is the stored text, the one field that carries the `{{cN::}}'
+markers.  NUMBER is one-based, counting the deletions in the order they
+appear, which is how the study renderer already counts them; a number
+outside the note is clamped to it.
+
+REVEALED is the list of numbers already answered on this note: they stay
+revealed however far back they are.  CONTEXT keeps the older setting of
+the same name working, revealing that many deletions immediately before
+NUMBER even when they were never answered.
+
+Each entry is an alist of `number', `content', `hint' and `state', where
+state is `active', `revealed' or `hidden'.  A source with no deletion
+returns nil, which is the honest answer rather than an empty render."
+  (let* ((tokens (emacs-anki--study-ovcloze-collect-tokens (or source "")))
+         (count (length tokens))
+         (window (max 0 (or context 0)))
+         (current (and (> count 0) (max 1 (min count (or number 1)))))
+         (idx 0)
+         (plan nil))
+    (dolist (token tokens)
+      (setq idx (1+ idx))
+      (push `((number . ,idx)
+              (content . ,(or (alist-get 'content token nil nil #'equal) ""))
+              (hint . ,(or (alist-get 'hint token nil nil #'equal) "..."))
+              (state . ,(cond
+                         ((eq idx current) 'active)
+                         ((memql idx revealed) 'revealed)
+                         ((and (< idx current) (>= idx (- current window)))
+                          'revealed)
+                         (t 'hidden))))
+            plan))
+    (nreverse plan)))
+
+(defun emacs-anki-ovcloze-reveal-shown (entry &optional is-back)
+  "Return the text ENTRY of a reveal plan puts on the card.
+
+IS-BACK means the answer side, the one side on which the deletion being
+asked is readable."
+  (let ((state (alist-get 'state entry))
+        (content (or (alist-get 'content entry) ""))
+        (hint (or (alist-get 'hint entry) "...")))
+    (pcase state
+      ('revealed content)
+      ('active (if is-back content (format "[%s]" hint)))
+      ('hidden "[...]")
+      (_ (user-error "Ovcloze: unknown reveal state %S" state)))))
+
+(defun emacs-anki-ovcloze-revealed-ordinals (note)
+  "Return the cloze numbers revealed so far on NOTE, in order.
+
+A note nothing was recorded for returns nil rather than signalling: not
+having studied it yet is an ordinary state."
+  (copy-sequence (gethash note emacs-anki-ovcloze--revealed)))
+
+(defun emacs-anki-ovcloze-record-reveal (note number)
+  "Remember that NUMBER was revealed on NOTE, and return every such number.
+
+Recording the same number twice leaves the record as it was."
+  (unless note
+    (user-error "Ovcloze: cannot remember a reveal without a note"))
+  (unless (and (integerp number) (> number 0))
+    (user-error "Ovcloze: %S is not a cloze number" number))
+  (let ((seen (gethash note emacs-anki-ovcloze--revealed)))
+    (unless (memql number seen)
+      (setq seen (sort (cons number seen) #'<))
+      (puthash note seen emacs-anki-ovcloze--revealed))
+    (copy-sequence seen)))
+
+(defun emacs-anki-ovcloze-forget-reveals (&optional note)
+  "Forget what was revealed on NOTE, or on every note when NOTE is nil."
+  (if note
+      (remhash note emacs-anki-ovcloze--revealed)
+    (clrhash emacs-anki-ovcloze--revealed))
+  nil)
 
 (provide 'emacs-anki-ovcloze)
 

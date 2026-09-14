@@ -190,10 +190,10 @@ Extends `emacs-anki-ovcloze.el`. The research found the original addon stores th
 text once per deletion, so a 1,000-word note with 20 deletions becomes 21,000 words.
 **Take the interaction model, not the field layout.**
 
-- [ ] Tests: previously revealed deletions stay revealed while the rest stay hidden; the
+- [x] Tests: previously revealed deletions stay revealed while the rest stay hidden; the
       note stores its text once whatever the number of deletions.
-- [ ] Implement in the existing renderer; no new note type.
-- [ ] Commit `feat(cloze): reveal deletions incrementally without duplicating the text`
+- [x] Implement in the existing renderer; no new note type.
+- [x] Commit `feat(cloze): reveal deletions incrementally without duplicating the text`
 
 ## Task 11: Memory palace
 
@@ -201,10 +201,10 @@ Reduced deliberately: ordered loci and one-item-per-locus binding are the parts 
 make a palace work. Generated imagery and spatial overview are graphical and are
 declined here rather than half-rendered.
 
-- [x] Tests: loci appear in their defined order; binding onto an occupied locus tells the
+- [ ] Tests: loci appear in their defined order; binding onto an occupied locus tells the
       user rather than replacing silently.
-- [x] Implement note type and ordering.
-- [x] Commit `feat(palace): ordered loci with explicit binding`
+- [ ] Implement note type and ordering.
+- [ ] Commit `feat(palace): ordered loci with explicit binding`
 
 ## Task 12: Image Occlusion masks proposed by an LLM
 
