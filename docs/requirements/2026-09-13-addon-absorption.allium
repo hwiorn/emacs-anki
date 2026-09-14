@@ -57,6 +57,28 @@ entity ConnectShim refuses-unknown-actions: request naming an action the shim do
 
 entity ConnectShim binds-locally-by-default: shim started with no address configured → it listens only on the loopback interface
 
+# --- added 2026-09-15, after review reproduced a write from a web page ------
+#
+# Loopback alone is not a boundary: a page the user visits runs on this
+# machine too, and a browser will POST to 127.0.0.1 for it.  AnkiConnect
+# itself answers this with an Origin allowlist, an optional API key and CORS
+# headers (plugin/web.py, plugin/util.py, read 2026-09-15); these rules are
+# that behaviour, so the clients that work with AnkiConnect work here.
+
+entity ConnectShim refuses-a-foreign-origin: request carrying an Origin not on the allowlist → refused with 403 before any action runs, so a web page the user visits cannot read or write the collection
+
+entity ConnectShim admits-native-clients-and-extensions: request with no Origin, or an Origin that is on the allowlist, or a browser-extension origin while localhost is allowed → served as before, because that is how dictionary extensions and local scripts reach AnkiConnect
+
+entity ConnectShim lets-allowed-callers-read-replies: request from an allowed origin → the reply names that origin as allowed, and a preflight from it is answered, so a browser-based caller can read what it was sent
+
+entity ConnectShim requires-the-key-once-one-is-set: an API key is configured and a request omits it or carries another → refused naming the key, before any action runs
+
+entity ConnectShim refuses-to-publish-without-a-key: shim asked to listen on an address outside loopback with no API key configured → refused, because an unauthenticated collection on the network is readable and writable by anything that can route to it
+
+entity ConnectShim refuses-a-request-it-cannot-bound: request whose headers or declared body exceed the size limit → refused and the connection closed, rather than accumulated in the editor's memory
+
+entity ConnectShim reports-every-write: a note is added through the shim → the user is told, naming where it went, because a write from outside Emacs is otherwise invisible
+
 # --- navigation -------------------------------------------------------------
 
 entity TagTree shows-hierarchy: tags requested → tags sharing a prefix appear under it, and a tag used by no note is distinguishable from one that is

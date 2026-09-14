@@ -20,12 +20,21 @@
 ;; is the point: a caller handed an empty list instead of a refusal concludes
 ;; the collection is empty, and writes a duplicate of every note in it.
 ;;
-;; Security: this endpoint has no authentication, exactly as AnkiConnect's
-;; does not, and it can both read the collection and write notes to it.  What
-;; makes that defensible is the address.  `emacs-anki-connect-host\=' defaults
-;; to the loopback interface, so only programs already running on this
-;; machine can reach it.  Pointing it anywhere else hands the collection to
-;; whoever can reach that address.
+;; Security.  Loopback alone is not a boundary: a web page the user visits
+;; runs on this machine too, and a browser will POST to 127.0.0.1 for it.  An
+;; earlier version relied on the address and nothing else, and review wrote a
+;; note into the collection from `Origin: https://evil.example' with a plain
+;; `text/plain' POST.
+;;
+;; AnkiConnect itself does not have that hole, and this now does what it does
+;; (plugin/web.py and plugin/util.py, read 2026-09-15): a request with no
+;; Origin -- a local script, a native client -- is served; a request whose
+;; Origin is on `emacs-anki-connect-cors-origins' is served and told so in
+;; its CORS headers; anything else is refused with 403 before any action
+;; runs.  The default allowlist is AnkiConnect's, `http://localhost', which
+;; also admits 127.0.0.1 and browser-extension origins, because that is how
+;; dictionary extensions reach it.  An optional API key can be required on
+;; top, and listening beyond loopback is refused unless one is set.
 
 ;;; Code:
 
@@ -62,6 +71,46 @@ without being told.  Choosing t is useful when something else already holds
 that port; ask `emacs-anki-connect-address' where the endpoint ended up."
   :type '(choice (integer :tag "Port number")
                  (const :tag "Any free port" t))
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-cors-origins '("http://localhost")
+  "Browser origins allowed to use the endpoint.
+
+A request with no Origin header comes from a program rather than a web page
+and is always served.  A request with an Origin is served only if that
+origin is here -- otherwise it is refused with 403 before anything runs.
+
+The default is AnkiConnect's own.  While \"http://localhost\" is listed,
+`http://127.0.0.1' and browser-extension origins (`chrome-extension://',
+`moz-extension://', `safari-web-extension://') are admitted too, which is
+what lets a dictionary extension work without configuration.  \"*\" admits
+every origin, which hands the collection to any page the user visits."
+  :type '(repeat string)
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-api-key nil
+  "Key every request must carry in its `key' member, or nil for none.
+
+When set, a request without the key, or with another, is refused before any
+action runs.  Setting one is also what allows `emacs-anki-connect-host' to be
+an address outside loopback."
+  :type '(choice (const :tag "No key" nil) string)
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-max-request-bytes (* 1024 1024)
+  "Largest request, headers and body together, the endpoint will accept.
+
+Anything larger is refused with 413 and the connection closed.  Without a
+limit a client can make the editor hold whatever it sends."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-idle-seconds 10
+  "Seconds a connection may stay open without completing a request.
+
+AnkiConnect uses ten.  A connection that sends part of a request and goes
+quiet is closed when this runs out, so idle sockets cannot pile up."
+  :type 'number
   :group 'emacs-anki-connect)
 
 (define-error 'emacs-anki-connect-unsupported
@@ -166,8 +215,12 @@ link, so the fields are taken as given and nothing is fetched."
                                                  (cdr field)))
                                          fields))
                       ,@(when tags (list (cons 'tags tags)))))))
-      (or (alist-get 'noteId created)
-          (error "The backend added the note but reported no identifier")))))
+      (let ((note-id (or (alist-get 'noteId created)
+                         (error "The backend added the note but reported no identifier"))))
+        ;; A note written from outside Emacs is otherwise invisible to the
+        ;; person whose collection it is.
+        (message "AnkiConnect: added note %s to deck %s" note-id deck)
+        note-id))))
 
 ;;; Dispatch
 
@@ -201,9 +254,15 @@ Every failure becomes an `error' string in the reply rather than an escaping
 signal: a caller is owed an answer it can read, and a dropped connection
 looks to it like the endpoint is gone."
   (condition-case err
-      `((result . ,(emacs-anki-connect--serve (alist-get 'action request)
-                                              (alist-get 'params request)))
-        (error . :null))
+      (progn
+        (when (and emacs-anki-connect-api-key
+                   (not (equal (alist-get 'key request) emacs-anki-connect-api-key)))
+          ;; AnkiConnect's own wording, so a client that recognises it can
+          ;; tell the user what to configure.
+          (error "valid api key must be provided"))
+        `((result . ,(emacs-anki-connect--serve (alist-get 'action request)
+                                                (alist-get 'params request)))
+          (error . :null)))
     (emacs-anki-connect-unsupported
      `((result . :null) (error . ,(cadr err))))
     (error
@@ -231,56 +290,120 @@ looks to it like the endpoint is gone."
 (defvar emacs-anki-connect--connections nil
   "Accepted connections still open, so stopping can close every one.")
 
+(defun emacs-anki-connect--header (head name)
+  "Return the value of header NAME in HEAD, or nil when it is absent.
+NAME is matched without regard to case, as HTTP requires."
+  (let ((case-fold-search t))
+    (when (string-match (concat "^" (regexp-quote name) ":[ \t]*\\([^\r\n]*\\)")
+                        head)
+      (string-trim (match-string 1 head)))))
+
 (defun emacs-anki-connect--content-length (head)
   "Return the Content-Length HEAD declares, or nil when it declares none."
-  (let ((folded (downcase head)))
-    (when (string-match "^content-length:[ \t]*\\([0-9]+\\)" folded)
-      (string-to-number (match-string 1 folded)))))
+  (let ((value (emacs-anki-connect--header head "content-length")))
+    (when (and value (string-match-p "\\`[0-9]+\\'" value))
+      (string-to-number value))))
 
-(defun emacs-anki-connect--respond (proc status payload)
-  "Send PAYLOAD to PROC as an HTTP reply with STATUS, then close PROC.
+(defun emacs-anki-connect--origin-allowed-p (origin)
+  "Return non-nil when a request from ORIGIN may be served.
 
-The connection is closed rather than kept alive.  Each request is one
-round trip for these callers, and a pool of idle sockets on an
-unauthenticated endpoint is surface with nothing asking for it."
-  (let ((body (encode-coding-string
-               (json-serialize payload :null-object :null) 'utf-8 t)))
-    (process-send-string
-     proc (concat (format "HTTP/1.1 %s\r\n" status)
-                  "Content-Type: application/json; charset=utf-8\r\n"
-                  (format "Content-Length: %d\r\n" (length body))
-                  "Connection: close\r\n\r\n"
-                  body))
-    (process-send-eof proc))
+ORIGIN nil means the request carried no Origin header, which a browser always
+sends on a cross-origin POST -- so its absence means a program, not a page.
+
+The rule is AnkiConnect's, from plugin/web.py: listed origins are allowed,
+\"*\" allows all, and while \"http://localhost\" is listed the loopback
+address and browser extensions are allowed too."
+  (let ((allowed emacs-anki-connect-cors-origins))
+    (or (null origin)
+        (member "*" allowed)
+        (member origin allowed)
+        (and (member "http://localhost" allowed)
+             (or (member origin '("http://127.0.0.1" "https://127.0.0.1"))
+                 (string-prefix-p "http://127.0.0.1:" origin)
+                 (string-prefix-p "chrome-extension://" origin)
+                 (string-prefix-p "moz-extension://" origin)
+                 (string-prefix-p "safari-web-extension://" origin))))))
+
+(defun emacs-anki-connect--send (proc status origin body)
+  "Send BODY to PROC as a reply with STATUS, then close PROC.
+
+ORIGIN, when non-nil, is named in the CORS headers so a browser-based caller
+may read the reply.  The connection is closed rather than kept alive: each
+request is one round trip for these callers, and idle sockets on this
+endpoint are surface with nothing asking for them.
+
+A client that hangs up before the reply is sent would make the send signal
+from inside the process filter; that is caught, because the only thing left
+to do then is close."
+  (condition-case nil
+      (progn
+        (process-send-string
+         proc (concat (format "HTTP/1.1 %s\r\n" status)
+                      "Content-Type: application/json; charset=utf-8\r\n"
+                      (if origin
+                          (concat (format "Access-Control-Allow-Origin: %s\r\n" origin)
+                                  "Access-Control-Allow-Headers: *\r\n")
+                        "")
+                      (format "Content-Length: %d\r\n" (length body))
+                      "Connection: close\r\n\r\n"
+                      body))
+        (process-send-eof proc))
+    (error nil))
   (emacs-anki-connect--close proc))
 
-(defun emacs-anki-connect--maybe-answer (proc)
-  "Answer PROC's request once all of it has arrived.
+(defun emacs-anki-connect--respond (proc status payload &optional origin)
+  "Send PAYLOAD to PROC as a JSON reply with STATUS, naming ORIGIN for CORS."
+  (emacs-anki-connect--send
+   proc status origin
+   (encode-coding-string (json-serialize payload :null-object :null) 'utf-8 t)))
 
-Nothing is sent while the request is still incomplete.  A short read is not
-a malformed request, and refusing one would refuse traffic that was merely
-split across packets."
+(defun emacs-anki-connect--refuse-request (proc status reason)
+  "Refuse PROC's request with STATUS and REASON, running nothing."
+  (emacs-anki-connect--respond
+   proc status `((result . :null) (error . ,reason))))
+
+(defun emacs-anki-connect--maybe-answer (proc)
+  "Answer PROC's request once enough of it has arrived to decide.
+
+Nothing is sent while the headers are still incomplete, since a short read is
+not a malformed request.  Everything that can refuse a request -- its size,
+its origin -- is decided from the headers alone, so a refused request is
+never read to the end and nothing it asks for ever runs."
   (let* ((input (process-get proc 'emacs-anki-connect-input))
-         (split (string-match "\r\n\r\n" input)))
-    (when split
+         (split (string-match "\r\n\r\n" input))
+         (limit emacs-anki-connect-max-request-bytes))
+    (cond
+     ((null split)
+      (when (> (length input) limit)
+        (emacs-anki-connect--refuse-request
+         proc "413 Content Too Large" "request headers exceed the size limit")))
+     (t
       (let* ((head (substring input 0 split))
              (body (substring input (+ split 4)))
-             (declared (emacs-anki-connect--content-length head)))
+             (declared (emacs-anki-connect--content-length head))
+             (origin (emacs-anki-connect--header head "origin"))
+             (allowed (emacs-anki-connect--origin-allowed-p origin)))
         (cond
+         ((not allowed)
+          (emacs-anki-connect--refuse-request
+           proc "403 Forbidden" (format "origin not allowed: %s" origin)))
+         ((string-prefix-p "OPTIONS " head)
+          (emacs-anki-connect--send proc "200 OK" origin ""))
          ((not (string-prefix-p "POST " head))
-          (emacs-anki-connect--respond
-           proc "405 Method Not Allowed"
-           '((result . :null)
-             (error . "this endpoint answers POST only"))))
+          (emacs-anki-connect--refuse-request
+           proc "405 Method Not Allowed" "this endpoint answers POST only"))
          ((null declared)
-          (emacs-anki-connect--respond
+          (emacs-anki-connect--refuse-request
            proc "411 Length Required"
-           '((result . :null)
-             (error . "a request without Content-Length cannot be read"))))
+           "a request without Content-Length cannot be read"))
+         ((> (+ split 4 declared) limit)
+          (emacs-anki-connect--refuse-request
+           proc "413 Content Too Large" "request body exceeds the size limit"))
          ((>= (length body) declared)
           (emacs-anki-connect--respond
            proc "200 OK"
-           (emacs-anki-connect--answer-body (substring body 0 declared)))))))))
+           (emacs-anki-connect--answer-body (substring body 0 declared))
+           origin))))))))
 
 (defun emacs-anki-connect--filter (proc chunk)
   "Collect CHUNK from PROC and answer once a whole request has arrived."
@@ -289,8 +412,15 @@ split across packets."
   (emacs-anki-connect--maybe-answer proc))
 
 (defun emacs-anki-connect--log (_server client _message)
-  "Remember CLIENT, so stopping the endpoint closes it too."
-  (push client emacs-anki-connect--connections))
+  "Remember CLIENT, so stopping the endpoint closes it too.
+
+A timer closes it if no whole request arrives within
+`emacs-anki-connect-idle-seconds', so a client that goes quiet halfway
+through cannot hold a connection forever."
+  (push client emacs-anki-connect--connections)
+  (process-put client 'emacs-anki-connect-timer
+               (run-at-time emacs-anki-connect-idle-seconds nil
+                            #'emacs-anki-connect--close client)))
 
 (defun emacs-anki-connect--sentinel (proc _event)
   "Forget PROC once it is no longer live."
@@ -299,7 +429,9 @@ split across packets."
           (delq proc emacs-anki-connect--connections))))
 
 (defun emacs-anki-connect--close (proc)
-  "Close PROC and forget it."
+  "Close PROC, cancel its idle timer, and forget it."
+  (let ((timer (process-get proc 'emacs-anki-connect-timer)))
+    (when (timerp timer) (cancel-timer timer)))
   (setq emacs-anki-connect--connections
         (delq proc emacs-anki-connect--connections))
   (when (process-live-p proc)
@@ -322,6 +454,11 @@ answer worth having once the port has been left to the system to choose."
       (cons (mapconcat #'number-to-string (seq-take local 4) ".")
             (aref local 4)))))
 
+(defun emacs-anki-connect--loopback-p (host)
+  "Return non-nil when HOST names the loopback interface."
+  (or (equal host "localhost")
+      (string-match-p "\\`127\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)))
+
 ;;;###autoload
 (defun emacs-anki-connect-start ()
   "Start the AnkiConnect-shaped endpoint and return its process.
@@ -337,6 +474,13 @@ caller believes is theirs."
     (let ((address (emacs-anki-connect-address)))
       (user-error "The AnkiConnect endpoint already listens on %s:%s"
                   (car address) (cdr address))))
+  (unless (or (emacs-anki-connect--loopback-p emacs-anki-connect-host)
+              emacs-anki-connect-api-key)
+    (user-error "%s" (concat (format "Refusing to listen on %s without an API key: "
+                                     emacs-anki-connect-host)
+                             "anything that can reach that address could read and "
+                             "write the collection.  Set "
+                             "`emacs-anki-connect-api-key' first")))
   (setq emacs-anki-connect--server
         (make-network-process
          :name "emacs-anki-connect"
@@ -353,8 +497,11 @@ caller believes is theirs."
          :filter #'emacs-anki-connect--filter
          :sentinel #'emacs-anki-connect--sentinel))
   (let ((address (emacs-anki-connect-address)))
-    (message "AnkiConnect endpoint listening on %s:%s, unauthenticated"
-             (car address) (cdr address)))
+    (message "AnkiConnect endpoint listening on %s:%s (%s)"
+             (car address) (cdr address)
+             (if emacs-anki-connect-api-key
+                 "API key required"
+               "no API key; web pages refused unless allowlisted")))
   emacs-anki-connect--server)
 
 ;;;###autoload

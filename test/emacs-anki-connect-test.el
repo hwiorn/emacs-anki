@@ -198,7 +198,7 @@ assert what an unconfigured listener does with it."
           ;; Not an empty result reading as success.
           (should (eq (alist-get 'result reply) :null))
           (should (stringp (alist-get 'error reply)))
-          (should (string-match-p "guiBrowse" (alist-get 'error reply)))
+          (should (string-search "guiBrowse" (alist-get 'error reply)))
           (should (null asked)))))))
 
 (ert-deftest emacs-anki-connect-test-refuses-what-the-backend-cannot-serve ()
@@ -218,10 +218,10 @@ assert what an unconfigured listener does with it."
                                            (modelName . "Basic")
                                            (fields . ((Front . "front"))))))))))))
           (should (eq (alist-get 'result reply) :null))
-          (should (string-match-p "addNote" (alist-get 'error reply)))
+          (should (string-search "addNote" (alist-get 'error reply)))
           ;; The API it needed is named too, so the user can tell which
           ;; backend to switch to rather than guess.
-          (should (string-match-p "note_create" (alist-get 'error reply)))
+          (should (string-search "note_create" (alist-get 'error reply)))
           (should (null asked)))))))
 
 ;;; binds-locally-by-default

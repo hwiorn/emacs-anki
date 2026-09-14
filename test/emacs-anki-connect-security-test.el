@@ -1,0 +1,304 @@
+;;; emacs-anki-connect-security-test.el --- Who may reach the endpoint -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-09-13-addon-absorption.allium (ConnectShim,
+;;           the rules added 2026-09-15)
+;;
+;; Review reproduced a note written into the collection by a web page: a plain
+;; `text/plain' POST from `Origin: https://evil.example' was answered 200 and
+;; reached `note_create'.  Loopback is not a boundary against the browser,
+;; because the browser runs on this machine too.
+;;
+;; AnkiConnect's own answer, read from plugin/web.py and plugin/util.py, is an
+;; Origin allowlist defaulting to `http://localhost' -- which also admits
+;; 127.0.0.1 and browser-extension origins -- a 403 for anything else, CORS
+;; headers on what it admits, and an optional API key.  These tests are that
+;; behaviour, so the clients that already work with AnkiConnect work here and
+;; a web page does not.
+;;
+;; The client here writes raw HTTP, because the point is which headers arrive.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'json)
+(let ((root (file-name-directory (directory-file-name
+                                  (file-name-directory
+                                   (or load-file-name (buffer-file-name)))))))
+  (when (and root (file-directory-p (expand-file-name "lisp" root)))
+    (add-to-list 'load-path (expand-file-name "lisp" root))))
+(require 'emacs-anki-connect)
+
+(defconst emacs-anki-connect-security-test--deadline 5.0
+  "Seconds to wait for the endpoint to answer or hang up.")
+
+(defun emacs-anki-connect-security-test--raw (port request)
+  "Send the raw bytes REQUEST to PORT; return (STATUS HEADERS BODY) or nil.
+
+STATUS is the numeric status, HEADERS the header block downcased, and BODY
+the text after it.  Nil means the endpoint closed without replying."
+  (let* ((reply "")
+         (closed nil)
+         (proc (make-network-process
+                :name "emacs-anki-connect-security-client"
+                :host "127.0.0.1" :service port :family 'ipv4
+                :coding 'binary :noquery t
+                :filter (lambda (_p chunk) (setq reply (concat reply chunk)))
+                :sentinel (lambda (_p _e) (setq closed t))))
+         (deadline (+ (float-time) emacs-anki-connect-security-test--deadline)))
+    (unwind-protect
+        (progn
+          (process-send-string proc request)
+          (while (and (not closed) (< (float-time) deadline))
+            (accept-process-output proc 0.05))
+          (when (string-match "\\`HTTP/1\\.1 \\([0-9]+\\)" reply)
+            (let* ((status (string-to-number (match-string 1 reply)))
+                   (split (string-match "\r\n\r\n" reply)))
+              (list status
+                    (downcase (substring reply 0 (or split (length reply))))
+                    (if split (substring reply (+ split 4)) "")))))
+      (when (process-live-p proc) (delete-process proc)))))
+
+(defun emacs-anki-connect-security-test--post (port document &rest headers)
+  "POST DOCUMENT to PORT with extra HEADERS, each a \"Name: value\" string."
+  (let ((body (encode-coding-string document 'utf-8 t)))
+    (emacs-anki-connect-security-test--raw
+     port
+     (concat "POST / HTTP/1.1\r\n"
+             (format "Host: 127.0.0.1:%d\r\n" port)
+             (mapconcat (lambda (h) (concat h "\r\n")) headers "")
+             (format "Content-Length: %d\r\n" (length body))
+             "\r\n" body))))
+
+(defmacro emacs-anki-connect-security-test--with-shim (writes &rest body)
+  "Run BODY with the endpoint up, `port' bound, and WRITES collecting RPCs.
+
+Every backend call is recorded rather than served, so a test can assert that
+a refused request never reached the collection -- which is the claim, and a
+refusal that still wrote would otherwise pass."
+  (declare (indent 1) (debug t))
+  `(let ((,writes nil)
+         (emacs-anki-connect-port t))
+     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+               ((symbol-function 'emacs-anki--rpc)
+                (lambda (api &optional args &rest _)
+                  (push (cons api args) ,writes)
+                  (pcase api
+                    ("deck_tree_flat" '(((fullname . "Default"))))
+                    ("note_create" '((noteId . 42) (deckId . 1)))
+                    (_ nil)))))
+       (unwind-protect
+           (progn
+             (emacs-anki-connect-start)
+             (let ((port (cdr (emacs-anki-connect-address))))
+               ,@body))
+         (emacs-anki-connect-stop)))))
+
+(defconst emacs-anki-connect-security-test--add-note
+  (concat "{\"action\":\"addNote\",\"version\":6,\"params\":{\"note\":"
+          "{\"deckName\":\"PWNED\",\"modelName\":\"Basic\","
+          "\"fields\":{\"Front\":\"x\",\"Back\":\"y\"}}}}")
+  "The request review used to write a note from a web page.")
+
+;;; refuses-a-foreign-origin
+
+(ert-deftest emacs-anki-connect-security-test-refuses-a-foreign-origin ()
+  "A page's POST is refused with 403 and never reaches the backend.
+
+The exact request review reproduced: text/plain, so no preflight, from a
+foreign origin."
+  (emacs-anki-connect-security-test--with-shim writes
+    (let ((reply (emacs-anki-connect-security-test--post
+                  port emacs-anki-connect-security-test--add-note
+                  "Origin: https://evil.example"
+                  "Content-Type: text/plain")))
+      (should (equal (nth 0 reply) 403))
+      (should-not (assoc "note_create" writes)))))
+
+(ert-deftest emacs-anki-connect-security-test-refuses-a-foreign-origin-reading ()
+  "A foreign origin cannot read either -- deck names are the collection's."
+  (emacs-anki-connect-security-test--with-shim writes
+    (let ((reply (emacs-anki-connect-security-test--post
+                  port "{\"action\":\"deckNames\",\"version\":6}"
+                  "Origin: https://evil.example")))
+      (should (equal (nth 0 reply) 403))
+      (should-not (string-search "Default" (nth 2 reply)))
+      (should-not writes))))
+
+;;; admits-native-clients-and-extensions
+
+(ert-deftest emacs-anki-connect-security-test-admits-a-request-with-no-origin ()
+  "A local script sends no Origin, and is served as AnkiConnect serves it."
+  (emacs-anki-connect-security-test--with-shim writes
+    (let ((reply (emacs-anki-connect-security-test--post
+                  port "{\"action\":\"deckNames\",\"version\":6}")))
+      (should (equal (nth 0 reply) 200))
+      (should (string-search "Default" (nth 2 reply))))))
+
+(ert-deftest emacs-anki-connect-security-test-admits-a-browser-extension ()
+  "A dictionary extension's origin is admitted while localhost is allowed.
+
+Yomitan runs as `chrome-extension://...' or `moz-extension://...', and
+AnkiConnect admits those under its default allowlist.  Refusing them would
+refuse the client this endpoint exists for."
+  (emacs-anki-connect-security-test--with-shim writes
+    (dolist (origin '("chrome-extension://abcdefghijklmnop"
+                      "moz-extension://1234-5678"
+                      "safari-web-extension://XYZ"
+                      "http://localhost"
+                      "http://127.0.0.1:3000"))
+      (let ((reply (emacs-anki-connect-security-test--post
+                    port "{\"action\":\"deckNames\",\"version\":6}"
+                    (concat "Origin: " origin))))
+        (should (equal (list origin (nth 0 reply)) (list origin 200)))))))
+
+(ert-deftest emacs-anki-connect-security-test-an-emptied-allowlist-admits-no-origin ()
+  "With the allowlist empty, even an extension is refused; only no-Origin is served."
+  (let ((emacs-anki-connect-cors-origins nil))
+    (emacs-anki-connect-security-test--with-shim writes
+      (should (equal (nth 0 (emacs-anki-connect-security-test--post
+                             port "{\"action\":\"deckNames\",\"version\":6}"
+                             "Origin: chrome-extension://abc"))
+                     403))
+      (should (equal (nth 0 (emacs-anki-connect-security-test--post
+                             port "{\"action\":\"deckNames\",\"version\":6}"))
+                     200)))))
+
+;;; lets-allowed-callers-read-replies
+
+(ert-deftest emacs-anki-connect-security-test-names-the-allowed-origin ()
+  "An allowed origin's reply names it in Access-Control-Allow-Origin.
+
+Without the header a browser-based caller is served and cannot read the
+answer -- which is what the endpoint did before, extensions included."
+  (emacs-anki-connect-security-test--with-shim writes
+    (let ((reply (emacs-anki-connect-security-test--post
+                  port "{\"action\":\"deckNames\",\"version\":6}"
+                  "Origin: chrome-extension://abc")))
+      (should (string-search "access-control-allow-origin: chrome-extension://abc"
+                             (nth 1 reply))))))
+
+(ert-deftest emacs-anki-connect-security-test-answers-a-preflight ()
+  "A preflight from an allowed origin is answered; from a foreign one, refused."
+  (emacs-anki-connect-security-test--with-shim writes
+    (let ((ok (emacs-anki-connect-security-test--raw
+               port (concat "OPTIONS / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                            "Origin: chrome-extension://abc\r\n"
+                            "Access-Control-Request-Method: POST\r\n\r\n")))
+          (bad (emacs-anki-connect-security-test--raw
+                port (concat "OPTIONS / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                             "Origin: https://evil.example\r\n"
+                             "Access-Control-Request-Method: POST\r\n\r\n"))))
+      (should (equal (nth 0 ok) 200))
+      (should (string-search "access-control-allow-origin: chrome-extension://abc"
+                             (nth 1 ok)))
+      (should (equal (nth 0 bad) 403))
+      (should-not writes))))
+
+;;; requires-the-key-once-one-is-set
+
+(ert-deftest emacs-anki-connect-security-test-requires-the-key-once-one-is-set ()
+  "With a key configured, a request without it or with another is refused."
+  (let ((emacs-anki-connect-api-key "s3cret"))
+    (emacs-anki-connect-security-test--with-shim writes
+      (dolist (document '("{\"action\":\"deckNames\",\"version\":6}"
+                          "{\"action\":\"deckNames\",\"version\":6,\"key\":\"wrong\"}"))
+        (let ((reply (emacs-anki-connect-security-test--post port document)))
+          (should (string-search "api key" (downcase (nth 2 reply))))
+          (should-not (string-search "Default" (nth 2 reply)))))
+      (should-not writes)
+      (let ((reply (emacs-anki-connect-security-test--post
+                    port "{\"action\":\"deckNames\",\"version\":6,\"key\":\"s3cret\"}")))
+        (should (equal (nth 0 reply) 200))
+        (should (string-search "Default" (nth 2 reply)))))))
+
+;;; refuses-to-publish-without-a-key
+
+(ert-deftest emacs-anki-connect-security-test-refuses-to-publish-without-a-key ()
+  "Listening beyond loopback is refused while no API key is configured.
+
+Review started the endpoint on 0.0.0.0 and it bound without a question."
+  (let ((emacs-anki-connect-host "0.0.0.0")
+        (emacs-anki-connect-api-key nil)
+        (emacs-anki-connect-port t))
+    (unwind-protect
+        (progn
+          (should-error (emacs-anki-connect-start) :type 'user-error)
+          (should-not (emacs-anki-connect-running-p)))
+      (emacs-anki-connect-stop))))
+
+(ert-deftest emacs-anki-connect-security-test-loopback-needs-no-key ()
+  "Any 127.x address counts as loopback and starts without a key."
+  (let ((emacs-anki-connect-host "127.0.0.1")
+        (emacs-anki-connect-api-key nil)
+        (emacs-anki-connect-port t))
+    (unwind-protect
+        (should (processp (emacs-anki-connect-start)))
+      (emacs-anki-connect-stop))))
+
+;;; refuses-a-request-it-cannot-bound
+
+(ert-deftest emacs-anki-connect-security-test-refuses-an-oversized-declaration ()
+  "A Content-Length past the limit is refused at once, not waited for."
+  (let ((emacs-anki-connect-max-request-bytes 1024))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--raw
+                    port (concat "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                                 "Content-Length: 100000000\r\n\r\n{"))))
+        (should (equal (nth 0 reply) 413))
+        (should-not writes)))))
+
+(ert-deftest emacs-anki-connect-security-test-refuses-headers-that-never-end ()
+  "Bytes with no end of headers are refused once they pass the limit.
+
+Review fed a header-less stream and watched the editor's memory climb."
+  (let ((emacs-anki-connect-max-request-bytes 1024))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--raw
+                    port (make-string 4096 ?a))))
+        (should (equal (nth 0 reply) 413))
+        (should-not writes)))))
+
+(ert-deftest emacs-anki-connect-security-test-closes-a-connection-that-goes-quiet ()
+  "A connection that sends part of a request and stops is closed after a while.
+
+Review held fifty such connections open with nothing to end them.  AnkiConnect
+times its clients out after ten seconds."
+  (let ((emacs-anki-connect-idle-seconds 0.3))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let* ((closed nil)
+             (proc (make-network-process
+                    :name "emacs-anki-connect-quiet-client"
+                    :host "127.0.0.1" :service port :family 'ipv4
+                    :coding 'binary :noquery t
+                    :sentinel (lambda (_p _e) (setq closed t))))
+             (deadline (+ (float-time) 3.0)))
+        (unwind-protect
+            (progn
+              (process-send-string proc "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+              (while (and (not closed) (< (float-time) deadline))
+                (accept-process-output nil 0.05))
+              (should closed)
+              (should-not emacs-anki-connect--connections))
+          (when (process-live-p proc) (delete-process proc)))))))
+
+;;; reports-every-write
+
+(ert-deftest emacs-anki-connect-security-test-reports-every-write ()
+  "Adding a note through the endpoint tells the user where it went."
+  (let (said)
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+      (emacs-anki-connect-security-test--with-shim writes
+        (let ((reply (emacs-anki-connect-security-test--post
+                      port emacs-anki-connect-security-test--add-note)))
+          (should (equal (nth 0 reply) 200))
+          (should (assoc "note_create" writes)))))
+    (should (seq-some (lambda (line) (and (string-search "PWNED" line)
+                                          (string-search "42" line)))
+                      said))))
+
+(provide 'emacs-anki-connect-security-test)
+;;; emacs-anki-connect-security-test.el ends here

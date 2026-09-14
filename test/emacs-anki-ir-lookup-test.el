@@ -119,9 +119,9 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,0,0,0,2500,0,0,0,0
     (let ((shown (get-buffer emacs-anki-ir--lookup-buffer)))
       (should shown)
       (with-current-buffer shown
-        (should (string-match-p "What is a mitochondria\\?" (buffer-string)))
-        (should (string-match-p "mitochondria count per cell" (buffer-string)))
-        (should (string-match-p "Bio::Cell" (buffer-string)))))))
+        (should (string-search "What is a mitochondria?" (buffer-string)))
+        (should (string-search "mitochondria count per cell" (buffer-string)))
+        (should (string-search "Bio::Cell" (buffer-string)))))))
 
 (ert-deftest emacs-anki-ir-lookup-test-finds-notes-without-leaving-the-buffer ()
   "The reader keeps buffer, window and point across a lookup."
@@ -167,8 +167,8 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,0,0,0,2500,0,0,0,0
       (emacs-anki-ir-lookup-test--answering nil
         (should-not (emacs-anki-ir-lookup)))
       (should (= (length said) 1))
-      (should (string-match-p "chloroplast" (car said)))
-      (should (string-match-p "[Nn]ot in the collection" (car said)))
+      (should (string-search "chloroplast" (car said)))
+      (should (string-search "Not in the collection" (car said)))
       ;; Nothing is popped up for an empty answer: the sentence is the answer.
       (should-not (get-buffer emacs-anki-ir--lookup-buffer)))))
 
@@ -184,7 +184,7 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,0,0,0,2500,0,0,0,0
               (goto-char 6)
               (emacs-anki-ir-lookup-test--capturing said
                 (should-not (emacs-anki-ir-lookup))
-                (should (string-match-p "[Nn]ot in the collection"
+                (should (string-search "Not in the collection"
                                         (car said)))))))
       (delete-file path))))
 
