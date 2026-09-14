@@ -42,12 +42,46 @@ of its derivation with. A second module for adding would duplicate the sort
 field, the checksum, the card generation and the tag rule, and then the two
 would drift -- which is exactly the defect this slice has to fix.
 
+## The shape the API already has
+
+`scripts/emacs_anki_bridge.py` already serves both names, and the two backends
+have to answer the same call the same way. Read out of it rather than
+invented, because the last slice shipped a handler five in-tree callers could
+not use and the reason was that nobody read what they send:
+
+**`note_create`**
+
+| argument | meaning |
+|---|---|
+| `deckId` | a positive integer, or |
+| `deck` | a deck **name** -- and a name that does not exist is **created** |
+| `fields` | an object of field name to value; must be **non-empty** |
+| `noteType` / `notetype` / `model` | a notetype **name**; absent means the collection's current one |
+| `tags` | optional list of strings, each trimmed, empties dropped |
+
+Fields are named, not positional. A name the notetype does not have is
+refused -- **all of them at once**, sorted, in one message
+(`Unknown fields for note type: a, b`), which is friendlier than failing on
+the first. A field the caller did not name is simply empty. So a wrong field
+*count* cannot arise through this API: the note is built from the notetype and
+only the named fields are filled.
+
+It answers `{noteId, deckId, noteType, cardIds, cardsCreated}`.
+
+**`notes_delete`** takes `noteIds`, a non-empty list, and answers
+`{deleted: N}` where N is the number **asked for**, not the number that
+existed. Deleting an id that was never there still counts.
+
+Two of these are choices rather than facts about Anki, and this backend
+matches them because matching the other backend is the point:
+
+* creating a deck named but absent, which is a write the caller did not
+  obviously ask for;
+* reporting `deleted` as the requested count.
+
 ## Adding
 
-`note_create` takes a deck id, a notetype, the field values and the tags, and
-returns the new note's id with the number of cards made.
-
-What it writes, all measured:
+`note_create` writes, all measured against Anki 26.08.1:
 
 * **`id`** from the existing free-id allocator against `notes`, seeded with
   the current epoch millisecond. Anki bumps by one on collision and so does
@@ -56,20 +90,24 @@ What it writes, all measured:
   first.
 * **`mod`** epoch seconds, **`usn`** `-1`, **`flags`** `0`, **`data`** `""`.
 * **`flds`** joined with `\x1f`, **`sfld`** and **`csum`** from the functions
-  editing already uses -- the same two, not a second copy.
-* **`tags`** through the shared normaliser described below.
+  editing already uses -- the same ones, not a second copy, and `csum` from
+  the first field rather than the sort field.
+* **`tags`** through the shared normaliser, and registered in the collection.
 
 Then the cards. `emacs-anki-elisp-note--generate` already works out which
-ordinals a note wants and inserts the ones missing, so adding reuses it
-rather than growing a second card builder.
+ordinals a note wants and inserts the ones missing, so adding reuses it rather
+than growing a second card builder.
 
 **With one difference that the measurement forced.** A note that wants no
 cards is still given card 0. Anki does this for a wholly empty note and for a
 note that satisfies no template, and the reason is not cosmetic: a note with
-no cards cannot be reached from any queue or browser row, so it would be
-lost the moment it was written. The emptiness rule that governs editing does
-not govern adding, and the code has to say so explicitly rather than let it
-emerge.
+no cards cannot be reached from any queue or browser row, so it would be lost
+the moment it was written. The emptiness rule that governs editing does not
+govern adding, and the code has to say so rather than let it emerge.
+
+The bridge refuses an empty `fields` object outright, so the wholly-empty case
+cannot arrive through the API -- but a note whose named fields are all empty
+strings can, and it is the same situation.
 
 `due` for each new card is the collection's `nextPos`, read once per note and
 written back incremented -- **once per note, not once per card**, so a cloze
@@ -77,10 +115,13 @@ note's cards share a position and stay together in the new-card queue.
 
 ### What it refuses
 
-A field count that does not match the notetype, which is the only thing Anki
-refuses. A duplicate first field is **not** refused, because Anki does not
-refuse it; the duplicate is reported back to the caller as advice, the way
-Anki's editor shows it, and the note is written.
+An unknown field name, an unknown notetype name, a `deckId` that is not
+positive, neither `deckId` nor `deck`, and an empty `fields` object -- each
+naming what was wrong.
+
+A **duplicate first field is not refused**, because Anki does not refuse it.
+Anki's own editor only warns. The duplicate is reported back to the caller so
+a front end can warn too, and the note is written.
 
 ## The tag rule, shared and corrected
 
@@ -115,7 +156,9 @@ editing both register through one function.
   pending local change like any other.
 
 An id that is not there is a no-op, not an error, and so is removing the same
-note twice; both were measured. The deck is not touched, because deck counts
+note twice; both were measured. The count reported back is the number asked
+for rather than the number found, which is what the bridge reports -- so
+`deleted` is an acknowledgement, not a measurement, and the tests say so. The deck is not touched, because deck counts
 are derived from the cards rather than stored. No `deleted.txt` is written:
 Anki 26.08.1 does not write one, and reviving a file older versions used
 would be inventing a format.

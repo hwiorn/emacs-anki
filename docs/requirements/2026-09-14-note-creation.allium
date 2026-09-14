@@ -5,6 +5,12 @@
 # operations that come before all of them -- and about one rule from the
 # editing contract that measurement showed was wrong.
 
+# --- how it is asked for -----------------------------------------------------
+
+entity NativeNote takes-a-deck-by-id-or-by-name: a note is created naming a deck that does not exist → the deck is created and the note goes in it, matching the other backend, so that one call does not succeed against one backend and fail against the other
+
+entity NativeNote takes-a-notetype-by-name: a note is created naming a notetype → that notetype is used, and naming none uses the collection's current one
+
 # --- what adding a note writes -----------------------------------------------
 
 entity NativeNote gives-a-new-note-an-identity-nothing-else-holds: a note is created → it gets an id no other note has and a globally unique identifier in the form Anki writes, so a server can tell it from every other note ever made
@@ -21,7 +27,11 @@ entity NativeNote keeps-a-note-s-cards-together-in-the-queue: a note is created 
 
 # --- what adding refuses, and what it does not -------------------------------
 
-entity NativeNote refuses-a-field-count-the-notetype-does-not-have: a note is created with more or fewer fields than its notetype → it is refused naming both counts and nothing is written
+entity NativeNote refuses-a-field-the-notetype-does-not-have: a note is created naming a field its notetype lacks → it is refused naming every unknown field at once, and nothing is written, because a caller who misspelled one would otherwise be told the note was made while the text went nowhere
+
+entity NativeNote leaves-unnamed-fields-empty: a note is created naming only some of its notetype's fields → the rest are empty and the note is written, because the note is built from the notetype rather than from the caller's list
+
+entity NativeNote refuses-a-note-with-no-fields-at-all: a note is created with no fields given → it is refused, matching the other backend, which will not build a note from nothing
 
 entity NativeNote admits-a-duplicate-rather-than-refusing-it: a note is created whose first field matches an existing note → it is written, and the duplicate is reported back, because Anki admits it too and refusing would reject notes Anki accepts
 
@@ -32,6 +42,10 @@ entity NativeNote removes-a-note-with-its-cards: a note is removed → its cards
 entity NativeNote records-a-removal-for-the-server: a note is removed → a record of the removal is kept for each card and for the note, marked unsent, so the next sync tells the server rather than letting the rows come back
 
 entity NativeNote treats-a-removal-that-changes-nothing-as-success: a note that is not there is removed, or one is removed twice → nothing is written and nothing is refused, because the caller asked for a state that already holds
+
+entity NativeNote reports-a-removal-as-the-count-asked-for: notes are removed → the count reported is how many were asked for rather than how many were found, matching the other backend, so the number is an acknowledgement and not a measurement
+
+entity NativeNote refuses-a-removal-naming-nothing: a removal names no notes at all → it is refused, because an empty request is more likely a caller bug than an intention
 
 # --- the rule the measurement corrected --------------------------------------
 
