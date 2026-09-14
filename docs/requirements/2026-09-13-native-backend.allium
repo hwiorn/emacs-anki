@@ -106,7 +106,10 @@ entity NativeSync failure-is-not-a-result: a sync fails → the failure is raise
 # that goes wrong halfway, and about the one thing this backend cannot do:
 # send local changes back.
 
-entity NativeSync refuses-to-sync-away-local-changes: incremental sync requested AND the collection holds rows not yet sent to a server → the sync refuses and says so, because this backend cannot upload them and finishing would leave them unreachable
+# Superseded 2026-09-14 by docs/requirements/2026-09-14-sync-upload.allium:
+# an incremental sync now sends those rows instead of refusing.  The refusal
+# survives on the path that still discards them, as `still-refuses-to-discard'.
+# entity NativeSync refuses-to-sync-away-local-changes: incremental sync requested AND the collection holds rows not yet sent to a server → the sync refuses and says so, because this backend cannot upload them and finishing would leave them unreachable
 
 entity NativeSync applies-a-sync-whole-or-not-at-all: incremental sync interrupted or failing partway → the collection is left exactly as it was before the sync began
 

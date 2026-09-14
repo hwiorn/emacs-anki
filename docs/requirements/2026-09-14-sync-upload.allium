@@ -1,0 +1,42 @@
+# sending local changes to the server
+
+# The backend can already keep a collection current with a server in one
+# direction.  Studying made the other direction necessary: a collection that
+# has been studied here holds rows no server has, and until they can be sent
+# the only honest thing to do was refuse.  These rules are about sending them.
+#
+# Supersedes `NativeSync refuses-to-sync-away-local-changes' in
+# docs/requirements/2026-09-13-native-backend.allium, which refused every
+# incremental sync while anything was unsent.
+
+# --- what goes up ------------------------------------------------------------
+
+entity NativeUpload sends-what-has-not-been-sent: incremental sync requested AND the collection holds cards, notes or reviews marked as changed here → those rows reach the server, and a second client syncing afterwards can see them
+
+entity NativeUpload sends-deletions: something was deleted here since the last sync → the server is told which cards, notes and decks were removed
+
+entity NativeUpload sends-changed-configuration: a deck, notetype, deck configuration or tag was changed here → it reaches the server, and one that was not changed does not
+
+entity NativeUpload offers-configuration-only-when-newer: the server's copy is newer than this one → this side's collection configuration and creation time are not sent, so an older configuration cannot overwrite a newer one
+
+# --- what comes back to the collection ---------------------------------------
+
+entity NativeUpload stamps-what-was-sent: an upload completes → the rows that were unsent now carry the number the server assigned, so the next sync does not send them a second time
+
+entity NativeUpload advances-the-collection-number: an upload completes → the collection's own update number is one past the server's, which is where the next sync asks from
+
+# --- what it refuses to do ---------------------------------------------------
+
+entity NativeUpload does-not-resurrect-what-the-server-deleted: the server reports a deletion for a row this side also changed → that row is not uploaded, because sending it would put back something the server says is gone
+
+entity NativeUpload carries-unsent-rows-instead-of-refusing: incremental sync requested AND the collection holds unsent rows → the sync proceeds and sends them
+
+entity NativeUpload still-refuses-to-discard: full download about to replace a collection holding unsent rows → it refuses, because a download replaces the file and those rows have reached nobody
+
+entity NativeUpload leaves-the-unsent-unsent-on-failure: an upload fails at any point → every row it meant to send is still marked as unsent, so the next sync carries them rather than losing them
+
+entity NativeUpload bounds-what-it-sends: the collection holds more unsent rows than one exchange should carry → they are sent in bounded batches, and a collection too large to finish is reported rather than partly sent and called done
+
+# --- what still does not travel ----------------------------------------------
+
+entity NativeUpload media-does-not-travel: a note referencing an image or sound is uploaded → the note's text reaches the server and the file does not, because media is a separate exchange this backend does not make
