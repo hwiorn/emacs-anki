@@ -16,6 +16,8 @@
 (require 'cl-lib)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-html)
+(require 'seq)
+(require 'ucs-normalize)
 
 (defun emacs-anki-elisp-note--sort-index (model)
   "Return which of MODEL's fields it sorts on.
@@ -201,12 +203,55 @@ Emacs's own `[:cntrl:]' stops at U+001F, so U+007F is named separately.")
 
 Measured: Anki stores `::a' as `blank::a', `b::' as `b::blank', `x::::y' as
 `x::blank::y' and `::' as `blank::blank'.  A tag is a path, and Anki will not
-keep a step in one that has no name."
-  (if (string-search "::" tag)
-      (mapconcat (lambda (part) (if (string-empty-p part) "blank" part))
-                 (split-string tag "::")
-                 "::")
-    tag))
+keep a step in one that has no name.
+
+A tag with no hierarchy at all is a path of one step, so a tag left empty --
+by having held nothing but control characters, which are removed -- becomes
+`blank' rather than disappearing.  Dropping it instead loses a tag the caller
+asked for without saying so, and Anki's own check cannot put back a tag that
+was never written."
+  (mapconcat (lambda (part) (if (string-empty-p part) "blank" part))
+             (split-string tag "::")
+             "::"))
+
+(defun emacs-anki-elisp-note--canonical-tag (tag known)
+  "Return TAG spelled the way the collection's KNOWN tags spell it.
+
+Anki matches on `::' boundaries: the longest registered tag that is TAG
+itself or one of its ancestor paths decides how that much of it is spelled,
+and whatever is left keeps the caller's spelling.  Measured, registered tags
+on the left and the caller's on the right:
+
+  jp            JP::Other   ->  jp::Other
+  a, a::b       A::B::c     ->  a::b::c
+  a             A::B::c     ->  a::B::c
+  jp::core      JP::Other   ->  JP::Other    (no ancestor in common)
+  ab            ABC         ->  ABC          (not a substring match)
+  x::y::z       X::Y::w     ->  X::Y::w      (`x::y' is not registered)
+
+The last two are the ones that make this more than a prefix test: the match
+runs step by step, and every step of the ancestor has to belong to a tag the
+collection actually holds.
+
+This file recorded the rule as a whole-tag match once, with `measured' beside
+it.  It was measured only against inputs whose whole-tag answer and ancestor
+answer agree."
+  (let ((parts (split-string tag "::"))
+        (best nil)
+        (best-length 0))
+    (dolist (candidate known)
+      (let* ((candidate-parts (split-string candidate "::"))
+             (length (length candidate-parts)))
+        (when (and (<= length (length parts))
+                   (> length best-length)
+                   (cl-every #'string-equal-ignore-case
+                             candidate-parts
+                             (seq-take parts length)))
+          (setq best candidate
+                best-length length))))
+    (if best
+        (string-join (cons best (nthcdr best-length parts)) "::")
+      tag)))
 
 (defun emacs-anki-elisp-note--tags-string (tags &optional known)
   "Return TAGS as the string a note stores, given the collection's KNOWN ones.
@@ -218,28 +263,28 @@ the empty string rather than a lone space.
 TAGS arrives as a list, or as a vector when it came through JSON.  KNOWN is
 the tag names the collection already holds.
 
-Each one is cleaned, split, filled, canonicalised, de-duplicated and ordered
-the way Anki does it, all measured.  The step that is easy to get wrong is
-the canonicalisation: **the spelling the collection already holds wins**, not
-the first spelling in this call.  With `marked' registered, a note tagged
-`Marked' stores ` marked '; only a tag the collection has never seen keeps
-what the caller wrote.  The match is on the whole tag, so `jp::core' being
-registered does not pull its capitalisation into `JP::Other'.
+The order of the steps is itself measured, because two of them interact.  A
+tag is composed to NFC, then split -- on a space or an ideographic space, the
+only two that separate -- and only then are its control characters removed,
+so a step emptied by that removal becomes `blank' instead of vanishing.  The
+nameless steps are filled before the collection's spelling is applied, which
+is why a registered `BLANK' claims the one that filling just created.
 
-Storing the caller's spelling instead writes a value Anki rewrites the moment
-it next opens the note -- and, because the register is what the upload sends,
-puts a second spelling of the same tag on the server."
+The step that is easiest to get wrong is that spelling: **the collection's
+wins**, as far as its registered ancestor reaches, and only the rest keeps
+what the caller wrote.  Storing the caller's throughout writes a value Anki
+rewrites the moment it next opens the note -- and, because the register is
+what the upload sends, puts a second spelling of the same tag on the server."
   (let ((kept nil))
     (dolist (tag (append tags nil))
-      (let ((cleaned (replace-regexp-in-string
-                      emacs-anki-elisp-note--tag-strip ""
-                      (format "%s" tag))))
-        (dolist (part (split-string cleaned
-                                    emacs-anki-elisp-note--tag-separator t))
-          (let* ((filled (emacs-anki-elisp-note--tag-blanks part))
-                 (canonical (or (car (member-ignore-case filled known)) filled)))
-            (unless (member-ignore-case canonical kept)
-              (push canonical kept))))))
+      (dolist (part (split-string (ucs-normalize-NFC-string (format "%s" tag))
+                                  emacs-anki-elisp-note--tag-separator t))
+        (let* ((cleaned (replace-regexp-in-string
+                         emacs-anki-elisp-note--tag-strip "" part))
+               (filled (emacs-anki-elisp-note--tag-blanks cleaned))
+               (canonical (emacs-anki-elisp-note--canonical-tag filled known)))
+          (unless (member-ignore-case canonical kept)
+            (push canonical kept)))))
     (if kept
         (concat " "
                 (string-join (sort (nreverse kept)
@@ -248,6 +293,7 @@ puts a second spelling of the same tag on the server."
                              " ")
                 " ")
       "")))
+
 
 (defun emacs-anki-elisp-note--known-tags (db)
   "Return the tag names DB already holds."

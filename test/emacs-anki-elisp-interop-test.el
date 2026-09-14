@@ -176,6 +176,13 @@ n = col.new_note(m); n['Front'] = 'f'; n['Back'] = 'b'
 # the caller wrote, so only a registered one can show the rule.
 n.tags = ['marked', 'jp::core']
 col.add_note(n, deck)
+# A second note holds `jp' on its own, so `jp' is a registered tag *and* an
+# ancestor of a tag the backend is about to write.  It has to stay in use:
+# a registered tag no note wears is cleared by the database check before the
+# comparison, and the difference this case exists to show disappears with it.
+k = col.new_note(m); k['Front'] = 'keeper'; k['Back'] = 'k'
+k.tags = ['jp']
+col.add_note(k, deck)
 col.close(downgrade=True)
 " path))
             (let* ((emacs-anki-backend 'emacs-anki)
@@ -193,8 +200,13 @@ col.close(downgrade=True)
                  ;; other capitalisations; Anki stores the registered
                  ;; spelling, and a second spelling reaching the register
                  ;; would reach the server as a separate tag.
+                 ;; `MARKED' and `JP::Core' are registered tags in other
+                 ;; capitalisations.  `JP::Other' is the one that separates a
+                 ;; whole-tag match from an ancestor match: `jp' is
+                 ;; registered, `jp::Other' is not, and only the ancestor
+                 ;; rule lends the lower-case `jp'.
                  (tags . ("zebra" "apple" "Apple" "two words"
-                          "MARKED" "JP::Core" "::hole"))))
+                          "MARKED" "JP::Core" "JP::Other" "::hole"))))
               (emacs-anki-elisp-close))
             (let ((output (emacs-anki-elisp-interop-test--run
                            (format "
@@ -202,17 +214,27 @@ from anki.collection import Collection
 col = Collection(%S)
 def state():
     return col.db.all('select id, sfld, csum, tags from notes order by id')
+def register():
+    return sorted(r[0] for r in col.db.all('select tag from tags'))
 before = state()
 col.fix_integrity()
 after = state()
 print('TAGS', repr(before[0][3]))
+print('REGISTER', repr(register()))
 print('SFLD', repr(before[0][1]))
 print('SAME', before == after)
 " path))))
               ;; Sorted, de-duplicated ignoring case, and the one holding a
               ;; space split into two -- all of it the way Anki writes it.
               (should (equal (emacs-anki-elisp-interop-test--line output "TAGS")
-                             "' apple blank::hole jp::core marked two words zebra '"))
+                             (concat "' apple blank::hole jp::core jp::Other"
+                                     " marked two words zebra '")))
+              ;; And no second spelling of an existing tag was registered --
+              ;; the register is what the upload sends, so a duplicate here
+              ;; reaches the server as a tag of its own.
+              (should (equal (emacs-anki-elisp-interop-test--line output "REGISTER")
+                             (concat "['apple', 'blank::hole', 'jp', 'jp::Other',"
+                                     " 'jp::core', 'marked', 'two', 'words', 'zebra']")))
               ;; Filed under the second field, because that is the one it sorts on.
               (should (equal (emacs-anki-elisp-interop-test--line output "SFLD")
                              "'BBB'"))

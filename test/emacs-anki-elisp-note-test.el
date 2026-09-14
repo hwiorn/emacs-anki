@@ -593,18 +593,6 @@ first spelling wins only when the collection has no opinion."
                                         "select tags from notes where id = 200"))
                    " Zeta "))))
 
-(ert-deftest emacs-anki-elisp-note-test-registry-matching-is-whole-tag ()
-  "The spelling is matched on the whole tag, not on each `::' component.
-
-Measured: with `jp::core' registered, `JP::Other' stays `JP::Other' -- the
-shared parent does not pull its capitalisation across."
-  (emacs-anki-elisp-note-test--with db
-    (emacs-anki-elisp-db-set-col-json db "tags" '((jp::core . -1)))
-    (emacs-anki-elisp-note-update db 200 :tags '("JP::Other"))
-    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
-                                        "select tags from notes where id = 200"))
-                   " JP::Other "))))
-
 (ert-deftest emacs-anki-elisp-note-test-an-empty-tag-component-becomes-blank ()
   "An empty step in a hierarchical tag is filled with the word `blank'.
 
@@ -630,6 +618,120 @@ the no-break space and the em space are all kept inside the tag."
     (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                         "select tags from notes where id = 200"))
                    (concat " ab cd e" (string 160) "f ")))))
+
+
+;;; How far the collection's spelling reaches into a hierarchical tag
+
+(ert-deftest emacs-anki-elisp-note-test-an-ancestor-tag-lends-its-spelling ()
+  "A registered ancestor decides how its part of a tag is spelled.
+
+Measured: with `jp' registered, `JP::Other' stores ` jp::Other '.  The match
+is on `::' boundaries, not on the whole tag -- an earlier version of this
+file recorded the whole-tag rule as measured, and it was wrong."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json db "tags" '((jp . -1)))
+    (emacs-anki-elisp-note-update db 200 :tags '("JP::Other"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " jp::Other "))))
+
+(ert-deftest emacs-anki-elisp-note-test-the-longest-registered-ancestor-wins ()
+  "With two ancestors registered, the longer one decides.
+
+Measured: `a' and `a::b' registered, `A::B::c' given -> ` a::b::c '.  With
+only `a' registered the same input gives ` a::B::c ', so the reach is exactly
+as far as the registered tag goes and no further."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json db "tags" '((a . -1) (a::b . -1)))
+    (emacs-anki-elisp-note-update db 200 :tags '("A::B::c"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " a::b::c ")))
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json db "tags" '((a . -1)))
+    (emacs-anki-elisp-note-update db 200 :tags '("A::B::c"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " a::B::c "))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-ancestor-must-be-a-tag-in-its-own-right ()
+  "An unregistered middle of a registered tag lends nothing.
+
+Measured: with only `x::y::z' registered, `X::Y::w' keeps every part of the
+caller's spelling, because `x::y' is not a tag the collection holds.  And the
+match is on whole steps, not substrings: `ab' registered leaves `ABC' alone."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json db "tags" '((x::y::z . -1) (ab . -1)))
+    (emacs-anki-elisp-note-update db 200 :tags '("X::Y::w" "ABC"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " ABC X::Y::w "))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-tag-emptied-by-stripping-becomes-blank ()
+  "A tag left empty once its control characters go is `blank', not dropped.
+
+Measured: [\"\\x01\" \"ok\"] stores ` blank ok ', and [\"\\x01\\x02\"] stores
+` blank '.  Dropping it instead loses a tag the caller asked for, silently,
+and Anki's check cannot put back a tag that was never written.
+
+An input that has no tag in it at all is still nothing: [\"\"] and [\" \"]
+both store the empty string."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update
+     db 200 :tags (list (string 1) "ok"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " blank ok ")))
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '(" "))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   ""))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-tag-is-composed-before-it-is-matched ()
+  "A decomposed tag matches the composed one the collection holds.
+
+Measured: Anki normalises a tag to NFC on the way in, so a note tagged with
+the decomposed form of a registered composed tag stores the composed one and
+adds nothing to the register.  Without it the two spellings both reach the
+server as separate tags -- which is the failure this whole rule exists to
+prevent, arriving by another road.
+
+Korean text that has been through macOS is decomposed, so this is not a
+theoretical input for this project."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json db "tags" (list (cons (intern "\uac00") -1)))
+    (emacs-anki-elisp-note-update db 200 :tags (list "\u1100\u1161"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " \uac00 "))
+    (should (equal (mapcar (lambda (e) (symbol-name (car e)))
+                           (emacs-anki-elisp-db--col-json db "tags" 'list))
+                   (list "\uac00")))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-ideographic-space-separates-tags ()
+  "U+3000 splits a tag, the way an ASCII space does.
+
+Measured: it and U+0020 are the only two that separate -- the no-break space
+and the em space stay inside the tag.  Without a case that uses it, half of
+the separator rule goes unwatched."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags (list "alpha\u3000beta"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " alpha beta "))))
+
+(ert-deftest emacs-anki-elisp-note-test-tags-are-ordered-ignoring-case ()
+  "The order ignores case, so `A' sorts before `b' rather than after it.
+
+Measured against Anki: ['b' 'A' '1' '_z'] stores ` 1 _z A b '.  Every other
+fixture here uses lower-case tags, which the case-sensitive order happens to
+agree with, so this rule had nothing watching it."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("b" "A" "1" "_z"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " 1 _z A b "))))
 
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here
