@@ -1,0 +1,37 @@
+# bringing the media files down
+
+# The collection syncs both ways and its media does not, so a card arrives
+# with its text and its image pointing at nothing.  These rules are about
+# fetching the files, and about the several ways a client that trusts a server
+# too far writes something it should not have.
+#
+# Uploading media is deliberately absent: nothing in this backend creates a
+# media file, so an upload path would have nothing to carry.
+
+# --- what comes down ---------------------------------------------------------
+
+entity NativeMedia fetches-what-the-card-needs: a collection sync completes AND the server holds media this machine does not → the files are written into the collection's media folder, where the card that references them can display them
+
+entity NativeMedia asks-only-for-what-changed: a media sync runs after an earlier one → it asks from the update number the last one reached, rather than fetching every file again
+
+entity NativeMedia applies-the-servers-deletions: the server reports a media file as deleted → the local copy is removed, so a card does not go on showing an image the collection no longer has
+
+entity NativeMedia records-what-it-holds: a media file is written or removed → the local media record matches what is on disk, so the next sync asks for the right things
+
+# --- what it refuses to write ------------------------------------------------
+
+entity NativeMedia refuses-a-file-that-does-not-match: a downloaded file's checksum differs from the one the server announced → the file is not written and the mismatch is reported, because a file that is not what was asked for is fetched again forever
+
+entity NativeMedia refuses-to-write-outside-its-folder: a media filename carries a path separator → it is refused rather than written, because a client that trusts the server to have rejected it writes outside the media folder when the server did not
+
+entity NativeMedia refuses-an-archive-it-cannot-read: the archive a server sends cannot be parsed → it is refused by name and no file is written from it, rather than files being written until the parse fails
+
+# --- how it fails ------------------------------------------------------------
+
+entity NativeMedia does-not-fail-the-collection: the media exchange fails → the collection sync that preceded it still stands, and the failure is reported rather than raised over it, because a lost review and a missing image are not the same loss
+
+entity NativeMedia skipped-when-the-collection-failed: the collection sync fails → no media exchange is attempted, because which files are needed is a question about a collection whose state is now unknown
+
+entity NativeMedia reports-the-servers-words: the media server declines a step → its stated reason reaches the user rather than a generic failure
+
+entity NativeMedia rebuilds-when-the-server-disagrees: the server reports the media check as bad → the local media record is cleared so the next sync rebuilds it, and the user is told that is what happened
