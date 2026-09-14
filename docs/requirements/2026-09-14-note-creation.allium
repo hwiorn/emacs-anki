@@ -1,0 +1,55 @@
+# making a note and removing one
+
+# Editing a note needed the note to already exist.  Everything still unbuilt
+# from the original request makes notes, so these rules are about the two
+# operations that come before all of them -- and about one rule from the
+# editing contract that measurement showed was wrong.
+
+# --- what adding a note writes -----------------------------------------------
+
+entity NativeNote gives-a-new-note-an-identity-nothing-else-holds: a note is created → it gets an id no other note has and a globally unique identifier in the form Anki writes, so a server can tell it from every other note ever made
+
+entity NativeNote marks-a-new-note-unsent: a note is created → it is marked as changed here and not yet sent, so the next sync carries it and its cards
+
+entity NativeNote derives-a-new-note-s-sort-field-as-anki-does: a note is created → the text it sorts and de-duplicates by is derived by the same rule an edit uses, so a note that was added and a note that was edited sort alike
+
+entity NativeNote gives-a-new-note-the-cards-it-asks-for: a note is created → it gets a card for every ordinal its content earns, in the deck it was added to
+
+entity NativeNote gives-an-unreachable-note-a-card-anyway: a note is created whose content earns no card at all → it is given one card regardless, because a note with no cards can be reached from nowhere and would be silently lost
+
+entity NativeNote keeps-a-note-s-cards-together-in-the-queue: a note is created with more than one card → its cards share one new-card position, so they are not scattered through the queue
+
+# --- what adding refuses, and what it does not -------------------------------
+
+entity NativeNote refuses-a-field-count-the-notetype-does-not-have: a note is created with more or fewer fields than its notetype → it is refused naming both counts and nothing is written
+
+entity NativeNote admits-a-duplicate-rather-than-refusing-it: a note is created whose first field matches an existing note → it is written, and the duplicate is reported back, because Anki admits it too and refusing would reject notes Anki accepts
+
+# --- removing ----------------------------------------------------------------
+
+entity NativeNote removes-a-note-with-its-cards: a note is removed → its cards go with it, because a card without its note is unreadable
+
+entity NativeNote records-a-removal-for-the-server: a note is removed → a record of the removal is kept for each card and for the note, marked unsent, so the next sync tells the server rather than letting the rows come back
+
+entity NativeNote treats-a-removal-that-changes-nothing-as-success: a note that is not there is removed, or one is removed twice → nothing is written and nothing is refused, because the caller asked for a state that already holds
+
+# --- the rule the measurement corrected --------------------------------------
+
+# Supersedes `refuses-a-tag-it-cannot-store' in
+# docs/requirements/2026-09-14-note-editing.allium, which reads:
+#
+#   a tag contains a space → it is refused, because tags are stored space
+#   separated and one with a space in it is two tags nobody asked for
+#
+# Measured against Anki 26.08.1: Anki accepts it and makes two tags.  The old
+# rule refuses input Anki takes.  It also left out deduplication and ordering,
+# which Anki applies and which a collection is therefore rewritten by the
+# moment Anki touches it.
+
+entity NativeNote stores-tags-the-way-anki-would-have: a note is created or edited with tags → they are stored split on whitespace, without duplicates ignoring case, ordered ignoring case, so Anki has nothing to rewrite when it next opens the note
+
+entity NativeNote tells-the-collection-about-a-new-tag: a note is created or edited with a tag the collection has not seen → the tag is recorded in the collection's tag list as unsent, so the next sync tells the server the tag exists and not only that a note wears it
+
+# --- what stays whole --------------------------------------------------------
+
+entity NativeNote leaves-nothing-half-made: a creation or a removal fails partway → the collection holds what it held before it began, with no note lacking its cards and no card lacking its note
