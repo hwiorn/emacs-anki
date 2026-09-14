@@ -68,6 +68,16 @@ entity NativeMedia rebuilds-when-the-server-disagrees: the server reports the me
 # ✓ skipped-when-the-collection-failed   a-failed-collection-sync-tries-no-media
 # ✓ reports-the-servers-words            a-media-error-is-the-servers-words
 # ✓ rebuilds-when-the-server-disagrees   a-bad-media-check-clears-the-record
+# ✓ sends-what-the-folder-gained         a-file-put-there-by-hand-is-noticed,
+#                                        a-file-dropped-in-the-folder-is-uploaded,
+#                                        an-image-put-here-reaches-the-server
+# ✓ sends-what-the-folder-lost           a-file-deleted-here-is-noticed,
+#                                        a-deletion-carries-no-entry
+# ✓ leaves-unchanged-files-alone         an-unchanged-file-is-left-alone,
+#                                        an-uploaded-file-is-not-sent-twice
+# ✓ sends-in-archives-the-server-accepts media-upload-carries-the-archive,
+#                                        an-archive-names-files-in-its-meta,
+#                                        a-name-outside-ascii-survives
 #
 # One rule turned out to guard more than it names.  `refuses-a-file-that-does-
 # not-match' is also what would catch a caller handing text where bytes

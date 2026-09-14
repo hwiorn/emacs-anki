@@ -482,5 +482,87 @@ filename."
                                (emacs-anki-elisp-sync-live-test--png-bytes))))))
         (delete-directory dir t)))))
 
+(defun emacs-anki-elisp-sync-live-test--media-on-the-server (name)
+  "Return the SHA-1 of NAME as Anki's own client finds it, or \"missing\".
+
+A fresh client takes the server's collection and its media, then reports what
+it has.  That is the assertion an upload needs: a request the server accepted
+and a file another device can open are different claims."
+  (let* ((root emacs-anki-elisp-sync-live-test--root)
+         (python (expand-file-name "refs/anki-linux/python/bin/python3" root))
+         (packages (expand-file-name "refs/anki-linux/app_packages" root))
+         (endpoint (emacs-anki-elisp-sync-live-test--endpoint))
+         (dir (make-temp-file "emacs-anki-live-mpull" t))
+         (script (expand-file-name "pull.py" dir))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert "import hashlib, os, time\n")
+            (insert "from anki.collection import Collection\n")
+            (insert (format "col = Collection(%S)\n" path))
+            (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
+            (insert "col.full_upload_or_download(auth=auth, server_usn=None, upload=False)\n")
+            (insert "col.close()\n")
+            (insert (format "col = Collection(%S)\n" path))
+            (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
+            (insert "col.sync_media(auth)\n")
+            (insert "for _ in range(80):\n")
+            (insert "    if not col.media_sync_status().active:\n")
+            (insert "        break\n")
+            (insert "    time.sleep(0.25)\n")
+            (insert (format "p = os.path.join(col.media.dir(), %S)\n" name))
+            (insert "if os.path.exists(p):\n")
+            (insert "    print(hashlib.sha1(open(p,'rb').read()).hexdigest())\n")
+            (insert "else:\n")
+            (insert "    print('missing')\n")
+            (insert "col.close()\n"))
+          (with-temp-buffer
+            (let ((process-environment
+                   (cons (concat "PYTHONPATH=" packages) process-environment)))
+              (call-process python nil t nil script))
+            (string-trim (car (last (split-string (buffer-string) "\n" t))))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-an-image-put-here-reaches-the-server ()
+  "A file copied into this backend's media folder reaches the other devices.
+
+The mirror of the download test, and the case media upload exists for:
+nothing here creates an image, so a user puts one in by hand.  The assertion
+is made from Anki's side -- its own client pulls the media down and the file
+it ends up with hashes to the same thing this one wrote."
+  (emacs-anki-elisp-sync-live-test--with
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-up-pic" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (name (format "sent%d.png" (random 100000)))
+           (bytes (emacs-anki-elisp-sync-live-test--png-bytes)))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-note "seed")))
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            ;; The user copies an image in.
+            (let ((media-dir (expand-file-name "collection.media" dir))
+                  (coding-system-for-write 'binary))
+              (make-directory media-dir t)
+              (with-temp-file (expand-file-name name media-dir)
+                (set-buffer-multibyte nil)
+                (insert bytes)))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should-not (alist-get 'mediaError reply))
+              (should (= (alist-get 'mediaUploaded reply) 1)))
+            (emacs-anki-elisp-close)
+            ;; And Anki has it, with the bytes this side wrote.
+            (should (equal (emacs-anki-elisp-sync-live-test--media-on-the-server name)
+                           (secure-hash 'sha1 bytes))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-sync-live-test)
 ;;; emacs-anki-elisp-sync-live-test.el ends here

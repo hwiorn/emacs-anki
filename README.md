@@ -329,11 +329,14 @@ answered here is on the server afterwards, and a second client downloading
 the collection finds the review with the same button and the same ease
 factor Anki would have written.
 
-**Media comes down too.** Images and sounds are fetched into
+**Media travels both ways.** Images and sounds are fetched into
 `collection.media` beside the collection, which is where the frontend already
-looks, so a card that references a picture shows one. Verified against Anki
-26.8.1's own sync server: an image another client uploaded is on disk here
-afterwards, compared byte for byte rather than by filename.
+looks, so a card that references a picture shows one -- and a file you copy
+into that folder yourself is uploaded on the next sync, which is how media
+gets into a collection when there is no editor. Verified against Anki 26.8.1's
+own sync server in both directions: an image another client uploaded is on
+disk here afterwards, and one put here reaches Anki's own client, compared by
+its bytes rather than by its name.
 
 Anki's media archives are stored rather than compressed, which is what makes
 this possible at all -- `.apkg` import and export stay impossible, because
@@ -341,8 +344,9 @@ those are deflated and Emacs can decompress gzip and compress nothing.
 
 Three limits remain, stated rather than discovered:
 
-- **Media only comes down.** Nothing here creates an image or a sound, so
-  there is nothing to send; the upload half arrives with whatever does.
+- **Media is matched by name and content, not by reference.** A file nothing
+  references still syncs, and a reference with no file is still a broken
+  image. Anki's "check media" is a separate job this does not do.
 - **A full download still refuses while anything is waiting.** Taking the
   server's copy replaces the file, and rows that have reached nobody go with
   it. Sync incrementally first -- that is what sends them.
