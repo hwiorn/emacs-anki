@@ -53,6 +53,47 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   unexpected, 0 skipped** with both variables forced; byte-compile exit 0.
 - ⏳ **NOTE-EDIT-1-REREVIEW-3** Pending review of `3aa8ba6..HEAD`.
 
+## Slice: Absorbing four addon capabilities (2026-09-14)
+
+> Plan: `docs/plans/2026-09-13-addon-absorption-plan.md` ·
+> Allium: `docs/requirements/2026-09-13-addon-absorption.allium`
+
+Run as four parallel packets, each on disjoint files, with the wiring held
+back to the parent so "built but unreachable" could be checked in one place.
+
+- ✅ **ABSORB-7** AnkiConnect-shaped endpoint (`lisp/emacs-anki-connect.el`).
+  Serves `version`, `deckNames`, `findNotes`, `addNote` over loopback-only
+  `make-network-process`; refuses an unimplemented action and one the active
+  backend cannot serve, each by name and with `result` null. Loopback binding
+  is proved by reading the address back off the socket, not off the option.
+- ✅ **ABSORB-9** Look up the term at point while reading
+  (`lisp/emacs-anki-ir.el`, `-ir-backend.el`). One generic method over the
+  region reader the four backends already specialise, so there is one copy.
+  Deliberately does not use `emacs-anki-ir--rpc`, which turns errors into nil
+  — here nil already means "not in the collection", and a refusal is the
+  opposite answer.
+- ✅ **ABSORB-10** Incremental cloze reveal (`lisp/emacs-anki-ovcloze.el`).
+  The interaction model without the field layout: the addon stored the whole
+  text once per deletion, and so did this repository — measured at 11,233
+  characters for a 480-character note with 20 deletions, now 643.
+- ✅ **ABSORB-11** Memory palace (`lisp/emacs-anki-palace.el`). Ordered loci
+  and one item per locus; binding onto an occupied locus names the locus and
+  what is already there. Imagery and spatial overview declined rather than
+  half-rendered.
+- ✅ **ABSORB-WIRING** All four wired into the package by the parent. The
+  cloze reveal was genuinely dead before this: the renderer decided
+  visibility from a window and never read the reveal record. `emacs-anki-ir-lookup`
+  was bound nowhere; palace and connect were not required at all. A
+  reachability test names all six entry points.
+- ⏳ **ABSORB-REVIEW** Pending. No independent review of this slice yet.
+
+**Concurrency hazard, recorded because it cost real work:** four agents
+committing in one worktree reverted each other twice — each built its commit
+from a tree read before the other's landed. Nothing was lost (files stayed on
+disk, and the agents restored each other), but the fix is that concurrent
+agents must commit with a pathspec (`git commit -- <paths>`) rather than
+`git add` plus `git commit`, or use a private `GIT_INDEX_FILE`.
+
 ## Next slice: Making a note and removing one (2026-09-14)
 
 > Design: `docs/specs/2026-09-14-note-creation-design.md` ·
