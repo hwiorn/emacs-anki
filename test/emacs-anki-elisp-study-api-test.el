@@ -186,5 +186,42 @@ only ever reach the first two, and a month printed as 228 days or a year as
   (should (equal (emacs-anki-elisp--study-interval-label (* 475 86400)) "1.3y"))
   (should (equal (emacs-anki-elisp--study-interval-label (* 1022 86400)) "2.8y")))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-update-is-served ()
+  "`note_update' is answered, not refused."
+  (should (emacs-anki-elisp-serves-p "note_update")))
+
+(ert-deftest emacs-anki-elisp-study-api-test-an-edit-reaches-the-collection ()
+  "`note_update' changes the note and answers the way the bridge does.
+
+The fields arrive as an alist of name to text and the tags as a list, which
+is what the card editor already sends."
+  (emacs-anki-elisp-study-api-test--with
+    (should (eq (emacs-anki-elisp-dispatch
+                 "note_update"
+                 '((noteId . 200)
+                   (fields . (("Front" . "corrected")))
+                   (tags . ("marked" "fixed"))))
+                t))
+    (let ((row (car (sqlite-select
+                     (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                     "select flds, tags, sfld, usn from notes where id = 200"))))
+      (should (equal (car (split-string (nth 0 row) (string 31))) "corrected"))
+      (should (equal (nth 1 row) " marked fixed "))
+      (should (equal (nth 2 row) "corrected"))
+      (should (= (nth 3 row) -1)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-a-refused-edit-is-an-error ()
+  "A bad edit reaches the caller as a failure rather than as a false success.
+
+Answering `true' for an edit that wrote nothing is the one outcome a card
+editor cannot recover from: it closes the buffer and the text is gone."
+  (emacs-anki-elisp-study-api-test--with
+    (should-error (emacs-anki-elisp-dispatch
+                   "note_update" '((noteId . 200)
+                                   (fields . (("Nonexistent" . "x"))))))
+    (should-error (emacs-anki-elisp-dispatch
+                   "note_update" '((noteId . 999)
+                                   (fields . (("Front" . "x"))))))))
+
 (provide 'emacs-anki-elisp-study-api-test)
 ;;; emacs-anki-elisp-study-api-test.el ends here

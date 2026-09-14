@@ -21,6 +21,7 @@
 (require 'emacs-anki-elisp-queue)
 (require 'emacs-anki-elisp-sync-collect)
 (require 'emacs-anki-elisp-media)
+(require 'emacs-anki-elisp-note)
 (require 'emacs-anki-elisp-zip)
 (require 'emacs-anki-elisp-render)
 (require 'emacs-anki-elisp-sched)
@@ -682,6 +683,28 @@ review nobody can read back."
     (emacs-anki-elisp-study-answer db card-id rating)
     (emacs-anki-elisp--study-next args)))
 
+;;; Editing
+
+(defun emacs-anki-elisp--note-update (args)
+  "Answer `note_update' for ARGS.
+
+ARGS carries `noteId', `fields' -- an alist of field name to new text -- and
+`tags'.  Answers t, as the bridge does.
+
+A refusal is raised rather than answered.  Telling a card editor that an edit
+worked when it wrote nothing is the one outcome it cannot recover from: it
+closes the buffer, and the text is gone."
+  (let ((note-id (alist-get 'noteId args)))
+    (unless (integerp note-id)
+      (user-error "note_update needs a note id"))
+    (apply #'emacs-anki-elisp-note-update
+           (emacs-anki-elisp--db) note-id
+           (append
+            (when (assq 'fields args) (list :fields (alist-get 'fields args)))
+            ;; Present and empty is a request to clear them; absent is not.
+            (when (assq 'tags args) (list :tags (alist-get 'tags args)))))
+    t))
+
 ;;; Dispatch
 
 (defconst emacs-anki-elisp--implemented
@@ -689,6 +712,7 @@ review nobody can read back."
     ("browser_search" . emacs-anki-elisp--browser-search)
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
+    ("note_update" . emacs-anki-elisp--note-update)
     ("stats_report" . emacs-anki-elisp--stats-report)
     ("study_answer" . emacs-anki-elisp--study-answer)
     ("study_next" . emacs-anki-elisp--study-next)

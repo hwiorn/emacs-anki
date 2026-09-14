@@ -31,3 +31,31 @@ entity NativeNote refuses-a-field-the-notetype-lacks: an edit names a field the 
 entity NativeNote refuses-a-tag-it-cannot-store: a tag contains a space → it is refused, because tags are stored space separated and one with a space in it is two tags nobody asked for
 
 entity NativeNote leaves-nothing-half-written: an edit fails partway → the note's fields, its tags and its cards are all as they were before it began
+
+# --- validated 2026-09-14 ----------------------------------------------------
+#
+# With EMACS_ANKI_REQUIRE_INTEROP set, so a missing Anki fails rather than
+# skips.
+#
+# ✓ writes-the-fields-it-was-given        an-edit-changes-what-it-names
+# ✓ writes-tags-only-when-asked           tags-left-out-are-left-alone,
+#                                         tags-given-replace-what-was-there
+# ✓ marks-the-note-unsent                 an-edit-is-marked-unsent
+# ✓ derives-the-sort-field-as-anki-does   an-edit-refiles-the-note,
+#                                         the-checksum-is-the-one-anki-stored,
+#                                         every-field-strips-as-anki-did,
+#                                         anki-finds-nothing-to-repair
+# ✓ generates-the-cards-the-note-now-needs  an-edit-generates-the-card-it-earns,
+#                                         anki-finds-nothing-to-repair
+# ✓ leaves-cards-it-can-no-longer-explain  an-edit-leaves-a-card-it-can-no-longer-explain
+# ✓ puts-a-new-card-where-its-siblings-are an-edit-generates-the-card-it-earns
+# ✓ refuses-a-note-it-does-not-hold        a-note-it-does-not-hold-is-refused
+# ✓ refuses-a-field-the-notetype-lacks     a-field-the-notetype-lacks-is-refused
+# ✓ refuses-a-tag-it-cannot-store          a-tag-with-a-space-is-refused
+# ✓ leaves-nothing-half-written            a-failure-leaves-the-note-alone
+#
+# `derives-the-sort-field-as-anki-does' is the rule with the most behind it,
+# because it is the one that was wrong and the one nothing would have
+# reported.  Its last witness is Anki's own database check finding nothing to
+# repair -- and that witness was checked by mutation: break the derivation and
+# the check repairs it, and the test fails.
