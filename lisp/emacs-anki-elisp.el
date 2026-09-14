@@ -19,6 +19,7 @@
 (require 'emacs-anki-backend)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-queue)
+(require 'emacs-anki-elisp-sync-collect)
 (require 'emacs-anki-elisp-render)
 (require 'emacs-anki-elisp-sched)
 (require 'emacs-anki-elisp-study)
@@ -260,23 +261,42 @@ collection that is neither the one that was here nor the one over there."
                                            "select usn from col"))
                       0))
          (server-usn (or (alist-get 'usn meta) 0))
+         ;; Whose configuration wins.  Hardcoded false while this backend
+         ;; could only download; now it is the question it always was.
+         (newer (> (or (nth 0 (emacs-anki-elisp--local-stamps)) 0)
+                   (or (alist-get 'mod meta) 0)))
          (pulled 0)
+         (sent 0)
          ;; Everything the server has, fetched before the collection is opened
          ;; for writing.  A request made inside the transaction is time the
          ;; collection is locked against everything else, and how many chunk
          ;; requests there are is the server's decision rather than this
          ;; side's.  Only the sanity check and `finish' have to stay inside,
          ;; because the counts they carry are of the applied state.
-         (graves (emacs-anki-elisp-sync-start key session min-usn))
-         (changes (progn
-                    ;; Nothing of ours to send -- this backend deletes nothing
-                    ;; -- but the step is still made, because skipping one is
-                    ;; how a protocol stops matching the one on the other end.
-                    (emacs-anki-elisp-sync-send-graves
-                     key session '((cards . []) (notes . []) (decks . [])))
-                    (emacs-anki-elisp-sync-exchange-changes key session)))
-         (chunks (emacs-anki-elisp-sync-chunks key session)))
-    (emacs-anki-elisp-sync-send-chunk key session '((done . t)))
+         (graves (emacs-anki-elisp-sync-start key session min-usn newer))
+         (changes
+          (progn
+            ;; Skipped entirely when there is nothing to delete, which is what
+            ;; a real client does: it goes straight from `start' to
+            ;; `applyChanges'.
+            (when (emacs-anki-elisp-sync-collect-pending-graves-p db)
+              (emacs-anki-elisp-sync-send-graves
+               key session (emacs-anki-elisp-sync-collect-graves db)))
+            (emacs-anki-elisp-sync-exchange-changes
+             key session
+             (emacs-anki-elisp-sync-collect-changes db server-usn :newer newer))))
+         (chunks (emacs-anki-elisp-sync-chunks key session))
+         ;; Collected after the server's deletions are known, and excluding
+         ;; them: uploading a row the server has just deleted would put it
+         ;; back, and the two sides would then disagree about a row that does
+         ;; not exist.
+         (ours (emacs-anki-elisp-sync-collect-chunks
+                db server-usn :excluding graves :always t)))
+    (dolist (chunk ours)
+      (cl-incf sent (+ (length (alist-get 'cards chunk))
+                       (length (alist-get 'notes chunk))
+                       (length (alist-get 'revlog chunk))))
+      (emacs-anki-elisp-sync-send-chunk key session chunk))
     (emacs-anki-elisp-sync-apply-transaction
      db
      (lambda ()
@@ -292,11 +312,15 @@ collection that is neither the one that was here nor the one over there."
          (cl-incf pulled (+ (length (alist-get 'cards chunk))
                             (length (alist-get 'notes chunk))
                             (length (alist-get 'revlog chunk)))))
+       ;; After the server's rows, so a row it sent back is not stamped as
+       ;; ours, and before the sanity check, so the counts are of the state
+       ;; both sides now believe in.
+       (emacs-anki-elisp-sync-apply-stamp-uploaded db server-usn)
        (emacs-anki-elisp-sync-sanity-check
         key session (emacs-anki-elisp-sync-apply-counts db))
        (emacs-anki-elisp-sync-apply-finish
         db (emacs-anki-elisp-sync-finish key session) server-usn)))
-    `((status . "synced") (rows . ,pulled))))
+    `((status . "synced") (rows . ,pulled) (sent . ,sent))))
 
 (defun emacs-anki-elisp--sync-run (args)
   "Answer `sync_run' for ARGS.
@@ -306,22 +330,6 @@ it cannot serve rather than doing something close to them.  An incremental
 sync approximated by a full download would discard whatever the user changed
 locally, which is the opposite of what they asked for."
   (emacs-anki-elisp-sync--assert-endpoint-usable)
-  ;; Before the credentials are used, not after: a sync that must refuse
-  ;; should not have sent anything first.
-  ;;
-  ;; Asked of every collection that exists, not only of one with content.  A
-  ;; collection whose cards and notes were all deleted here holds nothing but
-  ;; deletions -- which counted as empty, skipped this, and synced them away.
-  (let ((pending (and (emacs-anki-elisp--collection-exists-p)
-                      (emacs-anki-elisp--pending-local-changes-p))))
-    (when pending
-      ;; Deliberately not "sync with Anki first": this backend is for people
-      ;; who cannot install Anki, so that is advice they cannot take, and it
-      ;; describes the wrong problem.  Nothing is lost -- the reviews are on
-      ;; disk -- and what is missing is the upload half of sync.
-      (signal 'emacs-anki-sync-failed
-              (list (format "%d row%s here have not reached a server, and the pure Emacs backend cannot upload yet.  Syncing now would mark them as sent and strand them, so it stops instead.  Your reviews are safe in the collection file; they stay there until uploading is implemented"
-                            pending (if (= pending 1) "" "s"))))))
   (let* ((key (emacs-anki-elisp-sync-with-credentials
                 (emacs-anki-elisp-sync-login (or (alist-get 'email args) "")
                                              (or (alist-get 'password args) ""))))
@@ -334,6 +342,26 @@ locally, which is the opposite of what they asked for."
     (pcase decision
       ('no-changes `((status . "no-changes")))
       ('full-download
+       ;; An incremental sync carries local changes now.  A download does not
+       ;; -- it replaces the file, and rows that reached nobody go with it --
+       ;; so the guard that once refused every sync lives here, on the one
+       ;; path where it is still true.
+       ;;
+       ;; This is not a theoretical case.  A collection whose cards and notes
+       ;; were all deleted here holds nothing but deletions, counts as empty,
+       ;; and is therefore exactly the collection a download is offered for.
+       ;; Asked only of a collection that exists.  The first sync of an
+       ;; install that holds nothing is a download too, and there is no file
+       ;; to have unsent rows in.
+       (let ((pending (and (emacs-anki-elisp--collection-exists-p)
+                           (emacs-anki-elisp--pending-local-changes-p))))
+         (when pending
+           (signal 'emacs-anki-sync-failed
+                   (list (format "%d row%s here have not reached a server, and \
+taking the server's copy would replace the file they are in.  Sync \
+incrementally first, which sends them; a download is only safe once nothing \
+is waiting"
+                                 pending (if (= pending 1) "" "s"))))))
        ;; Release the handle first: the file is about to be replaced under it.
        (emacs-anki-elisp-close)
        (emacs-anki-elisp-sync-download key session

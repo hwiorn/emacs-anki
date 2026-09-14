@@ -789,33 +789,12 @@ between a sync that is safe and one that strands work."
               (emacs-anki-elisp-close))))
       (delete-directory dir t))))
 
-(ert-deftest emacs-anki-elisp-test-sync-refuses-to-strand-local-changes ()
-  "A sync that cannot carry local changes refuses before contacting anyone.
-
-Finishing would record those rows as synced when nothing sent them, putting
-them beyond the reach of every later sync.  There is no write path in this
-backend yet, so this cannot happen today -- which is exactly why the guard is
-written now, while it is cheap and while the reason is still visible."
-  (let* ((dir (make-temp-file "emacs-anki-pending" t))
-         (path (expand-file-name "collection.anki2" dir))
-         (sent nil))
-    (unwind-protect
-        (progn
-          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
-          (let ((db (sqlite-open path)))
-            (sqlite-execute db "update notes set usn = -1")
-            (sqlite-close db))
-          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
-                (emacs-anki-collection-path path)
-                (emacs-anki-elisp--db nil)
-                (emacs-anki-elisp-sync--transport
-                 (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
-            (let ((err (should-error (emacs-anki-elisp-dispatch
-                                      "sync_run" '((email . "a@b.c") (password . "pw")))
-                                     :type 'emacs-anki-sync-failed)))
-              (should (string-match-p "cannot upload" (format "%s" err))))
-            (should-not sent)))
-      (delete-directory dir t))))
+;; `sync-refuses-to-strand-local-changes' lived here.  It asserted that every
+;; sync refuses while anything is unsent, which was right while this backend
+;; could only download and is wrong now that it can send.  The rule it pinned
+;; is superseded in docs/requirements/2026-09-14-sync-upload.allium, and the
+;; half of it that survives -- a download still discards -- is pinned by
+;; `a-download-that-would-discard-still-refuses' below.
 
 (defun emacs-anki-elisp-test--incremental-transport (&optional chunks bad-sanity)
   "Return a transport that plays a whole incremental exchange.
@@ -1022,68 +1001,38 @@ sync.  They are collected first; the transaction covers applying them."
               (sqlite-close db))))
       (delete-directory dir t))))
 
-(ert-deftest emacs-anki-elisp-test-deletions-alone-still-block-a-sync ()
-  "A collection holding only unsent deletions is still not safe to sync.
+(ert-deftest emacs-anki-elisp-test-deletions-alone-are-still-not-nothing ()
+  "A collection holding only unsent deletions is still not safe to download.
 
-The guard ran only when the collection was not empty, and emptiness counted
-cards, notes and review history -- not deletions.  So a collection whose
-content had all been deleted locally read as empty, skipped the guard, and
-synced those deletions away."
+Emptiness counts cards, notes and review history -- not deletions -- so a
+collection whose content was all deleted locally reads as empty and is
+offered a full download.  The deletions would go with the file.
+
+This began as a test that such a collection could not be synced at all.  An
+incremental sync carries deletions now; a download still discards them, so
+that is where the refusal stayed."
   (let* ((dir (make-temp-file "emacs-anki-graves" t))
-         (path (expand-file-name "collection.anki2" dir))
-         (sent nil))
+         (path (expand-file-name "collection.anki2" dir)))
     (unwind-protect
         (progn
           (emacs-anki-elisp-test--write-collection path)
           (let ((db (sqlite-open path)))
-            (sqlite-execute db "insert into graves values (-1, 123, 0)")
+            (sqlite-execute db "insert into graves (usn, oid, type) values (-1, 123, 0)")
             (sqlite-close db))
-          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
-                (emacs-anki-collection-path path)
-                (emacs-anki-elisp--db nil)
-                (emacs-anki-elisp-sync--transport
-                 (lambda (&rest _) (setq sent t) (cons 200 "{}"))))
-            (let ((err (should-error (emacs-anki-elisp-dispatch
-                                      "sync_run" '((email . "a@b.c") (password . "pw")))
-                                     :type 'emacs-anki-sync-failed)))
-              (should (string-match-p "cannot upload" (format "%s" err))))
-            (should-not sent)
-            (emacs-anki-elisp-close)))
+          (let ((emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (unwind-protect
+                (progn
+                  (should (emacs-anki-elisp--collection-empty-p))
+                  (should (= (emacs-anki-elisp--pending-local-changes-p) 1)))
+              (emacs-anki-elisp-close))))
       (delete-directory dir t))))
 
-(ert-deftest emacs-anki-elisp-test-the-sync-refusal-accounts-for-studying ()
-  "The refusal says what is waiting and does not send the user to Anki.
-
-Studying here is what now creates unsent rows, and this backend exists for
-people who cannot install Anki.  Telling them to sync with Anki first is
-advice they cannot take, and it hides the real state: their reviews are on
-disk and safe, and what is missing is the upload half of sync."
-  (let ((path (emacs-anki-elisp-test--write-collection
-               (make-temp-file "emacs-anki-pending" nil ".anki2")
-               :cards 2 :notes 1)))
-    (should (stringp path))
-    (unwind-protect
-        (let ((emacs-anki-elisp--db nil)
-              (emacs-anki-collection-path path))
-          (unwind-protect
-              (progn
-                (sqlite-execute (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
-                                "update cards set usn = -1")
-                ;; Past the AnkiWeb gate, which refuses earlier and for a
-                ;; different reason; this test is about the refusal that
-                ;; follows it.
-                (setq emacs-anki-sync-ankiweb-verified t)
-                (let* ((err (should-error
-                             (emacs-anki-elisp-dispatch
-                              "sync_run" '((email . "a@b.c") (password . "x")))
-                             :type 'emacs-anki-sync-failed))
-                       (message (format "%s" (cdr err))))
-                  (setq emacs-anki-sync-ankiweb-verified nil)
-                  (should (string-match-p "2" message))
-                  (should (string-match-p "upload" message))
-                  (should-not (string-match-p "with Anki first" message))))
-            (emacs-anki-elisp-close)))
-      (when (file-exists-p path) (delete-file path)))))
+;; `the-sync-refusal-accounts-for-studying' lived here.  It pinned the wording
+;; of a refusal that no longer happens: a collection with unsent rows is now
+;; synced rather than refused.  What it was really about -- that studying
+;; must not leave the collection stranded -- is pinned by
+;; `incremental-sync-sends-what-has-not-been-sent'.
 
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here
