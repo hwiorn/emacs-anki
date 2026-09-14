@@ -1,0 +1,20 @@
+# Image Occlusion in a terminal
+
+# Image Occlusion was built for a graphical frame and said so nowhere in code.
+# These rules are about what a terminal user gets instead: a card they can
+# still study, a refusal that tells them the truth, and the text route to
+# authoring that already existed.
+
+entity ImageOcclusion studies-in-a-terminal: an occlusion card is shown in a frame that cannot display images → it is shown as text naming the image, which card of how many, and the mode, with the back's notes on the back, rather than as an image the frame cannot draw
+
+entity ImageOcclusion still-draws-where-it-can: an occlusion card is shown in a frame that can display images → the masks are composited onto the image as before, so the terminal fallback is not bought by losing the picture everywhere
+
+entity ImageOcclusion asks-about-the-frame-not-the-build: whether images can be shown is decided by the frame being used, because an Emacs built to draw SVG can still be running in a terminal
+
+entity MaskEditor refuses-a-frame-it-cannot-draw-in: the mask editor is opened in a frame that cannot display images → it refuses, saying the frame cannot show images and naming the org masks block as the way to author in a terminal, rather than failing with an internal error
+
+entity MaskEditor advertises-the-keys-it-binds: the editor's header names a key → that key does what the header says
+
+entity OcclusionCreate offers-the-text-route: an occlusion is created in a frame that cannot display images from an org buffer → an org heading for the chosen image is inserted with an empty masks block, and the user is told what to write in it
+
+entity OcclusionCreate names-the-route-outside-org: an occlusion is created in a frame that cannot display images from outside org → it is refused, and the refusal names the org masks block, because there is no drawing surface and no heading to put one in
