@@ -91,14 +91,37 @@ column, Anki:
 | `['with space']` | `' space with '` |
 | `['a\tb']` | `' ab '` |
 | `['zebra', 'apple', 'mango']` | `' apple mango zebra '` |
+| `['::a']` | `' blank::a '` |
+| `['x::::y']` | `' x::blank::y '` |
+| `['MARKED']`, with `marked` registered | `' marked '` |
 | `['b', 'A', 'c']` | `' A b c '` |
 | `['10', '2', '1']` | `' 1 10 2 '` |
 
 Read off that table: **a tag containing a space becomes two tags**, duplicates
 collapse, the comparison for both deduplication and ordering is
-case-insensitive while the stored spelling is the one first seen, a tab is
-**deleted** rather than split on, and the sort is lexicographic on strings
-(`1 10 2`, not `1 2 10`). `parent::child` survives intact.
+case-insensitive, a tab is **deleted** rather than split on, the sort is
+lexicographic on strings (`1 10 2`, not `1 2 10`), and a nameless step in a
+hierarchical tag is filled with the literal word `blank`.
+
+**The stored spelling is the one the collection already holds**, not the one
+first seen in the call. That distinction was missed on the first pass and is
+the one that matters: with `marked` registered, a note tagged `MARKED` stores
+` marked `. Only a tag the collection has never seen keeps what the caller
+wrote, and then the first spelling in the call wins. The match is on the whole
+tag -- `jp::core` being registered leaves `JP::Other` alone.
+
+It matters beyond capitalisation because the register is what the upload
+sends: writing the caller's spelling puts a second spelling of an existing tag
+on the server as a separate tag, and `marked` and `leech` are Anki's own.
+
+Splitting and stripping were measured a code point at a time. **U+0020 and
+U+3000 are the only two that separate.** Everything from **U+0000 to U+001F,
+and U+007F, is removed** -- not split on, removed. The C1 controls, the
+no-break space and the em space are all kept inside the tag, so this is not
+the Unicode whitespace or control property; it is the ASCII controls and
+delete. (U+2000 came back as U+2002, which is NFC normalisation rather than
+tag handling; Anki normalises text this backend does not, and that is logged
+as a gap rather than fixed here.)
 
 `update_note` applies the same rewriting, so this is one rule for both paths --
 which means the note-editing code already shipped is wrong about tags, and
