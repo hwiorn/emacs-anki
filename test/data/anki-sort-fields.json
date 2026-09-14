@@ -1,0 +1,247 @@
+[
+ {
+  "field": "plain",
+  "sfld": "plain",
+  "csum": 1757703812
+ },
+ {
+  "field": "<b>b</b>",
+  "sfld": "b",
+  "csum": 3923189598
+ },
+ {
+  "field": "<i>i</i><u>u</u>",
+  "sfld": "iu",
+  "csum": 1701192755
+ },
+ {
+  "field": "a<br>b<br/>c",
+  "sfld": "abc",
+  "csum": 2845392438
+ },
+ {
+  "field": "<p>p</p>",
+  "sfld": "p",
+  "csum": 1366005635
+ },
+ {
+  "field": "<img src=\"a.png\">",
+  "sfld": " a.png ",
+  "csum": 3341441178
+ },
+ {
+  "field": "<img src='b.jpg'>",
+  "sfld": " b.jpg ",
+  "csum": 1040263686
+ },
+ {
+  "field": "<img src=c.gif>",
+  "sfld": " c.gif ",
+  "csum": 900076949
+ },
+ {
+  "field": "<img alt=\"x\" src=\"d.png\" width=\"10\">",
+  "sfld": " d.png ",
+  "csum": 1020358907
+ },
+ {
+  "field": "<object data=\"e.swf\"></object>",
+  "sfld": " e.swf ",
+  "csum": 2231249547
+ },
+ {
+  "field": "[sound:s.mp3]",
+  "sfld": "[sound:s.mp3]",
+  "csum": 2575032939
+ },
+ {
+  "field": "text [sound:s.mp3] more",
+  "sfld": "text [sound:s.mp3] more",
+  "csum": 3671012282
+ },
+ {
+  "field": "&amp;",
+  "sfld": "&",
+  "csum": 2085434232
+ },
+ {
+  "field": "&lt;&gt;",
+  "sfld": "<>",
+  "csum": 3542552453
+ },
+ {
+  "field": "&nbsp;",
+  "sfld": " ",
+  "csum": 3092826920
+ },
+ {
+  "field": "&quot;",
+  "sfld": "\"",
+  "csum": 718168769
+ },
+ {
+  "field": "&apos;",
+  "sfld": "&apos;",
+  "csum": 2505186717
+ },
+ {
+  "field": "&#65;",
+  "sfld": "A",
+  "csum": 1842171106
+ },
+ {
+  "field": "&#x41;",
+  "sfld": "A",
+  "csum": 1842171106
+ },
+ {
+  "field": "&#160;",
+  "sfld": " ",
+  "csum": 3092826920
+ },
+ {
+  "field": "&amp;amp;",
+  "sfld": "&amp;",
+  "csum": 1425446817
+ },
+ {
+  "field": "&unknown;",
+  "sfld": "&unknown;",
+  "csum": 346115698
+ },
+ {
+  "field": "a & b",
+  "sfld": "a & b",
+  "csum": 2463288064
+ },
+ {
+  "field": "<style>x{}</style>after",
+  "sfld": "after",
+  "csum": 1079576265
+ },
+ {
+  "field": "<script>y()</script>after",
+  "sfld": "after",
+  "csum": 1079576265
+ },
+ {
+  "field": "<!--c-->after",
+  "sfld": "after",
+  "csum": 1079576265
+ },
+ {
+  "field": "<div class='a'>t</div>",
+  "sfld": "t",
+  "csum": 2398979835
+ },
+ {
+  "field": "<span style='color:red'>s</span>",
+  "sfld": "s",
+  "csum": 2700167434
+ },
+ {
+  "field": "<b class='a>b'>t</b>",
+  "sfld": "b'>t",
+  "csum": 1129032640
+ },
+ {
+  "field": "<a href='http://x/?a=1&b=2'>link</a>",
+  "sfld": "link",
+  "csum": 1326097709
+ },
+ {
+  "field": "한글",
+  "sfld": "한글",
+  "csum": 3729854177
+ },
+ {
+  "field": "日本語 <b>太字</b>",
+  "sfld": "日本語 太字",
+  "csum": 4163033328
+ },
+ {
+  "field": "emoji 😀 <i>x</i>",
+  "sfld": "emoji 😀 x",
+  "csum": 2856166696
+ },
+ {
+  "field": "  spaced  ",
+  "sfld": "  spaced  ",
+  "csum": 1457908487
+ },
+ {
+  "field": "\n newline \n",
+  "sfld": "\n newline \n",
+  "csum": 309594880
+ },
+ {
+  "field": "\ttab\t",
+  "sfld": "\ttab\t",
+  "csum": 553370169
+ },
+ {
+  "field": "",
+  "sfld": "",
+  "csum": 3661210606
+ },
+ {
+  "field": "<br>",
+  "sfld": "",
+  "csum": 3661210606
+ },
+ {
+  "field": "<div></div>",
+  "sfld": "",
+  "csum": 3661210606
+ },
+ {
+  "field": "<b></b>",
+  "sfld": "",
+  "csum": 3661210606
+ },
+ {
+  "field": "nested <b>bo<i>ld</i></b> end",
+  "sfld": "nested bold end",
+  "csum": 1263756461
+ },
+ {
+  "field": "<img src=\"dir/sub file.png\"> and <img src=\"two.png\">",
+  "sfld": " dir/sub file.png  and  two.png ",
+  "csum": 1117851692
+ },
+ {
+  "field": "unclosed <b>bold",
+  "sfld": "unclosed bold",
+  "csum": 3611386601
+ },
+ {
+  "field": "</b>orphan",
+  "sfld": "orphan",
+  "csum": 353136810
+ },
+ {
+  "field": "<>",
+  "sfld": "",
+  "csum": 3661210606
+ },
+ {
+  "field": "<<>>",
+  "sfld": ">",
+  "csum": 152274366
+ },
+ {
+  "field": "100% > 50%",
+  "sfld": "100% > 50%",
+  "csum": 3012095778
+ },
+ {
+  "field": "a<b",
+  "sfld": "a<b",
+  "csum": 3127307912
+ },
+ {
+  "field": "x>y",
+  "sfld": "x>y",
+  "csum": 3032470022
+ }
+]
