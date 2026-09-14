@@ -1034,6 +1034,21 @@ Opens the mask editor.  On finish, creates cards or org heading."
          (origin-marker (copy-marker (point))))
     (unless (file-exists-p image-path)
       (user-error "Image file not found: %s" image-path))
+    (if (not (emacs-anki-io--can-show-images-p))
+        ;; No drawing surface.  The org masks block is the one way to author an
+        ;; occlusion without one, and it already exports -- so offer it rather
+        ;; than opening an editor that cannot draw here.
+        (if (not in-org)
+            (user-error "%s" (concat "This frame cannot show images, so masks "
+                                     "cannot be drawn.  Run this from an org "
+                                     "buffer to get a heading with a "
+                                     "#+begin_io_masks block to write them in"))
+          (emacs-anki-io--insert-org-heading image-path nil
+                                             emacs-anki-io-default-mode)
+          (message "%s" (concat "No drawing surface here: write each mask in the "
+                                "#+begin_io_masks block, one per line, e.g. "
+                                "(:id 1 :type rect :x 10 :y 20 :width 30 :height 40) "
+                                "in image pixels")))
     (emacs-anki-io-editor-open
      image-path nil emacs-anki-io-default-mode
      (lambda (masks mode)
@@ -1044,7 +1059,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
          (emacs-anki-io--create-cards-direct image-path masks mode))
        ;; Return focus to original buffer
        (when (buffer-live-p origin-buffer)
-         (pop-to-buffer origin-buffer))))))
+         (pop-to-buffer origin-buffer)))))))
 
 (defun emacs-anki-io--insert-org-heading (image-path masks mode)
   "Insert an org heading with IO metadata for IMAGE-PATH, MASKS, MODE."

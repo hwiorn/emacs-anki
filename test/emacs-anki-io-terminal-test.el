@@ -171,5 +171,58 @@ pressing what the screen said did nothing."
     (dolist (key keys)
       (should (commandp (lookup-key emacs-anki-io-editor-mode-map (kbd key)))))))
 
+;;; Creating an occlusion without a drawing surface
+
+(ert-deftest emacs-anki-io-terminal-test-create-offers-the-text-route ()
+  "In a terminal org buffer, create inserts a heading with an empty masks block.
+
+It must not open the editor, which cannot draw here."
+  (emacs-anki-io-terminal-test--with-image dir
+    (let ((image (expand-file-name "io.png" dir)))
+      (with-temp-buffer
+        (org-mode)
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) image))
+                  ((symbol-function 'emacs-anki-io-editor-open)
+                   (lambda (&rest _) (error "The editor must not open in a terminal"))))
+          (emacs-anki-image-occlusion-create))
+        (let ((text (buffer-string)))
+          (should (string-search (format ":ANKI_IO_IMAGE: %s" image) text))
+          (should (string-search "#+begin_io_masks" text))
+          (should (string-search "#+end_io_masks" text)))))))
+
+(ert-deftest emacs-anki-io-terminal-test-the-text-route-is-real ()
+  "A mask written into the inserted block is what the exporter reads back.
+
+A heading that looks right and is not read would be a message dressed as a
+feature."
+  (emacs-anki-io-terminal-test--with-image dir
+    (let ((image (expand-file-name "io.png" dir)))
+      (with-temp-buffer
+        (org-mode)
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) image)))
+          (emacs-anki-image-occlusion-create))
+        (goto-char (point-min))
+        (re-search-forward "^#\\+begin_io_masks\n")
+        (insert "(:id 1 :type rect :x 10 :y 20 :width 30 :height 40)\n")
+        (goto-char (point-min))
+        (re-search-forward "^\\* ")
+        (let ((masks (emacs-anki-io--parse-org-masks-block
+                      (emacs-anki-io--read-org-masks-block))))
+          (should (equal (length masks) 1))
+          (should (eq (plist-get (car masks) :type) 'rect))
+          (should (equal (plist-get (car masks) :width) 30)))))))
+
+(ert-deftest emacs-anki-io-terminal-test-create-names-the-route-outside-org ()
+  "Outside org, create refuses in a terminal and names the masks block."
+  (emacs-anki-io-terminal-test--with-image dir
+    (let ((image (expand-file-name "io.png" dir)))
+      (with-temp-buffer
+        (fundamental-mode)
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) image)))
+          (let ((err (should-error (emacs-anki-image-occlusion-create)
+                                   :type 'user-error)))
+            (should (string-search "begin_io_masks" (error-message-string err)))))
+        (should (equal (buffer-string) ""))))))
+
 (provide 'emacs-anki-io-terminal-test)
 ;;; emacs-anki-io-terminal-test.el ends here
