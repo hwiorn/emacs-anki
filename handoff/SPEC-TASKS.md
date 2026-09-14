@@ -10,14 +10,14 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
 > Plan: `docs/plans/2026-09-14-note-editing-plan.md` ·
 > Measurement: `docs/research/2026-09-14-editing-a-note.md`
 
-- 🔁 **NOTE-EDIT-1** Implementation complete and remediated; **not done** until
+- 🏗 **NOTE-EDIT-1** Implementation complete and remediated; **not done** until
   re-reviewed. Six planned tasks delivered across
   `1985c67..a639f49`: `emacs-anki-elisp-html.el` (Anki's own stripping, 49/49
   against a captured corpus), the shared sort-field and checksum derivation
   with the sync path corrected to use it, `note-wanted-ordinals` (`req` plus
   cloze markers), `note-update`, the `note_update` handler, and an interop
   test whose claim is that Anki's database check finds nothing to repair.
-- 🔁 **NOTE-EDIT-1-REVIEW** Three-lens review returned **REQUEST
+- ⚠️ **NOTE-EDIT-1-REVIEW** Three-lens review returned **REQUEST
   CHANGES** from all three lenses. CEO: two documentation drifts and a review
   gate that let the headline evidence skip. EM: five of the six in-tree
   callers could not use the feature, and the refusal misnamed the cause. RM:
