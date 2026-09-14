@@ -600,8 +600,9 @@ returned cons; the transport is the cdr."
   "`start\\=' names the update number to start from and who is newer.
 
 Measured from a real client: {\"minUsn\":2,\"lnewer\":false,\"graves\":null}.
-`lnewer\\=' decides whose configuration wins, and this backend has none of its
-own to offer."
+`lnewer\\=' decides whose configuration wins.  `graves\\=' stays null in both
+directions -- deletions travel in the step after this one, and a client with
+two of them pending still sent null here."
   (let* ((rec (emacs-anki-elisp-sync-test--recording
                '(("start" . "{\"cards\":[1],\"decks\":[2],\"notes\":[3]}"))))
          (emacs-anki-elisp-sync--transport (cdr rec)))
@@ -615,6 +616,17 @@ own to offer."
       (should (string-match-p "\"lnewer\":false" wire))
       (should (string-match-p "\"graves\":null" wire)))))
 
+(ert-deftest emacs-anki-elisp-sync-test-start-can-say-this-side-is-newer ()
+  "`lnewer\\=' goes out true when this collection is the newer one.
+
+It was hardcoded false while the backend could only download.  A client with
+local changes sends true, and `applyChanges\\=' then carries its configuration
+as well."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording '(("start" . "{}"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (emacs-anki-elisp-sync-start "K" "S" 7 t)
+    (should (string-match-p "\"lnewer\":true" (cdr (car (funcall (car rec))))))))
+
 (ert-deftest emacs-anki-elisp-sync-test-apply-graves-wraps-and-tolerates-null ()
   "`applyGraves\\=' wraps its payload and accepts the server's bare null reply."
   (let* ((rec (emacs-anki-elisp-sync-test--recording '(("applyGraves" . "null"))))
@@ -625,10 +637,9 @@ own to offer."
       (should (assq 'chunk sent)))))
 
 (ert-deftest emacs-anki-elisp-sync-test-apply-changes-offers-nothing-of-its-own ()
-  "`applyChanges\\=' sends empty collections and no `conf\\=' or `crt\\='.
+  "`applyChanges\\=' with nothing to offer sends empties and no `conf\\=' or `crt\\='.
 
-Those two travel only from whichever side is newer, and this backend is never
-the newer side: it has no way to change a collection except by being told to."
+Those two travel only from whichever side is newer."
   (let* ((rec (emacs-anki-elisp-sync-test--recording
                '(("applyChanges" . "{\"models\":[],\"decks\":[[],[]],\"tags\":[\"t\"]}"))))
          (emacs-anki-elisp-sync--transport (cdr rec)))
@@ -640,6 +651,35 @@ the newer side: it has no way to change a collection except by being told to."
       (should changes)
       (should-not (assq 'conf changes))
       (should-not (assq 'crt changes)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-apply-changes-carries-what-it-is-given ()
+  "`applyChanges\\=' sends the payload it was handed, `conf\\=' and `crt\\=' included."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording
+               '(("applyChanges" . "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (emacs-anki-elisp-sync-exchange-changes
+     "K" "S" '((models . []) (decks . [[] []]) (tags . ["korean"])
+               (conf . ((fsrs . t))) (crt . 1789326000)))
+    (let ((wire (cdr (car (funcall (car rec))))))
+      (should (string-match-p "\"tags\":\\[\"korean\"\\]" wire))
+      (should (string-match-p "\"crt\":1789326000" wire))
+      (should (string-match-p "\"fsrs\":true" wire)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-apply-chunk-carries-rows ()
+  "`applyChunk\\=' sends rows and `done\\=' in one object, as the capture shows.
+
+A chunk that is not the last says done false, so the server keeps listening."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording
+               '(("applyChunk" . "null") ("applyChunk" . "null"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (emacs-anki-elisp-sync-send-chunk
+     "K" "S" '((done . :false) (cards . [[1 2 3]])))
+    (emacs-anki-elisp-sync-send-chunk "K" "S" '((done . t)))
+    (let ((sent (mapcar #'cdr (funcall (car rec)))))
+      (should (string-match-p "\"done\":false" (nth 0 sent)))
+      (should (string-match-p "\"cards\":\\[\\[1,2,3\\]\\]" (nth 0 sent)))
+      (should (string-match-p "\"chunk\"" (nth 0 sent)))
+      (should (string-match-p "\"done\":true" (nth 1 sent))))))
 
 (ert-deftest emacs-anki-elisp-sync-test-chunk-request-is-padded ()
   "`chunk\\=' sends {\"_pad\":null}, which is what the real client sends.

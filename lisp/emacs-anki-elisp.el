@@ -276,7 +276,7 @@ collection that is neither the one that was here nor the one over there."
                      key session '((cards . []) (notes . []) (decks . [])))
                     (emacs-anki-elisp-sync-exchange-changes key session)))
          (chunks (emacs-anki-elisp-sync-chunks key session)))
-    (emacs-anki-elisp-sync-send-chunk-done key session)
+    (emacs-anki-elisp-sync-send-chunk key session '((done . t)))
     (emacs-anki-elisp-sync-apply-transaction
      db
      (lambda ()

@@ -488,19 +488,20 @@ Not \"{}\".  This is what the real client sends, and a shape the server does
 not expect is the kind of difference that surfaces as an unexplained failure
 halfway through a sync rather than at the start.")
 
-(defun emacs-anki-elisp-sync-start (host-key session-key min-usn)
+(defun emacs-anki-elisp-sync-start (host-key session-key min-usn &optional newer)
   "Begin the exchange from MIN-USN.  Return the deletions the server has.
 
 MIN-USN is the update number this collection last received; the server sends
-back what changed after it.
+back what changed after it.  NEWER says this collection is the newer of the
+two, which is what `lnewer' carries, and it decides whose configuration wins.
 
-`lnewer' is sent as false because it decides whose configuration wins, and
-this backend never has a newer one: it cannot change a collection except by
-being told to.  Claiming otherwise would push an empty configuration over the
-server's."
+`graves' is null in both directions.  Deletions travel in the step after this
+one: a client with two of them pending still sent null here."
   (emacs-anki-elisp-sync--post-json
    "start" `(("k" . ,host-key) ("s" . ,session-key))
-   (json-serialize `((minUsn . ,min-usn) (lnewer . :false) (graves . nil))
+   (json-serialize `((minUsn . ,min-usn)
+                     (lnewer . ,(if newer t :false))
+                     (graves . nil))
                    :null-object nil :false-object :false)))
 
 (defun emacs-anki-elisp-sync-send-graves (host-key session-key graves)
@@ -513,16 +514,19 @@ protocol stops matching the one on the other end."
    "applyGraves" `(("k" . ,host-key) ("s" . ,session-key))
    (json-serialize `((chunk . ,graves)) :null-object nil :false-object :false)))
 
-(defun emacs-anki-elisp-sync-exchange-changes (host-key session-key)
+(defun emacs-anki-elisp-sync-exchange-changes (host-key session-key &optional changes)
   "Exchange notetypes, decks and tags.  Return what the server sent.
 
-Nothing of this collection's own goes up: empty lists, and no `conf' or
-`crt', which travel only from whichever side declared itself newer."
+CHANGES is what this collection offers, already in the shape the protocol
+carries.  Nil offers nothing, which is what a collection with no local
+changes has.  `conf' and `crt' belong in CHANGES only when this side is the
+newer one; whoever builds it decides that, because it is the same judgement
+that sets `lnewer' in the step before."
   (emacs-anki-elisp-sync--post-json
    "applyChanges" `(("k" . ,host-key) ("s" . ,session-key))
-   (json-serialize `((changes . ((models . [])
-                                 (decks . [[] []])
-                                 (tags . []))))
+   (json-serialize `((changes . ,(or changes '((models . [])
+                                               (decks . [[] []])
+                                               (tags . [])))))
                    :null-object nil :false-object :false)
    ;; Faithful: what comes back is stored, so `false\=' has to survive as
    ;; `false\=' rather than collapsing into the same nil that means null.
@@ -568,14 +572,18 @@ has some -- so an absent key means none, not an error."
    "chunk" `(("k" . ,host-key) ("s" . ,session-key))
    emacs-anki-elisp-sync--empty-request))
 
-(defun emacs-anki-elisp-sync-send-chunk-done (host-key session-key)
-  "Tell the server this side has no chunks to send.
+(defun emacs-anki-elisp-sync-send-chunk (host-key session-key chunk)
+  "Send CHUNK, rows of this collection's own, to the server.
 
-One call saying `done', because there is no upload path here.  The server
-still expects to be told."
+CHUNK carries `done' and whatever rows it holds, in one object -- which is
+how the capture shows it, rather than as a separate acknowledgement.  Only
+the last chunk says done; the server keeps listening until then.
+
+A collection with nothing to send still makes one call saying done, because
+the server is waiting to be told."
   (emacs-anki-elisp-sync--post
    "applyChunk" `(("k" . ,host-key) ("s" . ,session-key))
-   (json-serialize '((chunk . ((done . t)))) :null-object nil :false-object :false)))
+   (json-serialize `((chunk . ,chunk)) :null-object nil :false-object :false)))
 
 (defun emacs-anki-elisp-sync-sanity-check (host-key session-key counts)
   "Ask the server whether COUNTS match its own.  Signal when they do not.
