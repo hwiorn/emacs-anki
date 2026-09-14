@@ -9,6 +9,8 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'subr-x)
+(require 'thingatpt)
 
 ;;; Generic interface
 
@@ -38,6 +40,29 @@
 
 (cl-defgeneric emacs-anki-ir-backend-split-points (backend)
   "Return list of split point positions.")
+
+(defun emacs-anki-ir-backend--term (text)
+  "Return TEXT as a term to look up, or nil when it is only whitespace.
+Newlines inside a selected phrase become single spaces, so a term that
+was wrapped across lines is still the phrase the reader selected."
+  (when text
+    (let ((trimmed (string-trim
+                    (replace-regexp-in-string "[ \t\n]+" " " text))))
+      (unless (string-empty-p trimmed) trimmed))))
+
+(cl-defgeneric emacs-anki-ir-backend-term-at-point (backend)
+  "Return the term BACKEND finds under point, or nil if there is none.
+
+An active region is the term when there is one, so a reader can look up a
+phrase; otherwise it is the word at point.
+
+Defined once for every backend rather than per format.  The only part that
+differs between a PDF page and an Org buffer is how a selection is read,
+and each backend already answers that through
+`emacs-anki-ir-backend-get-region-text'."
+  (emacs-anki-ir-backend--term
+   (or (emacs-anki-ir-backend-get-region-text backend)
+       (thing-at-point 'word t))))
 
 ;;; Registry
 

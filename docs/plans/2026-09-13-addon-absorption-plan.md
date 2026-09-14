@@ -179,10 +179,10 @@ GUI running.
 
 ## Task 9: Lookup while reading
 
-- [ ] Tests: a term present in the collection shows its notes without leaving the
+- [x] Tests: a term present in the collection shows its notes without leaving the
       reading buffer; a term absent from the collection says so, which is the answer.
-- [ ] Implement with `thing-at-point` over `browser_search`, working on every IR backend.
-- [ ] Commit `feat(ir): look up the term at point in the collection`
+- [x] Implement with `thing-at-point` over `browser_search`, working on every IR backend.
+- [x] Commit `feat(ir): look up the term at point in the collection`
 
 ## Task 10: Incremental cloze reveal
 

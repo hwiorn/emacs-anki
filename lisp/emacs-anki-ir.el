@@ -1104,6 +1104,94 @@ Shows org heading properties and card fields from session."
         (special-mode)))
     (pop-to-buffer buf)))
 
+;;; Lookup -- what the collection already holds about a term
+
+(defcustom emacs-anki-ir-lookup-limit 20
+  "How many notes a single lookup reports.
+A reader glancing aside from a page wants to know whether the term is
+already theirs, not to page through every card that mentions it."
+  :type 'integer :group 'emacs-anki-ir)
+
+(defconst emacs-anki-ir--lookup-buffer "*IR Lookup*"
+  "Buffer the answer to a lookup is shown in.")
+
+(defun emacs-anki-ir--lookup-query (term)
+  "Return the collection search query that finds notes holding TERM.
+
+TERM is quoted so its spaces stay inside one term: unquoted, a selected
+phrase becomes several independent terms joined with AND, which matches
+notes holding those words anywhere rather than the phrase.  A quote or
+backslash inside TERM is dropped, because either would close the quoting
+early and leave the query asking a question nobody typed."
+  (format "\"%s\"" (replace-regexp-in-string "[\"\\]" "" term)))
+
+(defun emacs-anki-ir--lookup-rows (term)
+  "Return the collection rows whose note text holds TERM.
+
+Goes to `emacs-anki--rpc' rather than `emacs-anki-ir--rpc': that wrapper
+turns a refused call into nil, and nil here already means the collection
+holds no such note.  Those are opposite answers, so a refusal is left to
+signal and reach the reader."
+  (let ((response (emacs-anki--rpc
+                   "browser_search"
+                   `((query . ,(emacs-anki-ir--lookup-query term))
+                     (offset . 0)
+                     (limit . ,emacs-anki-ir-lookup-limit))
+                   20)))
+    (alist-get 'rows response)))
+
+(defun emacs-anki-ir--lookup-report (term rows)
+  "Return the sentence the collection has to say about TERM given ROWS.
+An empty ROWS is an answer rather than a failure: learning that a term is
+new is what tells a reader to make a note of it."
+  (if rows
+      (format "[IR] %d note(s) hold \"%s\"" (length rows) term)
+    (format "[IR] Not in the collection: \"%s\"" term)))
+
+(defun emacs-anki-ir--lookup-render (term rows)
+  "Show ROWS as the collection's answer about TERM, and return the buffer.
+
+Displayed rather than popped to: a lookup that took the window would cost
+the reader the place they looked up from, which is the whole point of
+asking from inside the page."
+  (let ((buffer (get-buffer-create emacs-anki-ir--lookup-buffer)))
+    (with-current-buffer buffer
+      (special-mode)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (emacs-anki-ir--lookup-report term rows) "\n")
+        (insert (make-string 40 ?─) "\n\n")
+        (dolist (row rows)
+          (let ((front (format "%s" (or (alist-get 'front row) ""))))
+            (insert (format "  %s\n      %s\n"
+                            (replace-regexp-in-string "[ \t\n]+" " " front)
+                            (or (alist-get 'deck row) "")))))
+        (goto-char (point-min))))
+    (display-buffer buffer '(nil (inhibit-same-window . t)))
+    buffer))
+
+;;;###autoload
+(defun emacs-anki-ir-lookup (&optional term)
+  "Look up TERM in the collection without leaving the reading buffer.
+
+TERM defaults to the active region, or to the word at point, read through
+whichever IR backend serves this buffer.  Notes holding it are listed in
+another window; a term no note holds is reported outright, because that
+absence is the answer a reader came for.
+
+Returns the matching rows, or nil when the collection holds none."
+  (interactive)
+  (let* ((backend (or (emacs-anki-ir-backend--current)
+                      (user-error "No IR backend for %s" major-mode)))
+         (term (or term (emacs-anki-ir-backend-term-at-point backend))))
+    (unless term
+      (user-error "Nothing at point to look up"))
+    (let ((rows (emacs-anki-ir--lookup-rows term)))
+      (when rows
+        (emacs-anki-ir--lookup-render term rows))
+      (message "%s" (emacs-anki-ir--lookup-report term rows))
+      rows)))
+
 (defun emacs-anki-ir-next ()
   "Skip to next card without grading.
 The current card remains at its Anki due date (will reappear tomorrow)."
