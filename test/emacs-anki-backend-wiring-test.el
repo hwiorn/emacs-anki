@@ -360,5 +360,27 @@ still records what happened; the error still reaches the user."
       (with-current-buffer (emacs-anki--sync-buffer)
         (should (string-match-p "the server said no" (buffer-string)))))))
 
+(ert-deftest emacs-anki-backend-wiring-test-media-folder-follows-the-collection ()
+  "The media folder is named after the collection file, as Anki names it.
+
+Measured from Anki 26.8.1: `collection.anki2' gets `collection.media' and
+`mydeck.anki2' gets `mydeck.media'.  The frontend looked for
+`collection.media' whatever the collection was called, which is right only
+for the default name -- and media sync writes into the folder Anki would
+use, so for any other name the images arrive somewhere the cards never look."
+  (let ((dir (make-temp-file "emacs-anki-media-name" t)))
+    (unwind-protect
+        (dolist (case '(("collection.anki2" . "collection.media")
+                        ("mydeck.anki2" . "mydeck.media")))
+          (let* ((path (expand-file-name (car case) dir))
+                 (expected (expand-file-name (cdr case) dir)))
+            (make-directory expected t)
+            (with-temp-file path (insert "x"))
+            (let ((emacs-anki-collection-path path)
+                  (emacs-anki--collection-path-cache nil))
+              (should (equal (file-name-as-directory (emacs-anki--media-dir))
+                             (file-name-as-directory expected))))))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-backend-wiring-test)
 ;;; emacs-anki-backend-wiring-test.el ends here

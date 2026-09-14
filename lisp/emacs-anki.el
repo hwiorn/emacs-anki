@@ -1437,24 +1437,36 @@ a refresh lives -- and `header-line-format' is not, because
           (when (and (stringp path) (not (string-empty-p path)))
             (setq emacs-anki--collection-path-cache path))))))
 
+(defun emacs-anki--media-directory-for (collection-path)
+  "Return where COLLECTION-PATH\='s media lives, whether or not it exists.
+
+Named after the collection file, which is Anki\='s own rule: measured against
+Anki 26.8.1, `collection.anki2\=' gets `collection.media\=' and `mydeck.anki2\='
+gets `mydeck.media\='.  Assuming the first name is right only while the file
+is called that, and the pure Emacs backend writes media where Anki would --
+so under any other name the images would arrive somewhere the cards never
+look."
+  (when collection-path
+    (let* ((full (expand-file-name collection-path))
+           (base (file-name-sans-extension (file-name-nondirectory full))))
+      (expand-file-name (concat base ".media") (file-name-directory full)))))
+
 (defun emacs-anki--media-base-url ()
-  (let* ((collection-path (emacs-anki--effective-collection-path))
-         (collection-dir (and collection-path (file-name-directory (expand-file-name collection-path))))
-         (media-dir (and collection-dir (expand-file-name "collection.media" collection-dir))))
+  (let ((media-dir (emacs-anki--media-directory-for
+                    (emacs-anki--effective-collection-path))))
     (when (and media-dir (file-directory-p media-dir))
       (concat "file://" (file-name-as-directory media-dir)))))
 
 (defun emacs-anki--media-dir ()
-  (let* ((collection-path (emacs-anki--effective-collection-path))
-         (collection-dir (and collection-path (file-name-directory (expand-file-name collection-path))))
-         (media-dir (and collection-dir (expand-file-name "collection.media" collection-dir))))
+  (let ((media-dir (emacs-anki--media-directory-for
+                    (emacs-anki--effective-collection-path))))
     (when (and media-dir (file-directory-p media-dir))
       media-dir)))
 
 (defun emacs-anki--media-file-path (filename)
   (let ((media-dir (emacs-anki--media-dir)))
     (unless media-dir
-      (user-error "Could not locate collection.media directory"))
+      (user-error "Could not locate the collection's media directory"))
     (expand-file-name filename media-dir)))
 
 (defun emacs-anki--file-url-to-path (url)
