@@ -717,6 +717,27 @@ IS-BACK non-nil means answer side."
   (when (and html (string-match "src=[\"']\\([^\"']+\\)[\"']" html))
     (match-string 1 html)))
 
+(defun emacs-anki-io--field (fields name)
+  "Return the value of field NAME in FIELDS, or the empty string.
+
+FIELDS may key NAME by string or by symbol: an alist parsed from JSON has
+symbols, and the study code builds string-keyed ones.  The terminal fallback
+used to ask for symbols only, so a string-keyed card lost its header and
+every note on its back."
+  (or (alist-get name fields nil nil #'equal)
+      (alist-get (intern name) fields)
+      ""))
+
+(defun emacs-anki-io--can-show-images-p ()
+  "Return non-nil when the selected frame can show an occlusion image.
+
+Both halves are needed.  `image-type-available-p' says whether this Emacs was
+built to draw SVG; `display-graphic-p' says whether the frame in use can show
+an image at all.  An Emacs built with SVG support and run in a terminal
+answers yes to the first and no to the second -- and the IO code used to ask
+only the first, so a terminal was handed images it could not draw."
+  (and (display-graphic-p) (image-type-available-p 'svg)))
+
 (cl-defun emacs-anki-io--render-card (card is-back)
   "Render an Image Occlusion card as composited SVG image.
 Returns propertized string with image, or nil if rendering not possible."
@@ -783,13 +804,14 @@ Returns propertized string with image, or nil if rendering not possible."
           (let ((size (emacs-anki-io--image-dimensions image-path)))
             (setq img-width (or (and size (car size)) 800)
                   img-height (or (and size (cdr size)) 600))))
-        ;; Terminal fallback — only when SVG rendering is unavailable
-        (unless (image-type-available-p 'svg)
-          (let* ((header (or (alist-get 'Header fields) ""))
-                 (footer (or (alist-get 'Footer fields) ""))
-                 (back-extra (or (alist-get 'Back\ Extra fields) ""))
-                 (remarks (or (alist-get 'Remarks fields) ""))
-                 (sources (or (alist-get 'Sources fields) ""))
+        ;; Terminal fallback -- whenever this frame cannot show the image,
+        ;; which includes a terminal running an SVG-capable build.
+        (unless (emacs-anki-io--can-show-images-p)
+          (let* ((header (emacs-anki-io--field fields "Header"))
+                 (footer (emacs-anki-io--field fields "Footer"))
+                 (back-extra (emacs-anki-io--field fields "Back Extra"))
+                 (remarks (emacs-anki-io--field fields "Remarks"))
+                 (sources (emacs-anki-io--field fields "Sources"))
                  (parts nil))
             (when (not (string-empty-p header))
               (push (concat header "\n") parts))
