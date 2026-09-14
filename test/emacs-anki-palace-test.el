@@ -1,0 +1,193 @@
+;;; emacs-anki-palace-test.el --- Ordered loci and their bindings -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-09-13-addon-absorption.allium
+;;           (MemoryPalace orders-loci, MemoryPalace binds-one-item-per-locus)
+;; Plan:     docs/plans/2026-09-13-addon-absorption-plan.md (Task 11)
+;;
+;; A palace is a route, not a set.  Two measurements against Anki 26.08.1 say
+;; the collection will not keep that route for us:
+;;
+;;   * `find_notes' returns notes in creation order, and every field value is
+;;     a string -- so loci come back in whatever order they were made, and
+;;     "10" sorts before "2" if anything sorts them as text.
+;;   * `duplicate_or_empty' only looks at the first field, and it does not
+;;     block the add: two notes claiming the same locus were both stored.
+;;
+;; So both rules have to be kept here.  Order is restored by reading the index
+;; as a number, and one-item-per-locus is a refusal this code makes, because
+;; nothing underneath it makes that refusal.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(let ((root (file-name-directory (directory-file-name
+                                  (file-name-directory
+                                   (or load-file-name (buffer-file-name)))))))
+  (when (and root (file-directory-p (expand-file-name "lisp" root)))
+    (add-to-list 'load-path (expand-file-name "lisp" root))))
+(require 'emacs-anki-palace)
+
+(defun emacs-anki-palace-test--note (note-id index name &optional concept symbol)
+  "Return a note shaped like `browser_card' returns one.
+INDEX is a string, which is what Anki stores and hands back."
+  `((noteId . ,note-id)
+    (fields . ((LocusName . ,name)
+               (PalaceName . "Home")
+               (Setting . "the ground floor")
+               (LocusIndex . ,index)
+               (Concept . ,(or concept ""))
+               (Symbol . ,(or symbol ""))))))
+
+(defun emacs-anki-palace-test--palace ()
+  "Return a three-locus palace, handed over in the order Anki would.
+Creation order here is 10, 2, 1 -- the order the measurement produced."
+  (emacs-anki-palace-from-notes
+   (list (emacs-anki-palace-test--note 3 "10" "kitchen")
+         (emacs-anki-palace-test--note 2 "2" "hall" "T-cell lymphoma" "a knife")
+         (emacs-anki-palace-test--note 1 "1" "front door"))))
+
+;;; The note type
+
+(ert-deftest emacs-anki-palace-test-note-type-carries-the-order ()
+  "The note type has a place for the index, because the index is the palace.
+Without it the notes are a tag bundle that happens to share a name."
+  (let ((fields (alist-get 'fields (emacs-anki-palace-note-type-spec))))
+    (should (member "LocusIndex" fields))
+    (should (member "LocusName" fields))
+    (should (member "Concept" fields))))
+
+(ert-deftest emacs-anki-palace-test-note-type-promises-no-imagery ()
+  "No field promises a picture, because none is rendered.
+A field nothing fills reads as a feature that exists and does not."
+  (let ((fields (alist-get 'fields (emacs-anki-palace-note-type-spec))))
+    (should-not (cl-find-if (lambda (field)
+                              (string-match-p "image\\|picture\\|scene"
+                                              (downcase field)))
+                            fields))))
+
+;;; orders-loci
+
+(ert-deftest emacs-anki-palace-test-loci-appear-in-defined-order ()
+  "Opening a palace walks its loci from first to last.
+The notes arrive in creation order; the walk does not follow it."
+  (let ((palace (emacs-anki-palace-test--palace)))
+    (should (equal (mapcar (lambda (locus) (plist-get locus :index))
+                           (emacs-anki-palace-loci palace))
+                   '(1 2 10)))
+    (should (equal (mapcar (lambda (locus) (plist-get locus :name))
+                           (emacs-anki-palace-loci palace))
+                   '("front door" "hall" "kitchen")))))
+
+(ert-deftest emacs-anki-palace-test-order-is-numeric-not-lexical ()
+  "Locus 10 comes after locus 2, not before it.
+Anki stores the index as the string \"10\", which sorts first as text."
+  (let* ((palace (emacs-anki-palace-from-notes
+                  (list (emacs-anki-palace-test--note 1 "10" "kitchen")
+                        (emacs-anki-palace-test--note 2 "2" "hall"))))
+         (names (mapcar (lambda (locus) (plist-get locus :name))
+                        (emacs-anki-palace-loci palace))))
+    (should (equal names '("hall" "kitchen")))))
+
+(ert-deftest emacs-anki-palace-test-render-follows-the-walk ()
+  "The rendered palace lists its loci in the same order it walks them."
+  (let* ((text (emacs-anki-palace-render (emacs-anki-palace-test--palace)))
+         (door (string-match "front door" text))
+         (hall (string-match "hall" text))
+         (kitchen (string-match "kitchen" text)))
+    (should (and door hall kitchen))
+    (should (< door hall))
+    (should (< hall kitchen))
+    (should (string-match-p "Home" text))))
+
+(ert-deftest emacs-anki-palace-test-locus-with-no-place-is-named ()
+  "A locus with no usable index is refused by name, not dropped or appended.
+Either silent repair invents a position the user never chose."
+  (let ((err (should-error
+              (emacs-anki-palace-from-notes
+               (list (emacs-anki-palace-test--note 1 "1" "front door")
+                     (emacs-anki-palace-test--note 2 "" "attic")))
+              :type 'user-error)))
+    (should (string-match-p "attic" (error-message-string err)))))
+
+(ert-deftest emacs-anki-palace-test-two-loci-in-one-place-is-named ()
+  "Two loci claiming one position leave the walk undefined, so it is refused.
+Anki stores both without complaint -- measured -- so the refusal is here."
+  (let ((err (should-error
+              (emacs-anki-palace-from-notes
+               (list (emacs-anki-palace-test--note 1 "2" "hall")
+                     (emacs-anki-palace-test--note 2 "2" "landing")))
+              :type 'user-error)))
+    (should (string-match-p "hall" (error-message-string err)))
+    (should (string-match-p "landing" (error-message-string err)))))
+
+(ert-deftest emacs-anki-palace-test-two-palaces-are-not-one ()
+  "Notes from different palaces are not assembled into a single walk."
+  (let* ((other (emacs-anki-palace-test--note 2 "2" "pier"))
+         (other (cons (cons 'fields
+                            (cons '(PalaceName . "Seafront")
+                                  (assq-delete-all
+                                   'PalaceName
+                                   (copy-alist (alist-get 'fields other)))))
+                      (assq-delete-all 'fields (copy-alist other))))
+         (err (should-error
+               (emacs-anki-palace-from-notes
+                (list (emacs-anki-palace-test--note 1 "1" "front door") other))
+               :type 'user-error)))
+    (should (string-match-p "Seafront" (error-message-string err)))))
+
+(ert-deftest emacs-anki-palace-test-no-notes-is-not-an-empty-palace ()
+  "Nothing to open is said in words rather than drawn as a blank walk."
+  (should-error (emacs-anki-palace-from-notes nil) :type 'user-error))
+
+;;; binds-one-item-per-locus
+
+(ert-deftest emacs-anki-palace-test-binding-an-empty-locus-holds-it ()
+  "An item placed at a free locus is held there, with its mnemonic."
+  (let* ((palace (emacs-anki-palace-test--palace))
+         (bound (emacs-anki-palace-bind palace 1 "aortic arch" "a door arch")))
+    (should (equal (emacs-anki-palace-locus-item bound 1) "aortic arch"))
+    (should (equal (plist-get (emacs-anki-palace-locus bound 1) :symbol)
+                   "a door arch"))
+    ;; And the walk is unchanged by the binding.
+    (should (equal (mapcar (lambda (locus) (plist-get locus :index))
+                           (emacs-anki-palace-loci bound))
+                   '(1 2 10)))))
+
+(ert-deftest emacs-anki-palace-test-occupied-locus-tells-the-user ()
+  "Binding onto an occupied locus names the locus and what already sits there.
+Replacing in silence loses a binding the user built and cannot get back."
+  (let* ((palace (emacs-anki-palace-test--palace))
+         (err (should-error (emacs-anki-palace-bind palace 2 "aortic arch")
+                            :type 'user-error)))
+    (should (string-match-p "hall" (error-message-string err)))
+    (should (string-match-p "T-cell lymphoma" (error-message-string err))))
+  ;; And nothing was written on the way to the refusal.
+  (let ((palace (emacs-anki-palace-test--palace)))
+    (ignore-errors (emacs-anki-palace-bind palace 2 "aortic arch"))
+    (should (equal (emacs-anki-palace-locus-item palace 2) "T-cell lymphoma"))))
+
+(ert-deftest emacs-anki-palace-test-replacing-is-possible-once-asked ()
+  "The refusal is against silence, not against replacing: asked for, it runs."
+  (let* ((palace (emacs-anki-palace-test--palace))
+         (bound (emacs-anki-palace-bind palace 2 "aortic arch" nil t)))
+    (should (equal (emacs-anki-palace-locus-item bound 2) "aortic arch"))
+    ;; The palace handed in is left as it was.
+    (should (equal (emacs-anki-palace-locus-item palace 2) "T-cell lymphoma"))))
+
+(ert-deftest emacs-anki-palace-test-unknown-locus-is-named ()
+  "Binding at a position the palace does not have is refused by number."
+  (let ((err (should-error
+              (emacs-anki-palace-bind (emacs-anki-palace-test--palace) 7 "x")
+              :type 'user-error)))
+    (should (string-match-p "7" (error-message-string err)))))
+
+(ert-deftest emacs-anki-palace-test-binding-nothing-is-refused ()
+  "An empty item is refused rather than stored as an occupied-looking locus."
+  (should-error (emacs-anki-palace-bind (emacs-anki-palace-test--palace) 1 "  ")
+                :type 'user-error))
+
+(provide 'emacs-anki-palace-test)
+;;; emacs-anki-palace-test.el ends here

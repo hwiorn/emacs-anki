@@ -201,10 +201,10 @@ Reduced deliberately: ordered loci and one-item-per-locus binding are the parts 
 make a palace work. Generated imagery and spatial overview are graphical and are
 declined here rather than half-rendered.
 
-- [ ] Tests: loci appear in their defined order; binding onto an occupied locus tells the
+- [x] Tests: loci appear in their defined order; binding onto an occupied locus tells the
       user rather than replacing silently.
-- [ ] Implement note type and ordering.
-- [ ] Commit `feat(palace): ordered loci with explicit binding`
+- [x] Implement note type and ordering.
+- [x] Commit `feat(palace): ordered loci with explicit binding`
 
 ## Task 12: Image Occlusion masks proposed by an LLM
 
