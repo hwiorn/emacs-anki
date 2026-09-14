@@ -10,20 +10,21 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
 > Plan: `docs/plans/2026-09-14-note-editing-plan.md` ·
 > Measurement: `docs/research/2026-09-14-editing-a-note.md`
 
-- ✅ **NOTE-EDIT-1-GREEN-20260914** Six planned tasks delivered across
+- 🔁 **NOTE-EDIT-1** Implementation complete and remediated; **not done** until
+  re-reviewed. Six planned tasks delivered across
   `1985c67..a639f49`: `emacs-anki-elisp-html.el` (Anki's own stripping, 49/49
   against a captured corpus), the shared sort-field and checksum derivation
   with the sync path corrected to use it, `note-wanted-ordinals` (`req` plus
   cloze markers), `note-update`, the `note_update` handler, and an interop
   test whose claim is that Anki's database check finds nothing to repair.
-- 🔁 **NOTE-EDIT-1-REVIEW-20260914** Three-lens review returned **REQUEST
+- 🔁 **NOTE-EDIT-1-REVIEW** Three-lens review returned **REQUEST
   CHANGES** from all three lenses. CEO: two documentation drifts and a review
   gate that let the headline evidence skip. EM: five of the six in-tree
   callers could not use the feature, and the refusal misnamed the cause. RM:
   three criticals — a missing notetype emptied the note, an unchecked U+001F
   broke the field count, and `csum` was read off the sort field where Anki
   reads it off the first.
-- ✅ **NOTE-EDIT-1-REMEDIATION-20260914** All findings fixed in `b9dab47`,
+- ✅ **NOTE-EDIT-1-REMEDIATION** All findings fixed in `b9dab47`,
   `755304d` and `02dc174`, each reproduced by measurement against Anki
   26.08.1 before being fixed. Gate: **757 tests, 0 unexpected, 0 skipped**
   with both `EMACS_ANKI_REQUIRE_INTEROP=1` and
@@ -41,7 +42,7 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
 > Allium: `docs/requirements/2026-09-14-note-creation.allium` ·
 > Measurement: `docs/research/2026-09-14-creating-and-deleting-notes.md`
 
-- ✅ **NOTE-CREATE-1-MEASURE-20260914** Anki's add and remove paths measured
+- ✅ **NOTE-CREATE-1-MEASURE** Anki's add and remove paths measured
   and recorded, including the two findings that shape the design: a note that
   earns no card is still given card 0, and `due` is a position taken from the
   collection once per note rather than once per card.
