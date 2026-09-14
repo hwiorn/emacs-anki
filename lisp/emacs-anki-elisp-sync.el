@@ -623,5 +623,97 @@ read here rather than through the usual parse."
                                                         nil nil t)))))
       value)))
 
+;;; Media
+
+;; A second endpoint family, `<base>/msync/<method>', carrying the same
+;; uncompressed request this backend already sends -- probed against Anki
+;; 26.8.1's own sync server rather than assumed, because the collection
+;; endpoints negotiating a version says nothing about these.
+;;
+;; Every media reply but one is wrapped: {"data": <answer>, "err": ""}.  The
+;; server answers 200 and puts a refusal in `err', so a client checking only
+;; the status code reads a refusal as a success.
+
+(defconst emacs-anki-elisp-sync-media-batch 25
+  "How many files one `downloadFiles' may ask for.
+
+Anki's own limit.  A server handed more answers with an archive it will not
+build, and the sync stops having downloaded nothing.")
+
+(defun emacs-anki-elisp-sync-media-url (method)
+  "Return the URL for media METHOD on the configured endpoint."
+  (concat (file-name-as-directory emacs-anki-sync-endpoint) "msync/" method))
+
+(defun emacs-anki-elisp-sync--media-post (method vars payload)
+  "Send PAYLOAD to media METHOD with form VARS.  Return the reply bytes."
+  (let* ((url (emacs-anki-elisp-sync-media-url method))
+         (result (funcall emacs-anki-elisp-sync--transport
+                          url (emacs-anki-elisp-sync--multipart vars payload)))
+         (status (car result))
+         (reply (cdr result)))
+    (cond
+     ((eq status 0)
+      (signal 'emacs-anki-sync-failed
+              (list (format "The media server could not be reached at %s" url))))
+     ((/= status 200)
+      (signal 'emacs-anki-sync-failed
+              (list (format "The media server refused `%s' with HTTP %d: %s"
+                            method status
+                            (if (and reply (> (length reply) 0))
+                                (string-trim reply)
+                              "no message")))))
+     (t reply))))
+
+(defun emacs-anki-elisp-sync--media-json (method vars payload)
+  "Send PAYLOAD to media METHOD and return what the reply wrapped.
+
+Signals with the server's own words when the reply carries one, which is the
+`reports-refusal-reason' rule applied to this endpoint family."
+  (let* ((body (emacs-anki-elisp-sync--media-post method vars payload))
+         (reply (condition-case nil
+                    (json-parse-string body :object-type 'alist
+                                       :array-type 'list :null-object nil)
+                  (error (signal 'emacs-anki-sync-failed
+                                 (list (format "The media server's answer to \
+`%s' was not JSON" method))))))
+         (message (alist-get 'err reply)))
+    (when (and message (not (string-empty-p message)))
+      (signal 'emacs-anki-sync-failed
+              (list (format "The media server refused `%s': %s" method message))))
+    (alist-get 'data reply)))
+
+(defun emacs-anki-elisp-sync-media-begin (host-key session-key)
+  "Open the media exchange.  Return the server's media update number."
+  (let ((data (emacs-anki-elisp-sync--media-json
+               "begin" `(("k" . ,host-key) ("s" . ,session-key))
+               (json-serialize `((v . ,(format "emacs-anki,%s,%s"
+                                               emacs-anki-elisp-sync-version
+                                               system-type)))))))
+    (or (alist-get 'usn data) 0)))
+
+(defun emacs-anki-elisp-sync-media-changes (host-key session-key last-usn)
+  "Return what changed on the server after LAST-USN.
+
+Each change is (NAME USN CHECKSUM), and a nil checksum means the file was
+deleted -- which has to stay distinguishable from a file whose checksum has
+not arrived, or a deletion reads as something to download."
+  (emacs-anki-elisp-sync--media-json
+   "mediaChanges" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize `((lastUsn . ,last-usn)))))
+
+(defun emacs-anki-elisp-sync-media-download (host-key session-key names)
+  "Return the archive holding NAMES.
+
+The one media reply that is not wrapped in JSON: it is the archive itself."
+  (emacs-anki-elisp-sync--media-post
+   "downloadFiles" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize `((files . ,(vconcat names))))))
+
+(defun emacs-anki-elisp-sync-media-sanity (host-key session-key local)
+  "Ask whether LOCAL, the number of files held here, matches the server's."
+  (emacs-anki-elisp-sync--media-json
+   "mediaSanity" `(("k" . ,host-key) ("s" . ,session-key))
+   (json-serialize `((local . ,local)))))
+
 (provide 'emacs-anki-elisp-sync)
 ;;; emacs-anki-elisp-sync.el ends here

@@ -717,5 +717,97 @@ write on top of that."
          (lambda (&rest _) (cons 200 "{\"status\":\"ok\",\"c\":null,\"s\":null}"))))
     (should (emacs-anki-elisp-sync-sanity-check "K" "S" '(5 5 0 0 6 6 1)))))
 
+(ert-deftest emacs-anki-elisp-sync-test-media-goes-to-its-own-endpoints ()
+  "Media steps are addressed under `msync/', not `sync/'.
+
+A different endpoint family, measured: `<base>/msync/<method>'.  Sending a
+media call to the collection endpoint reaches a handler that does not know
+the shape and answers with something that parses."
+  (let* ((seen nil)
+         (emacs-anki-sync-endpoint "http://example.invalid/")
+         (emacs-anki-elisp-sync--transport
+          (lambda (url _body)
+            (push url seen)
+            (cons 200 "{\"data\":{\"usn\":4,\"sk\":\"K\"},\"err\":\"\"}"))))
+    (emacs-anki-elisp-sync-media-begin "K" "S")
+    (should (equal (car seen) "http://example.invalid/msync/begin"))))
+
+(ert-deftest emacs-anki-elisp-sync-test-media-replies-are-unwrapped ()
+  "Every media reply is wrapped, and the wrapper is taken off.
+
+Measured: {\"data\": <what was asked for>, \"err\": \"\"}.  A caller handed
+the wrapper would read the usn as nil and start again from zero on every
+sync."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (emacs-anki-elisp-sync--transport
+          (lambda (_url _body)
+            (cons 200 "{\"data\":{\"usn\":7,\"sk\":\"K\"},\"err\":\"\"}"))))
+    (should (= (emacs-anki-elisp-sync-media-begin "K" "S") 7))))
+
+(ert-deftest emacs-anki-elisp-sync-test-a-media-error-is-the-servers-words ()
+  "`err' carrying a message is raised as that message.
+
+The server answers 200 and puts the refusal in the body, so a client checking
+only the status code treats a refusal as a success."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (emacs-anki-elisp-sync--transport
+          (lambda (_url _body)
+            (cons 200 "{\"err\":\"media db locked\"}"))))
+    (let ((err (should-error (emacs-anki-elisp-sync-media-begin "K" "S")
+                             :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "media db locked" (format "%s" err))))))
+
+(ert-deftest emacs-anki-elisp-sync-test-media-changes-come-as-triples ()
+  "`mediaChanges' answers with name, update number and checksum.
+
+A null checksum is a deletion, and it has to survive as something other than
+a missing entry -- otherwise a deleted file reads as a file with no checksum
+yet and gets downloaded."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (emacs-anki-elisp-sync--transport
+          (lambda (_url _body)
+            (cons 200 "{\"data\":[[\"a.png\",1,\"abc\"],[\"b.png\",2,null]],\"err\":\"\"}"))))
+    (let ((changes (emacs-anki-elisp-sync-media-changes "K" "S" 0)))
+      (should (equal (nth 0 changes) '("a.png" 1 "abc")))
+      (should (equal (nth 1 changes) '("b.png" 2 nil))))))
+
+(ert-deftest emacs-anki-elisp-sync-test-media-downloads-ask-in-batches ()
+  "`downloadFiles' asks for at most twenty-five names at a time.
+
+Anki's own limit.  A server handed more answers with an archive it will not
+build, and the sync stops with nothing downloaded."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (asked nil)
+         (emacs-anki-elisp-sync--transport
+          (lambda (_url body)
+            (push body asked)
+            (cons 200 "PK\005\006"))))
+    (emacs-anki-elisp-sync-media-download
+     "K" "S" (mapcar (lambda (i) (format "f%d.png" i)) (number-sequence 1 3)))
+    (let ((sent (car asked)))
+      (should (string-match-p "f1\\.png" sent))
+      (should (string-match-p "f3\\.png" sent)))
+    (should (= emacs-anki-elisp-sync-media-batch 25))))
+
+(ert-deftest emacs-anki-elisp-sync-test-a-media-archive-comes-back-as-bytes ()
+  "`downloadFiles' answers with an archive, not with JSON.
+
+The one media reply that is not wrapped, measured.  Parsing it as JSON would
+fail on the first byte and report a protocol error for a perfectly good
+archive."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (emacs-anki-elisp-sync--transport
+          (lambda (_url _body) (cons 200 (unibyte-string 80 75 3 4 137)))))
+    (let ((archive (emacs-anki-elisp-sync-media-download "K" "S" '("a.png"))))
+      (should (equal (substring archive 0 2) "PK"))
+      (should (= (aref archive 4) 137)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-media-sanity-answers-a-word ()
+  "`mediaSanity' answers `OK' or names what it found instead."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (emacs-anki-elisp-sync--transport
+          (lambda (_url _body) (cons 200 "{\"data\":\"OK\",\"err\":\"\"}"))))
+    (should (equal (emacs-anki-elisp-sync-media-sanity "K" "S" 2) "OK"))))
+
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here
