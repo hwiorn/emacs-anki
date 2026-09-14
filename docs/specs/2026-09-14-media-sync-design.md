@@ -41,19 +41,24 @@ So this is implementable with no external program and no new dependency.
 and the `begin` / `mediaChanges` / `downloadFiles` / `mediaSanity` exchange.
 Deletions the server reports are applied locally.
 
-**Out:** uploading media. Not because it is hard -- the same stored-zip
-format, written instead of read -- but because **nothing in this backend can
-create a media file yet.** There is no editor and no image occlusion here.
-An upload path would have nothing to carry, and code with no caller is code
-whose bugs are found by the first user rather than by a test. It arrives with
-the thing that makes media locally, and the zip writer is the only piece it
-adds.
+**Also in, added 2026-09-14: uploading media.** This was first scoped out on
+the grounds that nothing in this backend creates a media file, so an upload
+path would have no caller. That reasoning missed the ordinary case: **people
+put files into `collection.media` by hand.** Dropping an image into the
+folder and expecting it to reach the other devices is how Anki is used, and
+it needs no editor. The user asked for it, and they were right to.
+
+It adds a zip writer -- the same stored format, written instead of read -- and
+a scan of the folder against the record of what was last seen there.
+
+**Still out:** nothing. Media now travels both ways, and what does not travel
+is named under Known Gaps in the plan.
 
 ## Architecture
 
 | File | Responsibility | New? |
 |---|---|---|
-| `emacs-anki-elisp-zip.el` | Read a stored zip. No writing. | **new** |
+| `emacs-anki-elisp-zip.el` | Read and write a stored zip. | **new** |
 | `emacs-anki-elisp-media.el` | The media database and the folder. No requests. | **new** |
 | `emacs-anki-elisp-sync.el` | The `msync/` steps and the `{"data":…}` unwrapping | changed |
 | `emacs-anki-elisp.el` | Order the steps; run media after the collection | changed |
@@ -68,6 +73,18 @@ The zip reader is its own file because it knows nothing about Anki. It is
 also the piece most likely to be handed a malformed archive by a server
 having a bad day, and a file that does one thing is a file whose failure
 modes can be enumerated.
+
+## What goes up
+
+Everything in the media folder that the record does not already account for:
+a file that is not in it, or one whose bytes have changed. And everything the
+record holds that is no longer on disk, which is a deletion.
+
+The archive is the same stored format, with one difference that has to be
+right: `_meta` on the way up is **an array of pairs**, `[[filename, entry
+name], ...]`, where a null entry name means the file was deleted. On the way
+down it is an object mapping entry name to filename. Both are called `_meta`;
+using the wrong one gets HTTP 400.
 
 ## What the exchange looks like
 

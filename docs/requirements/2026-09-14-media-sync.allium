@@ -5,8 +5,10 @@
 # fetching the files, and about the several ways a client that trusts a server
 # too far writes something it should not have.
 #
-# Uploading media is deliberately absent: nothing in this backend creates a
-# media file, so an upload path would have nothing to carry.
+# Uploading was first left out on the grounds that nothing here creates a
+# media file.  That missed the ordinary case: people put files into the media
+# folder by hand, and expect them to reach their other devices.  The rules for
+# sending were added 2026-09-14.
 
 # --- what comes down ---------------------------------------------------------
 
@@ -17,6 +19,16 @@ entity NativeMedia asks-only-for-what-changed: a media sync runs after an earlie
 entity NativeMedia applies-the-servers-deletions: the server reports a media file as deleted → the local copy is removed, so a card does not go on showing an image the collection no longer has
 
 entity NativeMedia records-what-it-holds: a media file is written or removed → the local media record matches what is on disk, so the next sync asks for the right things
+
+# --- what goes up ------------------------------------------------------------
+
+entity NativeMedia sends-what-the-folder-gained: a file is in the media folder that no server has → it is uploaded, because putting a file there by hand is how media gets into a collection without an editor
+
+entity NativeMedia sends-what-the-folder-lost: a file the record holds is no longer on disk → the server is told it was deleted
+
+entity NativeMedia leaves-unchanged-files-alone: a file in the folder is the one the record already describes → it is not uploaded again
+
+entity NativeMedia sends-in-archives-the-server-accepts: media is uploaded → it travels in batches no larger than the server takes, and the archive is one the server reads rather than one it refuses
 
 # --- what it refuses to write ------------------------------------------------
 

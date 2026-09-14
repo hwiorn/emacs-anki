@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: use `subagent-driven-dev`, or the
 > planning skill's EXECUTE mode. Steps use `- [x]` syntax for tracking.
 
-**Status:** All seven tasks done.  Verified against Anki 26.8.1's own sync
+**Status:** Tasks 1-7 done; 8-11 add the upload half.  Verified against Anki 26.8.1's own sync
 server: an image another client uploaded arrives here byte for byte.
 
 **Goal:** Bring a collection's media files down, so a card that references an
@@ -122,6 +122,57 @@ Captured from Anki 26.8.1's sync server: two files and a `_meta' map."
       entry passes "the file exists".
 - [x] Commit `test(media): compare the bytes, not the filename`
 
+## Task 8: Write a stored archive
+
+**Files:** Modify `lisp/emacs-anki-elisp-zip.el`, `test/emacs-anki-elisp-zip-test.el`
+
+- [ ] **Step 1: Write the failing test**
+
+```elisp
+(ert-deftest emacs-anki-elisp-zip-test-what-is-written-can-be-read ()
+  "An archive this writes is one this reads, with the bytes intact."
+  (let* ((png (unibyte-string 137 80 78 71 0 255))
+         (archive (emacs-anki-elisp-zip-write `(("0" . ,png) ("_meta" . "[]"))))
+         (entries (emacs-anki-elisp-zip-entries archive)))
+    (should (equal (cdr (assoc "0" entries)) png))
+    (should (equal (cdr (assoc "_meta" entries)) "[]"))))
+```
+
+- [ ] **Step 2: Run — must fail**
+- [ ] **Step 3: Implement** `emacs-anki-elisp-zip-write`, emitting local
+      headers, stored data, a central directory and an end record.
+- [ ] **Step 4: Run — must pass, and Python must read the archive too**
+- [ ] **Step 5: Commit** `feat(zip): write a stored archive`
+
+## Task 9: Notice what the folder gained and lost
+
+- [ ] Tests: a file in the folder that the record does not describe is
+      reported as added; one whose bytes differ from the recorded checksum is
+      reported as changed; one the record holds that is gone from disk is
+      reported as deleted; a file the record already describes exactly is not
+      reported at all; a name the folder should not hold is skipped rather
+      than uploaded.
+- [ ] Implement `emacs-anki-elisp-media-local-changes`.
+- [ ] Commit `feat(media): notice what the folder gained and lost`
+
+## Task 10: Send them
+
+- [ ] Tests, against a stub transport: the archive carries the files and a
+      `_meta` of pairs; a deletion travels as a pair whose second element is
+      null; no more than the server's limit go in one archive; the reply's
+      file count and update number are returned.
+- [ ] Implement `emacs-anki-elisp-sync-media-upload` and the upload pass in
+      the orchestrator, after the download pass and before the sanity check.
+- [ ] Commit `feat(media): send what this folder holds and no server has`
+
+## Task 11: The image really arrives on the other side
+
+- [ ] A live test, demanded rather than skipped: a file is put into this
+      backend's media folder, a sync runs, and **Anki's own client pulls it
+      down and the bytes match**. The mirror of Task 7, from the other
+      direction.
+- [ ] Commit `test(media): prove an upload arrives, from the other side`
+
 ---
 
 ## Review gate
@@ -132,8 +183,10 @@ than skips.
 
 ## Known gaps
 
-- Uploading media is not implemented, and nothing here can create a media
-  file to upload. The zip writer arrives with whatever does.
+- Media upload covers files put into the folder by hand, which is how media
+  reaches a collection without an editor. It does not scan note fields to
+  find media that is referenced but absent; a file nothing references is
+  still uploaded, and a reference with no file is still a broken image.
 - A file larger than Emacs can comfortably hold in a string is read whole.
   Anki's own limit is 100 MiB per file and 2.5 MB per archive, so an archive
   stays small; a single very large file would not.
