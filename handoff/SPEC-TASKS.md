@@ -33,8 +33,25 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   warnings-as-errors at exit 0. The new interop test was checked by mutation:
   restoring the old checksum rule fails it while the original interop test
   still passes.
-- ⏳ **NOTE-EDIT-1-REREVIEW** Pending. The remediation has not been seen by an
-  independent reviewer; approving it here would be self-approval.
+- ⚠️ **NOTE-EDIT-1-REREVIEW** Round two returned **REQUEST CHANGES**. An
+  independent verifier re-ran every claimed number and confirmed all five
+  (757/0/0, byte-compile, the checksum mutation, the Anki measurement). The
+  code reviewer confirmed eight of the nine fixes by instrumenting Anki, and
+  found the ninth incomplete: a tag's spelling must match the **collection's
+  register**, not the first spelling in the call, and the register is what the
+  upload sends -- so a second spelling of `marked` reached the server as a
+  separate tag. Also missing: the `blank` filling of a nameless hierarchy
+  step, and control-character removal wider than five whitespace characters.
+- ✅ **NOTE-EDIT-1-REMEDIATION-2** Fixed in `3aa8ba6` and `4c53d95`, each rule
+  measured a code point at a time first. The interop test had been blind to
+  all of it because its tags were all new to the collection; it now uses
+  registered tags in another capitalisation. **And its assertion was blind
+  too** -- `case-fold-search` is t in batch Emacs, so a regexp match accepted
+  ` MARKED ` where it meant ` marked `, and a mutation removing the whole rule
+  still passed. Assertions now compare with `equal`, and all four mutations
+  (register, blank, controls, checksum) are caught. Gate: **762 tests, 0
+  unexpected, 0 skipped** with both variables forced; byte-compile exit 0.
+- ⏳ **NOTE-EDIT-1-REREVIEW-3** Pending review of `3aa8ba6..HEAD`.
 
 ## Next slice: Making a note and removing one (2026-09-14)
 
