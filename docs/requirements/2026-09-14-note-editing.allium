@@ -1,0 +1,33 @@
+# editing a note
+
+# The backend studies and syncs and cannot fix a typo.  These rules are about
+# changing what a note says, and about the derived values that go wrong
+# quietly when a write path computes them differently from Anki.
+
+# --- what an edit changes ----------------------------------------------------
+
+entity NativeNote writes-the-fields-it-was-given: a note is edited → the named fields hold their new text and the ones not named hold what they held
+
+entity NativeNote writes-tags-only-when-asked: a note is edited with no tags given → its tags are unchanged, because an edit of one field is not a request to clear them
+
+entity NativeNote marks-the-note-unsent: a note is edited → it is marked as changed here and not yet sent, so the next sync carries it
+
+entity NativeNote derives-the-sort-field-as-anki-does: a note is edited → the text it sorts and de-duplicates by is the field its notetype sorts on, with markup removed and media filenames kept, so the browser orders it where Anki would
+
+# --- which cards exist afterwards --------------------------------------------
+
+entity NativeNote generates-the-cards-the-note-now-needs: an edit gives a note a reason for a card it does not have → that card is created, ready to be studied
+
+entity NativeNote leaves-cards-it-can-no-longer-explain: an edit removes a card's reason to exist → the card stays, because Anki keeps it too and removing it is something a user asks for deliberately
+
+entity NativeNote puts-a-new-card-where-its-siblings-are: a card is generated for a note → it joins the deck and position the note's other cards are in, rather than whichever deck happens to be current
+
+# --- what it refuses ---------------------------------------------------------
+
+entity NativeNote refuses-a-note-it-does-not-hold: an edit names a note the collection does not have → it is refused by name and nothing is written
+
+entity NativeNote refuses-a-field-the-notetype-lacks: an edit names a field the note's type does not have → it is refused naming the field, rather than dropped, because a caller who misspelled one would otherwise be told the edit worked
+
+entity NativeNote refuses-a-tag-it-cannot-store: a tag contains a space → it is refused, because tags are stored space separated and one with a space in it is two tags nobody asked for
+
+entity NativeNote leaves-nothing-half-written: an edit fails partway → the note's fields, its tags and its cards are all as they were before it began
