@@ -22,6 +22,7 @@
 (add-to-list 'load-path (expand-file-name "test" emacs-anki-elisp-sync-apply-test--root))
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-sync-apply)
+(require 'emacs-anki-elisp-note)
 (require 'emacs-anki-elisp-fixture)
 
 (defmacro emacs-anki-elisp-sync-apply-test--with (var &rest body)
@@ -401,6 +402,40 @@ gets back changed by a sync that only meant to mark it sent."
       (should (eq (alist-get 'collapsed deck) :false))
       (should (eq (alist-get 'reviewLimit deck) :null))
       (should (equal (append (alist-get 'newToday deck) nil) '(0 3))))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-a-note-sorts-where-anki-sorts-it ()
+  "A note arriving over sync is filed under the text Anki would file it under.
+
+`sfld' and `csum' come over empty -- the protocol says the receiver derives
+them -- and this derived them from the raw first field.  A note whose sort
+field holds markup then sorted under its own HTML, and duplicate detection
+compared checksums of different things.  Anki's database check silently
+repairs both, so nothing was lost; the browser was simply wrong until
+something ran a check."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (emacs-anki-elisp-sync-apply-notes
+     db (list (vector 700 "g700" 7 0 4 ""
+                      (concat "<b>bold</b> <img src=\"x.png\">" (string 31) "back")
+                      "" "" 0 "")))
+    (let ((row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                   "select sfld, csum from notes where id = 700"))))
+      (should (equal (nth 0 row) "bold  x.png "))
+      (should (= (nth 1 row) (emacs-anki-elisp-note-checksum "bold  x.png "))))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-a-note-sorts-on-its-notetypes-field ()
+  "A notetype that sorts on its second field files the note by that one."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update col set models = ?"
+                    (list "{\"7\":{\"id\":7,\"name\":\"Basic\",\"sortf\":1,\
+\"flds\":[{\"name\":\"Front\",\"ord\":0},{\"name\":\"Back\",\"ord\":1}]}}"))
+    (emacs-anki-elisp-sync-apply-notes
+     db (list (vector 701 "g701" 7 0 4 ""
+                      (concat "the front" (string 31) "the back")
+                      "" "" 0 "")))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select sfld from notes where id = 701"))
+                   "the back"))))
 
 (provide 'emacs-anki-elisp-sync-apply-test)
 ;;; emacs-anki-elisp-sync-apply-test.el ends here

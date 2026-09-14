@@ -22,6 +22,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'emacs-anki-elisp-db)
+(require 'emacs-anki-elisp-note)
 
 (defun emacs-anki-elisp-sync-apply-transaction (db thunk)
   "Run THUNK against DB, keeping its writes only if it returns.
@@ -77,19 +78,17 @@ due, ivl, factor, reps, lapses, left, odue, odid, flags, data) \
 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
        (append card nil)))))
 
-(defun emacs-anki-elisp-sync-apply--sort-field (fields)
-  "Return the sort field for FIELDS, the U+001F-joined field string.
-Anki sorts on the first field unless the notetype says otherwise; the
-notetype's choice is not carried in a chunk, so the first field is what there
-is to go on."
-  (car (split-string fields (string 31))))
+(defun emacs-anki-elisp-sync-apply--sort-field (db model-id fields)
+  "Return the sort text for FIELDS, a note of notetype MODEL-ID in DB.
 
-(defun emacs-anki-elisp-sync-apply--checksum (sort-field)
-  "Return Anki's checksum for SORT-FIELD.
-The first eight hex digits of its SHA-1, read as a number.  Anki uses it to
-find duplicates; storing a constant would make every note a duplicate of
-every other."
-  (string-to-number (substring (secure-hash 'sha1 sort-field) 0 8) 16))
+The notetype is looked up rather than assumed: it names which field the note
+sorts on, and it is in the collection even though the chunk does not carry
+it.  This used to take the first field raw, so a note whose sort field held
+markup sorted under its own HTML.
+"
+  (emacs-anki-elisp-note-sort-text
+   (or (emacs-anki-elisp-db-model db model-id) nil)
+   (split-string fields (string 31))))
 
 (defun emacs-anki-elisp-sync-apply-notes (db notes)
   "Write NOTES into DB, replacing any row already carrying the same id.
@@ -98,15 +97,17 @@ Each note is the eleven values the protocol sends: id, guid, mid, mod, usn,
 tags, fields, sfld, csum, flags, data.
 
 `sfld' and `csum' arrive empty -- the protocol says the receiver works them
-out -- so they are computed here.  Storing the empty strings would leave the
-browser sorting every note under the same blank key and duplicate detection
-matching everything against everything."
+out -- so they are computed here, from the field the note's own notetype
+sorts on and with its markup stripped, which is what Anki stores.  Storing
+the empty strings would leave the browser sorting every note under the same
+blank key and duplicate detection matching everything against everything."
   (let ((handle (emacs-anki-elisp-db-handle db)))
     (dolist (note notes)
       (emacs-anki-elisp-sync-apply--check-width note 11 "note")
       (let* ((values (append note nil))
              (fields (nth 6 values))
-             (sort-field (emacs-anki-elisp-sync-apply--sort-field fields)))
+             (sort-field (emacs-anki-elisp-sync-apply--sort-field
+                          db (nth 2 values) fields)))
         (sqlite-execute
          handle
          "insert or replace into notes (id, guid, mid, mod, usn, tags, flds, \
@@ -114,7 +115,7 @@ sfld, csum, flags, data) values (?,?,?,?,?,?,?,?,?,?,?)"
          (list (nth 0 values) (nth 1 values) (nth 2 values) (nth 3 values)
                (nth 4 values) (nth 5 values) fields
                sort-field
-               (emacs-anki-elisp-sync-apply--checksum sort-field)
+               (emacs-anki-elisp-note-checksum sort-field)
                (nth 9 values) (nth 10 values)))))))
 
 (defun emacs-anki-elisp-sync-apply-revlog (db entries)
