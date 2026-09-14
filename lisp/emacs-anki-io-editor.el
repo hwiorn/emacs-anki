@@ -8,6 +8,7 @@
 
 (declare-function emacs-anki--image-max-width-pixels "emacs-anki" ())
 (declare-function emacs-anki-io--file-uri "emacs-anki-image-occlusion" (path))
+(declare-function emacs-anki-io--can-show-images-p "emacs-anki-image-occlusion" ())
 (declare-function emacs-anki-io--mask-significant-p "emacs-anki-image-occlusion" (mask canvas-width canvas-height))
 
 (defvar emacs-anki-io-mask-fill)
@@ -1203,7 +1204,7 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
           (if emacs-anki-io-editor--group-pending
               (format " ** GROUP MODE (%d selected) ** | click masks to add/remove | [g] or RET to confirm | [g] with <2 to cancel"
                       (length emacs-anki-io-editor--group-pending))
-            (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [t]ranslucent: %s | [/]cloze# C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
+            (format " %s %s %s %s | [d]el [g]roup [u]ngroup [l]abel [c]olor | [m]ode: %s | [t]ranslucent: %s | [#]cloze# C-z/C-S-z +/-/0 | C-c C-c | C-c C-k | [?]"
                     (if (eq emacs-anki-io-editor--current-tool 'rect) "[R]ect" " [r]ect")
                     (if (eq emacs-anki-io-editor--current-tool 'ellipse) "[E]llipse" " [e]llipse")
                     (if (eq emacs-anki-io-editor--current-tool 'path) "[P]ath" " [p]ath")
@@ -1222,8 +1223,13 @@ CALLBACK is called with (masks mode) on finish."
     (user-error "Cannot open editor: no image path provided"))
   (unless (file-exists-p image-path)
     (user-error "Cannot open editor: image not found: %s" image-path))
-  (unless (image-type-available-p 'svg)
-    (user-error "Cannot open editor: SVG image support not available"))
+  ;; Asked before `create-image' and `image-size', which is where a frame that
+  ;; cannot draw used to fail -- with "Window system frame should be used", an
+  ;; internal error standing in for the user's answer.
+  (unless (emacs-anki-io--can-show-images-p)
+    (user-error "%s" (concat "Cannot open the mask editor: this frame cannot show "
+                             "images.  In a terminal, write the masks in an org "
+                             "heading's #+begin_io_masks block instead")))
   ;; Get image dimensions
   (let* ((origin-buf (current-buffer))
          (img (create-image image-path nil nil))

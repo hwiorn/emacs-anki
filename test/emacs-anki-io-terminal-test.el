@@ -131,5 +131,45 @@ terminal test and quietly remove the picture from every graphical user."
             ((symbol-function 'image-type-available-p) (lambda (&rest _) t)))
     (should (emacs-anki-io--can-show-images-p))))
 
+;;; The mask editor
+
+(ert-deftest emacs-anki-io-terminal-test-editor-refuses-a-frame-it-cannot-draw-in ()
+  "Opening the editor in a terminal refuses by name, pointing at the masks block.
+
+Measured before the fix: it failed with `Window system frame should be used',
+an internal error from `image-size' surfacing as the user's answer."
+  (emacs-anki-io-terminal-test--with-image dir
+    (let ((err (should-error (emacs-anki-io-editor-open
+                              (expand-file-name "io.png" dir))
+                             :type 'user-error)))
+      (should (string-search "cannot show images" (error-message-string err)))
+      (should (string-search "begin_io_masks" (error-message-string err))))))
+
+(ert-deftest emacs-anki-io-terminal-test-editor-advertises-the-keys-it-binds ()
+  "Every key the editor's header line names is bound to a command.
+
+The header advertised `[/]' for cloze order while the key bound was `#', so
+pressing what the screen said did nothing."
+  (let* ((header (with-temp-buffer
+                   (emacs-anki-io-editor-mode)
+                   ;; `format-mode-line' renders nothing without a window, and
+                   ;; batch has none; the header is one `:eval' form, so evaluate
+                   ;; that directly.
+                   (should (eq (car header-line-format) :eval))
+                   (eval (cadr header-line-format) t)))
+         (keys nil)
+         (start 0)
+         ;; Batch Emacs folds case in searches by default, which would let
+         ;; `[a-z]' match a capital and hide what the capital means.
+         (case-fold-search nil))
+    (while (string-match "\\[\\([^]a-zA-Z0-9 ]\\|[a-zA-Z]\\)\\]" header start)
+      ;; A capital is the header marking the tool in use -- `[R]ect' when
+      ;; drawing rectangles -- and the key is still the lower-case letter.
+      (push (downcase (match-string 1 header)) keys)
+      (setq start (match-end 0)))
+    (should keys)
+    (dolist (key keys)
+      (should (commandp (lookup-key emacs-anki-io-editor-mode-map (kbd key)))))))
+
 (provide 'emacs-anki-io-terminal-test)
 ;;; emacs-anki-io-terminal-test.el ends here
