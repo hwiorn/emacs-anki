@@ -107,6 +107,23 @@ that is recorded as a defect below rather than as new work.
 Each distinct tag is also registered in the `tags` table with `usn = -1` and
 `collapsed = 1`.
 
+### The guid alphabet, taken from Anki rather than remembered
+
+`guid64()` is base91 of a random 64-bit integer. The table was read out of the
+running library by encoding 0..90, not from memory:
+
+```
+abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~
+```
+
+Ninety-one characters -- the printable ASCII set minus `"`, `'`, `\` and
+space. Digits are **most significant first**: `base91(91)` is `"ba"`, not
+`"ab"`. `base91(0)` is the **empty string**, which is why a guid can come back
+9 characters instead of 10 and why a length check would be wrong.
+
+Emacs can produce the input: `(random (expt 2 64))` returns a bignum on
+Emacs 29.4, so no splicing of smaller draws is needed.
+
 ## Removing a note
 
 `remove_notes` deletes the `notes` row and every `cards` row, and leaves a
