@@ -147,6 +147,7 @@ schedules it twice."
                        :at-ms (emacs-anki-elisp-study--free-revlog-id
                                db (or (plist-get options :now-ms)
                                       (floor (* 1000 (float-time)))))
+                       :difficulty (plist-get scheduled :difficulty)
                        :kind (if (eq (plist-get scheduled :state) :review)
                                  :review
                                :learn))))

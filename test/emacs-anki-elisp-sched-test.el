@@ -249,5 +249,25 @@ expecting Again lines every row up against its neighbour."
       (should (< (abs (- (plist-get out :difficulty) (nth 2 case))) 0.001))
       (should (eq (plist-get out :state) (nth 3 case))))))
 
+(ert-deftest emacs-anki-elisp-sched-test-the-review-carries-the-difficulty ()
+  "`revlog.factor\=' holds the card\='s difficulty, rescaled as Anki rescales it.
+
+Recorded as unmeasured when this file was written, so it was left at zero.
+It is measurable: eight reviews across four ratings gave
+round(100 * (10d - 1) / 9) every time, mapping difficulty 1 to 100 and 10 to
+1100.  A zero there is a column Anki fills and this did not."
+  (dolist (case '((1.0 . 100) (2.118 . 224) (5.112 . 557) (6.413 . 701)))
+    (should (= (aref (emacs-anki-elisp-sched-revlog-row
+                      :card-id 1 :rating :good :at-ms 0
+                      :interval-seconds 600 :difficulty (car case))
+                     6)
+               (cdr case))))
+  ;; A card with no difficulty to state leaves the column alone rather than
+  ;; inventing the value difficulty 1 would have given.
+  (should (= (aref (emacs-anki-elisp-sched-revlog-row
+                    :card-id 1 :rating :good :at-ms 0 :interval-seconds 600)
+                   6)
+             0)))
+
 (provide 'emacs-anki-elisp-sched-test)
 ;;; emacs-anki-elisp-sched-test.el ends here

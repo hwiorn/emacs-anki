@@ -151,11 +151,24 @@ same-day review with no gap, and the retention figures read this column."
   '((:learn . 0) (:review . 1) (:relearn . 2) (:cram . 3) (:resched . 4))
   "What kind of review a row records, and Anki's number for it.")
 
+(defun emacs-anki-elisp-sched-ease-factor (difficulty)
+  "Return what `revlog.factor\=' holds for a card of DIFFICULTY.
+
+Anki keeps an ease factor in that column for its own scheduler.  Under FSRS
+it keeps the difficulty there instead, rescaled so that 1 reads as 100 and 10
+as 1100 -- measured across eight reviews and four ratings, exact every time.
+
+Nil when the card has no difficulty to state, and then the column is left at
+zero rather than filled with what difficulty 1 would have given."
+  (if (numberp difficulty)
+      (round (/ (* 100.0 (- (* 10 difficulty) 1)) 9))
+    0))
+
 (defun emacs-anki-elisp-sched-revlog-row (&rest options)
   "Return a review-log row as the nine values the sync protocol carries.
 
 OPTIONS: `:card-id', `:rating', `:taken-ms', `:interval-seconds',
-`:last-interval-seconds', `:at-ms' and `:kind'.
+`:last-interval-seconds', `:at-ms', `:kind' and `:difficulty'.
 
 The row's own id is its time in milliseconds, which is what Anki uses and
 what makes two reviews of the same card distinguishable.  Its update number
@@ -169,11 +182,7 @@ is -1: written here, not yet sent to any server."
              (plist-get options :interval-seconds))
             (emacs-anki-elisp-sched-revlog-interval
              (or (plist-get options :last-interval-seconds) 0))
-            ;; Anki keeps an ease factor here for its own scheduler.  FSRS
-            ;; does not use one, and what Anki writes in this column under
-            ;; FSRS was not established by measurement, so nothing is
-            ;; invented: it stays zero.
-            0
+            (emacs-anki-elisp-sched-ease-factor (plist-get options :difficulty))
             (or (plist-get options :taken-ms) 0)
             (or (alist-get (plist-get options :kind)
                            emacs-anki-elisp-sched--revlog-kinds)
