@@ -20,6 +20,7 @@
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki-elisp-sync)
+(require 'emacs-anki-elisp-zip)
 
 ;;; The body on the wire
 
@@ -808,6 +809,24 @@ archive."
          (emacs-anki-elisp-sync--transport
           (lambda (_url _body) (cons 200 "{\"data\":\"OK\",\"err\":\"\"}"))))
     (should (equal (emacs-anki-elisp-sync-media-sanity "K" "S" 2) "OK"))))
+
+(ert-deftest emacs-anki-elisp-sync-test-media-upload-carries-the-archive ()
+  "`uploadChanges' sends the archive as its body and reads back two numbers.
+
+Measured: {\"data\":[<files processed>, <server usn>],\"err\":\"\"}."
+  (let* ((emacs-anki-sync-endpoint "http://example.invalid/")
+         (sent nil)
+         (emacs-anki-elisp-sync--transport
+          (lambda (url body)
+            (should (string-suffix-p "/msync/uploadChanges" url))
+            (setq sent body)
+            (cons 200 "{\"data\":[2,7],\"err\":\"\"}"))))
+    (let ((answer (emacs-anki-elisp-sync-media-upload
+                   "K" "S" (emacs-anki-elisp-zip-write '(("0" . "xy"))))))
+      (should (= (car answer) 2))
+      (should (= (cdr answer) 7)))
+    ;; The archive really travelled: its own signature is in the body.
+    (should (string-match-p "PK\003\004" sent))))
 
 (provide 'emacs-anki-elisp-sync-test)
 ;;; emacs-anki-elisp-sync-test.el ends here

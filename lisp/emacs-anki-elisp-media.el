@@ -19,6 +19,8 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'json)
+(require 'emacs-anki-elisp-zip)
 
 (define-error 'emacs-anki-elisp-media-refused
   "This media file was not written")
@@ -158,6 +160,19 @@ nothing, so every later sync would fetch it again and find the same thing."
      (list name checksum (truncate (float-time))))
     path))
 
+(defun emacs-anki-elisp-media-note-sent (media name checksum)
+  "Record that NAME, already in MEDIA's folder, has reached a server.
+
+Separate from storing, which writes the file: this one is for a file that was
+here first.  Without it the next scan finds the same file undescribed and
+uploads it again, on every sync, forever."
+  (sqlite-execute
+   (emacs-anki-elisp-media-handle media)
+   "insert or replace into media (fname, csum, mtime, dirty) values (?,?,?,0)"
+   (list name checksum
+         (emacs-anki-elisp-media--mtime
+          (expand-file-name name (emacs-anki-elisp-media-directory media))))))
+
 (defun emacs-anki-elisp-media-remove (media name)
   "Remove NAME from MEDIA, on disk and in the record.
 
@@ -211,8 +226,11 @@ rest from going."
          (changes nil))
     (dolist (row recorded)
       (puthash (nth 0 row) (cons (nth 1 row) (nth 2 row)) known))
+    ;; Sorted: the order files are uploaded in is then the same on every run
+    ;; and on every machine, which makes an archive something that can be
+    ;; compared against an expectation rather than only inspected.
     (dolist (name (and (file-directory-p directory)
-                       (directory-files directory nil nil t)))
+                       (directory-files directory)))
       (let ((path (expand-file-name name directory)))
         (when (and (emacs-anki-elisp-media-safe-name-p name)
                    (file-regular-p path))
@@ -243,6 +261,53 @@ rest from going."
     ;; Whatever the record still claims is no longer on disk.
     (maphash (lambda (name _entry) (push (cons name nil) changes)) known)
     (nreverse changes)))
+
+;;; Packing them to send
+
+(defun emacs-anki-elisp-media-archive (media changes)
+  "Return the archive carrying CHANGES out of MEDIA's folder.
+
+CHANGES is what `emacs-anki-elisp-media-local-changes' answers.  Files are
+entered under their index and named in `_meta', which on the way up is an
+array of [filename, entry name] pairs.  A deletion is a pair whose second
+element is null and carries no entry at all -- an entry with no bytes would
+be an empty file, which is a different thing and one the other devices would
+then show.
+
+The download direction's `_meta' is an object rather than an array.  Using
+that shape here is answered with HTTP 400, so the two are kept apart on
+purpose."
+  (let ((entries nil)
+        (meta nil)
+        (index 0))
+    (dolist (change changes)
+      (let ((name (car change))
+            (checksum (cdr change)))
+        (if (null checksum)
+            (push (vector name nil) meta)
+          (let ((label (number-to-string index)))
+            (push (cons label (emacs-anki-elisp-media--file-bytes
+                               (emacs-anki-elisp-media--path media name)))
+                  entries)
+            (push (vector name label) meta)
+            (setq index (1+ index))))))
+    (emacs-anki-elisp-zip-write
+     (append (nreverse entries)
+             (list (cons "_meta"
+                         ;; Encoded, because an archive carries bytes and
+                         ;; `json-serialize' answers with text -- multibyte
+                         ;; even when every character in it is ASCII.
+                         ;;
+                         ;; Without the copy: `encode-coding-string' with its
+                         ;; NOCOPY argument hands back the very string it was
+                         ;; given when there is nothing to convert, which for
+                         ;; an all-ASCII name is still the multibyte one.
+                         (encode-coding-string
+                          (json-serialize (vconcat (nreverse meta))
+                                          ;; nil is the JSON null here, which
+                                          ;; is what marks a deletion.
+                                          :null-object nil)
+                          'utf-8)))))))
 
 (provide 'emacs-anki-elisp-media)
 ;;; emacs-anki-elisp-media.el ends here

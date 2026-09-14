@@ -332,12 +332,15 @@ caller turns into a note beside the collection's own result rather than over
 the top of it."
   (let ((media (emacs-anki-elisp-media-open (emacs-anki-elisp--collection-path)))
         (downloaded 0)
-        (removed 0))
+        (removed 0)
+        (uploaded 0)
+        (moved nil))
     (unwind-protect
         (let ((server-usn (emacs-anki-elisp-sync-media-begin key session))
               (highest (emacs-anki-elisp-media-last-usn media))
               (wanted nil))
           (when (/= server-usn highest)
+            (setq moved t)
             ;; The server reports in pages, and the page after the last one is
             ;; empty.  Asking once would leave a collection missing whatever
             ;; did not fit.
@@ -380,7 +383,29 @@ the top of it."
                     (when (and bytes checksum)
                       (emacs-anki-elisp-media-store media name bytes checksum)
                       (cl-incf downloaded))))))
-            (emacs-anki-elisp-media-set-last-usn media highest)
+            (emacs-anki-elisp-media-set-last-usn media highest))
+          ;; Then whatever this folder holds that the server does not.  Not
+          ;; inside the branch above: a server with nothing new to send can
+          ;; still be missing every file a user has just copied in.
+          (let ((local (emacs-anki-elisp-media-local-changes media)))
+            (when local (setq moved t))
+            (while local
+              (let* ((batch (seq-take local emacs-anki-elisp-sync-media-batch))
+                     (answer (emacs-anki-elisp-sync-media-upload
+                              key session
+                              (emacs-anki-elisp-media-archive media batch))))
+                (setq local (seq-drop local emacs-anki-elisp-sync-media-batch))
+                (cl-incf uploaded (car answer))
+                ;; Recorded only once the server has them.  A file marked as
+                ;; sent before the request succeeded is one no later sync
+                ;; would ever send.
+                (dolist (change batch)
+                  (if (cdr change)
+                      (emacs-anki-elisp-media-note-sent media (car change)
+                                                        (cdr change))
+                    (emacs-anki-elisp-media-remove media (car change))))
+                (emacs-anki-elisp-media-set-last-usn media (cdr answer)))))
+          (when moved
             (let ((verdict (emacs-anki-elisp-sync-media-sanity
                             key session (emacs-anki-elisp-media-count media))))
               (unless (equal verdict "OK")
@@ -392,7 +417,7 @@ the top of it."
                         (list "The server and this machine disagree about which \
 media files are here, so the local media record was rebuilt.  The next sync \
 will fetch them again")))))
-          (list :downloaded downloaded :removed removed))
+          (list :downloaded downloaded :removed removed :uploaded uploaded))
       (emacs-anki-elisp-media-close media))))
 
 (defun emacs-anki-elisp--sync-with-media (key session reply)
@@ -405,7 +430,8 @@ with a gap in it, and the two do not share an outcome."
       (let ((outcome (emacs-anki-elisp--sync-media key session)))
         (append reply
                 `((mediaDownloaded . ,(plist-get outcome :downloaded))
-                  (mediaRemoved . ,(plist-get outcome :removed)))))
+                  (mediaRemoved . ,(plist-get outcome :removed))
+                  (mediaUploaded . ,(plist-get outcome :uploaded)))))
     (error (append reply `((mediaError . ,(error-message-string err)))))))
 
 (defun emacs-anki-elisp--sync-run (args)

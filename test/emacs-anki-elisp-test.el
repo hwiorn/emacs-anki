@@ -1202,6 +1202,13 @@ by a sync that did not finish is a row no later sync will ever look at."
               (sqlite-close db))))
       (delete-directory dir t))))
 
+(defun emacs-anki-elisp-test--multipart-payload (body)
+  "Return the `data' part of multipart BODY, as bytes."
+  (let* ((marker "application/octet-stream\r\n\r\n")
+         (start (+ (string-search marker body) (length marker)))
+         (end (string-search "\r\n--Anki-sync-boundary--" body start)))
+    (substring body start end)))
+
 (defun emacs-anki-elisp-test--media-archive ()
   "Return the archive Anki's own sync server sent, as bytes."
   (with-temp-buffer
@@ -1245,6 +1252,9 @@ OPTIONS carries `:changes', the triples `mediaChanges' answers with, and
                        :null-object nil))))
          ((equal method "downloadFiles")
           (cons 200 (emacs-anki-elisp-test--media-archive)))
+         ((equal method "uploadChanges")
+          (push body (car (or (plist-get options :uploads) (list nil))))
+          (cons 200 "{\"data\":[1,11],\"err\":\"\"}"))
          ((equal method "mediaSanity")
           (cons 200 (format "{\"data\":\"%s\",\"err\":\"\"}"
                             (or (plist-get options :sanity) "OK"))))
@@ -1442,6 +1452,80 @@ rebuilds it from the server rather than from the same wrong numbers."
                    (expand-file-name (concat "collection.media/"
                                              (nth 0 (nth 0 checksums)))
                                      dir))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-a-file-dropped-in-the-folder-is-uploaded ()
+  "A file put into the media folder by hand reaches the server.
+
+Nothing in this backend creates an image, so this is how media gets into a
+collection: the user copies it in.  A sync that only downloaded would leave
+it here forever."
+  (let* ((dir (make-temp-file "emacs-anki-media-up" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (media-dir (expand-file-name "collection.media" dir))
+         (uploads (list nil)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (make-directory media-dir t)
+          (let ((coding-system-for-write 'binary))
+            (with-temp-file (expand-file-name "byhand.png" media-dir)
+              (set-buffer-multibyte nil)
+              (insert (unibyte-string 137 80 78 71 0 255))))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--media-transport :uploads uploads)))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "a@b.c") (password . "pw")))))
+              (should-not (alist-get 'mediaError reply))
+              (should (= (alist-get 'mediaUploaded reply) 1)))
+            (emacs-anki-elisp-close))
+          ;; The archive really carried the file and named it.
+          (let* ((body (car (car uploads)))
+                 (entries (emacs-anki-elisp-zip-entries
+                           (emacs-anki-elisp-test--multipart-payload body)))
+                 (meta (json-parse-string
+                        (decode-coding-string (cdr (assoc "_meta" entries)) 'utf-8 t)
+                        :array-type 'list :null-object nil)))
+            (should (equal meta '(("byhand.png" "0"))))
+            (should (equal (cdr (assoc "0" entries))
+                           (unibyte-string 137 80 78 71 0 255)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-an-uploaded-file-is-not-sent-twice ()
+  "After a sync the file is recorded, so the next one has nothing to send."
+  (let* ((dir (make-temp-file "emacs-anki-media-up2" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (media-dir (expand-file-name "collection.media" dir)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (make-directory media-dir t)
+          (with-temp-file (expand-file-name "once.png" media-dir) (insert "x"))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--media-transport)))
+            (should (= (alist-get 'mediaUploaded
+                                  (emacs-anki-elisp-dispatch
+                                   "sync_run" '((email . "a@b.c") (password . "pw"))))
+                       1))
+            (should (= (alist-get 'mediaUploaded
+                                  (emacs-anki-elisp-dispatch
+                                   "sync_run" '((email . "a@b.c") (password . "pw"))))
+                       0))
+            (emacs-anki-elisp-close)))
       (delete-directory dir t))))
 
 (provide 'emacs-anki-elisp-test)

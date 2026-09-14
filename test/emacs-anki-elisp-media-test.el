@@ -21,6 +21,8 @@
 (dolist (dir '("lisp" "lisp/vendor" "test"))
   (add-to-list 'load-path (expand-file-name dir emacs-anki-elisp-media-test--root)))
 (require 'emacs-anki-elisp-media)
+(require 'emacs-anki-elisp-zip)
+(require 'json)
 
 (defmacro emacs-anki-elisp-media-test--with (media &rest body)
   "Bind MEDIA to a media record beside a collection in a fresh directory."
@@ -276,6 +278,60 @@ has the column."
                   (lambda (&rest args) (cl-incf hashed) (apply original args))))
         (emacs-anki-elisp-media-local-changes media))
       (should (= hashed 0)))))
+
+;;; Packing them to send
+
+(ert-deftest emacs-anki-elisp-media-test-an-archive-names-files-in-its-meta ()
+  "The archive carries the files by index and their names in `_meta'.
+
+Measured from Anki: entries are called \"0\", \"1\", and `_meta' is an array
+of [filename, entry name] pairs -- not the object the download direction
+uses, which the server answers with HTTP 400."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-test--drop media "a.png" "alpha")
+    (emacs-anki-elisp-media-test--drop media "b.png" "beta")
+    (let* ((changes (emacs-anki-elisp-media-local-changes media))
+           (archive (emacs-anki-elisp-media-archive media changes))
+           (entries (emacs-anki-elisp-zip-entries archive))
+           (meta (json-parse-string (cdr (assoc "_meta" entries))
+                                    :array-type 'list :null-object nil)))
+      (should (equal (cdr (assoc "0" entries)) "alpha"))
+      (should (equal (cdr (assoc "1" entries)) "beta"))
+      (should (equal meta '(("a.png" "0") ("b.png" "1")))))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-name-outside-ascii-survives ()
+  "A filename with non-Latin characters travels as UTF-8 bytes.
+
+`_meta' is JSON, and JSON holding such a name is multibyte text.  Put into
+the archive unencoded it would declare a length for something else, and the
+server would read a name that is not the file's."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-test--drop media "한글.png" "x")
+    (let* ((changes (emacs-anki-elisp-media-local-changes media))
+           (archive (emacs-anki-elisp-media-archive media changes))
+           (raw (cdr (assoc "_meta" (emacs-anki-elisp-zip-entries archive)))))
+      (should-not (multibyte-string-p raw))
+      (should (equal (json-parse-string (decode-coding-string raw 'utf-8 t)
+                                        :array-type 'list :null-object nil)
+                     '(("한글.png" "0")))))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-deletion-carries-no-entry ()
+  "A deletion is a `_meta' pair whose second element is null, and no entry.
+
+That null is the whole signal.  A deletion sent as an entry with no bytes is
+an empty file, which is a different thing and one the other devices would
+then show."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-store media "gone.png" "x" (secure-hash 'sha1 "x"))
+    (delete-file (expand-file-name "gone.png"
+                                   (emacs-anki-elisp-media-directory media)))
+    (let* ((changes (emacs-anki-elisp-media-local-changes media))
+           (archive (emacs-anki-elisp-media-archive media changes))
+           (entries (emacs-anki-elisp-zip-entries archive))
+           (meta (json-parse-string (cdr (assoc "_meta" entries))
+                                    :array-type 'list :null-object nil)))
+      (should (equal (mapcar #'car entries) '("_meta")))
+      (should (equal meta '(("gone.png" nil)))))))
 
 (provide 'emacs-anki-elisp-media-test)
 ;;; emacs-anki-elisp-media-test.el ends here

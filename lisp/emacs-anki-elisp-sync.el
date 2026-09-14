@@ -715,5 +715,16 @@ The one media reply that is not wrapped in JSON: it is the archive itself."
    "mediaSanity" `(("k" . ,host-key) ("s" . ,session-key))
    (json-serialize `((local . ,local)))))
 
+(defun emacs-anki-elisp-sync-media-upload (host-key session-key archive)
+  "Send ARCHIVE, holding files this machine has and the server does not.
+
+Returns (PROCESSED . USN): how many files the server took, and the update
+number it is now at.  The archive is the request body, the way the download
+answer is the reply body -- media moves as archives in both directions."
+  (let ((data (emacs-anki-elisp-sync--media-json
+               "uploadChanges" `(("k" . ,host-key) ("s" . ,session-key))
+               archive)))
+    (cons (or (nth 0 data) 0) (or (nth 1 data) 0))))
+
 (provide 'emacs-anki-elisp-sync)
 ;;; emacs-anki-elisp-sync.el ends here
