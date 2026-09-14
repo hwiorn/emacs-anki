@@ -131,5 +131,64 @@ every archive it made and with nobody else's."
   (should (= (emacs-anki-elisp-zip-crc32 "abc") #x352441C2))
   (should (= (emacs-anki-elisp-zip-crc32 "123456789") #xCBF43926)))
 
+;;; Writing
+
+(ert-deftest emacs-anki-elisp-zip-test-what-is-written-can-be-read ()
+  "An archive this writes is one this reads, with the bytes intact."
+  (let* ((png (unibyte-string 137 80 78 71 13 10 26 10 0 255))
+         (archive (emacs-anki-elisp-zip-write
+                   `(("0" . ,png) ("_meta" . "[[\"pic.png\",\"0\"]]"))))
+         (entries (emacs-anki-elisp-zip-entries archive)))
+    (should (equal (mapcar #'car entries) '("0" "_meta")))
+    (should (equal (cdr (assoc "0" entries)) png))
+    (should (equal (cdr (assoc "_meta" entries)) "[[\"pic.png\",\"0\"]]"))))
+
+(ert-deftest emacs-anki-elisp-zip-test-a-written-archive-looks-like-one ()
+  "The bytes are an archive's bytes, not merely ones this reader accepts.
+
+Asserted on the header rather than on the round trip: a writer and a reader
+that agree with each other and with nobody else pass every round-trip test
+there is, and Anki's server refuses the result."
+  (let ((archive (emacs-anki-elisp-zip-write '(("a" . "xy")))))
+    (should (equal (substring archive 0 4) "PK\003\004"))
+    ;; Stored, with no flags set.
+    (should (= (aref archive 8) 0))
+    (should (= (aref archive 9) 0))
+    (should (= (aref archive 6) 0))
+    ;; The sizes are the real ones, both of them, because stored means equal.
+    (should (= (aref archive 18) 2))
+    (should (= (aref archive 22) 2))
+    ;; And it ends with an end-of-central-directory record.
+    (should (string-match-p "PK\005\006" archive))))
+
+(ert-deftest emacs-anki-elisp-zip-test-a-written-entry-carries-its-checksum ()
+  "Each entry's recorded checksum is the checksum of its bytes.
+
+A writer that puts zero there produces an archive every reader refuses --
+including this one, which is how the test would notice, and Anki's server,
+which is how a user would."
+  (let* ((content "hello media")
+         (archive (emacs-anki-elisp-zip-write `(("0" . ,content)))))
+    ;; The local header's checksum field, at offset 14.
+    (should (= (logior (aref archive 14)
+                       (ash (aref archive 15) 8)
+                       (ash (aref archive 16) 16)
+                       (ash (aref archive 17) 24))
+               (emacs-anki-elisp-zip-crc32 content)))))
+
+(ert-deftest emacs-anki-elisp-zip-test-an-empty-archive-is-still-an-archive ()
+  "Nothing to send still produces something a server can read."
+  (let ((archive (emacs-anki-elisp-zip-write nil)))
+    (should (equal (emacs-anki-elisp-zip-entries archive) nil))))
+
+(ert-deftest emacs-anki-elisp-zip-test-writing-takes-bytes-not-text ()
+  "A multibyte string is refused rather than written as whatever it encodes to.
+
+The same trap as writing a media file: a string whose characters are above
+127 is not the bytes it looks like, and the archive would carry a length and
+a checksum for something else."
+  (should-error (emacs-anki-elisp-zip-write `(("0" . ,(string 137 80))))
+                :type 'emacs-anki-elisp-zip-invalid))
+
 (provide 'emacs-anki-elisp-zip-test)
 ;;; emacs-anki-elisp-zip-test.el ends here

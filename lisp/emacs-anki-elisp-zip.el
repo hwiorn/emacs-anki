@@ -183,5 +183,91 @@ what was wrong, rather than returning the part that parsed."
                     (emacs-anki-elisp-zip--u16 bytes (+ at 32))))))
     (nreverse entries)))
 
+;;; Writing
+
+(defun emacs-anki-elisp-zip--put16 (value)
+  "Return VALUE as two little-endian bytes."
+  (unibyte-string (logand value #xFF) (logand (ash value -8) #xFF)))
+
+(defun emacs-anki-elisp-zip--put32 (value)
+  "Return VALUE as four little-endian bytes."
+  (concat (emacs-anki-elisp-zip--put16 (logand value #xFFFF))
+          (emacs-anki-elisp-zip--put16 (logand (ash value -16) #xFFFF))))
+
+(defconst emacs-anki-elisp-zip--version 20
+  "The format version written into a header.  Nothing here needs a later one.")
+
+(defun emacs-anki-elisp-zip-write (entries)
+  "Return a stored archive holding ENTRIES, a list of (NAME . BYTES).
+
+Stored rather than compressed, which is both what Emacs can do and what Anki
+does: its own media archives report the stored method throughout.
+
+Entry names are written as they are given.  Anki's media archives name their
+entries by index and keep the real filenames in a `_meta' entry, so the names
+here are ASCII and no encoding flag is needed."
+  (let ((local "")
+        (central "")
+        (offset 0)
+        (count 0))
+    (dolist (entry entries)
+      (let ((name (car entry))
+            (content (cdr entry)))
+        (when (multibyte-string-p content)
+          ;; The same trap as writing a media file: a string whose characters
+          ;; are above 127 is not the bytes it looks like, and the header's
+          ;; length and checksum would describe something else.
+          (signal 'emacs-anki-elisp-zip-invalid
+                  (list (format "%s was handed as text rather than as bytes" name))))
+        (let ((crc (emacs-anki-elisp-zip-crc32 content))
+              (size (length content)))
+          (setq local
+                (concat local
+                        emacs-anki-elisp-zip--local-signature
+                        (emacs-anki-elisp-zip--put16 emacs-anki-elisp-zip--version)
+                        (emacs-anki-elisp-zip--put16 0)          ; flags
+                        (emacs-anki-elisp-zip--put16
+                         emacs-anki-elisp-zip--stored)
+                        (emacs-anki-elisp-zip--put16 0)          ; time
+                        (emacs-anki-elisp-zip--put16 0)          ; date
+                        (emacs-anki-elisp-zip--put32 crc)
+                        (emacs-anki-elisp-zip--put32 size)       ; stored, so
+                        (emacs-anki-elisp-zip--put32 size)       ; both equal
+                        (emacs-anki-elisp-zip--put16 (length name))
+                        (emacs-anki-elisp-zip--put16 0)          ; extra
+                        name content))
+          (setq central
+                (concat central
+                        emacs-anki-elisp-zip--central-signature
+                        (emacs-anki-elisp-zip--put16 emacs-anki-elisp-zip--version)
+                        (emacs-anki-elisp-zip--put16 emacs-anki-elisp-zip--version)
+                        (emacs-anki-elisp-zip--put16 0)          ; flags
+                        (emacs-anki-elisp-zip--put16
+                         emacs-anki-elisp-zip--stored)
+                        (emacs-anki-elisp-zip--put16 0)          ; time
+                        (emacs-anki-elisp-zip--put16 0)          ; date
+                        (emacs-anki-elisp-zip--put32 crc)
+                        (emacs-anki-elisp-zip--put32 size)
+                        (emacs-anki-elisp-zip--put32 size)
+                        (emacs-anki-elisp-zip--put16 (length name))
+                        (emacs-anki-elisp-zip--put16 0)          ; extra
+                        (emacs-anki-elisp-zip--put16 0)          ; comment
+                        (emacs-anki-elisp-zip--put16 0)          ; disk
+                        (emacs-anki-elisp-zip--put16 0)          ; internal
+                        (emacs-anki-elisp-zip--put32 0)          ; external
+                        (emacs-anki-elisp-zip--put32 offset)
+                        name))
+          (setq offset (+ offset 30 (length name) size))
+          (setq count (1+ count)))))
+    (concat local central
+            emacs-anki-elisp-zip--end-signature
+            (emacs-anki-elisp-zip--put16 0)                      ; this disk
+            (emacs-anki-elisp-zip--put16 0)                      ; disk with cd
+            (emacs-anki-elisp-zip--put16 count)
+            (emacs-anki-elisp-zip--put16 count)
+            (emacs-anki-elisp-zip--put32 (length central))
+            (emacs-anki-elisp-zip--put32 offset)
+            (emacs-anki-elisp-zip--put16 0))))                   ; comment
+
 (provide 'emacs-anki-elisp-zip)
 ;;; emacs-anki-elisp-zip.el ends here
