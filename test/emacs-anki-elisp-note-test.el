@@ -556,5 +556,80 @@ new queue."
         (should (integerp after))
         (should (= after (1+ (or before 1))))))))
 
+
+;;; Tags against the collection's own register of them
+
+(ert-deftest emacs-anki-elisp-note-test-a-tag-takes-the-collections-spelling ()
+  "A tag already in the collection keeps the collection's capitalisation.
+
+Measured against Anki 26.8.1: with `marked' registered, a note tagged
+`Marked' or `MARKED' stores ` marked '.  The rule is not that the first
+spelling in this call wins -- it is that the spelling the collection already
+holds wins, and only a tag the collection has never seen keeps the caller's.
+
+Getting this wrong is not cosmetic: the register is what the upload sends, so
+a second spelling reaches the server as a separate tag."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json
+     db "tags" '((marked . -1) (jp::core . -1)))
+    (emacs-anki-elisp-note-update db 200 :tags '("Marked" "JP::CORE"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " jp::core marked "))
+    ;; And no second spelling was registered.
+    (should (equal (sort (mapcar (lambda (e) (symbol-name (car e)))
+                                 (emacs-anki-elisp-db--col-json db "tags" 'list))
+                         #'string-lessp)
+                   '("jp::core" "marked")))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-unregistered-tag-keeps-what-it-was-given ()
+  "A tag the collection has never seen keeps the caller's spelling.
+
+Measured: with nothing registered, [\"Zeta\" \"ZETA\"] stores ` Zeta ' -- the
+first spelling wins only when the collection has no opinion."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("Zeta" "ZETA"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " Zeta "))))
+
+(ert-deftest emacs-anki-elisp-note-test-registry-matching-is-whole-tag ()
+  "The spelling is matched on the whole tag, not on each `::' component.
+
+Measured: with `jp::core' registered, `JP::Other' stays `JP::Other' -- the
+shared parent does not pull its capitalisation across."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-db-set-col-json db "tags" '((jp::core . -1)))
+    (emacs-anki-elisp-note-update db 200 :tags '("JP::Other"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " JP::Other "))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-empty-tag-component-becomes-blank ()
+  "An empty step in a hierarchical tag is filled with the word `blank'.
+
+Measured: `::a' stores as `blank::a', `b::' as `b::blank', `x::::y' as
+`x::blank::y', and `::' as `blank::blank'."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("::a" "b::" "x::::y"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " b::blank blank::a x::blank::y "))))
+
+(ert-deftest emacs-anki-elisp-note-test-control-characters-leave-a-tag ()
+  "Every control character is removed from a tag, and none of them separates.
+
+Measured one code point at a time: U+0000 to U+001F and U+007F are all
+removed, U+0020 and U+3000 are the only two that split, and the C1 controls,
+the no-break space and the em space are all kept inside the tag."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update
+     db 200 :tags (list (concat "a" (string 0) "b")
+                        (concat "c" (string 127) "d")
+                        (concat "e" (string 160) "f")))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   (concat " ab cd e" (string 160) "f ")))))
+
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here

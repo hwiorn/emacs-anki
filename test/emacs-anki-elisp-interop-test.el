@@ -58,6 +58,17 @@
           (buffer-string))
       (delete-file file))))
 
+(defun emacs-anki-elisp-interop-test--line (output key)
+  "Return what OUTPUT printed after KEY, or nil.
+
+The assertions compare this with `equal\=' rather than matching a regexp
+against the whole output.  `case-fold-search\=' is t in batch Emacs, so a
+regexp assertion accepted ` MARKED ' where it meant ` marked ' -- which is
+precisely the difference one of these tests exists to catch, and it passed
+under a mutation that broke it."
+  (when (string-match (concat "^" (regexp-quote key) " \\(.*\\)$") output)
+    (match-string 1 output)))
+
 (ert-deftest emacs-anki-elisp-interop-test-anki-finds-nothing-to-repair ()
   "Anki opens a collection edited here and its check has nothing to fix.
 
@@ -126,8 +137,10 @@ print('SAME', before == after)
               ;; Both notes ended with the two cards their new contents
               ;; call for -- the cloze's second deletion and the conditional
               ;; that was filled in.
-              (should (string-match-p "CARDS \\[\\[0, 1\\], \\[0, 1\\]\\]" output))
-              (should (string-match-p "SAME True" output))))
+              (should (equal (emacs-anki-elisp-interop-test--line output "CARDS")
+                             "[[0, 1], [0, 1]]"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "SAME")
+                             "True"))))
         (delete-directory dir t)))))
 
 (ert-deftest emacs-anki-elisp-interop-test-anki-accepts-a-notetype-sorting-elsewhere ()
@@ -139,9 +152,10 @@ field whatever that is, so a notetype sorting on its first -- which is every
 notetype in the differential corpus and in the test above -- agrees with the
 wrong rule as readily as with the right one.
 
-The tags are the second claim: they go in unsorted, duplicated and with a
-space in one of them, and Anki has to find them already in the form it would
-have written."
+The tags are the second claim: they go in unsorted, duplicated, with a space
+in one of them, with a nameless step in another, and with two given in a
+capitalisation the collection does not use -- and Anki has to find them all
+already in the form it would have written."
   (emacs-anki-elisp-interop-test--with
     (let* ((dir (make-temp-file "emacs-anki-interop" t))
            (path (expand-file-name "collection.anki2" dir)))
@@ -157,6 +171,10 @@ m['sortf'] = 1
 col.models.update_dict(m)
 m = col.models.by_name('Basic')
 n = col.new_note(m); n['Front'] = 'f'; n['Back'] = 'b'
+# Tag it first, so `marked' and `jp::core' are in the collection's register
+# with those spellings.  A tag the collection has never seen keeps whatever
+# the caller wrote, so only a registered one can show the rule.
+n.tags = ['marked', 'jp::core']
 col.add_note(n, deck)
 col.close(downgrade=True)
 " path))
@@ -171,7 +189,12 @@ col.close(downgrade=True)
                `((noteId . ,note)
                  (fields . (("Front" . "<b>AAA</b> &amp; more")
                             ("Back" . "<i>BBB</i>")))
-                 (tags . ("zebra" "apple" "Apple" "two words"))))
+                 ;; `MARKED' and `JP::Core' are the registered tags in
+                 ;; other capitalisations; Anki stores the registered
+                 ;; spelling, and a second spelling reaching the register
+                 ;; would reach the server as a separate tag.
+                 (tags . ("zebra" "apple" "Apple" "two words"
+                          "MARKED" "JP::Core" "::hole"))))
               (emacs-anki-elisp-close))
             (let ((output (emacs-anki-elisp-interop-test--run
                            (format "
@@ -188,12 +211,15 @@ print('SAME', before == after)
 " path))))
               ;; Sorted, de-duplicated ignoring case, and the one holding a
               ;; space split into two -- all of it the way Anki writes it.
-              (should (string-match-p "TAGS ' apple two words zebra '" output))
+              (should (equal (emacs-anki-elisp-interop-test--line output "TAGS")
+                             "' apple blank::hole jp::core marked two words zebra '"))
               ;; Filed under the second field, because that is the one it sorts on.
-              (should (string-match-p "SFLD 'BBB'" output))
+              (should (equal (emacs-anki-elisp-interop-test--line output "SFLD")
+                             "'BBB'"))
               ;; And the check found nothing to put right, including the
               ;; checksum it would have taken off the first field.
-              (should (string-match-p "SAME True" output))))
+              (should (equal (emacs-anki-elisp-interop-test--line output "SAME")
+                             "True"))))
         (delete-directory dir t)))))
 
 (provide 'emacs-anki-elisp-interop-test)

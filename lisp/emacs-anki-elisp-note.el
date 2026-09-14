@@ -185,27 +185,50 @@ separates, and so does the ideographic space U+3000 -- but the no-break
 space and the em space do not, and stay inside the tag.  It is not the
 Unicode whitespace property; it is these two.")
 
-(defconst emacs-anki-elisp-note--tag-strip "[\t\n\r\f\v]"
+(defconst emacs-anki-elisp-note--tag-strip "[[:cntrl:]\177]"
   "What Anki removes from a tag rather than breaking it on.
 
-Measured: the tag `a\tb' is stored as `ab', one tag.  A tab does not
-separate and it does not survive either, which is odd enough to name.")
+Measured one code point at a time: everything from U+0000 to U+001F, and
+U+007F, is removed -- so `a\tb' is stored as `ab', one tag.  They neither
+separate nor survive.  The C1 controls, the no-break space and the em space
+are all kept inside the tag, so this is not the Unicode control property
+either; it is the ASCII controls and delete.
 
-(defun emacs-anki-elisp-note--tags-string (tags)
-  "Return TAGS as the string a note stores.
+Emacs's own `[:cntrl:]' stops at U+001F, so U+007F is named separately.")
+
+(defun emacs-anki-elisp-note--tag-blanks (tag)
+  "Return TAG with every nameless step of its hierarchy filled in.
+
+Measured: Anki stores `::a' as `blank::a', `b::' as `b::blank', `x::::y' as
+`x::blank::y' and `::' as `blank::blank'.  A tag is a path, and Anki will not
+keep a step in one that has no name."
+  (if (string-search "::" tag)
+      (mapconcat (lambda (part) (if (string-empty-p part) "blank" part))
+                 (split-string tag "::")
+                 "::")
+    tag))
+
+(defun emacs-anki-elisp-note--tags-string (tags &optional known)
+  "Return TAGS as the string a note stores, given the collection's KNOWN ones.
 
 Space separated with a space at each end, which is how Anki writes them and
 what makes `tags like \='% marked %\='' a search that works.  No tags at all is
 the empty string rather than a lone space.
 
-TAGS arrives as a list, or as a vector when it came through JSON.
+TAGS arrives as a list, or as a vector when it came through JSON.  KNOWN is
+the tag names the collection already holds.
 
-Each tag is split, de-duplicated and ordered the way Anki does it, all
-measured: one holding a space becomes two tags, duplicates collapse
-comparing without case and the spelling kept is the one seen first, and the
-order ignores case as well.  Storing what the caller gave instead writes a
-value Anki rewrites the moment it next opens the note, and until then the
-two disagree about what the note is tagged."
+Each one is cleaned, split, filled, canonicalised, de-duplicated and ordered
+the way Anki does it, all measured.  The step that is easy to get wrong is
+the canonicalisation: **the spelling the collection already holds wins**, not
+the first spelling in this call.  With `marked' registered, a note tagged
+`Marked' stores ` marked '; only a tag the collection has never seen keeps
+what the caller wrote.  The match is on the whole tag, so `jp::core' being
+registered does not pull its capitalisation into `JP::Other'.
+
+Storing the caller's spelling instead writes a value Anki rewrites the moment
+it next opens the note -- and, because the register is what the upload sends,
+puts a second spelling of the same tag on the server."
   (let ((kept nil))
     (dolist (tag (append tags nil))
       (let ((cleaned (replace-regexp-in-string
@@ -213,8 +236,10 @@ two disagree about what the note is tagged."
                       (format "%s" tag))))
         (dolist (part (split-string cleaned
                                     emacs-anki-elisp-note--tag-separator t))
-          (unless (member-ignore-case part kept)
-            (push part kept)))))
+          (let* ((filled (emacs-anki-elisp-note--tag-blanks part))
+                 (canonical (or (car (member-ignore-case filled known)) filled)))
+            (unless (member-ignore-case canonical kept)
+              (push canonical kept))))))
     (if kept
         (concat " "
                 (string-join (sort (nreverse kept)
@@ -224,14 +249,23 @@ two disagree about what the note is tagged."
                 " ")
       "")))
 
+(defun emacs-anki-elisp-note--known-tags (db)
+  "Return the tag names DB already holds."
+  (mapcar (lambda (entry) (symbol-name (car entry)))
+          (emacs-anki-elisp-db--col-json db "tags" 'array)))
+
 (defun emacs-anki-elisp-note--register-tags (db tags-string)
   "Record every tag in TAGS-STRING in DB's tag list, if it is not there yet.
 
 Schema 11 keeps that list as a map of name to update number in the `col' row,
 and the upload sends exactly the names marked unsent.  A tag written only
 into `notes.tags' never reaches the server: the note arrives wearing a tag
-the server has never been told exists."
-  (let ((current (emacs-anki-elisp-db--col-json db "tags" 'list))
+the server has never been told exists.
+
+The lookup is by name alone because the names arriving here have already been
+matched against this same list, so a tag that differs only in case has been
+rewritten to the spelling below before it gets here."
+  (let ((current (emacs-anki-elisp-db--col-json db "tags" 'array))
         (added nil))
     (dolist (tag (split-string tags-string " " t))
       (unless (assq (intern tag) current)
@@ -241,6 +275,7 @@ the server has never been told exists."
               added t)))
     (when added
       (emacs-anki-elisp-db-set-col-json db "tags" current))))
+
 
 (defun emacs-anki-elisp-note--next-position (db)
   "Take DB's next new-card position, leaving the one after it behind.
@@ -340,7 +375,8 @@ Anki's database check repairs that, and an edit will not guess which to drop"
                         names current (plist-get options :fields)))
                (tags (if (plist-member options :tags)
                          (emacs-anki-elisp-note--tags-string
-                          (plist-get options :tags))
+                          (plist-get options :tags)
+                          (emacs-anki-elisp-note--known-tags db))
                        (nth 2 row)))
                (sort-text (emacs-anki-elisp-note-sort-text model fields)))
           (emacs-anki-elisp-db-transaction
