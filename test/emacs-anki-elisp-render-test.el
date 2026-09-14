@@ -90,17 +90,24 @@ Prepending the style twice is the mistake this rules out."
               :fields '(("Extra" . "")))))
     (should (equal (plist-get out :question) "nothing here"))))
 
-(ert-deftest emacs-anki-elisp-render-test-whitespace-is-not-content ()
-  "A field holding only markup Anki treats as empty keeps a conditional shut.
+(ert-deftest emacs-anki-elisp-render-test-markup-alone-is-not-content ()
+  "A field holding only markup keeps a conditional shut; an entity does not.
 
-An empty field arrives as an empty string, but a field a user cleared in the
-editor can hold `<br>' or a non-breaking space, and Anki does not count that
-as an answer."
-  (let ((out (emacs-anki-elisp-render
-              :question-template "{{#Extra}}shown{{/Extra}}"
-              :answer-template "x"
-              :fields '(("Extra" . " <br> &nbsp; ")))))
-    (should (equal (plist-get out :question) ""))))
+Measured from Anki 26.8.1, which applies one rule to conditionals and to card
+generation alike: an empty string, a space, `<br>\=' and `<div></div>\=' are
+empty, and `&nbsp;\=' is not.
+
+This file previously asserted the opposite for `&nbsp;\=', from an assumption
+that it was whitespace a user had left behind.  It is text, Anki treats it as
+text, and the test agreeing with the code was the only thing making the
+disagreement invisible."
+  (dolist (case '(("" . "") (" " . "") ("<br>" . "")
+                  ("<div></div>" . "") ("&nbsp;" . "shown") ("y" . "shown")))
+    (let ((out (emacs-anki-elisp-render
+                :question-template "{{#Extra}}shown{{/Extra}}"
+                :answer-template "x"
+                :fields (list (cons "Extra" (car case))))))
+      (should (equal (plist-get out :question) (cdr case))))))
 
 (ert-deftest emacs-anki-elisp-render-test-cloze-hides-its-own-ordinal ()
   "On the question the card's ordinal is hidden and the others are shown."

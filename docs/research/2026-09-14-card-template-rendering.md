@@ -61,6 +61,25 @@ answer and compares it. This is the one construct that costs a renderer
 nothing, and it is worth knowing before writing a comparison routine that
 nobody asked for.
 
+### What counts as an empty field (measured 2026-09-14)
+
+One rule serves both conditionals and card generation. Strip the tags; what
+is left counts unless it is only whitespace:
+
+| field | `{{#Field}}` | card generated |
+|---|---|---|
+| `""` | shut | no |
+| `" "` | shut | no |
+| `"<br>"` | shut | no |
+| `"<div></div>"` | shut | no |
+| `"&nbsp;"` | **open** | **yes** |
+| `"y"` | open | yes |
+
+`&nbsp;` is the one worth writing down. It looks like whitespace a user left
+behind and it is text, and this project assumed the first until the table
+above was measured -- with a test asserting the assumption, which is what
+kept the disagreement invisible.
+
 ### Conditionals decide which cards exist
 
 `Basic (optional reversed card)`'s second template is

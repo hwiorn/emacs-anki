@@ -57,12 +57,17 @@ shortcut.")
 (defun emacs-anki-elisp-render--blank-p (value)
   "Return non-nil when VALUE is what Anki counts as an empty field.
 
-Markup left behind by the editor -- a stray `<br>', a non-breaking space --
-is not an answer, and a conditional on such a field stays shut."
-  (let ((text value))
-    (setq text (replace-regexp-in-string "<[^>]*>" "" text))
-    (setq text (replace-regexp-in-string "&nbsp;\\|&#160;\\|&#xA0;" " " text))
-    (string-empty-p (string-trim text))))
+Measured from Anki 26.8.1, which applies one rule to conditionals and to
+deciding which cards a note generates: strip the tags, and what is left
+counts unless it is only whitespace.  So `<br>\=' and `<div></div>\=' are
+empty and `&nbsp;\=' is not.
+
+That last one was assumed the other way here, on the reasoning that it is
+whitespace a user left behind.  It is text; Anki treats it as text; and a
+card whose conditional field held one rendered differently in Emacs than in
+Anki until this was measured."
+  (string-empty-p
+   (string-trim (replace-regexp-in-string "<[^>]*>" "" value))))
 
 ;;; The attribute escaping Anki uses inside a cloze span
 
