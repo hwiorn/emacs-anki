@@ -79,8 +79,16 @@ Tags go, entities are decoded, `<img>` and `<object>` leave their file
 surrounded by spaces, a `<style>` block takes its contents with it,
 `[sound:]` is untouched, and whitespace is not trimmed.
 
-* `csum` is the **first eight hex digits of the SHA-1 of that stripped
-  value**, read as an integer. Checked: it matches exactly.
+* `csum` is the first eight hex digits of a SHA-1, read as an integer -- but
+  **of a different field**. `sfld` comes from the field the notetype sorts
+  on; `csum` comes from the note's **first** field, stripped the same way,
+  whatever the notetype sorts on.
+
+  This paragraph used to say the checksum was taken from the same stripped
+  value as the sort field, and everything measured here agreed with that,
+  because every notetype measured sorts on its first field. Re-measured
+  against Anki 26.8.1 with `sortf` of 1, Front `<b>AAA</b>` and Back
+  `<i>BBB</i>`: Anki stored `sfld` of `BBB` beside the checksum of `AAA`.
 
 ### Getting them wrong is not corruption
 

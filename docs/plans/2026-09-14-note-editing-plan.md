@@ -111,9 +111,12 @@ compute the sort field the same way. One transaction per edit.
 
 ## Review gate
 
-After Tasks 3 and 6: full suite, byte-compile with warnings as errors, and the
-live tests with `EMACS_ANKI_REQUIRE_LIVE_SYNC=1` so the gate fails rather than
-skips.
+After Tasks 3 and 6: full suite, byte-compile with warnings as errors, and
+both sets of gated tests forced to run rather than skip --
+`EMACS_ANKI_REQUIRE_LIVE_SYNC=1` for the live sync tests and
+`EMACS_ANKI_REQUIRE_INTEROP=1` for the interop test. Naming only the first
+left the claim this slice rests on -- that Anki finds nothing to repair --
+passing by being skipped.
 
 ## Known gaps
 
