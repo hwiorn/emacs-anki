@@ -328,5 +328,79 @@ would undo nothing -- the single promise this file makes, broken silently."
       db (lambda ()
            (emacs-anki-elisp-sync-apply-transaction db (lambda () t)))))))
 
+(ert-deftest emacs-anki-elisp-sync-apply-test-stamping-marks-what-was-sent ()
+  "Rows that were unsent carry the server's number afterwards.
+
+Measured: an uploaded row is stamped with the server's current number, not
+with the next one.  A row left at -1 would be sent again next time; a row
+given the wrong number would be skipped by a sync that should carry it."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,reps,lapses,left,odue,odid,flags,data) values (1,1,1,0,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')")
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,reps,lapses,left,odue,odid,flags,data) values (2,2,1,0,0,6,0,0,0,0,2500,0,0,0,0,0,0,'')")
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into notes (id,guid,mid,mod,usn,tags,flds,sfld,csum,flags,data) values (1,'g',7,0,-1,'','f','f',0,0,'')")
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) values (1,1,-1,3,1,1,0,0,0)")
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into graves (usn, oid, type) values (-1, 5, 0)")
+    (emacs-anki-elisp-sync-apply-stamp-uploaded db 4)
+    (let ((handle (emacs-anki-elisp-db-handle db)))
+      (should (= (caar (sqlite-select handle "select usn from cards where id = 1")) 4))
+      ;; Already carried a number, so it was not this sync's to change.
+      (should (= (caar (sqlite-select handle "select usn from cards where id = 2")) 6))
+      (should (= (caar (sqlite-select handle "select usn from notes")) 4))
+      (should (= (caar (sqlite-select handle "select usn from revlog")) 4))
+      ;; Deletions are stamped and kept, not removed.
+      (should (= (caar (sqlite-select handle "select usn from graves")) 4))
+      (should (= (caar (sqlite-select handle "select count(*) from graves")) 1)))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-stamping-reaches-the-col-row ()
+  "Decks, notetypes, deck configurations and tags are stamped too.
+
+They live in the `col' row rather than in tables of their own, and one left
+at -1 would be offered to the server again on every later sync."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (let ((handle (emacs-anki-elisp-db-handle db)))
+      (sqlite-execute handle "update col set decks = ?"
+                      (list "{\"2\":{\"id\":2,\"name\":\"JP\",\"usn\":-1},\"3\":{\"id\":3,\"name\":\"EN\",\"usn\":5}}"))
+      (sqlite-execute handle "update col set models = ?"
+                      (list "{\"7\":{\"id\":7,\"name\":\"Basic\",\"usn\":-1}}"))
+      (sqlite-execute handle "update col set dconf = ?"
+                      (list "{\"1\":{\"id\":1,\"usn\":-1}}"))
+      (sqlite-execute handle "update col set tags = ?"
+                      (list "{\"korean\":-1,\"sent\":3}"))
+      (emacs-anki-elisp-sync-apply-stamp-uploaded db 4)
+      (let ((decks (emacs-anki-elisp-db--col-json db "decks")))
+        (should (= (alist-get 'usn (emacs-anki-elisp-db--by-id decks 2)) 4))
+        (should (= (alist-get 'usn (emacs-anki-elisp-db--by-id decks 3)) 5)))
+      (should (= (alist-get 'usn (emacs-anki-elisp-db--by-id
+                                  (emacs-anki-elisp-db--col-json db "models") 7))
+                 4))
+      (should (= (alist-get 'usn (emacs-anki-elisp-db--by-id
+                                  (emacs-anki-elisp-db--col-json db "dconf") 1))
+                 4))
+      (let ((tags (emacs-anki-elisp-db--col-json db "tags")))
+        (should (= (alist-get 'korean tags) 4))
+        (should (= (alist-get 'sent tags) 3))))))
+
+(ert-deftest emacs-anki-elisp-sync-apply-test-stamping-keeps-what-it-does-not-touch ()
+  "Stamping rewrites the update number and nothing else in the object.
+
+A deck round-tripped through a JSON reader that loses a null, or that
+reorders an object into something Anki reads differently, is a deck the user
+gets back changed by a sync that only meant to mark it sent."
+  (emacs-anki-elisp-sync-apply-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set decks = ?"
+                    (list "{\"2\":{\"id\":2,\"name\":\"JP\",\"usn\":-1,\"collapsed\":false,\"reviewLimit\":null,\"newToday\":[0,3]}}"))
+    (emacs-anki-elisp-sync-apply-stamp-uploaded db 4)
+    (let ((deck (emacs-anki-elisp-db--by-id
+                 (emacs-anki-elisp-db--col-json db "decks") 2)))
+      (should (equal (alist-get 'name deck) "JP"))
+      (should (eq (alist-get 'collapsed deck) :false))
+      (should (eq (alist-get 'reviewLimit deck) :null))
+      (should (equal (append (alist-get 'newToday deck) nil) '(0 3))))))
+
 (provide 'emacs-anki-elisp-sync-apply-test)
 ;;; emacs-anki-elisp-sync-apply-test.el ends here

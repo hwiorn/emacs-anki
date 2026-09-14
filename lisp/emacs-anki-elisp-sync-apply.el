@@ -273,5 +273,59 @@ anything written here afterwards sorts after everything the server sent."
                   "update col set ls = ?, mod = ?, usn = ?"
                   (list server-mtime server-mtime (1+ server-usn))))
 
+(defconst emacs-anki-elisp-sync-apply--unsent -1
+  "The update number marking a row as changed here and not yet sent.")
+
+(defun emacs-anki-elisp-sync-apply--stamp-col-json (db column usn)
+  "Stamp the unsent objects in DB's COLUMN with USN.
+
+Arrays are read as vectors so the JSON round-trips: a list of objects and a
+list of pairs are the same thing to `json-serialize', and it signals on the
+first nested array it cannot tell apart.  Everything but the update number is
+written back as it was read, because a sync that only meant to mark a deck as
+sent must not hand the user back a different deck."
+  (let ((objects (emacs-anki-elisp-db--col-json db column 'array))
+        (touched nil))
+    (dolist (entry objects)
+      (when (eql (alist-get 'usn (cdr entry)) emacs-anki-elisp-sync-apply--unsent)
+        (setq touched t)
+        (setcdr entry (mapcar (lambda (pair)
+                                (if (eq (car pair) 'usn) (cons 'usn usn) pair))
+                              (cdr entry)))))
+    (when touched
+      (emacs-anki-elisp-sync-apply--set-col-json db column objects))))
+
+(defun emacs-anki-elisp-sync-apply--stamp-tags (db usn)
+  "Stamp the unsent tags in DB with USN.
+Schema 11 stores tags as a map of name to update number rather than as
+objects, so they cannot go through the same path as decks and notetypes."
+  (let ((tags (emacs-anki-elisp-db--col-json db "tags" 'array))
+        (touched nil))
+    (dolist (entry tags)
+      (when (eql (cdr entry) emacs-anki-elisp-sync-apply--unsent)
+        (setq touched t)
+        (setcdr entry usn)))
+    (when touched
+      (emacs-anki-elisp-sync-apply--set-col-json db "tags" tags))))
+
+(defun emacs-anki-elisp-sync-apply-stamp-uploaded (db usn)
+  "Mark everything DB has just sent as carrying USN.
+
+USN is the server's own number, measured: an uploaded row carries it, not -1
+and not the next one.  A row left at -1 is sent again on the next sync, which
+is harmless but endless; a row given the wrong number is skipped by a sync
+that should have carried it, which is not.
+
+Deletions are stamped and kept rather than removed.  Anki keeps them too, and
+the server normalises their count away before the sanity check compares."
+  (let ((handle (emacs-anki-elisp-db-handle db)))
+    (dolist (table '("cards" "notes" "revlog" "graves"))
+      (sqlite-execute handle
+                      (format "update %s set usn = ? where usn = ?" table)
+                      (list usn emacs-anki-elisp-sync-apply--unsent))))
+  (dolist (column '("models" "decks" "dconf"))
+    (emacs-anki-elisp-sync-apply--stamp-col-json db column usn))
+  (emacs-anki-elisp-sync-apply--stamp-tags db usn))
+
 (provide 'emacs-anki-elisp-sync-apply)
 ;;; emacs-anki-elisp-sync-apply.el ends here
