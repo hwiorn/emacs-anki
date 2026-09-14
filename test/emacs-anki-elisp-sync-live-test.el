@@ -275,5 +275,113 @@ needs no Anki installed on the machine running the tests."
             (call-process python nil nil nil script)))
       (delete-directory dir t))))
 
+(defun emacs-anki-elisp-sync-live-test--server-summary ()
+  "Return what a second client finds on the test server, as a string.
+
+A fresh client takes the server's whole collection and reports what is in it.
+That is the assertion an upload actually needs: a request the server accepted
+and data that arrived are different claims, and only another client can tell
+them apart."
+  (let* ((root emacs-anki-elisp-sync-live-test--root)
+         (python (expand-file-name "refs/anki-linux/python/bin/python3" root))
+         (packages (expand-file-name "refs/anki-linux/app_packages" root))
+         (endpoint (emacs-anki-elisp-sync-live-test--endpoint))
+         (dir (make-temp-file "emacs-anki-live-pull" t))
+         (script (expand-file-name "pull.py" dir))
+         (path (expand-file-name "collection.anki2" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert "from anki.collection import Collection\n")
+            (insert (format "col = Collection(%S)\n" path))
+            (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
+            (insert "col.full_upload_or_download(auth=auth, server_usn=None, upload=False)\n")
+            (insert "col.close()\n")
+            (insert (format "col = Collection(%S)\n" path))
+            (insert "print('revlog=%d cards=%d notes=%d'\n")
+            (insert "      % (col.db.scalar('select count(*) from revlog'),\n")
+            (insert "         col.db.scalar('select count(*) from cards'),\n")
+            (insert "         col.db.scalar('select count(*) from notes')))\n")
+            (insert "rows = col.db.all('select ease, factor from revlog')\n")
+            (insert "print('reviews=%s' % rows)\n")
+            (insert "col.close()\n"))
+          (with-temp-buffer
+            (let ((process-environment
+                   (cons (concat "PYTHONPATH=" packages) process-environment)))
+              (call-process python nil t nil script))
+            (buffer-string)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-a-review-studied-here-reaches-the-server ()
+  "A card answered in Emacs is on the server afterwards, and another client sees it.
+
+This is the round trip the upload half exists for.  Before it, studying left
+a collection that could not be synced at all.
+
+The assertion is deliberately made from the other side.  `sync_run' reporting
+that it sent three rows says only that this process believes it did; a second
+client downloading the server's collection and finding the review there is
+the thing a user actually depends on."
+  (emacs-anki-elisp-sync-live-test--with
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-up" t))
+           (path (expand-file-name "collection.anki2" dir)))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            ;; A server that already holds a collection, so there is an
+            ;; incremental exchange to have.
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-note "seed")))
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            ;; Nothing of ours has reached the server yet.
+            (should (string-match-p "revlog=0"
+                                    (emacs-anki-elisp-sync-live-test--server-summary)))
+            ;; Study one card here.  That is what makes rows nobody has.
+            (let ((card (emacs-anki-elisp-dispatch "study_next" '((deckName . "")))))
+              (should card)
+              (emacs-anki-elisp-dispatch
+               "study_answer" `((cardId . ,(alist-get 'cardId card)) (ease . 3))))
+            (should (> (emacs-anki-elisp--pending-local-changes-p) 0))
+            ;; Send it.
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should (equal (alist-get 'status reply) "synced"))
+              (should (> (alist-get 'sent reply) 0)))
+            ;; Nothing is waiting here any more.
+            (should (null (emacs-anki-elisp--pending-local-changes-p)))
+            (emacs-anki-elisp-close)
+            ;; And the other side has it.
+            (let ((summary (emacs-anki-elisp-sync-live-test--server-summary)))
+              (should-not (string-match-p "revlog=0" summary))
+              ;; The ease factor travelled too: a review carrying 0 there is
+              ;; one written before the column was measured.
+              ;; Ease 3 is the button that was pressed, and the factor is the
+              ;; card's difficulty rescaled -- a review carrying 0 there is
+              ;; one written before that column was measured.
+              (should (string-match-p "reviews=\\[\\[3, [1-9][0-9]*\\]\\]" summary)))
+            ;; And again, which is where the update-number bookkeeping shows.
+            ;; The rows just sent carry the server's number; if they had been
+            ;; left at -1 they would go up twice, and if they had been given
+            ;; the next number instead this sync would skip the new review.
+            (let ((card (emacs-anki-elisp-dispatch "study_next" '((deckName . "")))))
+              (should card)
+              (emacs-anki-elisp-dispatch
+               "study_answer" `((cardId . ,(alist-get 'cardId card)) (ease . 4))))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should (equal (alist-get 'status reply) "synced"))
+              ;; Exactly what the second answer touched: the card and its
+              ;; review, and not the rows the first sync already sent.
+              (should (= (alist-get 'sent reply) 2)))
+            (emacs-anki-elisp-close)
+            (should (string-match-p "revlog=2"
+                                    (emacs-anki-elisp-sync-live-test--server-summary))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-sync-live-test)
 ;;; emacs-anki-elisp-sync-live-test.el ends here
