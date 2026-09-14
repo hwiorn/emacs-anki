@@ -35,3 +35,31 @@ entity NativeMedia skipped-when-the-collection-failed: the collection sync fails
 entity NativeMedia reports-the-servers-words: the media server declines a step → its stated reason reaches the user rather than a generic failure
 
 entity NativeMedia rebuilds-when-the-server-disagrees: the server reports the media check as bad → the local media record is cleared so the next sync rebuilds it, and the user is told that is what happened
+
+# --- validated 2026-09-14 ----------------------------------------------------
+#
+# Against Anki 26.8.1's own sync server, run with EMACS_ANKI_REQUIRE_LIVE_SYNC
+# so the live tests fail rather than skip.
+#
+# ✓ fetches-what-the-card-needs          media-arrives-after-the-collection,
+#                                        an-image-arrives-with-its-bytes
+# ✓ asks-only-for-what-changed           the-update-number-survives-a-reopen
+# ✓ applies-the-servers-deletions        media-deletions-are-applied
+# ✓ records-what-it-holds                a-stored-file-is-recorded,
+#                                        a-deleted-file-goes-from-disk-and-record
+# ✓ refuses-a-file-that-does-not-match   a-file-that-does-not-match-is-not-written
+# ✓ refuses-to-write-outside-its-folder  a-name-that-escapes-the-folder-is-refused
+# ✓ refuses-an-archive-it-cannot-read    a-truncated-archive-is-refused,
+#                                        a-corrupt-entry-is-refused,
+#                                        a-compressed-entry-is-refused-by-name
+# ✓ does-not-fail-the-collection         a-media-failure-leaves-the-collection-synced
+# ✓ skipped-when-the-collection-failed   a-failed-collection-sync-tries-no-media
+# ✓ reports-the-servers-words            a-media-error-is-the-servers-words
+# ✓ rebuilds-when-the-server-disagrees   a-bad-media-check-clears-the-record
+#
+# One rule turned out to guard more than it names.  `refuses-a-file-that-does-
+# not-match' is also what would catch a caller handing text where bytes
+# belong -- except that it would not: a multibyte string's characters above
+# 127 are not the bytes it thinks they are, and a checksum taken from that
+# same string agrees with itself.  That refusal is pinned separately, by
+# `text-that-is-not-bytes-is-refused'.

@@ -54,9 +54,15 @@ adds.
 | File | Responsibility | New? |
 |---|---|---|
 | `emacs-anki-elisp-zip.el` | Read a stored zip. No writing. | **new** |
-| `emacs-anki-elisp-media.el` | The media database, the folder, the exchange | **new** |
-| `emacs-anki-elisp-sync.el` | The `msync/` URL and the `{"data":…}` unwrapping | changed |
-| `emacs-anki-elisp.el` | Run a media sync after a collection sync | changed |
+| `emacs-anki-elisp-media.el` | The media database and the folder. No requests. | **new** |
+| `emacs-anki-elisp-sync.el` | The `msync/` steps and the `{"data":…}` unwrapping | changed |
+| `emacs-anki-elisp.el` | Order the steps; run media after the collection | changed |
+
+*(Written as "the media module owns the exchange", and built the other way:
+the four `msync/` steps went next to the other protocol steps and the media
+module kept only the database and the folder.  Putting HTTP beside SQL in one
+file is the split this project has kept everywhere else, and there was no
+reason for media to be the exception.)*
 
 The zip reader is its own file because it knows nothing about Anki. It is
 also the piece most likely to be handed a malformed archive by a server
