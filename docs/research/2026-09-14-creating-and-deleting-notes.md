@@ -110,18 +110,53 @@ the one that matters: with `marked` registered, a note tagged `MARKED` stores
 wrote, and then the first spelling in the call wins. The match is on the whole
 tag -- `jp::core` being registered leaves `JP::Other` alone.
 
+**The match runs on `::` boundaries, not on the whole tag.** The longest
+registered tag that is an ancestor path of the one being written decides how
+that much of it is spelled, and the rest keeps the caller's:
+
+| registered | given | stored |
+|---|---|---|
+| `jp` | `JP::Other` | `jp::Other` |
+| `a`, `a::b` | `A::B::c` | `a::b::c` |
+| `a` | `A::B::c` | `a::B::c` |
+| `jp::core` | `JP::Other` | `JP::Other` |
+| `ab` | `ABC` | `ABC` |
+| `x::y::z` | `X::Y::w` | `X::Y::w` |
+
+The last two are what make it more than a prefix test: the comparison is step
+by step, and every step of the ancestor has to belong to a tag the collection
+actually holds — `x::y` is not one.
+
+This page said "the match is on the whole tag" and called it measured. It was
+measured only against inputs where the whole-tag answer and the ancestor
+answer agree, which is the same mistake as the sort-field corpus.
+
 It matters beyond capitalisation because the register is what the upload
 sends: writing the caller's spelling puts a second spelling of an existing tag
 on the server as a separate tag, and `marked` and `leech` are Anki's own.
+
+**A tag emptied by stripping becomes `blank`, not nothing.** The order is
+split, then strip, then fill: `["\x01", "ok"]` stores ` blank ok `. Stripping
+first and dropping what is left loses a tag the caller asked for silently, and
+Anki's check cannot restore a tag that was never written. An input holding no
+tag at all is still nothing: `[""]` and `[" "]` both store the empty string.
+
+**Tags are composed to NFC on the way in**, by the add path itself and not
+only by the database check. A note tagged with the decomposed form of a
+registered composed tag stores the composed one and adds nothing to the
+register. This page previously logged NFC as an out-of-scope gap; it is not a
+gap. Korean text that has passed through macOS is decomposed, and without
+normalising, the two spellings both reach the server as separate tags — the
+very thing the register rule exists to prevent.
 
 Splitting and stripping were measured a code point at a time. **U+0020 and
 U+3000 are the only two that separate.** Everything from **U+0000 to U+001F,
 and U+007F, is removed** -- not split on, removed. The C1 controls, the
 no-break space and the em space are all kept inside the tag, so this is not
 the Unicode whitespace or control property; it is the ASCII controls and
-delete. (U+2000 came back as U+2002, which is NFC normalisation rather than
-tag handling; Anki normalises text this backend does not, and that is logged
-as a gap rather than fixed here.)
+delete. (U+2000 came back as U+2002, which is NFC normalisation: U+2000 composes to
+U+2002. The tag path normalises now. Fields still do not, and that remains a
+gap.)
 
 `update_note` applies the same rewriting, so this is one rule for both paths --
 which means the note-editing code already shipped is wrong about tags, and
