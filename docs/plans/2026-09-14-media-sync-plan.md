@@ -1,0 +1,139 @@
+# Media Download Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: use `subagent-driven-dev`, or the
+> planning skill's EXECUTE mode. Steps use `- [ ]` syntax for tracking.
+
+**Goal:** Bring a collection's media files down, so a card that references an
+image shows one.
+**Architecture:** A zip reader that knows nothing about Anki, a media module
+that owns the database and the folder, and four more protocol steps on the
+transport that already exists. Media runs after the collection sync and its
+failure does not become the collection's.
+**Tech Stack:** Emacs Lisp, built-in SQLite, `url.el`.
+**Spec:** `docs/specs/2026-09-14-media-sync-design.md`
+**Allium:** `docs/requirements/2026-09-14-media-sync.allium`
+
+---
+
+## File Map
+
+| File | Responsibility |
+|---|---|
+| `lisp/emacs-anki-elisp-zip.el` | **New.** Read a stored zip. Knows nothing about Anki. |
+| `lisp/emacs-anki-elisp-media.el` | **New.** The media database, the folder, and the exchange. |
+| `lisp/emacs-anki-elisp-sync.el` | The `msync/` URL and the `{"data":…,"err":…}` unwrapping. |
+| `lisp/emacs-anki-elisp.el` | Run a media sync after a collection sync. |
+| `test/emacs-anki-elisp-zip-test.el` | **New.** Real archives, and malformed ones. |
+| `test/emacs-anki-elisp-media-test.el` | **New.** The database, the folder, the refusals. |
+| `test/data/media-download.zip` | **New.** An archive the server actually sent. |
+| `test/emacs-anki-elisp-sync-live-test.el` | The file arrives, with the right bytes. |
+
+---
+
+## Task 1: Read a stored zip
+
+**Files:** Create `lisp/emacs-anki-elisp-zip.el`, `test/emacs-anki-elisp-zip-test.el`,
+`test/data/media-download.zip`
+
+- [ ] **Step 1: Write the failing test**
+
+```elisp
+(ert-deftest emacs-anki-elisp-zip-test-reads-the-archive-a-server-sent ()
+  "A real download archive is read entry by entry.
+Captured from Anki 26.8.1's sync server: two files and a `_meta' map."
+  (let ((entries (emacs-anki-elisp-zip-entries
+                  (emacs-anki-elisp-zip-test--bytes "media-download.zip"))))
+    (should (equal (sort (mapcar #'car entries) #'string<) '("0" "1" "_meta")))
+    (should (equal (cdr (assoc "_meta" entries))
+                   "{\"0\":\"pic.png\",\"1\":\"note.txt\"}"))
+    ;; The PNG signature, byte for byte.
+    (should (equal (substring (cdr (assoc "0" entries)) 0 4)
+                   (string 137 80 78 71)))))
+```
+
+- [ ] **Step 2: Run — must fail** (no such module)
+- [ ] **Step 3: Implement** `emacs-anki-elisp-zip-entries`, reading the central
+      directory from the end-of-central-directory record and returning
+      `(NAME . BYTES)` for each stored entry.
+- [ ] **Step 4: Run — must pass**
+- [ ] **Step 5: Commit** `feat(zip): read a stored archive`
+
+## Task 2: Refuse what cannot be read
+
+- [ ] Tests: a truncated archive is refused by name rather than yielding the
+      entries before the truncation; an archive whose end record is missing is
+      refused; an entry stored with a compression method other than `stored`
+      is refused naming the method, because Emacs cannot inflate one; an
+      entry whose CRC-32 does not match its bytes is refused.
+- [ ] Implement the refusals and `emacs-anki-elisp-zip--crc32`.
+- [ ] Commit `feat(zip): refuse an archive rather than half-read it`
+
+## Task 3: The media database
+
+- [ ] Tests: opening creates `collection.media.db2` with Anki's own schema
+      and a `meta` row; `lastUsn` starts at 0 and survives a reopen; recording
+      a file stores its name, SHA-1 and modification time; recording a
+      deletion stores a null checksum; the folder is created beside the
+      collection if it is not there.
+- [ ] Implement `emacs-anki-elisp-media-open`, `-close`, `-last-usn`,
+      `-set-last-usn`, `-record`, `-forget`, `-count`.
+- [ ] Commit `feat(media): the database Anki keeps beside a collection`
+
+## Task 4: The exchange
+
+- [ ] Tests, against a stub transport: `begin` sends the client version and
+      returns the server's usn; a reply carrying `err` is raised with the
+      server's own words; `mediaChanges` returns the triples it was sent;
+      `downloadFiles` asks for at most twenty-five names at a time.
+- [ ] Implement `emacs-anki-elisp-sync-media-post` -- the `msync/` URL and the
+      `{"data":…,"err":…}` unwrapping -- and the four steps.
+- [ ] Commit `feat(sync): the four steps that carry media`
+
+## Task 5: Writing the files, and refusing to
+
+- [ ] Tests: a file whose SHA-1 matches what `mediaChanges` announced is
+      written into the folder with its bytes intact; one that does not match
+      is not written and the mismatch is reported; a name containing `/` or
+      `..` is refused before anything is opened; a file the server reports as
+      deleted is removed from the folder and from the database; `lastUsn`
+      afterwards is the highest the server reported.
+- [ ] Implement `emacs-anki-elisp-media-sync`.
+- [ ] Commit `feat(media): write what the server sent, and only that`
+
+## Task 6: Run it after the collection, and not instead of it
+
+- [ ] Tests: a successful collection sync is followed by a media sync and the
+      reply says how many files arrived; a media failure leaves the collection
+      sync's reply standing and reports the media error beside it; a failed
+      collection sync attempts no media exchange at all; a bad `mediaSanity`
+      clears the local media database and says so.
+- [ ] Wire into `emacs-anki-elisp--sync-run`.
+- [ ] Commit `feat(sync): bring the media down after the collection`
+
+## Task 7: The file is really there
+
+- [ ] A live test, demanded rather than skipped: Anki's own client pushes a
+      collection holding a real PNG, this backend syncs, and the file on disk
+      is **compared byte for byte against the original**. Present is not the
+      same as correct, and a zip reader that drops the last byte of every
+      entry passes "the file exists".
+- [ ] Commit `test(media): compare the bytes, not the filename`
+
+---
+
+## Review gate
+
+After Tasks 2, 5 and 7: full suite, byte-compile with warnings as errors, and
+the live tests with `EMACS_ANKI_REQUIRE_LIVE_SYNC=1` so the gate fails rather
+than skips.
+
+## Known gaps
+
+- Uploading media is not implemented, and nothing here can create a media
+  file to upload. The zip writer arrives with whatever does.
+- A file larger than Emacs can comfortably hold in a string is read whole.
+  Anki's own limit is 100 MiB per file and 2.5 MB per archive, so an archive
+  stays small; a single very large file would not.
+- `collection.media.db2` is created by this backend rather than migrated from
+  one Anki wrote. Anki's own is WAL-mode and this one is not, which Anki
+  tolerates but which is a difference worth knowing before blaming a sync.
