@@ -164,11 +164,11 @@ This one inverts the direction: rather than copying an addon, emacs-anki offers 
 endpoint that Yomichan and its relatives already speak, so they no longer need the Anki
 GUI running.
 
-- [ ] Tests: a known action is served from the active backend in the expected shape; an
+- [x] Tests: a known action is served from the active backend in the expected shape; an
       unknown action is refused **by name** rather than answered with an empty result
       that reads as success; with no address configured the listener binds loopback only.
-- [ ] Implement over the existing RPC contract so it is backend-neutral.
-- [ ] Commit `feat(connect): serve the AnkiConnect action set locally`
+- [x] Implement over the existing RPC contract so it is backend-neutral.
+- [x] Commit `feat(connect): serve the AnkiConnect action set locally`
 
 ## Task 8: Tag tree sidebar
 
