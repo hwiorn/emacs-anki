@@ -329,14 +329,25 @@ answered here is on the server afterwards, and a second client downloading
 the collection finds the review with the same button and the same ease
 factor Anki would have written.
 
-Two things still do not travel, and both are stated rather than discovered:
+**Media comes down too.** Images and sounds are fetched into
+`collection.media` beside the collection, which is where the frontend already
+looks, so a card that references a picture shows one. Verified against Anki
+26.8.1's own sync server: an image another client uploaded is on disk here
+afterwards, compared byte for byte rather than by filename.
 
-- **Media.** A note whose field names an image or a sound syncs as text; the
-  file stays on this machine. Media is a separate exchange this backend does
-  not make.
+Anki's media archives are stored rather than compressed, which is what makes
+this possible at all -- `.apkg` import and export stay impossible, because
+those are deflated and Emacs can decompress gzip and compress nothing.
+
+Three limits remain, stated rather than discovered:
+
+- **Media only comes down.** Nothing here creates an image or a sound, so
+  there is nothing to send; the upload half arrives with whatever does.
 - **A full download still refuses while anything is waiting.** Taking the
   server's copy replaces the file, and rows that have reached nobody go with
   it. Sync incrementally first -- that is what sends them.
+- **A media file is read whole.** Anki caps a file at 100 MiB and an archive
+  at 2.5 MB, so an archive stays small; one enormous file would not.
 
 Deck counts match Anki's in one way and differ in another, and both matter when
 reading the table:

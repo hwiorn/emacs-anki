@@ -383,5 +383,104 @@ the thing a user actually depends on."
                                     (emacs-anki-elisp-sync-live-test--server-summary))))
         (delete-directory dir t)))))
 
+(defconst emacs-anki-elisp-sync-live-test--png-hex
+  (concat "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+          "0000000a49444154789c6360000002000100ffff03000006000557bfabd4"
+          "0000000049454e44ae426082")
+  "A real one-pixel PNG, as hex.
+
+Written by the pushing client and compared against afterwards.  A real image
+rather than a text file on purpose: every interesting byte in it is above
+127, which is where a reader that lets the archive through a character
+decoder goes wrong while still producing a file.")
+
+(defun emacs-anki-elisp-sync-live-test--png-bytes ()
+  "Return the test image's bytes."
+  (let ((hex emacs-anki-elisp-sync-live-test--png-hex)
+        (out nil))
+    (dotimes (i (/ (length hex) 2))
+      (push (string-to-number (substring hex (* i 2) (+ (* i 2) 2)) 16) out))
+    (apply #'unibyte-string (nreverse out))))
+
+(defun emacs-anki-elisp-sync-live-test--push-media (marker)
+  "Have Anki's own client put a note and an image on the test server.
+Returns the child process's exit status."
+  (let* ((root emacs-anki-elisp-sync-live-test--root)
+         (python (expand-file-name "refs/anki-linux/python/bin/python3" root))
+         (packages (expand-file-name "refs/anki-linux/app_packages" root))
+         (endpoint (emacs-anki-elisp-sync-live-test--endpoint))
+         (dir (make-temp-file "emacs-anki-live-media" t))
+         (script (expand-file-name "push.py" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert "import time\nfrom anki.collection import Collection\n")
+            (insert (format "col = Collection(%S)\n"
+                            (expand-file-name "collection.anki2" dir)))
+            (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
+            (insert (format "open(col.media.dir() + '/%s.png', 'wb').write(bytes.fromhex(%S))\n"
+                            marker emacs-anki-elisp-sync-live-test--png-hex))
+            (insert "m = col.models.by_name('Basic')\n")
+            (insert "n = col.new_note(m)\n")
+            (insert (format "n['Front'] = '<img src=\"%s.png\">'\n" marker))
+            (insert "n['Back'] = 'back'\n")
+            (insert "col.add_note(n, col.decks.id('Pictures'))\n")
+            (insert "out = col.sync_collection(auth, True)\n")
+            (insert "if out.required != 0:\n")
+            (insert "    col.full_upload_or_download(auth=auth, server_usn=None, upload=True)\n")
+            (insert "col.sync_media(auth)\n")
+            (insert "for _ in range(60):\n")
+            (insert "    if not col.media_sync_status().active:\n")
+            (insert "        break\n")
+            (insert "    time.sleep(0.25)\n")
+            (insert "col.close()\n"))
+          (let ((process-environment
+                 (cons (concat "PYTHONPATH=" packages) process-environment)))
+            (call-process python nil nil nil script)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-an-image-arrives-with-its-bytes ()
+  "An image on the server is on disk here afterwards, byte for byte.
+
+Present is not the same as correct.  A reader that drops the last byte of
+every entry, or that lets the archive through a character decoder, passes
+`the file exists' and fails only when somebody looks at the picture -- so the
+comparison is against the bytes the other client wrote, not against the
+filename."
+  (emacs-anki-elisp-sync-live-test--with
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-pic" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (marker (format "pic%d" (random 100000))))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-media marker)))
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            ;; The collection is current and the image is not here: exactly
+            ;; the case a media sync exists for.
+            (should-not (file-exists-p
+                         (expand-file-name (concat "collection.media/" marker ".png")
+                                           dir)))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should-not (alist-get 'mediaError reply))
+              (should (> (alist-get 'mediaDownloaded reply) 0)))
+            (emacs-anki-elisp-close)
+            (let ((file (expand-file-name (concat "collection.media/" marker ".png")
+                                          dir)))
+              (should (file-exists-p file))
+              (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert-file-contents-literally file)
+                (should (equal (buffer-string)
+                               (emacs-anki-elisp-sync-live-test--png-bytes))))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-sync-live-test)
 ;;; emacs-anki-elisp-sync-live-test.el ends here
