@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (defconst emacs-anki-elisp-media-test--root
   (file-name-directory (directory-file-name
                         (file-name-directory
@@ -184,6 +185,97 @@ backend believes it has, not about what is on disk."
     (should (file-exists-p
              (expand-file-name "keep.txt"
                                (emacs-anki-elisp-media-directory media))))))
+
+;;; What the folder gained and lost
+
+(defun emacs-anki-elisp-media-test--drop (media name content)
+  "Put a file called NAME into MEDIA's folder without recording it.
+What a user does when they copy an image in by hand."
+  (let ((coding-system-for-write 'binary))
+    (with-temp-file (expand-file-name name
+                                      (emacs-anki-elisp-media-directory media))
+      (set-buffer-multibyte nil)
+      (insert content))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-file-put-there-by-hand-is-noticed ()
+  "A file in the folder that the record does not describe is one to send.
+
+This is the case media upload exists for: nothing in this backend creates an
+image, and people put them in the folder themselves."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-test--drop media "dropped.png" "bytes")
+    (let ((changes (emacs-anki-elisp-media-local-changes media)))
+      (should (equal (mapcar #'car changes) '("dropped.png")))
+      (should (equal (cdr (car changes)) (secure-hash 'sha1 "bytes"))))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-changed-file-is-noticed ()
+  "A file whose bytes differ from the recorded checksum is one to send again.
+
+Replaced inside the same second it was recorded, which is the case the
+modification time cannot see: to the clock the two writes are identical.  A
+script that writes a file, syncs, and writes it again does this every time."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-store media "pic.png" "old" (secure-hash 'sha1 "old"))
+    (emacs-anki-elisp-media-test--drop media "pic.png" "new")
+    (let ((changes (emacs-anki-elisp-media-local-changes media)))
+      (should (equal (mapcar #'car changes) '("pic.png")))
+      (should (equal (cdr (car changes)) (secure-hash 'sha1 "new"))))))
+
+(ert-deftest emacs-anki-elisp-media-test-an-unchanged-file-is-left-alone ()
+  "A file the record already describes is not uploaded again.
+
+Sending every file on every sync would work and would also mean a collection
+with a thousand images uploads all of them each time."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-store media "pic.png" "same" (secure-hash 'sha1 "same"))
+    (should (null (emacs-anki-elisp-media-local-changes media)))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-file-deleted-here-is-noticed ()
+  "A file the record holds that is gone from disk is a deletion to send."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-store media "gone.png" "x" (secure-hash 'sha1 "x"))
+    (delete-file (expand-file-name "gone.png"
+                                   (emacs-anki-elisp-media-directory media)))
+    (let ((changes (emacs-anki-elisp-media-local-changes media)))
+      (should (equal (mapcar #'car changes) '("gone.png")))
+      ;; No checksum: that is what a deletion is.
+      (should (null (cdr (car changes)))))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-name-the-folder-should-not-hold-is-skipped ()
+  "A file whose name could not have come from a sync is not uploaded.
+
+The server would refuse it, and refusing here means the rest of the batch
+still goes rather than the whole sync stopping on one odd filename."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-test--drop media "fine.png" "x")
+    ;; A directory in the media folder is not a media file.
+    (make-directory (expand-file-name "subdir"
+                                      (emacs-anki-elisp-media-directory media)))
+    (should (equal (mapcar #'car (emacs-anki-elisp-media-local-changes media))
+                   '("fine.png")))))
+
+(ert-deftest emacs-anki-elisp-media-test-changes-are-found-without-rehashing-everything ()
+  "A file whose recorded modification time still matches is trusted.
+
+Hashing every file on every sync is correct and slow; a collection with a
+thousand images would read all of them to discover that none had changed.
+The recorded time is what makes that unnecessary, and it is why Anki's schema
+has the column."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-store media "pic.png" "same" (secure-hash 'sha1 "same"))
+    ;; Put the record a second into the past, which is where every file that
+    ;; was not written this instant already is.
+    (sqlite-execute (emacs-anki-elisp-media-handle media)
+                    "update media set mtime = mtime - 10")
+    (set-file-times (expand-file-name "pic.png"
+                                      (emacs-anki-elisp-media-directory media))
+                    (time-subtract (current-time) 10))
+    (let ((hashed 0))
+      (cl-letf* ((original (symbol-function 'secure-hash))
+                 ((symbol-function 'secure-hash)
+                  (lambda (&rest args) (cl-incf hashed) (apply original args))))
+        (emacs-anki-elisp-media-local-changes media))
+      (should (= hashed 0)))))
 
 (provide 'emacs-anki-elisp-media-test)
 ;;; emacs-anki-elisp-media-test.el ends here

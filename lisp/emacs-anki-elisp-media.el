@@ -171,5 +171,78 @@ collection never downloaded."
     (sqlite-execute (emacs-anki-elisp-media-handle media)
                     "delete from media where fname = ?" (list name))))
 
+;;; What changed here
+
+(defun emacs-anki-elisp-media--file-bytes (path)
+  "Return the bytes of PATH."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally path)
+    (buffer-string)))
+
+(defun emacs-anki-elisp-media--mtime (path)
+  "Return PATH's modification time as whole seconds."
+  (truncate (float-time (file-attribute-modification-time
+                         (file-attributes path)))))
+
+(defun emacs-anki-elisp-media--recorded (media)
+  "Return what MEDIA's record holds, as (NAME CHECKSUM MTIME) rows."
+  (sqlite-select (emacs-anki-elisp-media-handle media)
+                 "select fname, csum, mtime from media where csum is not null"))
+
+(defun emacs-anki-elisp-media-local-changes (media)
+  "Return what MEDIA's folder holds that no server has, as (NAME . CHECKSUM).
+
+A nil checksum is a deletion: the record holds the file and the folder no
+longer does.
+
+A file whose recorded modification time still matches, and is older than the
+current second, is taken as unchanged without being read.  Hashing everything
+on every sync is correct and slow -- a collection with a thousand images would
+read all of them to learn that none had changed -- and the recorded time is
+why Anki's schema carries the column.
+
+Anything in the folder that is not a plain file with a name a sync could have
+produced is skipped rather than refused, so one odd entry does not stop the
+rest from going."
+  (let* ((directory (emacs-anki-elisp-media-directory media))
+         (recorded (emacs-anki-elisp-media--recorded media))
+         (known (make-hash-table :test #'equal))
+         (changes nil))
+    (dolist (row recorded)
+      (puthash (nth 0 row) (cons (nth 1 row) (nth 2 row)) known))
+    (dolist (name (and (file-directory-p directory)
+                       (directory-files directory nil nil t)))
+      (let ((path (expand-file-name name directory)))
+        (when (and (emacs-anki-elisp-media-safe-name-p name)
+                   (file-regular-p path))
+          (let* ((entry (gethash name known))
+                 (mtime (emacs-anki-elisp-media--mtime path)))
+            (if (and entry (equal (cdr entry) mtime)
+                     ;; A file whose time is the current second is not
+                     ;; trusted: recorded and replaced inside one second look
+                     ;; identical to the clock, and a script that writes a
+                     ;; file, syncs, and writes it again does exactly that.
+                     ;; Everything older takes the cheap path.
+                     (< mtime (truncate (float-time))))
+                ;; Untouched since it was recorded.
+                (remhash name known)
+              (let ((checksum (secure-hash
+                               'sha1 (emacs-anki-elisp-media--file-bytes path))))
+                (if (and entry (equal (car entry) checksum))
+                    ;; Touched but not changed -- a copy back over itself, say.
+                    ;; Bring the recorded time up to date so the next sync can
+                    ;; take the cheap path again.
+                    (progn
+                      (sqlite-execute (emacs-anki-elisp-media-handle media)
+                                      "update media set mtime = ? where fname = ?"
+                                      (list mtime name))
+                      (remhash name known))
+                  (push (cons name checksum) changes)
+                  (remhash name known))))))))
+    ;; Whatever the record still claims is no longer on disk.
+    (maphash (lambda (name _entry) (push (cons name nil) changes)) known)
+    (nreverse changes)))
+
 (provide 'emacs-anki-elisp-media)
 ;;; emacs-anki-elisp-media.el ends here
