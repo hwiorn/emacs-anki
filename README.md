@@ -321,14 +321,22 @@ Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
 among them, by naming the term. A term it cannot compile is never dropped: a
 dropped term answers a different question and reports it as success.
 
-**Studying makes a collection unsyncable until uploading is implemented.**
-Every card answered and every review written is marked as changed here and not
-yet sent, and this backend can only download. Sync refuses rather than finish,
-because finishing would record those rows as sent when nothing sent them and
-put them beyond the reach of every later sync. The refusal says how many rows
-are waiting. Nothing is lost -- the reviews are in the collection file, and
-they stay there until the upload half exists -- but a collection you study
-here cannot be synced here in the meantime.
+**It syncs in both directions.** Cards, notes, reviews, deletions, and the
+notetypes, decks, deck configurations and tags changed here all go up; a
+collection studied in Emacs stays in step with its server and with every
+other device on it. Verified against Anki 26.8.1's own sync server: a card
+answered here is on the server afterwards, and a second client downloading
+the collection finds the review with the same button and the same ease
+factor Anki would have written.
+
+Two things still do not travel, and both are stated rather than discovered:
+
+- **Media.** A note whose field names an image or a sound syncs as text; the
+  file stays on this machine. Media is a separate exchange this backend does
+  not make.
+- **A full download still refuses while anything is waiting.** Taking the
+  server's copy replaces the file, and rows that have reached nobody go with
+  it. Sync incrementally first -- that is what sends them.
 
 Deck counts match Anki's in one way and differ in another, and both matter when
 reading the table:

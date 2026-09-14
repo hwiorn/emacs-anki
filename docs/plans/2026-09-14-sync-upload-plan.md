@@ -1,7 +1,11 @@
 # Sync Upload Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: use `subagent-driven-dev`, or the
-> planning skill's EXECUTE mode. Steps use `- [ ]` syntax for tracking.
+> planning skill's EXECUTE mode. Steps use `- [x]` syntax for tracking.
+
+**Status:** All eight tasks done.  Verified against Anki 26.8.1's own sync
+server: a card answered in Emacs reaches the server, a second client sees the
+review, and a second sync sends exactly the rows the second answer touched.
 
 **Goal:** Send the rows a collection holds that no server has, so studying in
 Emacs no longer leaves the collection unsyncable.
@@ -38,7 +42,7 @@ against eight reviews in the research note.
 **Files:** Modify `lisp/emacs-anki-elisp-sched.el`; test in
 `test/emacs-anki-elisp-sched-test.el`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```elisp
 (ert-deftest emacs-anki-elisp-sched-test-the-review-carries-the-difficulty ()
@@ -51,18 +55,18 @@ against eight reviews in the research note.
              224)))
 ```
 
-- [ ] **Step 2: Run — must fail** (the row carries 0)
-- [ ] **Step 3: Implement** `:difficulty` in `emacs-anki-elisp-sched-revlog-row`,
+- [x] **Step 2: Run — must fail** (the row carries 0)
+- [x] **Step 3: Implement** `:difficulty` in `emacs-anki-elisp-sched-revlog-row`,
       and pass `(plist-get scheduled :difficulty)` from the study path.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `fix(sched): write the ease factor Anki writes under FSRS`
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `fix(sched): write the ease factor Anki writes under FSRS`
 
 ## Task 2: Collect the deletions
 
 **Files:** Create `lisp/emacs-anki-elisp-sync-collect.el`; test in
 `test/emacs-anki-elisp-sync-collect-test.el`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```elisp
 (ert-deftest emacs-anki-elisp-sync-collect-test-graves-group-by-kind ()
@@ -78,76 +82,76 @@ against eight reviews in the research note.
       (should (equal (append (alist-get 'decks graves) nil) nil)))))
 ```
 
-- [ ] **Step 2: Run — must fail**
-- [ ] **Step 3: Implement** `emacs-anki-elisp-sync-collect-graves`, returning
+- [x] **Step 2: Run — must fail**
+- [x] **Step 3: Implement** `emacs-anki-elisp-sync-collect-graves`, returning
       vectors so `json-serialize` writes arrays.
-- [ ] **Step 4: Run — must pass**
-- [ ] **Step 5: Commit** `feat(sync): collect the deletions this collection owes a server`
+- [x] **Step 4: Run — must pass**
+- [x] **Step 5: Commit** `feat(sync): collect the deletions this collection owes a server`
 
 ## Task 3: Collect the rows
 
-- [ ] Tests: a card at -1 is collected as its eighteen columns with `usn`
+- [x] Tests: a card at -1 is collected as its eighteen columns with `usn`
       replaced by the server's number; a card already carrying a number is not
       collected; a note keeps its U+001F-joined fields and goes out with `sfld`
       and `csum` as empty strings, which is what the protocol carries; a review
       at -1 is collected; rows are split into batches no larger than the limit
       and only the last batch says `done`; a row the server's graves name is
       not collected.
-- [ ] Implement `emacs-anki-elisp-sync-collect-chunks (db usn &rest options)`
+- [x] Implement `emacs-anki-elisp-sync-collect-chunks (db usn &rest options)`
       taking `:excluding` and `:batch-size`.
-- [ ] Commit `feat(sync): collect the rows this collection has not sent`
+- [x] Commit `feat(sync): collect the rows this collection has not sent`
 
 ## Task 4: Collect the configuration
 
-- [ ] Tests: a deck at `usn -1` is collected and one at 0 is not; the same for
+- [x] Tests: a deck at `usn -1` is collected and one at 0 is not; the same for
       notetypes and deck configurations; decks go out as the two-element array
       `[[decks][dconf]]`; tags are collected as bare names from the keys at -1;
       `conf` and `crt` are present when this side is newer and absent when it
       is not; every collected object carries the server's usn rather than -1.
-- [ ] Implement `emacs-anki-elisp-sync-collect-changes (db usn &rest options)`
+- [x] Implement `emacs-anki-elisp-sync-collect-changes (db usn &rest options)`
       taking `:newer`.
-- [ ] Commit `feat(sync): collect the notetypes, decks and tags changed here`
+- [x] Commit `feat(sync): collect the notetypes, decks and tags changed here`
 
 ## Task 5: Carry them over the wire
 
-- [ ] Tests, against the stub transport: `start` sends `lnewer` true when told
+- [x] Tests, against the stub transport: `start` sends `lnewer` true when told
       to; `applyChanges` sends what it is given, including `conf` and `crt`;
       `applyChunk` sends rows and `done` in one object; a chunk that is not the
       last says `done` false.
-- [ ] Change `emacs-anki-elisp-sync-start` to take `lnewer`,
+- [x] Change `emacs-anki-elisp-sync-start` to take `lnewer`,
       `emacs-anki-elisp-sync-exchange-changes` to take the payload, and replace
       `emacs-anki-elisp-sync-send-chunk-done` with
       `emacs-anki-elisp-sync-send-chunk`.
-- [ ] Commit `feat(sync): carry local changes in the steps that already exist`
+- [x] Commit `feat(sync): carry local changes in the steps that already exist`
 
 ## Task 6: Stamp what was sent
 
-- [ ] Tests: after stamping, rows that were -1 carry the server's number in
+- [x] Tests: after stamping, rows that were -1 carry the server's number in
       cards, notes, revlog and graves; rows that already carried a number are
       untouched; decks, notetypes, deck configurations and tags at -1 in the
       `col` row carry it too; the collection's own usn is the server's plus
       one; an error partway leaves every row at -1.
-- [ ] Implement `emacs-anki-elisp-sync-apply-stamp-uploaded (db usn)`.
-- [ ] Commit `feat(sync): stamp the rows a server has taken`
+- [x] Implement `emacs-anki-elisp-sync-apply-stamp-uploaded (db usn)`.
+- [x] Commit `feat(sync): stamp the rows a server has taken`
 
 ## Task 7: Order the steps, and narrow the refusal
 
-- [ ] Tests: an incremental sync with pending rows proceeds rather than
+- [x] Tests: an incremental sync with pending rows proceeds rather than
       refusing; a full download with pending rows still refuses, naming the
       count; the reply reports how many rows went up as well as how many came
       down; a failure during stamping leaves every row at -1.
-- [ ] Change `emacs-anki-elisp--sync-incrementally` to collect, send and stamp;
+- [x] Change `emacs-anki-elisp--sync-incrementally` to collect, send and stamp;
       move the pending-rows guard onto the full-download path.
-- [ ] Commit `feat(sync): send what this collection holds and no server has`
+- [x] Commit `feat(sync): send what this collection holds and no server has`
 
 ## Task 8: The round trip
 
-- [ ] A live test against Anki's own sync server, demanded rather than skipped:
+- [x] A live test against Anki's own sync server, demanded rather than skipped:
       this backend studies a card and adds nothing else, syncs, and **a second
       client pulls the review down**. Asserting that the request was accepted
       is not the same as asserting that the data arrived, and only the second
       client can tell the difference.
-- [ ] Commit `test(sync): prove an upload arrives, from the other side`
+- [x] Commit `test(sync): prove an upload arrives, from the other side`
 
 ---
 
