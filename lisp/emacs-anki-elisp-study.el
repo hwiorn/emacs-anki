@@ -70,19 +70,6 @@ than recorded as a review that happened before it was scheduled."
    ((= queue 3) (* (max ivl 0) 86400))
    (t (max 0 (- now (if (> due (* 365 86400)) due (+ crt (* due 86400))))))))
 
-(defun emacs-anki-elisp-study--free-revlog-id (db at-ms)
-  "Return the first review id at or after AT-MS that DB does not already hold.
-
-Measured from Anki 26.8.1: four cards answered inside one millisecond were
-logged as consecutive ids a millisecond apart.  The id is a timestamp nudged
-forward until it is free, and that nudge is what makes two reviews written in
-the same instant two reviews instead of one."
-  (let ((handle (emacs-anki-elisp-db-handle db))
-        (id at-ms))
-    (while (sqlite-select handle "select 1 from revlog where id = ?" (list id))
-      (setq id (1+ id)))
-    id))
-
 (defun emacs-anki-elisp-study--write-review (db row)
   "Write ROW, the nine values of a review, into DB.
 
@@ -134,7 +121,7 @@ schedules it twice."
                               (list :parameters (plist-get settings :parameters))))))
          (columns (emacs-anki-elisp-sched-card-columns scheduled :crt crt))
          (waited (emacs-anki-elisp-study--previous-interval queue due ivl crt now)))
-    (emacs-anki-elisp-sync-apply-transaction
+    (emacs-anki-elisp-db-transaction
      db
      (lambda ()
        (let* ((handle (emacs-anki-elisp-db-handle db))
@@ -144,8 +131,8 @@ schedules it twice."
                        :taken-ms (or (plist-get options :taken-ms) 0)
                        :interval-seconds (- (plist-get scheduled :due-seconds) now)
                        :last-interval-seconds waited
-                       :at-ms (emacs-anki-elisp-study--free-revlog-id
-                               db (or (plist-get options :now-ms)
+                       :at-ms (emacs-anki-elisp-db-free-id
+                               db "revlog" (or (plist-get options :now-ms)
                                       (floor (* 1000 (float-time)))))
                        :difficulty (plist-get scheduled :difficulty)
                        :kind (if (eq (plist-get scheduled :state) :review)

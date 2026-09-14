@@ -299,7 +299,7 @@ collection that is neither the one that was here nor the one over there."
                        (length (alist-get 'notes chunk))
                        (length (alist-get 'revlog chunk))))
       (emacs-anki-elisp-sync-send-chunk key session chunk))
-    (emacs-anki-elisp-sync-apply-transaction
+    (emacs-anki-elisp-db-transaction
      db
      (lambda ()
        (emacs-anki-elisp-sync-apply-graves db graves)

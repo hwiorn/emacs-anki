@@ -14,6 +14,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-html)
 
 (defun emacs-anki-elisp-note--sort-index (model)
@@ -100,6 +101,110 @@ the alternative is a guess, and a guess here invents cards."
           (when (emacs-anki-elisp-note--required rule fields)
             (push (nth 0 rule) wanted))))
       (sort wanted #'<))))
+
+;;; Editing
+
+(defconst emacs-anki-elisp-note--unsent -1
+  "The update number marking a row as changed here and not yet sent.")
+
+(defun emacs-anki-elisp-note--field-names (model)
+  "Return MODEL's field names, in the order a note stores them."
+  (mapcar (lambda (field) (alist-get 'name field))
+          (sort (copy-sequence (alist-get 'flds model))
+                (lambda (a b) (< (or (alist-get 'ord a) 0)
+                                 (or (alist-get 'ord b) 0))))))
+
+(defun emacs-anki-elisp-note--apply-fields (names current changes)
+  "Return CURRENT with CHANGES applied, matching by the field NAMES.
+
+A change naming a field the notetype does not have is refused rather than
+dropped: a caller who misspelled one would otherwise be told the edit
+worked while the text went nowhere."
+  (dolist (change changes)
+    (unless (member (car change) names)
+      (user-error "This note's type has no field called %s" (car change))))
+  (let ((index 0) (result nil))
+    (dolist (name names (nreverse result))
+      (let ((change (assoc name changes)))
+        (push (if change (cdr change) (or (nth index current) "")) result))
+      (setq index (1+ index)))))
+
+(defun emacs-anki-elisp-note--tags-string (tags)
+  "Return TAGS as the string a note stores.
+
+Space separated with a space at each end, which is how Anki writes them and
+what makes `tags like \\='% marked %\\='' a search that works.  A tag holding a
+space would be two tags nobody asked for, so it is refused."
+  (dolist (tag tags)
+    (when (string-match-p "[ \t\n]" tag)
+      (user-error "A tag cannot contain a space: %S" tag)))
+  (if tags (concat " " (string-join tags " ") " ") ""))
+
+(defun emacs-anki-elisp-note--generate (db note-id model fields now)
+  "Create the cards note NOTE-ID in DB should have and does not.
+
+A new card joins its siblings\\=' deck and position -- measured: a note whose
+only card had been moved elsewhere got its second card in that deck too,
+rather than in the note\\='s original one or in whichever deck was current.
+
+Nothing is deleted.  A card whose reason to exist an edit removed stays,
+because Anki keeps it too."
+  (let* ((handle (emacs-anki-elisp-db-handle db))
+         (existing (sqlite-select handle "select ord, did, due from cards \
+where nid = ? order by ord" (list note-id)))
+         (have (mapcar #'car existing))
+         (sibling (car existing))
+         (deck (or (nth 1 sibling) 1))
+         (position (or (nth 2 sibling) 0))
+         (made 0))
+    (dolist (ordinal (emacs-anki-elisp-note-wanted-ordinals model fields) made)
+      (unless (memql ordinal have)
+        (sqlite-execute
+         handle
+         "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (?,?,?,?,?,?,0,0,?,0,0,0,0,0,0,0,0,'{}')"
+         (list (emacs-anki-elisp-db-free-id db "cards" (* 1000 now))
+               note-id deck ordinal now emacs-anki-elisp-note--unsent position))
+        (setq made (1+ made))))))
+
+(defun emacs-anki-elisp-note-update (db note-id &rest options)
+  "Change note NOTE-ID in DB.  Return what the edit did, as a plist.
+
+OPTIONS carries `:fields\\=', an alist of field name to new text, `:tags\\=', the
+note\\='s tags in full, and `:now\\=', the second it happened.  Fields not named
+keep what they had, and leaving `:tags\\=' out leaves the tags alone -- editing
+one field is not a request to clear them.
+
+Everything happens together.  A note whose fields moved but whose cards did
+not is a note the user sees half-edited."
+  (let* ((handle (emacs-anki-elisp-db-handle db))
+         (now (or (plist-get options :now) (floor (float-time))))
+         (row (car (sqlite-select handle "select mid, flds, tags from notes \
+where id = ?" (list note-id)))))
+    (unless row
+      (user-error "No note %s in this collection" note-id))
+    (let* ((model (emacs-anki-elisp-db-model db (nth 0 row)))
+           (names (emacs-anki-elisp-note--field-names model))
+           (fields (emacs-anki-elisp-note--apply-fields
+                    names (split-string (or (nth 1 row) "") (string 31))
+                    (plist-get options :fields)))
+           (tags (if (plist-member options :tags)
+                     (emacs-anki-elisp-note--tags-string (plist-get options :tags))
+                   (nth 2 row)))
+           (sort-text (emacs-anki-elisp-note-sort-text model fields)))
+      (emacs-anki-elisp-db-transaction
+       db
+       (lambda ()
+         (sqlite-execute
+          handle
+          "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
+usn = ? where id = ?"
+          (list (string-join fields (string 31)) tags sort-text
+                (emacs-anki-elisp-note-checksum sort-text)
+                now emacs-anki-elisp-note--unsent note-id))
+         (let ((made (emacs-anki-elisp-note--generate db note-id model fields now)))
+           (emacs-anki-elisp-db-touch db)
+           (list :fields (length fields) :cards-created made)))))))
 
 (provide 'emacs-anki-elisp-note)
 ;;; emacs-anki-elisp-note.el ends here

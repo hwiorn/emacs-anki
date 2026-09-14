@@ -191,7 +191,7 @@ is there, and nothing afterwards can tell which rows are which."
                 (emacs-anki-elisp-sync-apply-cards
                  db (list [1 10 2 0 0 5 0 0 0 0 2500 0 0 0 0 0 0 ""]))
                 (should-error
-                 (emacs-anki-elisp-sync-apply-transaction db
+                 (emacs-anki-elisp-db-transaction db
                    (lambda ()
                      (emacs-anki-elisp-sync-apply-cards
                       db (list [2 20 2 0 0 5 0 0 0 0 2500 0 0 0 0 0 0 ""]))
@@ -208,7 +208,7 @@ is there, and nothing afterwards can tell which rows are which."
 (ert-deftest emacs-anki-elisp-sync-apply-test-a-success-is-kept ()
   "What a completed transaction wrote is still there afterwards."
   (emacs-anki-elisp-sync-apply-test--with db
-    (emacs-anki-elisp-sync-apply-transaction db
+    (emacs-anki-elisp-db-transaction db
       (lambda ()
         (emacs-anki-elisp-sync-apply-cards
          db (list [7 70 2 0 0 5 0 0 0 0 2500 0 0 0 0 0 0 ""]))))
@@ -325,9 +325,9 @@ open, so the inner commit would end the outer one and the outer rollback
 would undo nothing -- the single promise this file makes, broken silently."
   (emacs-anki-elisp-sync-apply-test--with db
     (should-error
-     (emacs-anki-elisp-sync-apply-transaction
+     (emacs-anki-elisp-db-transaction
       db (lambda ()
-           (emacs-anki-elisp-sync-apply-transaction db (lambda () t)))))))
+           (emacs-anki-elisp-db-transaction db (lambda () t)))))))
 
 (ert-deftest emacs-anki-elisp-sync-apply-test-stamping-marks-what-was-sent ()
   "Rows that were unsent carry the server's number afterwards.

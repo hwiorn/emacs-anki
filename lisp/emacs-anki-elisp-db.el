@@ -302,5 +302,48 @@ parameter makes the statement match nothing without reporting it" values))
   (let ((cast (replace-regexp-in-string "?" "CAST(? AS BLOB)" statement t t)))
     (sqlite-execute handle cast values)))
 
+(defun emacs-anki-elisp-db-transaction (db thunk)
+  "Run THUNK against DB, keeping its writes only if it returns.
+
+A sync that wrote half a server's changes would leave a collection that is
+neither what was here nor what is there, with nothing afterwards able to tell
+which rows are which.  So either all of it lands or none of it does."
+  (let ((handle (emacs-anki-elisp-db-handle db))
+        (committed nil))
+    ;; `sqlite-transaction\=' answers nil rather than signalling when one is
+    ;; already open.  Ignoring that would let an inner commit end the outer
+    ;; transaction and leave the outer rollback with nothing to undo -- the
+    ;; single promise this file makes, broken without a sound.
+    (unless (sqlite-transaction handle)
+      (error "Cannot begin a collection transaction: one is already open"))
+    (unwind-protect
+        (prog1 (funcall thunk)
+          (sqlite-commit handle)
+          (setq committed t))
+      (unless committed
+        ;; A rollback that fails leaves the collection in a state nobody
+        ;; knows, so it is reported rather than swallowed -- but it must not
+        ;; replace the error that brought us here.
+        (condition-case err (sqlite-rollback handle)
+          (error (message "emacs-anki: rolling back failed: %s"
+                          (error-message-string err))))))))
+
+(defun emacs-anki-elisp-db-free-id (db table at)
+  "Return the first id at or after AT that TABLE in DB does not already hold.
+
+Anki\='s own rule, measured: an id is a millisecond, nudged forward until it is
+free.  Four cards answered inside one millisecond were logged as consecutive
+ids a millisecond apart, and their cards were numbered the same way.
+
+Without the nudge two rows written in one instant share a name, and one of
+them is silently the other."
+  (let ((handle (emacs-anki-elisp-db-handle db))
+        (id at))
+    (while (sqlite-select handle
+                          (format "select 1 from %s where id = ?" table)
+                          (list id))
+      (setq id (1+ id)))
+    id))
+
 (provide 'emacs-anki-elisp-db)
 ;;; emacs-anki-elisp-db.el ends here

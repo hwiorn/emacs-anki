@@ -24,32 +24,6 @@
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-note)
 
-(defun emacs-anki-elisp-sync-apply-transaction (db thunk)
-  "Run THUNK against DB, keeping its writes only if it returns.
-
-A sync that wrote half a server's changes would leave a collection that is
-neither what was here nor what is there, with nothing afterwards able to tell
-which rows are which.  So either all of it lands or none of it does."
-  (let ((handle (emacs-anki-elisp-db-handle db))
-        (committed nil))
-    ;; `sqlite-transaction\=' answers nil rather than signalling when one is
-    ;; already open.  Ignoring that would let an inner commit end the outer
-    ;; transaction and leave the outer rollback with nothing to undo -- the
-    ;; single promise this file makes, broken without a sound.
-    (unless (sqlite-transaction handle)
-      (error "Cannot begin a collection transaction: one is already open"))
-    (unwind-protect
-        (prog1 (funcall thunk)
-          (sqlite-commit handle)
-          (setq committed t))
-      (unless committed
-        ;; A rollback that fails leaves the collection in a state nobody
-        ;; knows, so it is reported rather than swallowed -- but it must not
-        ;; replace the error that brought us here.
-        (condition-case err (sqlite-rollback handle)
-          (error (message "emacs-anki: rolling back the sync failed: %s"
-                          (error-message-string err))))))))
-
 (defun emacs-anki-elisp-sync-apply--check-width (row width what)
   "Signal unless ROW carries exactly WIDTH values.  WHAT names it.
 

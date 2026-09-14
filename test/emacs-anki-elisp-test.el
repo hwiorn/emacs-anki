@@ -967,8 +967,8 @@ sync.  They are collected first; the transaction covers applying them."
     (unwind-protect
         (progn
           (emacs-anki-elisp-test--write-collection path)
-          (cl-letf* ((real-tx (symbol-function 'emacs-anki-elisp-sync-apply-transaction))
-                     ((symbol-function 'emacs-anki-elisp-sync-apply-transaction)
+          (cl-letf* ((real-tx (symbol-function 'emacs-anki-elisp-db-transaction))
+                     ((symbol-function 'emacs-anki-elisp-db-transaction)
                       (lambda (db thunk)
                         (setq in-transaction t)
                         (unwind-protect (funcall real-tx db thunk)
