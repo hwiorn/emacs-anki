@@ -52,18 +52,6 @@ due, ivl, factor, reps, lapses, left, odue, odid, flags, data) \
 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
        (append card nil)))))
 
-(defun emacs-anki-elisp-sync-apply--sort-field (db model-id fields)
-  "Return the sort text for FIELDS, a note of notetype MODEL-ID in DB.
-
-The notetype is looked up rather than assumed: it names which field the note
-sorts on, and it is in the collection even though the chunk does not carry
-it.  This used to take the first field raw, so a note whose sort field held
-markup sorted under its own HTML.
-"
-  (emacs-anki-elisp-note-sort-text
-   (or (emacs-anki-elisp-db-model db model-id) nil)
-   (split-string fields (string 31))))
-
 (defun emacs-anki-elisp-sync-apply-notes (db notes)
   "Write NOTES into DB, replacing any row already carrying the same id.
 
@@ -71,26 +59,37 @@ Each note is the eleven values the protocol sends: id, guid, mid, mod, usn,
 tags, fields, sfld, csum, flags, data.
 
 `sfld' and `csum' arrive empty -- the protocol says the receiver works them
-out -- so they are computed here, from the field the note's own notetype
-sorts on and with its markup stripped, which is what Anki stores.  Storing
-the empty strings would leave the browser sorting every note under the same
-blank key and duplicate detection matching everything against everything."
-  (let ((handle (emacs-anki-elisp-db-handle db)))
+out -- so they are computed here.  They are computed from two different
+fields: `sfld' from the one the note's own notetype sorts on, `csum' from the
+first field whatever that notetype says, both with the markup stripped.
+Storing the empty strings instead would leave the browser sorting every note
+under the same blank key and duplicate detection matching everything against
+everything.
+
+The notetypes are read once for the whole batch.  Reading them per note meant
+parsing the entire notetype blob again for each one, inside the single write
+transaction a first sync runs in: measured at 6.6 seconds for 2000 notes
+against a 246 KB blob, which is five and a half minutes for a hundred
+thousand."
+  (let ((handle (emacs-anki-elisp-db-handle db))
+        (models (emacs-anki-elisp-db-models db)))
     (dolist (note notes)
       (emacs-anki-elisp-sync-apply--check-width note 11 "note")
       (let* ((values (append note nil))
              (fields (nth 6 values))
-             (sort-field (emacs-anki-elisp-sync-apply--sort-field
-                          db (nth 2 values) fields)))
+             (split (split-string fields (string 31)))
+             (model (emacs-anki-elisp-db--by-id models (nth 2 values))))
         (sqlite-execute
          handle
          "insert or replace into notes (id, guid, mid, mod, usn, tags, flds, \
 sfld, csum, flags, data) values (?,?,?,?,?,?,?,?,?,?,?)"
          (list (nth 0 values) (nth 1 values) (nth 2 values) (nth 3 values)
                (nth 4 values) (nth 5 values) fields
-               sort-field
-               (emacs-anki-elisp-note-checksum sort-field)
+               (emacs-anki-elisp-note-sort-text model split)
+               (emacs-anki-elisp-note-checksum
+                (emacs-anki-elisp-note-checksum-text split))
                (nth 9 values) (nth 10 values)))))))
+
 
 (defun emacs-anki-elisp-sync-apply-revlog (db entries)
   "Write review-log ENTRIES into DB, keeping any entry already present.
@@ -131,27 +130,9 @@ keeps them."
         (let ((decks (emacs-anki-elisp-sync-apply--current db "decks")))
           (dolist (id deck-ids)
             (setq decks (assq-delete-all (intern (number-to-string id)) decks)))
-          (emacs-anki-elisp-sync-apply--set-col-json db "decks" decks))))))
+          (emacs-anki-elisp-db-set-col-json db "decks" decks))))))
 
 ;;; Notetypes, decks, tags and settings
-
-(defun emacs-anki-elisp-sync-apply--set-col-json (db column value)
-  "Store VALUE as the JSON of COLUMN in DB's `col' row.
-
-VALUE is written as an object even when empty, because every one of these
-columns is an object in a collection Anki will open and `[]' is not."
-  (sqlite-execute (emacs-anki-elisp-db-handle db)
-                  (format "update col set %s = ?" column)
-                  (list (json-serialize (or value #s(hash-table test equal))
-                                        ;; The same markers the reader uses.
-                                        ;; They disagreed: reading produced
-                                        ;; `:null\=' and writing accepted only
-                                        ;; `nil\=', so a collection carrying any
-                                        ;; JSON null -- every deck Anki writes
-                                        ;; has five -- could not be written
-                                        ;; back at all.
-                                        :null-object :null
-                                        :false-object :false))))
 
 (defun emacs-anki-elisp-sync-apply--merge-by-id (existing entries)
   "Return EXISTING with ENTRIES merged in, each keyed by its own id.
@@ -190,18 +171,18 @@ settings on every sync where the server was not the newer side."
         (decks (alist-get 'decks changes))
         (tags (alist-get 'tags changes)))
     (when (and models (> (length models) 0))
-      (emacs-anki-elisp-sync-apply--set-col-json
+      (emacs-anki-elisp-db-set-col-json
        db "models" (emacs-anki-elisp-sync-apply--merge-by-id
                     (emacs-anki-elisp-sync-apply--current db "models") models)))
     (when (and decks (> (length decks) 0))
       (let ((deck-list (aref decks 0))
             (config-list (and (> (length decks) 1) (aref decks 1))))
         (when (and deck-list (> (length deck-list) 0))
-          (emacs-anki-elisp-sync-apply--set-col-json
+          (emacs-anki-elisp-db-set-col-json
            db "decks" (emacs-anki-elisp-sync-apply--merge-by-id
                        (emacs-anki-elisp-sync-apply--current db "decks") deck-list)))
         (when (and config-list (> (length config-list) 0))
-          (emacs-anki-elisp-sync-apply--set-col-json
+          (emacs-anki-elisp-db-set-col-json
            db "dconf" (emacs-anki-elisp-sync-apply--merge-by-id
                        (emacs-anki-elisp-sync-apply--current db "dconf") config-list)))))
     (when (and tags (> (length tags) 0))
@@ -211,9 +192,9 @@ settings on every sync where the server was not the newer side."
         (dolist (tag (append tags nil))
           (unless (assq (intern tag) merged)
             (setq merged (append merged (list (cons (intern tag) 0))))))
-        (emacs-anki-elisp-sync-apply--set-col-json db "tags" merged)))
+        (emacs-anki-elisp-db-set-col-json db "tags" merged)))
     (when (assq 'conf changes)
-      (emacs-anki-elisp-sync-apply--set-col-json db "conf" (alist-get 'conf changes)))
+      (emacs-anki-elisp-db-set-col-json db "conf" (alist-get 'conf changes)))
     (when (assq 'crt changes)
       (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set crt = ?"
                       (list (alist-get 'crt changes))))))
@@ -268,7 +249,7 @@ sent must not hand the user back a different deck."
                                 (if (eq (car pair) 'usn) (cons 'usn usn) pair))
                               (cdr entry)))))
     (when touched
-      (emacs-anki-elisp-sync-apply--set-col-json db column objects))))
+      (emacs-anki-elisp-db-set-col-json db column objects))))
 
 (defun emacs-anki-elisp-sync-apply--stamp-tags (db usn)
   "Stamp the unsent tags in DB with USN.
@@ -281,7 +262,7 @@ objects, so they cannot go through the same path as decks and notetypes."
         (setq touched t)
         (setcdr entry usn)))
     (when touched
-      (emacs-anki-elisp-sync-apply--set-col-json db "tags" tags))))
+      (emacs-anki-elisp-db-set-col-json db "tags" tags))))
 
 (defun emacs-anki-elisp-sync-apply-stamp-uploaded (db usn)
   "Mark everything DB has just sent as carrying USN.

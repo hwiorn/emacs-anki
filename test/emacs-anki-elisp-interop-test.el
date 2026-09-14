@@ -130,5 +130,71 @@ print('SAME', before == after)
               (should (string-match-p "SAME True" output))))
         (delete-directory dir t)))))
 
+(ert-deftest emacs-anki-elisp-interop-test-anki-accepts-a-notetype-sorting-elsewhere ()
+  "Anki has nothing to repair on a note whose notetype sorts on its second field.
+
+This is the shape that tells the sort field and the checksum apart.  Anki
+derives `sfld\=' from the field the notetype sorts on and `csum\=' from the first
+field whatever that is, so a notetype sorting on its first -- which is every
+notetype in the differential corpus and in the test above -- agrees with the
+wrong rule as readily as with the right one.
+
+The tags are the second claim: they go in unsorted, duplicated and with a
+space in one of them, and Anki has to find them already in the form it would
+have written."
+  (emacs-anki-elisp-interop-test--with
+    (let* ((dir (make-temp-file "emacs-anki-interop" t))
+           (path (expand-file-name "collection.anki2" dir)))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-interop-test--run
+             (format "
+from anki.collection import Collection
+col = Collection(%S)
+deck = col.decks.id('interop')
+m = col.models.by_name('Basic')
+m['sortf'] = 1
+col.models.update_dict(m)
+m = col.models.by_name('Basic')
+n = col.new_note(m); n['Front'] = 'f'; n['Back'] = 'b'
+col.add_note(n, deck)
+col.close(downgrade=True)
+" path))
+            (let* ((emacs-anki-backend 'emacs-anki)
+                   (emacs-anki-collection-path path)
+                   (emacs-anki-elisp--db nil)
+                   (db (emacs-anki-elisp--db))
+                   (note (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                              "select id from notes"))))
+              (emacs-anki-elisp-dispatch
+               "note_update"
+               `((noteId . ,note)
+                 (fields . (("Front" . "<b>AAA</b> &amp; more")
+                            ("Back" . "<i>BBB</i>")))
+                 (tags . ("zebra" "apple" "Apple" "two words"))))
+              (emacs-anki-elisp-close))
+            (let ((output (emacs-anki-elisp-interop-test--run
+                           (format "
+from anki.collection import Collection
+col = Collection(%S)
+def state():
+    return col.db.all('select id, sfld, csum, tags from notes order by id')
+before = state()
+col.fix_integrity()
+after = state()
+print('TAGS', repr(before[0][3]))
+print('SFLD', repr(before[0][1]))
+print('SAME', before == after)
+" path))))
+              ;; Sorted, de-duplicated ignoring case, and the one holding a
+              ;; space split into two -- all of it the way Anki writes it.
+              (should (string-match-p "TAGS ' apple two words zebra '" output))
+              ;; Filed under the second field, because that is the one it sorts on.
+              (should (string-match-p "SFLD 'BBB'" output))
+              ;; And the check found nothing to put right, including the
+              ;; checksum it would have taken off the first field.
+              (should (string-match-p "SAME True" output))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-interop-test)
 ;;; emacs-anki-elisp-interop-test.el ends here

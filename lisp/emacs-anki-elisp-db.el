@@ -328,6 +328,28 @@ which rows are which.  So either all of it lands or none of it does."
           (error (message "emacs-anki: rolling back failed: %s"
                           (error-message-string err))))))))
 
+(defun emacs-anki-elisp-db-set-col-json (db column value)
+  "Store VALUE as the JSON of COLUMN in DB\='s `col\=' row.
+
+VALUE is written as an object even when empty, because every one of these
+columns is an object in a collection Anki will open and `[]\=' is not.
+
+This lives here rather than beside the sync code because the write paths
+need it too -- adding a tag to the collection\='s tag list and taking a
+new-card position both read a `col\=' column and put it back."
+  (sqlite-execute (emacs-anki-elisp-db-handle db)
+                  (format "update col set %s = ?" column)
+                  (list (json-serialize (or value #s(hash-table test equal))
+                                        ;; The same markers the reader uses.
+                                        ;; They disagreed: reading produced
+                                        ;; `:null\=' and writing accepted only
+                                        ;; `nil\=', so a collection carrying any
+                                        ;; JSON null -- every deck Anki writes
+                                        ;; has five -- could not be written
+                                        ;; back at all.
+                                        :null-object :null
+                                        :false-object :false))))
+
 (defun emacs-anki-elisp-db-free-id (db table at)
   "Return the first id at or after AT that TABLE in DB does not already hold.
 
@@ -337,6 +359,11 @@ ids a millisecond apart, and their cards were numbered the same way.
 
 Without the nudge two rows written in one instant share a name, and one of
 them is silently the other."
+  (unless (member table '("cards" "notes" "revlog"))
+    ;; TABLE is interpolated rather than bound, because SQLite will not take a
+    ;; table name as a parameter.  Naming the ones that are allowed keeps that
+    ;; from being a way in.
+    (error "Not a table ids are allocated in: %s" table))
   (let ((handle (emacs-anki-elisp-db-handle db))
         (id at))
     (while (sqlite-select handle

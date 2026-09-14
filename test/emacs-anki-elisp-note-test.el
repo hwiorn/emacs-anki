@@ -303,6 +303,8 @@ rows the same name, and one of them is never written."
                     "update col set models = ?"
                     (list (concat "{\"7\":{\"id\":7,\"name\":\"C\",\"type\":1,"
                                   "\"sortf\":0,\"flds\":[{\"name\":\"Text\",\"ord\":0}]}}")))
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update notes set flds = 'x' where id = 200")
     (emacs-anki-elisp-note-update
      db 200 :fields '(("Text" . "{{c1::a}} {{c2::b}} {{c3::c}}")))
     (let ((ids (mapcar #'car (sqlite-select (emacs-anki-elisp-db-handle db)
@@ -330,14 +332,6 @@ Dropping it would answer that the edit worked while the text went nowhere."
     (should (equal (emacs-anki-elisp-note-test--fields db)
                    '("front" "back" "")))))
 
-(ert-deftest emacs-anki-elisp-note-test-a-tag-with-a-space-is-refused ()
-  "Tags are stored space separated, so one holding a space is two tags."
-  (emacs-anki-elisp-note-test--with db
-    (should-error (emacs-anki-elisp-note-update db 200 :tags '("two words")))
-    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
-                                        "select tags from notes where id = 200"))
-                   " korean "))))
-
 (ert-deftest emacs-anki-elisp-note-test-a-failure-leaves-the-note-alone ()
   "A failure partway leaves the fields, the tags and the cards as they were."
   (emacs-anki-elisp-note-test--with db
@@ -350,6 +344,217 @@ Dropping it would answer that the edit worked while the text went nowhere."
     (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                         "select tags from notes where id = 200"))
                    " korean "))))
+
+
+;;; The shapes a caller really sends
+
+(ert-deftest emacs-anki-elisp-note-test-a-symbol-names-a-field-too ()
+  "A field named by a symbol is the same field named by a string.
+
+Five callers in this repository build their payload as an elisp alist with
+symbol keys -- `emacs-anki-ir-dashboard.el\\=' and the four reading backends --
+because nothing serialises it when this backend answers in process.  Matching
+only strings refuses them, and refuses them with a message naming the field
+as missing when the notetype has it."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :fields '((Front . "by symbol")))
+    (should (equal (car (emacs-anki-elisp-note-test--fields db)) "by symbol"))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-number-is-written-as-its-digits ()
+  "A numeric field value is stored as its digits, the way the bridge stores it.
+
+`emacs-anki-ir-backend-eww.el\\=' and its three siblings send a buffer position,
+which is a number.  The Python bridge writes `str(value)\\=', so the two
+backends agree only if this one does the same."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :fields '((Front . 1234)))
+    (should (equal (car (emacs-anki-elisp-note-test--fields db)) "1234"))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-value-that-is-not-text-is-refused-by-name ()
+  "A field value that is neither text nor a number is refused naming the field.
+
+The bridge would write `str([1 2])\\=' into the note.  Refusing beats storing
+something nobody meant, and the refusal has to say which field it was."
+  (emacs-anki-elisp-note-test--with db
+    (let ((err (should-error (emacs-anki-elisp-note-update
+                              db 200 :fields '((Front . (1 2)))))))
+      (should (string-match-p "Front" (error-message-string err))))
+    (should (equal (car (emacs-anki-elisp-note-test--fields db)) "front"))))
+
+(ert-deftest emacs-anki-elisp-note-test-tags-may-arrive-as-a-vector ()
+  "Tags parsed from JSON are a vector, and a vector is a list of tags."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags ["beta" "alpha"])
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " alpha beta "))))
+
+;;; Tags as Anki stores them
+
+(ert-deftest emacs-anki-elisp-note-test-tags-are-sorted-and-de-duplicated ()
+  "Tags are stored de-duplicated and ordered, both ignoring case.
+
+Measured against Anki 26.08.1: [\"zebra\" \"apple\"] stores as \" apple zebra \",
+[\"Case\" \"case\"] as \" Case \" -- first spelling wins, comparison ignores
+case.  Storing them as given writes a value Anki rewrites the moment it
+opens the note."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("zebra" "apple" "Apple"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " apple zebra "))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-tag-holding-a-space-becomes-two ()
+  "A tag with a space in it is two tags, because that is what Anki makes it.
+
+Measured: [\"with space\"] stores as \" space with \".  Refusing it, which is
+what this backend used to do, rejects input Anki accepts."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("with space"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " space with "))))
+
+(ert-deftest emacs-anki-elisp-note-test-no-tags-is-the-empty-string ()
+  "Clearing the tags stores the empty string, not a lone space."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '())
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   ""))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-new-tag-is-registered-in-the-collection ()
+  "A tag the collection has not seen is added to its tag list, marked unsent.
+
+Schema 11 keeps the tag list in the `col\\=' row and the upload sends the names
+marked -1.  A tag written only into `notes.tags\\=' never reaches the server."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("brandnew"))
+    (should (eql (alist-get 'brandnew
+                            (emacs-anki-elisp-db--col-json db "tags" 'list))
+                 -1))))
+
+;;; A card generated beside a sibling in a filtered deck
+
+(ert-deftest emacs-anki-elisp-note-test-a-new-card-keeps-its-siblings-home-deck ()
+  "A card generated beside a sibling in a filtered deck gets the home deck too.
+
+A filtered deck puts the home deck in `odid\\=' and its own id in `did\\='.  Copying
+only `did\\=' leaves the new card in the filtered deck with nowhere to return to,
+so emptying the deck strands it there for good."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update cards set did = 900, odid = 2, odue = 7 where id = 100")
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "yes")))
+    (let ((row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                   "select did, odid from cards where nid = 200 \
+and ord = 1"))))
+      (should row)
+      (should (equal (nth 0 row) 2))
+      (should (equal (nth 1 row) 0)))))
+
+
+;;; The checksum comes from a different field than the sort text
+
+(ert-deftest emacs-anki-elisp-note-test-the-checksum-is-the-first-field-not-the-sort-one ()
+  "The checksum is the first field stripped, whatever field the note sorts on.
+
+Measured against Anki 26.8.1 with `sortf\\=' of 1, Front `<b>AAA</b>\\=' and Back
+`<i>BBB</i>\\=': Anki stored sfld `BBB\\=' and csum 1617872617, which is the
+checksum of `AAA\\='.  The two values are read off two different fields and only
+coincide when the notetype sorts on its first -- which every notetype in the
+old corpus did, which is why nothing reported this."
+  (should (equal (emacs-anki-elisp-note-checksum-text
+                  '("<b>AAA</b>" "<i>BBB</i>"))
+                 "AAA"))
+  (should (eql (emacs-anki-elisp-note-checksum "AAA") 1617872617)))
+
+(ert-deftest emacs-anki-elisp-note-test-an-edit-checksums-the-first-field ()
+  "An edit stores the checksum of the first field even when it sorts on another."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
+                    (list (replace-regexp-in-string
+                           "\"sortf\":0" "\"sortf\":1"
+                           emacs-anki-elisp-note-test--models)))
+    (emacs-anki-elisp-note-update db 200 :fields '(("Front" . "<b>AAA</b>")
+                                                   ("Back" . "<i>BBB</i>")))
+    (let ((row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                   "select sfld, csum from notes where id = 200"))))
+      (should (equal (nth 0 row) "BBB"))
+      (should (eql (nth 1 row) 1617872617)))))
+
+;;; What the write path refuses rather than quietly mangling
+
+(ert-deftest emacs-anki-elisp-note-test-a-note-whose-notetype-is-gone-is-refused ()
+  "A note whose notetype is missing is refused, not emptied.
+
+With no notetype the field list is empty, and an edit that asked only to
+change the tags would join an empty list and commit `\\=' over every field --
+silently, marked unsent, and uploaded on the next sync."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update notes set mid = 999 where id = 200")
+    (should-error (emacs-anki-elisp-note-update db 200 :tags '("x")))
+    (should (equal (emacs-anki-elisp-note-test--fields db)
+                   '("front" "back" "")))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-field-separator-in-a-value-is-refused ()
+  "A field value holding the separator is refused, the way a tag with a space is.
+
+Writing it would give the note more fields than its notetype has, and Anki's
+own check repairs that by merging the extras with `; \\=' -- so the text is not
+merely misfiled, it is rewritten."
+  (emacs-anki-elisp-note-test--with db
+    (let ((err (should-error (emacs-anki-elisp-note-update
+                              db 200 :fields (list (cons "Front"
+                                                         (concat "a" (string 31) "b")))))))
+      (should (string-match-p "Front" (error-message-string err))))
+    (should (equal (emacs-anki-elisp-note-test--fields db)
+                   '("front" "back" "")))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-note-wider-than-its-notetype-is-refused ()
+  "A note holding more fields than its notetype declares is refused, not trimmed.
+
+Trimming commits the loss and uploads it.  Padding the other direction stays
+allowed, because a notetype that just gained a field is an ordinary state."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update notes set flds = ? where id = 200"
+                    (list (string-join '("a" "b" "c" "d" "e") (string 31))))
+    (let ((err (should-error (emacs-anki-elisp-note-update
+                              db 200 :fields '(("Front" . "x"))))))
+      (should (string-match-p "5" (error-message-string err))))
+    (should (equal (emacs-anki-elisp-note-test--fields db)
+                   '("a" "b" "c" "d" "e")))))
+
+;;; Where a generated card lands when its sibling is not a plain new card
+
+(ert-deftest emacs-anki-elisp-note-test-a-new-card-beside-a-review-card-gets-a-fresh-position ()
+  "A card generated beside a review card takes a new position, not the review due.
+
+Measured: a sibling with type 2 and due 500 -- a day count, not a queue
+position -- gave the generated card due 2, the collection\='s next new-card
+position, and advanced it.  Copying 500 would bury the card at the end of the
+new queue."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update cards set type = 2, queue = 2, due = 500 where id = 100")
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "yes")))
+    (let ((due (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                    "select due from cards where nid = 200 and ord = 1"))))
+      (should (integerp due))
+      (should (< due 500)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-fresh-position-advances-the-collection ()
+  "Taking a new-card position leaves the next one higher, so two do not collide."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update cards set type = 2, queue = 2, due = 500 where id = 100")
+    (let ((before (alist-get 'nextPos (emacs-anki-elisp-db--col-json db "conf" 'list))))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "yes")))
+      (let ((after (alist-get 'nextPos (emacs-anki-elisp-db--col-json db "conf" 'list))))
+        (should (integerp after))
+        (should (= after (1+ (or before 1))))))))
 
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here

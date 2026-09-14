@@ -433,9 +433,14 @@ something ran a check."
      db (list (vector 701 "g701" 7 0 4 ""
                       (concat "the front" (string 31) "the back")
                       "" "" 0 "")))
-    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
-                                        "select sfld from notes where id = 701"))
-                   "the back"))))
+    (let ((row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                   "select sfld, csum from notes where id = 701"))))
+      (should (equal (nth 0 row) "the back"))
+      ;; And the checksum still comes off the *first* field.  Anki reads the
+      ;; two values from two different fields, so a notetype that sorts on its
+      ;; second is the only kind that can tell them apart -- which is why
+      ;; taking both from the sort field went unreported.
+      (should (= (nth 1 row) (emacs-anki-elisp-note-checksum "the front"))))))
 
 (provide 'emacs-anki-elisp-sync-apply-test)
 ;;; emacs-anki-elisp-sync-apply-test.el ends here

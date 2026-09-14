@@ -32,13 +32,27 @@ as empty text rather than failing."
   (emacs-anki-elisp-html-to-sort-text
    (or (nth (emacs-anki-elisp-note--sort-index model) fields) "")))
 
-(defun emacs-anki-elisp-note-checksum (sort-text)
-  "Return the checksum Anki stores for SORT-TEXT.
+(defun emacs-anki-elisp-note-checksum-text (fields)
+  "Return the text Anki checksums for a note holding FIELDS.
+
+Its *first* field, stripped the same way the sort text is -- not the field
+the notetype sorts on.  Anki reads the two values off two different fields,
+and they agree only when a notetype sorts on its first.
+
+Measured against Anki 26.8.1 with `sortf' of 1, Front `<b>AAA</b>' and Back
+`<i>BBB</i>': it stored `sfld' of `BBB' beside the checksum of `AAA'.  Every
+notetype in the differential corpus sorts on its first field, so the corpus
+agreed with the wrong rule as readily as with the right one."
+  (emacs-anki-elisp-html-to-sort-text (or (car fields) "")))
+
+(defun emacs-anki-elisp-note-checksum (text)
+  "Return the checksum Anki stores for TEXT.
 
 The first eight hex digits of its SHA-1, read as a number.  Anki finds
 duplicates with it, so a value computed any other way makes every note look
 unique -- or, worse, makes two unrelated notes look like a pair."
-  (string-to-number (substring (secure-hash 'sha1 sort-text) 0 8) 16))
+  (string-to-number (substring (secure-hash 'sha1 text) 0 8) 16))
+
 
 ;;; Which cards a note should have
 
@@ -114,51 +128,173 @@ the alternative is a guess, and a guess here invents cards."
                 (lambda (a b) (< (or (alist-get 'ord a) 0)
                                  (or (alist-get 'ord b) 0))))))
 
+(defun emacs-anki-elisp-note--field-text (name value)
+  "Return VALUE as the text field NAME stores, or refuse naming NAME.
+
+A number is written as its digits, because the Python bridge writes
+`str(value)' and the four reading backends send a buffer position.  The two
+backends have to store the same thing for the same call.
+
+Anything else is refused rather than coerced.  The bridge would write
+`str([1, 2])' into the note, and a field holding that is worse than an edit
+that failed, because nothing reports it afterwards.
+
+The field separator is refused for the reason a tag cannot hold one: writing
+it gives the note more fields than its notetype has, and Anki's own check
+repairs that by merging the extras with `; ' -- so the text is not merely
+misfiled, it is rewritten."
+  (let ((text (cond ((stringp value) value)
+                    ((numberp value) (number-to-string value))
+                    (t (user-error "Field %s takes text, not %S" name value)))))
+    (when (string-search (string 31) text)
+      (user-error "Field %s cannot hold the field separator" name))
+    text))
+
 (defun emacs-anki-elisp-note--apply-fields (names current changes)
   "Return CURRENT with CHANGES applied, matching by the field NAMES.
 
-A change naming a field the notetype does not have is refused rather than
-dropped: a caller who misspelled one would otherwise be told the edit
+A field may be named by a string or by a symbol.  This backend answers in
+process, so a caller's alist arrives with whatever keys it was built with and
+nothing serialises them on the way: the card editor writes strings, while the
+dashboard and the four reading backends write symbols.  Matching only strings
+refused those callers -- and refused them by saying the notetype had no such
+field when it had it.
+
+A change naming a field the notetype really does not have is refused rather
+than dropped: a caller who misspelled one would otherwise be told the edit
 worked while the text went nowhere."
-  (dolist (change changes)
-    (unless (member (car change) names)
-      (user-error "This note's type has no field called %s" (car change))))
-  (let ((index 0) (result nil))
-    (dolist (name names (nreverse result))
-      (let ((change (assoc name changes)))
-        (push (if change (cdr change) (or (nth index current) "")) result))
-      (setq index (1+ index)))))
+  (let ((wanted nil))
+    (dolist (change changes)
+      (let ((name (format "%s" (car change))))
+        (unless (member name names)
+          (user-error "This note's type has no field called %s" name))
+        (push (cons name (emacs-anki-elisp-note--field-text name (cdr change)))
+              wanted)))
+    (let ((index 0) (result nil))
+      (dolist (name names (nreverse result))
+        (let ((change (assoc name wanted)))
+          (push (if change (cdr change) (or (nth index current) "")) result))
+        (setq index (1+ index))))))
+
+
+(defconst emacs-anki-elisp-note--tag-separator "[ \u3000]+"
+  "What Anki breaks a tag on.
+
+Measured against Anki 26.8.1 one character at a time: an ASCII space
+separates, and so does the ideographic space U+3000 -- but the no-break
+space and the em space do not, and stay inside the tag.  It is not the
+Unicode whitespace property; it is these two.")
+
+(defconst emacs-anki-elisp-note--tag-strip "[\t\n\r\f\v]"
+  "What Anki removes from a tag rather than breaking it on.
+
+Measured: the tag `a\tb' is stored as `ab', one tag.  A tab does not
+separate and it does not survive either, which is odd enough to name.")
 
 (defun emacs-anki-elisp-note--tags-string (tags)
   "Return TAGS as the string a note stores.
 
 Space separated with a space at each end, which is how Anki writes them and
-what makes `tags like \\='% marked %\\='' a search that works.  A tag holding a
-space would be two tags nobody asked for, so it is refused."
-  (dolist (tag tags)
-    (when (string-match-p "[ \t\n]" tag)
-      (user-error "A tag cannot contain a space: %S" tag)))
-  (if tags (concat " " (string-join tags " ") " ") ""))
+what makes `tags like \='% marked %\='' a search that works.  No tags at all is
+the empty string rather than a lone space.
+
+TAGS arrives as a list, or as a vector when it came through JSON.
+
+Each tag is split, de-duplicated and ordered the way Anki does it, all
+measured: one holding a space becomes two tags, duplicates collapse
+comparing without case and the spelling kept is the one seen first, and the
+order ignores case as well.  Storing what the caller gave instead writes a
+value Anki rewrites the moment it next opens the note, and until then the
+two disagree about what the note is tagged."
+  (let ((kept nil))
+    (dolist (tag (append tags nil))
+      (let ((cleaned (replace-regexp-in-string
+                      emacs-anki-elisp-note--tag-strip ""
+                      (format "%s" tag))))
+        (dolist (part (split-string cleaned
+                                    emacs-anki-elisp-note--tag-separator t))
+          (unless (member-ignore-case part kept)
+            (push part kept)))))
+    (if kept
+        (concat " "
+                (string-join (sort (nreverse kept)
+                                   (lambda (a b)
+                                     (string-lessp (downcase a) (downcase b))))
+                             " ")
+                " ")
+      "")))
+
+(defun emacs-anki-elisp-note--register-tags (db tags-string)
+  "Record every tag in TAGS-STRING in DB's tag list, if it is not there yet.
+
+Schema 11 keeps that list as a map of name to update number in the `col' row,
+and the upload sends exactly the names marked unsent.  A tag written only
+into `notes.tags' never reaches the server: the note arrives wearing a tag
+the server has never been told exists."
+  (let ((current (emacs-anki-elisp-db--col-json db "tags" 'list))
+        (added nil))
+    (dolist (tag (split-string tags-string " " t))
+      (unless (assq (intern tag) current)
+        (setq current (append current
+                              (list (cons (intern tag)
+                                          emacs-anki-elisp-note--unsent)))
+              added t)))
+    (when added
+      (emacs-anki-elisp-db-set-col-json db "tags" current))))
+
+(defun emacs-anki-elisp-note--next-position (db)
+  "Take DB's next new-card position, leaving the one after it behind.
+
+Measured: adding a note reads `nextPos' from the configuration, gives it to
+every card the note gets, and writes it back one higher -- once per note and
+not once per card, which is why a cloze note's cards share a position and
+stay together in the new queue instead of scattering through it."
+  (let* ((conf (emacs-anki-elisp-db--col-json db "conf" 'array))
+         (position (or (alist-get 'nextPos conf) 1))
+         (updated (copy-alist conf)))
+    (setf (alist-get 'nextPos updated) (1+ position))
+    (emacs-anki-elisp-db-set-col-json db "conf" updated)
+    position))
 
 (defun emacs-anki-elisp-note--generate (db note-id model fields now)
   "Create the cards note NOTE-ID in DB should have and does not.
 
-A new card joins its siblings\\=' deck and position -- measured: a note whose
-only card had been moved elsewhere got its second card in that deck too,
-rather than in the note\\='s original one or in whichever deck was current.
+A new card joins its siblings' deck -- measured: a note whose only card had
+been moved elsewhere got its second card in that deck too, rather than in
+the note's original one or in whichever deck happened to be current.
+
+A sibling sitting in a filtered deck is the exception, and it is the one
+worth spelling out.  Such a card keeps its home deck in `odid' and its real
+position in `odue', while `did' is the filtered deck and `due' is a sort key
+of Anki's own.  The new card joins the *home* deck: putting it in the
+filtered deck with an `odid' of zero would leave it nowhere to return to, so
+emptying that deck would strand it there permanently.
+
+Where the card lands in the new queue depends on what the sibling is.  One
+that is itself a new card lends its position.  One being reviewed has none to
+lend -- its `due' is a day count, and a learning card's is a timestamp -- so
+the collection's next position is taken instead.  Both measured: a sibling
+with `type' 2 and `due' 500 produced a card at the collection's next
+position, not at 500.
 
 Nothing is deleted.  A card whose reason to exist an edit removed stays,
 because Anki keeps it too."
   (let* ((handle (emacs-anki-elisp-db-handle db))
-         (existing (sqlite-select handle "select ord, did, due from cards \
-where nid = ? order by ord" (list note-id)))
+         (existing (sqlite-select handle "select ord, did, due, type, odid, odue \
+from cards where nid = ? order by ord" (list note-id)))
          (have (mapcar #'car existing))
          (sibling (car existing))
-         (deck (or (nth 1 sibling) 1))
-         (position (or (nth 2 sibling) 0))
+         (filtered (and sibling (not (eql (nth 4 sibling) 0))))
+         (deck (or (if filtered (nth 4 sibling) (nth 1 sibling)) 1))
+         (position nil)
          (made 0))
     (dolist (ordinal (emacs-anki-elisp-note-wanted-ordinals model fields) made)
       (unless (memql ordinal have)
+        (unless position
+          (setq position
+                (if (and sibling (eql (nth 3 sibling) 0))
+                    (if filtered (nth 5 sibling) (nth 2 sibling))
+                  (emacs-anki-elisp-note--next-position db))))
         (sqlite-execute
          handle
          "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
@@ -170,9 +306,9 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,?,?,?,0,0,?,0,0,0,0,0,0,0,0
 (defun emacs-anki-elisp-note-update (db note-id &rest options)
   "Change note NOTE-ID in DB.  Return what the edit did, as a plist.
 
-OPTIONS carries `:fields\\=', an alist of field name to new text, `:tags\\=', the
-note\\='s tags in full, and `:now\\=', the second it happened.  Fields not named
-keep what they had, and leaving `:tags\\=' out leaves the tags alone -- editing
+OPTIONS carries `:fields', an alist of field name to new text, `:tags', the
+note's tags in full, and `:now', the second it happened.  Fields not named
+keep what they had, and leaving `:tags' out leaves the tags alone -- editing
 one field is not a request to clear them.
 
 Everything happens together.  A note whose fields moved but whose cards did
@@ -183,28 +319,48 @@ not is a note the user sees half-edited."
 where id = ?" (list note-id)))))
     (unless row
       (user-error "No note %s in this collection" note-id))
-    (let* ((model (emacs-anki-elisp-db-model db (nth 0 row)))
-           (names (emacs-anki-elisp-note--field-names model))
-           (fields (emacs-anki-elisp-note--apply-fields
-                    names (split-string (or (nth 1 row) "") (string 31))
-                    (plist-get options :fields)))
-           (tags (if (plist-member options :tags)
-                     (emacs-anki-elisp-note--tags-string (plist-get options :tags))
-                   (nth 2 row)))
-           (sort-text (emacs-anki-elisp-note-sort-text model fields)))
-      (emacs-anki-elisp-db-transaction
-       db
-       (lambda ()
-         (sqlite-execute
-          handle
-          "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
+    (let ((model (emacs-anki-elisp-db-model db (nth 0 row))))
+      ;; Without the notetype there are no field names, and an edit that asked
+      ;; only to change the tags would join an empty field list and commit the
+      ;; empty string over every field -- silently, marked unsent, and uploaded
+      ;; on the next sync with no way back.
+      (unless model
+        (user-error "Note %s is of notetype %s, which this collection does not \
+have" note-id (nth 0 row)))
+      (let ((names (emacs-anki-elisp-note--field-names model))
+            (current (split-string (or (nth 1 row) "") (string 31))))
+        ;; Fewer fields than the notetype declares is an ordinary state -- a
+        ;; notetype that just gained one -- and they are padded.  More is not,
+        ;; and trimming them would commit the loss and upload it.
+        (when (> (length current) (length names))
+          (user-error "Note %s holds %d fields and its notetype declares %d; \
+Anki's database check repairs that, and an edit will not guess which to drop"
+                      note-id (length current) (length names)))
+        (let* ((fields (emacs-anki-elisp-note--apply-fields
+                        names current (plist-get options :fields)))
+               (tags (if (plist-member options :tags)
+                         (emacs-anki-elisp-note--tags-string
+                          (plist-get options :tags))
+                       (nth 2 row)))
+               (sort-text (emacs-anki-elisp-note-sort-text model fields)))
+          (emacs-anki-elisp-db-transaction
+           db
+           (lambda ()
+             (sqlite-execute
+              handle
+              "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
 usn = ? where id = ?"
-          (list (string-join fields (string 31)) tags sort-text
-                (emacs-anki-elisp-note-checksum sort-text)
-                now emacs-anki-elisp-note--unsent note-id))
-         (let ((made (emacs-anki-elisp-note--generate db note-id model fields now)))
-           (emacs-anki-elisp-db-touch db)
-           (list :fields (length fields) :cards-created made)))))))
+              (list (string-join fields (string 31)) tags sort-text
+                    (emacs-anki-elisp-note-checksum
+                     (emacs-anki-elisp-note-checksum-text fields))
+                    now emacs-anki-elisp-note--unsent note-id))
+             (when (plist-member options :tags)
+               (emacs-anki-elisp-note--register-tags db tags))
+             (let ((made (emacs-anki-elisp-note--generate
+                          db note-id model fields now)))
+               (emacs-anki-elisp-db-touch db)
+               (list :fields (length fields) :cards-created made)))))))))
+
 
 (provide 'emacs-anki-elisp-note)
 ;;; emacs-anki-elisp-note.el ends here

@@ -194,7 +194,9 @@ only ever reach the first two, and a month printed as 228 days or a year as
   "`note_update' changes the note and answers the way the bridge does.
 
 The fields arrive as an alist of name to text and the tags as a list, which
-is what the card editor already sends."
+is what the card editor already sends.  The tags come back ordered, because
+Anki orders them and a collection written in the caller\='s order is one Anki
+rewrites the moment it opens the note."
   (emacs-anki-elisp-study-api-test--with
     (should (eq (emacs-anki-elisp-dispatch
                  "note_update"
@@ -206,9 +208,33 @@ is what the card editor already sends."
                      (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
                      "select flds, tags, sfld, usn from notes where id = 200"))))
       (should (equal (car (split-string (nth 0 row) (string 31))) "corrected"))
-      (should (equal (nth 1 row) " marked fixed "))
+      (should (equal (nth 1 row) " fixed marked "))
       (should (equal (nth 2 row) "corrected"))
       (should (= (nth 3 row) -1)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-an-edit-takes-the-shape-ir-sends ()
+  "`note_update\=' accepts the payload the reading backends actually build.
+
+`emacs-anki-ir-backend-eww.el\=' and its three siblings send
+`((IRReadPoint . 1234))\=' -- a symbol for the name, because nothing serialises
+the alist when this backend answers in process, and a number for the value,
+because it is a buffer position.  The dashboard sends symbols too.  Six
+callers in this repository use `note_update\=' and five of them look like this.
+
+`emacs-anki-ir-backend-org.el\=' wraps the call in `condition-case\=' and returns
+nil on error, so when this shape was refused the reading position vanished
+without a word."
+  (emacs-anki-elisp-study-api-test--with
+    (should (eq (emacs-anki-elisp-dispatch
+                 "note_update"
+                 '((noteId . 200) (fields . ((Front . 1234)))))
+                t))
+    (should (equal (car (split-string
+                         (caar (sqlite-select
+                                (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                "select flds from notes where id = 200"))
+                         (string 31)))
+                   "1234"))))
 
 (ert-deftest emacs-anki-elisp-study-api-test-a-refused-edit-is-an-error ()
   "A bad edit reaches the caller as a failure rather than as a false success.
