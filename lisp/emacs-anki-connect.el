@@ -35,6 +35,25 @@
 ;; also admits 127.0.0.1 and browser-extension origins, because that is how
 ;; dictionary extensions reach it.  An optional API key can be required on
 ;; top, and listening beyond loopback is refused unless one is set.
+;;
+;; What this does not do is check the Host header a request carries against
+;; `emacs-anki-connect-host': a page served from a name that resolves to
+;; 127.0.0.1 -- an attacker's own domain pointed there, or the user's
+;; resolver later repointing one already open in a tab -- reaches this
+;; endpoint the same as a request actually addressed to it, which is the DNS
+;; rebinding an Origin allowlist alone does not close.  The Origin check
+;; above is what stands in its place, and that in turn assumes a browser
+;; always attaches an Origin header to a cross-origin POST -- true of
+;; `fetch' and XHR, which is how every AnkiConnect-speaking extension talks
+;; to this endpoint, but not something this file verifies on its own.  A
+;; request with no Origin is treated as a local program's; it is not proven
+;; to be one.
+;;
+;; The default allowlist is also wider than reading `http://localhost' off
+;; it suggests: `emacs-anki-connect--origin-allowed-p' admits
+;; `http://127.0.0.1' on any port, and the three browser-extension schemes,
+;; while that one entry is present -- so any local page on 127.0.0.1, not
+;; only ones served from localhost, is let through too.
 
 ;;; Code:
 
@@ -55,11 +74,13 @@ refusal cannot be expressed in them, and this shim does not speak them.")
 (defcustom emacs-anki-connect-host "127.0.0.1"
   "IPv4 address the endpoint listens on.
 
-The endpoint has no authentication: anything that can open a socket to this
-address can read the collection and add notes to it.  The default is the
-loopback interface, which is what keeps that reachable only from programs
-already running on this machine.  Any other value publishes the collection
-to everything that can route to that address."
+With no `emacs-anki-connect-api-key' configured, the endpoint carries no
+authentication of its own: anything that can open a socket to this address
+can read the collection and add notes to it.  The default is the loopback
+interface, which is what keeps that reachable only from programs already
+running on this machine.  Any other value publishes the collection to
+everything that can route to that address, and `emacs-anki-connect-start'
+refuses it unless a key is configured first."
   :type 'string
   :group 'emacs-anki-connect)
 
@@ -113,8 +134,26 @@ quiet is closed when this runs out, so idle sockets cannot pile up."
   :type 'number
   :group 'emacs-anki-connect)
 
+(defcustom emacs-anki-connect-max-connections 32
+  "Most connections the endpoint accepts at once.
+
+AnkiConnect does not bound this, but an editor that keeps accepting while
+sockets pile up eventually runs out of descriptors for its own work.  A
+connection past this limit is refused with 503 and closed at once, rather
+than accepted and left to wait."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
 (define-error 'emacs-anki-connect-unsupported
   "This emacs-anki endpoint does not serve that AnkiConnect action")
+
+(defun emacs-anki-connect--key-configured-p ()
+  "Return non-nil when `emacs-anki-connect-api-key' names a real key.
+
+An empty string counts as none: a caller could otherwise satisfy it by
+sending `\"key\":\"\"', which is a key requirement in name only."
+  (and (stringp emacs-anki-connect-api-key)
+       (not (string-empty-p emacs-anki-connect-api-key))))
 
 ;;; The actions served
 
@@ -255,7 +294,7 @@ signal: a caller is owed an answer it can read, and a dropped connection
 looks to it like the endpoint is gone."
   (condition-case err
       (progn
-        (when (and emacs-anki-connect-api-key
+        (when (and (emacs-anki-connect--key-configured-p)
                    (not (equal (alist-get 'key request) emacs-anki-connect-api-key)))
           ;; AnkiConnect's own wording, so a client that recognises it can
           ;; tell the user what to configure.
@@ -362,6 +401,15 @@ to do then is close."
   (emacs-anki-connect--respond
    proc status `((result . :null) (error . ,reason))))
 
+(defun emacs-anki-connect--cancel-idle-timer (proc)
+  "Cancel PROC's idle timer, if it still has one, and forget it.
+
+Answering a request and going idle both end that timer's job, for different
+reasons, so both call this rather than each cancelling it their own way."
+  (let ((timer (process-get proc 'emacs-anki-connect-timer)))
+    (when (timerp timer) (cancel-timer timer)))
+  (process-put proc 'emacs-anki-connect-timer nil))
+
 (defun emacs-anki-connect--maybe-answer (proc)
   "Answer PROC's request once enough of it has arrived to decide.
 
@@ -400,27 +448,53 @@ never read to the end and nothing it asks for ever runs."
           (emacs-anki-connect--refuse-request
            proc "413 Content Too Large" "request body exceeds the size limit"))
          ((>= (length body) declared)
+          ;; The action this dispatches may call `emacs-anki--rpc', which
+          ;; waits on a backend by pumping Emacs's process I/O -- including
+          ;; this very connection's.  Marking it as answering, and clearing
+          ;; what has been read so far, is what keeps a byte that arrives
+          ;; during that wait from being read as a second copy of the
+          ;; request already in hand.  The idle timer is cancelled here too,
+          ;; for the same reason: it would otherwise still be counting down
+          ;; against a connection that is no longer idle, and a backend
+          ;; slower than it would have this close the connection out from
+          ;; under the very answer it is waiting to send.
+          (emacs-anki-connect--cancel-idle-timer proc)
+          (process-put proc 'emacs-anki-connect-responding t)
+          (process-put proc 'emacs-anki-connect-input "")
           (emacs-anki-connect--respond
            proc "200 OK"
            (emacs-anki-connect--answer-body (substring body 0 declared))
            origin))))))))
 
 (defun emacs-anki-connect--filter (proc chunk)
-  "Collect CHUNK from PROC and answer once a whole request has arrived."
-  (process-put proc 'emacs-anki-connect-input
-               (concat (process-get proc 'emacs-anki-connect-input) chunk))
-  (emacs-anki-connect--maybe-answer proc))
+  "Collect CHUNK from PROC and answer once a whole request has arrived.
+
+Nothing is collected once PROC is already answering a completed request --
+see `emacs-anki-connect--maybe-answer' -- because a byte that arrives during
+that wait belongs to whatever comes after this request, if anything, and
+this connection closes as soon as the answer is sent regardless."
+  (unless (process-get proc 'emacs-anki-connect-responding)
+    (process-put proc 'emacs-anki-connect-input
+                 (concat (process-get proc 'emacs-anki-connect-input) chunk))
+    (emacs-anki-connect--maybe-answer proc)))
 
 (defun emacs-anki-connect--log (_server client _message)
   "Remember CLIENT, so stopping the endpoint closes it too.
 
-A timer closes it if no whole request arrives within
+A connection past `emacs-anki-connect-max-connections' already open is
+refused with 503 and closed at once, before any request of it is read.
+
+Otherwise, a timer closes it if no whole request arrives within
 `emacs-anki-connect-idle-seconds', so a client that goes quiet halfway
 through cannot hold a connection forever."
-  (push client emacs-anki-connect--connections)
-  (process-put client 'emacs-anki-connect-timer
-               (run-at-time emacs-anki-connect-idle-seconds nil
-                            #'emacs-anki-connect--close client)))
+  (if (>= (length emacs-anki-connect--connections)
+          emacs-anki-connect-max-connections)
+      (emacs-anki-connect--refuse-request
+       client "503 Service Unavailable" "too many connections")
+    (push client emacs-anki-connect--connections)
+    (process-put client 'emacs-anki-connect-timer
+                 (run-at-time emacs-anki-connect-idle-seconds nil
+                              #'emacs-anki-connect--close client))))
 
 (defun emacs-anki-connect--sentinel (proc _event)
   "Forget PROC once it is no longer live."
@@ -430,8 +504,7 @@ through cannot hold a connection forever."
 
 (defun emacs-anki-connect--close (proc)
   "Close PROC, cancel its idle timer, and forget it."
-  (let ((timer (process-get proc 'emacs-anki-connect-timer)))
-    (when (timerp timer) (cancel-timer timer)))
+  (emacs-anki-connect--cancel-idle-timer proc)
   (setq emacs-anki-connect--connections
         (delq proc emacs-anki-connect--connections))
   (when (process-live-p proc)
@@ -463,9 +536,11 @@ answer worth having once the port has been left to the system to choose."
 (defun emacs-anki-connect-start ()
   "Start the AnkiConnect-shaped endpoint and return its process.
 
-The endpoint has no authentication, so what limits who can use it is the
-address it binds.  `emacs-anki-connect-host' defaults to the loopback
-interface, which keeps it reachable only from this machine.
+With no `emacs-anki-connect-api-key' configured, the endpoint carries no
+authentication of its own, so what limits who can use it is the address it
+binds and the origin allowlist in `emacs-anki-connect-cors-origins'.
+`emacs-anki-connect-host' defaults to the loopback interface, which keeps it
+reachable only from this machine.
 
 Signals if the address is already taken, rather than leaving a listener the
 caller believes is theirs."
@@ -475,7 +550,7 @@ caller believes is theirs."
       (user-error "The AnkiConnect endpoint already listens on %s:%s"
                   (car address) (cdr address))))
   (unless (or (emacs-anki-connect--loopback-p emacs-anki-connect-host)
-              emacs-anki-connect-api-key)
+              (emacs-anki-connect--key-configured-p))
     (user-error "%s" (concat (format "Refusing to listen on %s without an API key: "
                                      emacs-anki-connect-host)
                              "anything that can reach that address could read and "
@@ -499,7 +574,7 @@ caller believes is theirs."
   (let ((address (emacs-anki-connect-address)))
     (message "AnkiConnect endpoint listening on %s:%s (%s)"
              (car address) (cdr address)
-             (if emacs-anki-connect-api-key
+             (if (emacs-anki-connect--key-configured-p)
                  "API key required"
                "no API key; web pages refused unless allowlisted")))
   emacs-anki-connect--server)

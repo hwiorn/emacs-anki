@@ -320,10 +320,18 @@ anything else is refused by name.
 It follows AnkiConnect's own access rules: requests without an `Origin`
 (local programs) are served; web pages are refused unless their origin is in
 `emacs-anki-connect-cors-origins`, which by default admits localhost and
-browser extensions; `emacs-anki-connect-api-key` can require a key; listening
-on a non-loopback address is refused unless a key is set. Every note added
-through it is reported in the echo area. It is never started automatically —
-`M-x emacs-anki-connect-stop` stops it.
+browser extensions — and, while `http://localhost` is in it, also
+`http://127.0.0.1` on any port, since that is what a local page one tab over
+is often served from; `emacs-anki-connect-api-key` can require a key (an
+empty string does not count as one); listening on a non-loopback address is
+refused unless a key is set. This is not a defence against DNS rebinding: a
+request's `Host` header is never checked against `emacs-anki-connect-host`,
+so it relies entirely on the Origin allowlist above and on a browser always
+attaching an Origin header to a cross-origin request.
+`emacs-anki-connect-max-connections` bounds how many connections may be open
+at once (503 past it); every note added through it is reported in the echo
+area. It is never started automatically — `M-x emacs-anki-connect-stop`
+stops it.
 
 ## Image Occlusion
 

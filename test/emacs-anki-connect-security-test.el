@@ -214,6 +214,93 @@ answer -- which is what the endpoint did before, extensions included."
         (should (equal (nth 0 reply) 200))
         (should (string-search "Default" (nth 2 reply)))))))
 
+;;; an-empty-key-counts-as-none
+
+(ert-deftest emacs-anki-connect-security-test-an-empty-key-does-not-require-itself ()
+  "An empty string key is the same as no key: a request need not carry one.
+
+A caller handing `\"key\":\"\"' would otherwise satisfy an `equal' check
+against an empty-string key, which is a key requirement in name only."
+  (let ((emacs-anki-connect-api-key ""))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--post
+                    port "{\"action\":\"deckNames\",\"version\":6}")))
+        (should (equal (nth 0 reply) 200))
+        (should (string-search "Default" (nth 2 reply)))))))
+
+(ert-deftest emacs-anki-connect-security-test-an-empty-key-does-not-unlock-publishing ()
+  "An empty string key does not satisfy the non-loopback requirement either."
+  (let ((emacs-anki-connect-host "0.0.0.0")
+        (emacs-anki-connect-api-key "")
+        (emacs-anki-connect-port t))
+    (unwind-protect
+        (progn
+          (should-error (emacs-anki-connect-start) :type 'user-error)
+          (should-not (emacs-anki-connect-running-p)))
+      (emacs-anki-connect-stop))))
+
+;;; limits-concurrent-connections
+
+(ert-deftest emacs-anki-connect-security-test-refuses-past-the-connection-limit ()
+  "A connection past the configured limit is refused with 503 and closed.
+
+AnkiConnect itself does not bound this, but an editor that keeps accepting
+while sockets pile up eventually runs out of descriptors for its own work."
+  (let ((emacs-anki-connect-max-connections 2))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let (procs)
+        (unwind-protect
+            (progn
+              (dotimes (_ 2)
+                (push (make-network-process
+                       :name "emacs-anki-connect-cap-client"
+                       :host "127.0.0.1" :service port :family 'ipv4
+                       :coding 'binary :noquery t)
+                      procs)
+                ;; Give the :log callback a beat to register each connection
+                ;; before the next one is opened, so the count it sees is
+                ;; deterministic.
+                (accept-process-output nil 0.1))
+              (let ((reply (emacs-anki-connect-security-test--post
+                            port "{\"action\":\"deckNames\",\"version\":6}")))
+                (should (equal (nth 0 reply) 503))
+                (should-not writes)))
+          (mapc (lambda (p) (when (process-live-p p) (delete-process p)))
+                procs))))))
+
+;;; pins-the-size-limit-boundary
+
+(ert-deftest emacs-anki-connect-security-test-admits-a-request-exactly-at-the-limit ()
+  "A request whose total size equals the limit exactly is served, not refused.
+
+The oversized-declaration and never-ending-header tests both use requests
+many times past the limit, which a limit off by a wide margin would still
+catch; this pins the exact boundary those cannot."
+  (let* ((body (encode-coding-string "{\"action\":\"deckNames\",\"version\":6}"
+                                     'utf-8 t))
+         (head (concat "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       (format "Content-Length: %d\r\n" (length body))
+                       "\r\n"))
+         (emacs-anki-connect-max-request-bytes (+ (length head) (length body))))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--raw port (concat head body))))
+        (should (equal (nth 0 reply) 200))
+        (should (string-search "Default" (nth 2 reply)))))))
+
+(ert-deftest emacs-anki-connect-security-test-refuses-a-request-one-byte-past-the-limit ()
+  "A request one byte larger than the exact limit is refused outright."
+  (let* ((body (encode-coding-string "{\"action\":\"deckNames\",\"version\":6}"
+                                     'utf-8 t))
+         (head (concat "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       (format "Content-Length: %d\r\n" (length body))
+                       "\r\n"))
+         (emacs-anki-connect-max-request-bytes
+          (1- (+ (length head) (length body)))))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--raw port (concat head body))))
+        (should (equal (nth 0 reply) 413))
+        (should-not writes)))))
+
 ;;; refuses-to-publish-without-a-key
 
 (ert-deftest emacs-anki-connect-security-test-refuses-to-publish-without-a-key ()

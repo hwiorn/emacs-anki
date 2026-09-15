@@ -182,6 +182,84 @@ assert what an unconfigured listener does with it."
         (should (equal (alist-get 'result reply) 6))
         (should (eq (alist-get 'error reply) :null))))))
 
+;;; answers-once-under-reentrant-input
+
+(defconst emacs-anki-connect-test--add-note-document
+  (concat "{\"action\":\"addNote\",\"version\":6,\"params\":{\"note\":"
+          "{\"deckName\":\"Default\",\"modelName\":\"Basic\",\"fields\":"
+          "{\"Front\":\"front\",\"Back\":\"back\"}}}}")
+  "A minimal `addNote' request, reused by the reentrancy and slow-backend tests.")
+
+(ert-deftest emacs-anki-connect-test-creates-one-note-when-input-arrives-mid-rpc ()
+  "One note is created even when more bytes land on the socket mid-RPC.
+
+`emacs-anki--rpc' pumps Emacs's process I/O while it waits on the backend --
+a real round trip calls `accept-process-output' -- and if a stray byte or a
+pipelined next request has already reached this connection by then, the
+filter used to run again on the still-buffered first request before its
+answer was sent, creating the note a second time for one call from the
+caller.  The fake RPC below must actually give up control the way the real
+one does, or this reentrancy never has a chance to happen."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional _args &rest _)
+                 (when (equal api "note_create")
+                   (setq calls (1+ calls))
+                   (accept-process-output nil 0.2))
+                 '((noteId . 1) (deckId . 1)))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((body (encode-coding-string
+                     emacs-anki-connect-test--add-note-document 'utf-8 t))
+               (reply "")
+               (proc (make-network-process
+                      :name "emacs-anki-connect-test-reentrant-client"
+                      :host "127.0.0.1" :service port :family 'ipv4
+                      :coding 'binary :noquery t
+                      :filter (lambda (_proc chunk) (setq reply (concat reply chunk)))))
+               (deadline (+ (float-time) emacs-anki-connect-test--deadline)))
+          (unwind-protect
+              (progn
+                (process-send-string
+                 proc (concat "POST / HTTP/1.1\r\n"
+                              "Host: 127.0.0.1\r\n"
+                              "Content-Type: application/json\r\n"
+                              (format "Content-Length: %d\r\n" (length body))
+                              "\r\n" body))
+                ;; Timed to land while the fake RPC above is still inside its
+                ;; own `accept-process-output', not before or after.
+                (run-at-time 0.05 nil
+                             (lambda () (ignore-errors
+                                         (process-send-string proc "\r\n"))))
+                (while (and (< (float-time) deadline)
+                            (not (string-match "\r\n\r\n" reply)))
+                  (accept-process-output proc 0.05))
+                (should (= calls 1)))
+            (delete-process proc)))))))
+
+(ert-deftest emacs-anki-connect-test-answers-a-backend-slower-than-the-idle-window ()
+  "A backend slower than the idle window still gets its answer delivered.
+
+The idle timer starts when the connection is accepted, before any request
+has arrived; once a whole request is in and being answered, waiting on a
+slow backend must not let that timer close the connection out from under
+the reply."
+  (let ((emacs-anki-connect-idle-seconds 0.2))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional _args &rest _)
+                 (when (equal api "note_create")
+                   ;; Longer than the idle window on purpose.
+                   (accept-process-output nil 0.4))
+                 '((noteId . 7) (deckId . 1)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port emacs-anki-connect-test--add-note-document)))
+          (should (equal (alist-get 'result reply) 7))
+          (should (eq (alist-get 'error reply) :null)))))))
+
 ;;; refuses-unknown-actions
 
 (ert-deftest emacs-anki-connect-test-refuses-unknown-action-by-name ()
