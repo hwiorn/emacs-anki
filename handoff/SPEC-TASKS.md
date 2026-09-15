@@ -146,8 +146,25 @@ back to the parent so "built but unreachable" could be checked in one place.
 - ⏳ **CONNECT-YOMITAN-1** Serve those five (plus `addNotes`,
   `updateNoteFields`, `findCards`) — needs bridge RPCs for notetype names and
   fields and a note-info read, and base64 media writes.
-- ⏳ **IO-OCR-1** Local tesseract bbox masking (Auto Image Occlusion does this;
-  built-in IO and IOE do not). Not started; precedes the LLM strategy.
+- 🏗 **IO-OCR-1** Local tesseract bbox masking implemented; **not done**
+  until reviewed. `lisp/emacs-anki-io-ocr.el`: tsv parse, confidence/height/
+  leader-line filters, block/par/line grouping, continuation-line merge,
+  margin, overlap removal, `:type rect` mask emission — pure end to end
+  except `--tesseract-available-p`/`--run`. `emacs-anki-io-ocr-fill-masks`
+  fills an org heading's `#+begin_io_masks` block, confirming before it
+  replaces existing masks, needing no graphical frame. Design:
+  `docs/specs/2026-09-15-io-ocr-masking-design.md` · Allium:
+  `docs/requirements/2026-09-15-io-ocr-masking.allium` · Plan:
+  `docs/plans/2026-09-15-io-ocr-masking-plan.md`. Gate: 902/0/0, 12 skipped
+  (pre-existing interop/live-sync only); the new suite's real-tesseract
+  test ran (not skipped) against a label rasterized with `rsvg-convert`
+  (ImageMagick absent on this machine) and passed, and still passes under
+  `EMACS_ANKI_REQUIRE_TESSERACT=1`. Byte-compile clean. Three mutations
+  (margin, overlap check, confidence filter each removed) each failed a
+  test before being reverted. Known gaps: only `eng` installed here, so no
+  language beyond it is recognized regardless of configuration; rotated/
+  vertical text undetected (tesseract tsv is axis-aligned only); the
+  `ocr+llm`/`llm` strategies from the ADR remain designed but not built.
 
 **Concurrency hazard, recorded because it cost real work:** four agents
 committing in one worktree reverted each other twice — each built its commit

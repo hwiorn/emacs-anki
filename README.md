@@ -371,10 +371,36 @@ line, in image pixels, and export the heading as usual:
 ```
 
 Outside org the command refuses and says so, rather than opening an editor
-that cannot draw. Proposing masks automatically, so they need not be measured
-by hand, is designed (`docs/research/2026-09-13-image-occlusion-llm-design.md`)
-but not built: it sends images to an external model, and its first step is a
-measurement you run with your own key.
+that cannot draw.
+
+**Auto-masking from OCR.** `M-x emacs-anki-io-ocr-fill-masks`, run at an
+Image Occlusion heading, reads `ANKI_IO_IMAGE`, runs local `tesseract` on it,
+and fills the heading's `#+begin_io_masks` block with the result — one mask
+per detected label, `:label` carrying the recognized text. It needs no
+graphical frame and sends nothing anywhere: the image never leaves this
+machine. If the block already holds masks you are asked before they are
+replaced.
+
+```elisp
+(setq emacs-anki-io-ocr-lang "eng")           ; must be installed: tesseract --list-langs
+(setq emacs-anki-io-ocr-min-confidence 60)    ; tesseract's own 0-100 scale
+(setq emacs-anki-io-ocr-margin 4)             ; pixels of padding per side
+(setq emacs-anki-io-ocr-psm 12)               ; page segmentation mode
+```
+
+The command refuses by name, before OCR runs, if `tesseract` or the
+configured language is missing (`tesseract --list-langs` lists what is
+installed). Limits: only the language packs you install are recognized —
+this project ships none; rotated or vertical text is not detected, since
+tesseract's box output is axis-aligned only; a leader line or ruled line
+that tesseract misreads as a word is filtered by having no letter or digit
+in it, which also drops a genuinely symbol-only label if one exists.
+
+Proposing masks with an LLM's judgment on top of OCR's boxes, so a mask can
+cover something OCR alone would miss, is designed
+(`docs/research/2026-09-13-image-occlusion-llm-design.md`) but not built: it
+sends images to an external model, and its first step is a measurement you
+run with your own key.
 
 ## Backends
 

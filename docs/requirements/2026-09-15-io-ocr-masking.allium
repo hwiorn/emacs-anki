@@ -1,0 +1,20 @@
+# OCR-proposed Image Occlusion masks
+# Design: docs/specs/2026-09-15-io-ocr-masking-design.md
+
+rule ocr-command: tesseract is invoked as `tesseract IMAGE stdout -l LANG --psm PSM tsv`
+rule word-level-only: a tsv row is a candidate word only at level 5 (word level); page/block/par/line summary rows are not words
+
+entity OcrMasking groups-words-into-lines: surviving tsv word rows share (block_num, par_num, line_num) → they become one candidate box, its bounds the union of those words' boxes and its text their recognized words joined by a space in word order
+entity OcrMasking drops-low-confidence: a word's confidence is below emacs-anki-io-ocr-min-confidence → it is excluded before its line's box is unioned
+entity OcrMasking drops-short-words: a word's height is below emacs-anki-io-ocr-min-height → it is excluded before its line's box is unioned
+entity OcrMasking drops-leader-line-noise: a word's text has no alphanumeric character (matches emacs-anki-io-ocr-leader-line-regexp) → it is excluded before its line's box is unioned
+entity OcrMasking merges-continuation-lines: emacs-anki-io-ocr-merge-multiline is non-nil and a line's text starts with a lowercase letter, `(`, or `-` → its box is unioned into the previous surviving line's box and its text appended to it, rather than becoming a mask of its own
+entity OcrMasking does-not-merge-new-labels: a line's text starts with anything other than a lowercase letter, `(`, or `-` → it starts a new box rather than merging into the previous one
+entity OcrMasking pads-with-margin: a finished box is grown by emacs-anki-io-ocr-margin pixels on every side, clamped so no side crosses the image bounds when the image size is known
+entity OcrMasking drops-later-overlaps: two finished, padded boxes intersect → the later one in reading order is dropped and the earlier one kept
+entity OcrMasking emits-pixel-rects: a surviving box becomes a `:type rect` mask plist with absolute image-pixel `:x`, `:y`, `:width`, `:height` — the same coordinates emacs-anki-io--mask-bounding-box already expects — and `:label` set to the box's recognized text
+entity OcrCommand refuses-missing-tesseract: the configured tesseract command cannot be found on this system → emacs-anki-io-ocr-fill-masks refuses by name, and nothing is run or written
+entity OcrCommand refuses-missing-language: emacs-anki-io-ocr-lang is not among the languages `tesseract --list-langs` reports → emacs-anki-io-ocr-fill-masks refuses, naming the missing language, before tesseract runs on the image
+entity OcrFillCommand asks-before-overwrite: the org heading's #+begin_io_masks block already holds one or more masks → the user is asked before it is replaced, and answering no leaves the block exactly as it was
+entity OcrFillCommand writes-into-org: the block was empty, or the user confirmed replacing it → the block is rewritten with the OCR masks, in the same s-expression format emacs-anki-io--parse-org-masks-block already reads
+entity OcrFillCommand works-without-a-frame: emacs-anki-io-ocr-fill-masks is run in a frame that cannot display images → it completes the same way, because nothing in the command touches display-graphic-p or an image widget
