@@ -448,8 +448,13 @@ Everything happens together.  A note whose fields moved but whose cards did
 not is a note the user sees half-edited."
   (let* ((handle (emacs-anki-elisp-db-handle db))
          (now (or (plist-get options :now) (floor (float-time))))
-         (row (car (sqlite-select handle "select mid, flds, tags from notes \
-where id = ?" (list note-id)))))
+         ;; Fields and tags are read as bytes: `sqlite-select' would turn a
+         ;; stored carriage return into a newline, and this edit writes the
+         ;; fields it read straight back.
+         (row (mapcar (lambda (value)
+                        (if (stringp value) (emacs-anki-elisp-db-text value) value))
+                      (car (sqlite-select handle "select mid, cast(flds as blob), \
+cast(tags as blob) from notes where id = ?" (list note-id))))))
     (unless row
       (user-error "No note %s in this collection" note-id))
     (let ((model (emacs-anki-elisp-db-model db (nth 0 row))))
@@ -614,11 +619,11 @@ the match without refusing the note."
   (let ((text (emacs-anki-elisp-note-checksum-text fields)))
     (seq-some (lambda (row)
                 (equal (emacs-anki-elisp-note-checksum-text
-                        (split-string (car row) (string 31)))
+                        (split-string (emacs-anki-elisp-db-text (car row)) (string 31)))
                        text))
               (sqlite-select (emacs-anki-elisp-db-handle db)
-                             "select flds from notes where mid = ? and csum = ? \
-and id != ?"
+                             "select cast(flds as blob) from notes where mid = ? \
+and csum = ? and id != ?"
                              (list (alist-get 'id model)
                                    (emacs-anki-elisp-note-checksum text)
                                    note-id)))))

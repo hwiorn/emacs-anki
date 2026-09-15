@@ -139,6 +139,25 @@ trust a sort key it is about to derive anyway."
       (should (equal (aref note 7) ""))
       (should (equal (aref note 8) "")))))
 
+(ert-deftest emacs-anki-elisp-sync-collect-test-carriage-returns-go-out-as-stored ()
+  "A field's carriage returns reach the server byte for byte.
+
+`sqlite-select' decodes text with end-of-line conversion: a stored CRLF came
+back as LF and a lone CR as LF, so a note pasted from Windows or the web was
+uploaded with its text rewritten."
+  (emacs-anki-elisp-sync-collect-test--with db
+    (let ((flds (concat "a" (string 13 10) "b" (string 31) "c" (string 13))))
+      (sqlite-execute (emacs-anki-elisp-db-handle db)
+                      "insert into notes (id,guid,mid,mod,usn,tags,flds,sfld,csum,\
+flags,data) values (701,?,7,55,-1,?,?,'a',1,0,?)"
+                      (list (concat "g" (string 13)) (concat " t" (string 13) " ")
+                            flds (string 13)))
+      (let ((note (aref (alist-get 'notes (car (emacs-anki-elisp-sync-collect-chunks db 4))) 0)))
+        (should (equal (aref note 1) (concat "g" (string 13))))
+        (should (equal (aref note 5) (concat " t" (string 13) " ")))
+        (should (equal (aref note 6) flds))
+        (should (equal (aref note 10) (string 13)))))))
+
 (ert-deftest emacs-anki-elisp-sync-collect-test-a-review-goes-out-whole ()
   "An unsent review is collected as its nine columns."
   (emacs-anki-elisp-sync-collect-test--with db

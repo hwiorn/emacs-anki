@@ -1053,5 +1053,25 @@ Korean text that passed through macOS arrives decomposed."
                              (plist-get made :note-id)))
                        composed))))))
 
+(ert-deftest emacs-anki-elisp-note-test-an-edit-keeps-other-fields-carriage-returns ()
+  "Editing one field leaves another field's carriage returns as they were.
+
+The edit reads the note's fields back before writing them, and
+`sqlite-select' turned a stored CRLF into LF on the way -- so changing Back
+rewrote Front and marked the damage for upload."
+  (emacs-anki-elisp-note-test--with db
+    (let ((front (concat "line" (string 13 10) "next" (string 13))))
+      (sqlite-execute (emacs-anki-elisp-db-handle db)
+                      "update notes set flds = ? where id = 200"
+                      (list (concat front (string 31) "back" (string 31) "")))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Back" . "changed")))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select hex(flds) from notes where id = 200"))
+                     (upcase (mapconcat (lambda (byte) (format "%02x" byte))
+                                        (encode-coding-string
+                                         (concat front (string 31) "changed" (string 31))
+                                         'utf-8-unix)
+                                        "")))))))
+
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here

@@ -272,6 +272,18 @@ zero for the child."
                                  :review (nth 2 acc)))))
             (emacs-anki-elisp-db-deck-names db))))
 
+;;; Reading text exactly
+
+(defun emacs-anki-elisp-db-text (bytes)
+  "Return BYTES, a text column read through `cast(... as blob)', as a string.
+
+`sqlite-select' decodes a text column with end-of-line detection: a stored
+CRLF comes back as LF and a lone CR as LF.  Anything read in order to be
+written back or sent to a server has to be read as bytes and decoded here
+instead, or a note pasted from Windows or the web is rewritten without a
+trace.  A NULL stays nil."
+  (and bytes (decode-coding-string bytes 'utf-8-unix)))
+
 ;;; Writes
 
 (defun emacs-anki-elisp-db-touch (db)

@@ -73,13 +73,22 @@ order by oid"
 
 (defconst emacs-anki-elisp-sync-collect--row-queries
   '((cards . "select id, nid, did, ord, mod, usn, type, queue, due, ivl, \
-factor, reps, lapses, left, odue, odid, flags, data from cards where usn = ? \
-order by id")
-    (notes . "select id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, \
-data from notes where usn = ? order by id")
+factor, reps, lapses, left, odue, odid, flags, cast(data as blob) from cards \
+where usn = ? order by id")
+    (notes . "select id, cast(guid as blob), mid, mod, usn, cast(tags as blob), \
+cast(flds as blob), sfld, csum, flags, cast(data as blob) from notes \
+where usn = ? order by id")
     (revlog . "select id, cid, usn, ease, ivl, lastIvl, factor, time, type \
 from revlog where usn = ? order by id"))
-  "The columns each kind of row travels as, in the order the protocol uses.")
+  "The columns each kind of row travels as, in the order the protocol uses.
+Text columns are read as bytes; see
+`emacs-anki-elisp-sync-collect--text-columns'.")
+
+(defconst emacs-anki-elisp-sync-collect--text-columns
+  '((cards . (17)) (notes . (1 5 6 10)) (revlog . nil))
+  "Where each kind of row holds text read through `cast(... as blob)'.
+Decoded exactly, because `sqlite-select' rewrites carriage returns and a row
+sent with its text changed is a change the user never made.")
 
 (defconst emacs-anki-elisp-sync-collect--usn-column
   '((cards . 5) (notes . 4) (revlog . 2))
@@ -93,6 +102,8 @@ what this backend already expects to receive: the side that stores the note
 derives both, and sending local ones would ask the server to trust a sort key
 it is about to compute anyway."
   (let ((row (vconcat values)))
+    (dolist (column (alist-get kind emacs-anki-elisp-sync-collect--text-columns))
+      (aset row column (emacs-anki-elisp-db-text (aref row column))))
     (aset row (alist-get kind emacs-anki-elisp-sync-collect--usn-column) usn)
     (when (eq kind 'notes)
       (aset row 7 "")
