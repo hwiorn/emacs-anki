@@ -894,11 +894,21 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   and a fresh comparison harness sync were needed first): 46 diverge, all
   accounted for -- 8 are this pass's own new schema-change refusals, 9 are
   the quote/NFD-name divergence, 3 the Unicode case-fold divergence, 1 the
-  session-cache divergence documented above, 5 a pre-existing note-type
-  fixture-content mismatch in the comparison harness itself (unrelated to
-  product behavior), 1 the already-tested note-type-rollback-on-refused-
-  note strength, and 19 both backends refusing for the same underlying
-  reason with different message text (already true before this pass).
+  session-cache divergence documented above, 5 the documented CSS
+  divergence on implicit creation -- `note_create' calls the bridge's own
+  `note_type_ensure' with `updateCss: false', so a brand-new note type
+  still gets `models.new()''s bare default CSS from the bridge, never the
+  spec's own `css'; this backend deliberately applies the spec's css even
+  on creation (see `note-create-applies-spec-css-on-creation' in
+  test/emacs-anki-elisp-study-api-test.el) -- corrected in round 4 from an
+  earlier, wrong classification as a comparison-harness fixture mismatch;
+  measured directly against real feature note-type specs
+  (`realnc_io_ioe'/`realnc_ir_meta'/`realnc_lpcg'/`realnc_mchoice'/
+  `realnc_palace' in the round-4 reviewer's own scenarios: every one of
+  the 5 diverges on `css' alone, nothing else), 1 the already-tested
+  note-type-rollback-on-refused-note strength, and 19 both backends
+  refusing for the same underlying reason with different message text
+  (already true before this pass).
   Mutation testing re-run: all of the round-3 reviewer's own mutants
   killed except three pre-existing, already-documented equivalent mutants
   (M04, N15, and M30, the last unrelated to this file) -- nine of the
