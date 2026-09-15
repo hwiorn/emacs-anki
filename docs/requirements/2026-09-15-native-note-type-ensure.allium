@@ -316,3 +316,17 @@ entity NativeNoteType re-applies-a-repeated-spec-instead-of-answering-a-stale-ca
 # Python's `str.isspace' but not under Rust's `char::is_whitespace' (see
 # MINOR-1 above), so it kills the mutant only when the fix is actually in
 # place.
+#
+# ✓ renames-on-a-case-only-match (curModel actually moves)  notetype-test
+#   a-case-only-rename-moves-curmodel-off-a-different-current-type;
+#   study-api-test note-create-through-a-spec-moves-curmodel; MINOR-6, a
+#   coverage gap, not a bug -- both pass unchanged.  The existing
+#   `a-case-only-match-renames-the-stored-type' test only ever creates the
+#   one note type it then renames, so `curModel' already points at it
+#   before the rename and the assertion proves nothing about whether the
+#   rename actually moved it.  The new notetype-test creates a second note
+#   type first (making it current), then renames the first by a
+#   case-only match and checks `curModel' actually moves off the second
+#   and onto the first.  The new study-api-test checks the same through
+#   `note_create''s implicit note type, which goes through the identical
+#   `emacs-anki-elisp-notetype-ensure' path.

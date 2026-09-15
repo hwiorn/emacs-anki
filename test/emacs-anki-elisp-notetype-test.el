@@ -130,6 +130,26 @@ update, the same as it does for a template-text or css change."
         (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db))
                        (alist-get 'id model)))))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-case-only-rename-moves-curmodel-off-a-different-current-type ()
+  "MINOR-6 (review round 3). The existing
+`a-case-only-match-renames-the-stored-type' test only ever creates the one
+note type it then renames, so `curModel' already points at it before the
+rename -- the assertion that `curModel' ends up there proves nothing about
+whether the rename actually *moved* it.  This test creates a second note
+type after the first (making it current), then renames the *first* by a
+case-only match and checks `curModel' actually moves off the second and
+onto the first, the way any other written change does."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((palace-id (alist-get 'id (emacs-anki-elisp-notetype-test--model db "Memory Palace"))))
+      (emacs-anki-elisp-notetype-ensure
+       db '((name . "NT Other") (fields . ["Front" "Back"])) :now 1500)
+      (should-not (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) palace-id))
+      (emacs-anki-elisp-notetype-ensure
+       db (cons '(name . "memory PALACE") (cdr emacs-anki-elisp-notetype-test--palace))
+       :now 2000)
+      (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) palace-id)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-an-update-that-writes-something-moves-curmodel ()
   "Measured against the bridge (`note_type_ensure', which reaches
 `models.save' on any written change): updating a note type that is not the

@@ -440,6 +440,30 @@ current."
                          '(fields . (("Front" . "x") ("Back" . "y")))))))
       (should (equal (alist-get 'noteType answer) "NT A")))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-through-a-spec-moves-curmodel ()
+  "MINOR-6 (review round 3). `note_create's implicit note type is made
+through the very same `emacs-anki-elisp-notetype-ensure' that any other
+call goes through -- see `emacs-anki-elisp-note-create' in
+`emacs-anki-elisp-note.el' -- so creating or updating it through
+`note_create' moves `curModel' exactly as a direct `note_type_ensure' call
+would, not left on whatever note type was current before."
+  (emacs-anki-elisp-study-api-test--with
+    (let* ((db (emacs-anki-elisp--db))
+           (basic-id (alist-get 'id (cdr (seq-find
+                                          (lambda (e) (equal (alist-get 'name (cdr e)) "Basic"))
+                                          (emacs-anki-elisp-db--col-json db "models"))))))
+      (emacs-anki-elisp-dispatch
+       "note_create"
+       (list '(deck . "Default")
+             (cons 'noteTypeSpec emacs-anki-elisp-study-api-test--palace-spec)
+             '(fields . (("LocusName" . "Door")))))
+      (should-not (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) basic-id))
+      (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db))
+                     (alist-get 'id (cdr (seq-find
+                                          (lambda (e) (equal (alist-get 'name (cdr e))
+                                                             "Memory Palace"))
+                                          (emacs-anki-elisp-db--col-json db "models")))))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-create-applies-spec-css-on-creation ()
   "`note_create' asks `note_type_ensure' for a brand-new note type with
 `updateTemplates'/`updateCss' both off -- the bridge's own note_create does,
