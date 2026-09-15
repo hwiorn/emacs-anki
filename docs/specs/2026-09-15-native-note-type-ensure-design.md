@@ -136,6 +136,19 @@ a distinct `"Card 1+"` card (MINOR-1, review round 2).
 `update-templates`, threaded into `--parse-spec` -- before
 `--fix-template-name`/`--unique-templates` ever run.
 
+**A repeated spec re-applies; the bridge's session cache can answer stale.**
+(MINOR-4, review round 3.) The bridge memoizes `note_type_ensure` per
+session, keyed on the JSON of `(spec, updateTemplates, updateCss)`: calling
+it with `spec1`, then `spec2`, then `spec1` again finds the third call's
+key already in the cache from the first call and answers that cached
+result without doing any work -- so the note type's actual, stored state
+is left wherever the *second* call left it, not brought back to what the
+third call's own (repeated) spec asks for.  This backend implements no
+such cache and always re-consults the stored row, so a repeated spec
+genuinely re-applies and the stored state always matches the most recent
+call.  Kept as a deliberate improvement, not chased to match the bridge's
+own quirk.
+
 **Two documented divergences, not fixed.** Both were re-measured against
 the bridge in review round 2, and again in round 3 with the reviewer's own
 extra scenarios, and are being kept as-is rather than chased, because

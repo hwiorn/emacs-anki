@@ -43,6 +43,7 @@ entity NativeNoteType drops-an-exact-duplicate-field-name: the spec's fields lis
 entity NativeNoteType renames-on-a-case-only-match: the spec's name differs only in case from an existing note type → the stored note type's name becomes the spec's spelling, marked updated, unsent, curModel moved to it, without changing the schema
 entity NativeNoteType an-update-that-writes-something-moves-curmodel: note_type_ensure writes a change to a note type that is not the current one, with no schema change → curModel moves to it, the same as creating one does
 entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_ensure changes nothing → curModel is left exactly where it was
+entity NativeNoteType re-applies-a-repeated-spec-instead-of-answering-a-stale-cache: note_type_ensure is called again with a spec byte-identical to an earlier call, after a different call in between changed the same note type → the stored note type is genuinely brought up to that spec, not left as the different call's own state; a documented divergence from the bridge's own session-level cache, which answers the earlier call's stale, memoized result and does no work
 
 # --- validated 2026-09-15 ----------------------------------------------------
 #
@@ -274,3 +275,17 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   raw field item through the existing `--truthy-p', and skipping a
 #   templates row unless it is a cons (so `alist-get' is only ever called
 #   on something list-shaped).
+# ~ re-applies-a-repeated-spec-instead-of-answering-a-stale-cache
+#   notetype-test a-repeated-spec-re-applies-not-a-stale-cached-answer;
+#   MINOR-4, a pre-existing difference, not a bug -- kept as-is.  Measured
+#   against the bridge's own `note_type_ensure' called three times on one
+#   note type: spec1 (css `.one{}'), spec2 (css `.two{}'), spec1 again.
+#   The bridge memoizes a session-level cache keyed on the JSON of
+#   `(spec, updateTemplates, updateCss)'; the third call's key matches the
+#   first's, already cached, so the bridge answers that stale result
+#   without doing any work -- the note type's actual stored css stays
+#   `.two{}' (the second call's), not reverted to `.one{}' as the third
+#   call's own spec asks.  This backend implements no such cache and
+#   always re-consults the stored row, so a repeated spec genuinely
+#   re-applies.  This reads as more correct than the bridge's quirk, not
+#   something worth reproducing.

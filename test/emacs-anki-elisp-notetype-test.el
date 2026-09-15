@@ -710,6 +710,30 @@ quotes (`Café \"X\"', then `Café \"X\"+'), this backend's does not
       (should (equal (plist-get second :name) "Café X"))
       (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-repeated-spec-re-applies-not-a-stale-cached-answer ()
+  "MINOR-4 (review round 3), a documented divergence, not a bug to fix.
+Measured against the bridge's own `note_type_ensure' called three times on
+the same note type name: spec1 (css `.one{}'), spec2 (css `.two{}'), then
+spec1 again, byte-identical to the first call.  The bridge memoizes a
+session-level cache keyed on the JSON of `(spec, updateTemplates,
+updateCss)': the third call's key matches the *first* call's, already in
+the cache from when it ran, so the bridge returns that stale, cached
+answer without doing any work at all -- the note type's actual, stored css
+stays `.two{}' (from the second call), not reverted to `.one{}' as the
+third call's own spec asks for.  This backend implements no such cache: it
+always re-consults the actual stored row, so a repeated spec genuinely
+re-applies, leaving the stored css matching the caller's own, most recent
+call.  Kept as a deliberate improvement over the bridge's session-cache
+quirk, not chased to match it."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((spec1 '((name . "NT A") (fields . ["Front" "Back"]) (css . ".one{}")))
+          (spec2 '((name . "NT A") (fields . ["Front" "Back"]) (css . ".two{}"))))
+      (emacs-anki-elisp-notetype-ensure db spec1 :now 1000)
+      (emacs-anki-elisp-notetype-ensure db spec2 :now 2000)
+      (should (plist-get (emacs-anki-elisp-notetype-ensure db spec1 :now 3000) :updated))
+      (should (equal (alist-get 'css (emacs-anki-elisp-notetype-test--model db "NT A"))
+                     ".one{}")))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-an-explicit-type-0-is-falsy-like-python ()
   "MINOR-5/N04. The bridge builds `type' with Python `or': `spec.get(\"type\")
 or spec.get(\"modelType\") or ...' -- Python treats `0' as falsy, so an
