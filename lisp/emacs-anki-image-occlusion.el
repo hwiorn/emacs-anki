@@ -124,9 +124,18 @@ JPEG's density before it and a BMP's resolution after it)."
              ("VP8 " (and (equal (substring bytes 23 26) "\235\001\052")
                           (cons (logand (emacs-anki-io--uint bytes 26 2) #x3fff)
                                 (logand (emacs-anki-io--uint bytes 28 2) #x3fff)))))))))
-    ;; No format this reads makes an image wider or taller than 65535 in
-    ;; practice, and a larger number is a damaged header, not a size.
-    (and size (< 0 (car size) 65536) (< 0 (cdr size) 65536) size)))
+    (and size (> (car size) 0) (> (cdr size) 0) size)))
+
+(defconst emacs-anki-io--max-side 65535
+  "The largest width or height taken as an image's size.
+A JPEG or GIF cannot exceed it and a WebP stops at 16383; a larger number
+read from a PNG or BMP header is far more often damage than an image, and
+tesseract refuses such an image anyway.")
+
+(defun emacs-anki-io--usable-size-p (size)
+  "Return non-nil when SIZE, a (WIDTH . HEIGHT), is within the bound."
+  (and size (<= (car size) emacs-anki-io--max-side)
+       (<= (cdr size) emacs-anki-io--max-side)))
 
 ;;; Image Dimensions
 
@@ -143,14 +152,20 @@ without a sign that anything failed."
      ;; At scale 1: without it Emacs 29 scales by `image-scaling-factor', and
      ;; a display with a large font would report an enlarged size.
      (let ((size (image-size (create-image path nil nil :scale 1) t)))
-       (when (and size (> (car size) 0) (> (cdr size) 0))
+       (when (and size (> (car size) 0) (> (cdr size) 0)
+                  (emacs-anki-io--usable-size-p size))
          size)))
-   (ignore-errors
-     (emacs-anki-io--header-dimensions
-      (with-temp-buffer
-        (set-buffer-multibyte nil)
-        (insert-file-contents-literally path)
-        (buffer-string))))))
+   (let ((size (emacs-anki-io--file-header-dimensions path)))
+     (and (emacs-anki-io--usable-size-p size) size))))
+
+(defun emacs-anki-io--file-header-dimensions (path)
+  "Return the size the header of the image file at PATH declares, or nil."
+  (ignore-errors
+    (emacs-anki-io--header-dimensions
+     (with-temp-buffer
+       (set-buffer-multibyte nil)
+       (insert-file-contents-literally path)
+       (buffer-string)))))
 
 (defun emacs-anki-io--export-dimensions (path)
   "Return the (WIDTH . HEIGHT) of the image at PATH, or refuse to export it.
@@ -158,6 +173,11 @@ Built-in occlusions are fractions of the image and IOE masks are drawn on a
 viewBox of its size, so a card made without the size has its masks in the
 wrong place and nothing says so."
   (or (emacs-anki-io--image-dimensions path)
+      (let ((declared (emacs-anki-io--file-header-dimensions path)))
+        (and declared
+             (user-error "%s declares %dx%d, larger than %d on a side; no card \
+was made" (abbreviate-file-name path) (car declared) (cdr declared)
+                         emacs-anki-io--max-side)))
       (user-error "Cannot read the size of %s; occlusions are placed relative \
 to it, so no card was made (PNG, JPEG, GIF, BMP and WebP can be read)"
                   (abbreviate-file-name path))))

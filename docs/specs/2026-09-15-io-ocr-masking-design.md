@@ -150,7 +150,11 @@ consulted: `file -b` prints a JPEG's density before its size and a BMP's
 resolution (`3780 x 3780 px/m`) after it, so any "first" or "last `NxN`"
 rule reads the wrong pair for one of them — round three reproduced the
 "last" rule shrinking BMP masks about twelvefold. A zero size, a frame cut
-off, or a format without a reader gives nil rather than a guessed fallback — a wrong guess (this function used to
+off, a side over 65535 (no JPEG, GIF or WebP can be, and tesseract refuses
+one), or a format without a reader gives nil -- an export names an oversized
+image's declared size rather than calling it unreadable.  A frame that shows
+images is asked for the size at `:scale 1`: Emacs 29's `create-image` otherwise
+scales by `image-scaling-factor` and reports the enlarged size.  Nil is rather than a guessed fallback — a wrong guess (this function used to
 return 800x600 unconditionally as a last resort) would silently clamp
 every OCR mask on the image to a size that has nothing to do with the real
 one; `emacs-anki-io-ocr--tsv-to-masks` does not clamp the margin step at

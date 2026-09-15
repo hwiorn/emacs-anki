@@ -420,13 +420,17 @@ machine.
 (setq emacs-anki-io-ocr-min-confidence 60)        ; tesseract's own 0-100 scale
 (setq emacs-anki-io-ocr-margin 4)                 ; pixels of padding per side
 (setq emacs-anki-io-ocr-psm 12)                   ; page segmentation mode; needs osd.traineddata
-(setq emacs-anki-io-ocr-merge-max-gap-ratio 1.5)  ; how far below (x line height) a wrapped label's continuation may sit
+(setq emacs-anki-io-ocr-merge-max-gap-ratio 1.5)  ; only at a page mode such as 6: how far below a wrapped label's continuation may sit
 ```
 
 The command refuses by name, before OCR runs, if `tesseract` or the
 configured language is missing (`tesseract --list-langs` lists what is
 installed), if `ANKI_IO_IMAGE` is not a recognized image file extension, or
 if an existing `#+begin_io_masks` block exists but cannot be read as masks
+At the default page segmentation mode (12) every recognized line is its own
+mask, so a label that wraps onto two lines gives two masks; join them by
+writing one `rect` covering both in the block.  Mode 6 merges wrapped labels
+but also joins table rows, captions and stacked labels into one mask.
 (a distinct refusal from there being no block at all). `emacs-anki-io-ocr-psm`
 defaults to `12`, "sparse text with OSD" — this needs `osd.traineddata`
 installed alongside your language pack, or tesseract itself fails at run

@@ -314,7 +314,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   crash/quirk directly against the bundled Anki package rather than a
   fake standing in for it (C2, the Cloze `canAdd` case, `all_names`'
   deprecation warning).
-- 🏗 **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
+- ✅ **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
   word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
   (every mask zero-size), merge ignores distance, overlaps dropped instead of
   merged, overwrite confirmed before OCR, pipeline wiring untested. Fixed in

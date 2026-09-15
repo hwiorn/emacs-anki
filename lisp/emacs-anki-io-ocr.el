@@ -77,7 +77,9 @@ its text starts with a lowercase letter, `(', or `-', it sits close beneath
 that box and overlaps it horizontally, and it is about as tall as that
 box's last line; see `emacs-anki-io-ocr--continuation-of-p'.  At the
 default sparse `emacs-anki-io-ocr-psm' tesseract gives every line its own
-block, so lines merge only at a page mode such as 6."
+block, so lines merge only at a page mode such as 6 -- where tesseract also
+puts table rows, captions and stacked labels in one block, and they merge
+too; check the masks after a run at such a mode."
   :type 'boolean :group 'emacs-anki)
 
 (defcustom emacs-anki-io-ocr-merge-max-gap-ratio 1.5
@@ -327,18 +329,26 @@ here, depending on whether anything else is near it (see
 `emacs-anki-io-ocr--boxes-overlap-p'); either way it ends up with no
 positive area of its own, so a standalone one is caught afterward by
 `emacs-anki-io-ocr--drop-zero-area', not relied on to be filtered here."
-  (let (kept)
+  (let ((kept (list nil)))
+    ;; KEPT is a list with a dummy head, in reading order.  A merged box takes
+    ;; the place of the first box it merged into, so mask ids -- the order of
+    ;; the cards -- still follow reading order; and a union can reach a box
+    ;; kept elsewhere, so it absorbs those too until it overlaps nothing.
     (dolist (box boxes)
-      ;; A union can reach a box kept earlier, so it is placed again until it
-      ;; overlaps nothing -- one pass left one card's mask over another's.
-      (let ((hit (cl-find-if (lambda (k) (emacs-anki-io-ocr--boxes-overlap-p box k)) kept)))
-        (while hit
-          (setq kept (delq hit kept)
-                box (emacs-anki-io-ocr--union-box hit box)
-                hit (cl-find-if (lambda (k) (emacs-anki-io-ocr--boxes-overlap-p box k))
-                                kept)))
-        (push box kept)))
-    (nreverse kept)))
+      (let ((cell (cl-member-if (lambda (k) (emacs-anki-io-ocr--boxes-overlap-p box k))
+                                (cdr kept))))
+        (if (null cell)
+            (nconc kept (list box))
+          (setcar cell (emacs-anki-io-ocr--union-box (car cell) box))
+          (let (other)
+            (while (setq other (cl-find-if
+                                (lambda (k) (and (not (eq k (car cell)))
+                                                 (emacs-anki-io-ocr--boxes-overlap-p
+                                                  (car cell) k)))
+                                (cdr kept)))
+              (setcdr kept (delq other (cdr kept)))
+              (setcar cell (emacs-anki-io-ocr--union-box (car cell) other)))))))
+    (cdr kept)))
 
 (defun emacs-anki-io-ocr--drop-zero-area (boxes)
   "Drop a BOXES entry whose width or height is not positive.

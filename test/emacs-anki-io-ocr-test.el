@@ -215,8 +215,9 @@ by hand, so only tesseract's own grouping merges."
   "Stacked lowercase table cells are not merged into one another.
 
 A line is compared only with the box just before it, and tesseract gives a
-table row by row at psm 12, 11 and 6 (measured on round three's fixture), so
-the cell before a cell is its left neighbour, which it does not overlap."
+table row by row at psm 12 and 11 (measured on round three's fixture), so
+the cell before a cell is its left neighbour, which it does not overlap.  At
+psm 6 it reads whole rows as one block's lines, and they merge."
   (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Organ")
                      (list :block 1 :left 130 :top 10 :width 50 :height 15 :text "Size")
                      (list :block 1 :left 10 :top 32 :width 40 :height 15 :text "liver")
@@ -294,7 +295,15 @@ third, so one card's mask covered another card's answer."
                      (list :left 8 :top 0 :width 9 :height 10 :text "b")))))
     (should (equal (length kept) 1))
     (should (equal (plist-get (car kept) :left) 0))
-    (should (equal (plist-get (car kept) :width) 25))))
+    (should (equal (plist-get (car kept) :width) 25)))
+  ;; A merged box keeps the place of the box it merged into, so mask ids --
+  ;; the cards' order -- still follow reading order.
+  (should (equal (mapcar (lambda (box) (plist-get box :text))
+                         (emacs-anki-io-ocr--remove-overlaps
+                          (list (list :left 0 :top 0 :width 10 :height 10 :text "A")
+                                (list :left 100 :top 0 :width 10 :height 10 :text "B")
+                                (list :left 5 :top 5 :width 10 :height 10 :text "C"))))
+                 '("A C" "B"))))
 
 (ert-deftest emacs-anki-io-ocr-test-margin-trim-edge-cases ()
   "Touching boxes get no padding between them; a box near on one axis only
@@ -308,7 +317,13 @@ is no neighbour."
                    '(0 4 4 4)))
     (should (equal (emacs-anki-io-ocr--side-margins
                     a (list (list :left 33 :top 200 :width 20 :height 10 :text "b")) 4)
-                   '(4 4 4 4)))))
+                   '(4 4 4 4)))
+    (should (equal (emacs-anki-io-ocr--side-margins
+                    a (list (list :left 10 :top 20 :width 20 :height 10 :text "b")) 4)
+                   '(4 4 4 0)))
+    (should (equal (emacs-anki-io-ocr--side-margins
+                    a (list (list :left 10 :top 0 :width 20 :height 10 :text "b")) 4)
+                   '(4 0 4 4)))))
 
 (ert-deftest emacs-anki-io-ocr-test-gap-is-measured-by-the-last-line ()
   "The allowed gap scales with the last merged line's height, not the box's."
@@ -665,6 +680,14 @@ two top bits of a VP8 size are its scale, not its size."
     (should (null (emacs-anki-io-ocr-test--dimensions-of (funcall vp8 '(#x9d #x01 #x2b) 320) ".webp")))
     (should (equal (emacs-anki-io-ocr-test--dimensions-of
                     (funcall vp8 '(#x9d #x01 #x2a) (logior 320 #xc000)) ".webp")
+                   '(320 . 240)))
+    (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                    (apply #'unibyte-string
+                           (append (string-to-list "RIFF") '(30 0 0 0) (string-to-list "WEBPVP8 ")
+                                   '(10 0 0 0) '(0 0 0) '(#x9d #x01 #x2a)
+                                   (emacs-anki-io-ocr-test--le 320 2)
+                                   (emacs-anki-io-ocr-test--le (logior 240 #xc000) 2)))
+                    ".webp")
                    '(320 . 240))))
   (should (null (emacs-anki-io-ocr-test--dimensions-of
                  (apply #'unibyte-string
@@ -766,7 +789,39 @@ shrunk.  Round four found it by reading image.el; no GUI was at hand."
                (lambda (&rest args) (setq props (nthcdr 3 args)) '(image)))
               ((symbol-function 'image-size) (lambda (&rest _) '(640 . 480))))
       (should (equal (emacs-anki-io--image-dimensions "/nonexistent.png") '(640 . 480))))
-    (should (equal (plist-get props :scale) 1))))
+    (should (equal (plist-get props :scale) 1)))
+  ;; The frame's answer is held to the same bound as a header's.
+  (cl-letf (((symbol-function 'create-image) (lambda (&rest _) '(image)))
+            ((symbol-function 'image-size) (lambda (&rest _) '(70000 . 480)))
+            ((symbol-function 'emacs-anki-io--file-header-dimensions) (lambda (_) nil)))
+    (should (null (emacs-anki-io--image-dimensions "/nonexistent.png")))))
+
+(ert-deftest emacs-anki-io-ocr-test-header-size-bound-is-65535-each-side ()
+  "65535 on a side is a size; 65536, in width or in height, is not."
+  (let ((png (lambda (w h)
+               (apply #'unibyte-string
+                      (append '(#x89 ?P ?N ?G ?\r ?\n #x1a ?\n 0 0 0 13) (string-to-list "IHDR")
+                              (reverse (emacs-anki-io-ocr-test--le w 4))
+                              (reverse (emacs-anki-io-ocr-test--le h 4)) '(8 6 0 0 0))))))
+    (should (equal (emacs-anki-io-ocr-test--dimensions-of (funcall png 65535 65535) ".png")
+                   '(65535 . 65535)))
+    (should (null (emacs-anki-io-ocr-test--dimensions-of (funcall png 65536 10) ".png")))
+    (should (null (emacs-anki-io-ocr-test--dimensions-of (funcall png 10 65536) ".png")))))
+
+(ert-deftest emacs-anki-io-ocr-test-an-oversized-image-is-refused-by-its-size ()
+  "An image readable but larger than the bound is refused saying so, not
+as one whose size cannot be read."
+  (let ((path (make-temp-file "emacs-anki-io-big" nil ".png")))
+    (unwind-protect
+        (progn
+          (with-temp-file path
+            (set-buffer-multibyte nil)
+            (insert (apply #'unibyte-string
+                           (append '(#x89 ?P ?N ?G ?\r ?\n #x1a ?\n 0 0 0 13) (string-to-list "IHDR")
+                                   '(0 1 #x11 #x70) '(0 0 0 120) '(8 6 0 0 0)))))
+          (let ((err (should-error (emacs-anki-io--export-dimensions path) :type 'user-error)))
+            (should (string-search "70000" (error-message-string err)))))
+      (delete-file path))))
 
 (ert-deftest emacs-anki-io-ocr-test-a-format-no-header-reader-knows-is-nil ()
   "An image this file cannot read the header of has no size, whatever its
