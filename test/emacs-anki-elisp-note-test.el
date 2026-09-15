@@ -1093,5 +1093,139 @@ the call put a second spelling, `foo::bar', on the server."
                                         "select tags from notes where id = 200"))
                    " Foo::a FOO::b "))))
 
+;;; Where a new card goes, as rslib/src/notetype/cardgen.rs places it
+
+(defun emacs-anki-elisp-note-test--placement-models (override last-deck)
+  "Return the Basic-with-reverse notetype, its reverse template sent to
+deck OVERRIDE and its last-used deck LAST-DECK (either may be nil)."
+  (format (concat "{\"7\":{\"id\":7,\"name\":\"Basic\",\"type\":0,\"sortf\":0,"
+                  "\"did\":%s,"
+                  "\"flds\":[{\"name\":\"Front\",\"ord\":0},{\"name\":\"Back\",\"ord\":1},"
+                  "{\"name\":\"Add Reverse\",\"ord\":2}],"
+                  "\"tmpls\":[{\"name\":\"Card 1\",\"ord\":0,\"did\":null},"
+                  "{\"name\":\"Card 2\",\"ord\":1,\"did\":%s}],"
+                  "\"req\":[[0,\"any\",[0]],[1,\"all\",[1,2]]]}}")
+          (if last-deck (number-to-string last-deck) "null")
+          (if override (number-to-string override) "null")))
+
+(defun emacs-anki-elisp-note-test--reverse-card (db)
+  "Return (did due) of note 200's reverse card in DB."
+  (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                      "select did, due from cards where nid = 200 and ord = 1")))
+
+(ert-deftest emacs-anki-elisp-note-test-a-template-deck-override-wins ()
+  "A template that names its own deck puts its new card there."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
+                    (list (emacs-anki-elisp-note-test--placement-models 3 nil)))
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
+    (should (equal (car (emacs-anki-elisp-note-test--reverse-card db)) 3))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-override-to-a-missing-deck-falls-back-to-default ()
+  "A deck that does not exist, or is filtered, is replaced by deck 1."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
+                    (list (emacs-anki-elisp-note-test--placement-models 4242 nil)))
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
+    (should (equal (car (emacs-anki-elisp-note-test--reverse-card db)) 1))))
+
+(ert-deftest emacs-anki-elisp-note-test-siblings-in-several-decks-send-it-to-the-last-deck ()
+  "Siblings spread over decks name no deck, so the notetype's last deck is used."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
+                    (list (concat
+                           (substring (emacs-anki-elisp-note-test--placement-models nil 6) 0 -2)
+                           ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
+                           "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")))
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (101,200,3,1,11,5,0,0,7,0,0,0,0,0,0,0,0,'{}')")
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select did from cards where nid = 200 and ord = 2"))
+                   6))))
+
+(ert-deftest emacs-anki-elisp-note-test-any-new-sibling-lends-its-position ()
+  "A new sibling lends its position even when it is not the first card."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
+                    (list (concat
+                           (substring (emacs-anki-elisp-note-test--placement-models nil nil) 0 -2)
+                           ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
+                           "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")))
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update cards set type = 2, queue = 2, due = 500 where id = 100")
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (101,200,2,1,11,5,0,0,7,0,0,0,0,0,0,0,0,'{}')")
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select due from cards where nid = 200 and ord = 2"))
+                   7))))
+
+(ert-deftest emacs-anki-elisp-note-test-two-cards-made-in-one-edit-share-a-position ()
+  "With no new sibling to borrow from, one position is taken for the whole edit."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?, conf = ?"
+                    (list (concat "{\"7\":{\"id\":7,\"name\":\"C\",\"type\":1,\"sortf\":0,"
+                                  "\"flds\":[{\"name\":\"Text\",\"ord\":0}]}}")
+                          "{\"nextPos\":40}"))
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update cards set type = 2, queue = 2, due = 500 where id = 100")
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update notes set flds = 'x' where id = 200")
+    (emacs-anki-elisp-note-update db 200 :fields '(("Text" . "{{c1::a}} {{c2::b}} {{c3::c}}")))
+    (should (equal (mapcar #'car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                                "select due from cards where nid = 200 \
+and ord > 0 order by ord"))
+                   '(40 40)))
+    (should (= (alist-get 'nextPos (emacs-anki-elisp-db-config db)) 41))))
+
+(ert-deftest emacs-anki-elisp-note-test-creating-uses-the-override-and-refuses-filtered-decks ()
+  "Adding follows the same placement: a template override wins over the given
+deck, and a filtered deck given is replaced by deck 1."
+  (emacs-anki-elisp-note-test--creating db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?, decks = ?"
+                    (list (emacs-anki-elisp-note-test--placement-models 3 nil)
+                          (concat "{\"1\":{\"id\":1,\"name\":\"Default\",\"dyn\":0},"
+                                  "\"2\":{\"id\":2,\"name\":\"JP::Core\",\"dyn\":0},"
+                                  "\"3\":{\"id\":3,\"name\":\"JP\",\"dyn\":0},"
+                                  "\"9\":{\"id\":9,\"name\":\"Filtered\",\"dyn\":1}}")))
+    (let* ((made (emacs-anki-elisp-note-create
+                  db :deck-id 2 :now 1000
+                  :fields '(("Front" . "f") ("Back" . "b") ("Add Reverse" . "y")))))
+      (should (equal (mapcar #'car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                                  "select did from cards where nid = ? \
+order by ord" (list (plist-get made :note-id))))
+                     '(2 3))))
+    (let* ((made (emacs-anki-elisp-note-create db :deck-id 9 :now 1000
+                                               :fields '(("Front" . "g")))))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select did from cards where nid = ?"
+                                          (list (plist-get made :note-id))))
+                     1)))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-edit-that-changes-nothing-writes-nothing ()
+  "Sending a note the values it already holds leaves it unsent and unmodified.
+
+Measured by the third review: Anki keeps `mod' and `usn' as they were.  The
+reading backends send the same reading position repeatedly, and stamping the
+note each time queued an upload that changed nothing."
+  (emacs-anki-elisp-note-test--with db
+    (let ((before (emacs-anki-elisp-note-test--row
+                   db "select mod, usn, flds, tags from notes where id = 200"))
+          (col-mod (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select mod from col"))))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Front" . "front")) :tags '("korean")
+                                    :now 99999)
+      (should (equal (emacs-anki-elisp-note-test--row
+                      db "select mod, usn, flds, tags from notes where id = 200")
+                     before))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select mod from col"))
+                     col-mod))
+      ;; And a real change still writes.
+      (emacs-anki-elisp-note-update db 200 :fields '(("Front" . "changed")) :now 99999)
+      (should (equal (car (emacs-anki-elisp-note-test--row
+                           db "select usn from notes where id = 200"))
+                     -1)))))
+
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here

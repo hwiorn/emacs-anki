@@ -398,47 +398,67 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,?,?,?,0,0,?,0,0,0,0,0,0,0,0
      (list id note-id deck ordinal now emacs-anki-elisp-note--unsent position))
     id))
 
-(defun emacs-anki-elisp-note--generate (db note-id model fields now)
-  "Create the cards note NOTE-ID in DB should have and does not.
+(defun emacs-anki-elisp-note--deck-for-adding (db deck)
+  "Return DECK when DB holds it as a normal deck, and deck 1 otherwise.
+Anki's deck_for_adding: a deck that does not exist, or is filtered, cannot
+take a new card, and the card goes to the default deck instead."
+  (let ((row (and (integerp deck) (> deck 0) (emacs-anki-elisp-db-deck db deck))))
+    (if (and row (memql (alist-get 'dyn row) '(nil 0)))
+        deck
+      1)))
 
-A new card joins its siblings' deck -- measured: a note whose only card had
-been moved elsewhere got its second card in that deck too, rather than in
-the note's original one or in whichever deck happened to be current.
+(defun emacs-anki-elisp-note--template-deck (model ordinal)
+  "Return the deck MODEL's template ORDINAL sends its cards to, or nil."
+  (let* ((templates (append (alist-get 'tmpls model) nil))
+         (template (or (seq-find (lambda (tmpl) (eql (alist-get 'ord tmpl) ordinal))
+                                 templates)
+                       (nth ordinal templates)))
+         (deck (alist-get 'did template)))
+    (and (integerp deck) (> deck 0) deck)))
 
-A sibling sitting in a filtered deck is the exception, and it is the one
-worth spelling out.  Such a card keeps its home deck in `odid' and its real
-position in `odue', while `did' is the filtered deck and `due' is a sort key
-of Anki's own.  The new card joins the *home* deck: putting it in the
-filtered deck with an `odid' of zero would leave it nowhere to return to, so
-emptying that deck would strand it there permanently.
+(defun emacs-anki-elisp-note--generate (db note-id model fields now target)
+  "Create the cards note NOTE-ID in DB should have and does not; return their ids.
 
-Where the card lands in the new queue depends on what the sibling is.  One
-that is itself a new card lends its position.  One being reviewed has none to
-lend -- its `due' is a day count, and a learning card's is a timestamp -- so
-the collection's next position is taken instead.  Both measured: a sibling
-with `type' 2 and `due' 500 produced a card at the collection's next
-position, not at 500.
+Placement follows rslib/src/notetype/cardgen.rs.  A new card of a standard
+notetype goes to its template's deck when the template names one; otherwise
+to the deck every existing card calls home, when they agree; otherwise to
+TARGET -- the deck a new note was added to, or the notetype's last deck for
+an edit.  Whatever that is, a deck that is missing or filtered is replaced by
+deck 1.  A card's home is `odid' when it sits in a filtered deck, so a sibling
+there never strands the new card in the filtered deck.
 
-Nothing is deleted.  A card whose reason to exist an edit removed stays,
-because Anki keeps it too."
-  (let* ((handle (emacs-anki-elisp-db-handle db))
-         (existing (sqlite-select handle "select ord, did, due, type, odid, odue \
-from cards where nid = ? order by ord" (list note-id)))
+Any existing new card lends its position (`odue' when filtered); without one
+the collection's next position is taken, once for all the cards made here.
+
+A note left with no card at all is given card 0, as Anki gives it one, and
+nothing is deleted: a card an edit no longer explains stays, as in Anki."
+  (let* ((existing (sqlite-select
+                    (emacs-anki-elisp-db-handle db)
+                    "select ord, case odid when 0 then did else odid end, \
+case when type = 0 then (case when odid != 0 then odue else due end) end \
+from cards where nid = ? order by id"
+                    (list note-id)))
          (have (mapcar #'car existing))
-         (sibling (car existing))
-         (filtered (and sibling (not (eql (nth 4 sibling) 0))))
-         (deck (or (if filtered (nth 4 sibling) (nth 1 sibling)) 1))
-         (position nil)
-         (made 0))
-    (dolist (ordinal (emacs-anki-elisp-note-wanted-ordinals model fields) made)
-      (unless (memql ordinal have)
-        (unless position
-          (setq position
-                (if (and sibling (eql (nth 3 sibling) 0))
-                    (if filtered (nth 5 sibling) (nth 2 sibling))
-                  (emacs-anki-elisp-note--next-position db))))
-        (emacs-anki-elisp-note--insert-card db note-id deck ordinal now position)
-        (setq made (1+ made))))))
+         (homes (delete-dups (mapcar #'cadr existing)))
+         (home (and (= (length homes) 1) (car homes)))
+         (lent (seq-some #'caddr existing))
+         (cloze (eql (alist-get 'type model) 1))
+         (missing (seq-remove (lambda (ordinal) (memql ordinal have))
+                              (emacs-anki-elisp-note-wanted-ordinals model fields)))
+         (position lent)
+         (ids nil))
+    (when (and (null have) (null missing))
+      (setq missing '(0)))
+    (dolist (ordinal missing (nreverse ids))
+      (unless position
+        (setq position (emacs-anki-elisp-note--next-position db)))
+      (push (emacs-anki-elisp-note--insert-card
+             db note-id
+             (emacs-anki-elisp-note--deck-for-adding
+              db (or (and (not cloze) (emacs-anki-elisp-note--template-deck model ordinal))
+                     home target))
+             ordinal now position)
+            ids))))
 
 (defun emacs-anki-elisp-note-update (db note-id &rest options)
   "Change note NOTE-ID in DB.  Return what the edit did, as a plist.
@@ -486,6 +506,13 @@ Anki's database check repairs that, and an edit will not guess which to drop"
                           (emacs-anki-elisp-note--known-tags db))
                        (nth 2 row)))
                (sort-text (emacs-anki-elisp-note-sort-text model fields)))
+          (if (and (equal fields (emacs-anki-elisp-note--apply-fields names current nil))
+                   (equal tags (nth 2 row)))
+              ;; Nothing differs, so nothing is written: Anki leaves `mod'
+              ;; and `usn' alone, and stamping them would queue an upload
+              ;; that changes nothing -- which the reading backends, sending
+              ;; the same position again and again, would do constantly.
+              (list :fields (length fields) :cards-created 0)
           (emacs-anki-elisp-db-transaction
            db
            (lambda ()
@@ -499,10 +526,11 @@ usn = ? where id = ?"
                     now emacs-anki-elisp-note--unsent note-id))
              (when (plist-member options :tags)
                (emacs-anki-elisp-note--register-tags db tags))
-             (let ((made (emacs-anki-elisp-note--generate
-                          db note-id model fields now)))
+             (let ((made (length (emacs-anki-elisp-note--generate
+                                  db note-id model fields now
+                                  (alist-get 'did model)))))
                (emacs-anki-elisp-db-touch db)
-               (list :fields (length fields) :cards-created made)))))))))
+               (list :fields (length fields) :cards-created made))))))))))
 
 
 ;;; Creating
@@ -658,13 +686,7 @@ refused or failed note leaves no deck, position or tag behind."
                 (tags (emacs-anki-elisp-note--tags-string
                        (plist-get options :tags)
                        (emacs-anki-elisp-note--known-tags db)))
-                (note-id (emacs-anki-elisp-db-free-id db "notes" (* 1000 now)))
-                ;; Adding is not editing: a note whose content earns no card
-                ;; is still given card 0, because a note with no cards can be
-                ;; reached from nowhere.  Editing leaves such a note alone.
-                (ordinals (or (emacs-anki-elisp-note-wanted-ordinals model fields)
-                              '(0)))
-                (position (emacs-anki-elisp-note--next-position db)))
+                (note-id (emacs-anki-elisp-db-free-id db "notes" (* 1000 now))))
            (sqlite-execute
             handle
             "insert into notes (id,guid,mid,mod,usn,tags,flds,sfld,csum,flags,data) \
@@ -676,10 +698,10 @@ values (?,?,?,?,?,?,?,?,?,0,'')"
                   (emacs-anki-elisp-note-checksum
                    (emacs-anki-elisp-note-checksum-text fields))))
            (emacs-anki-elisp-note--register-tags db tags)
-           (let ((card-ids (mapcar (lambda (ordinal)
-                                     (emacs-anki-elisp-note--insert-card
-                                      db note-id deck ordinal now position))
-                                   ordinals)))
+           ;; The same placement an edit uses, with the deck asked for as the
+           ;; target; a note earning no card still gets card 0 there.
+           (let ((card-ids (emacs-anki-elisp-note--generate
+                            db note-id model fields now deck)))
              (emacs-anki-elisp-db-touch db)
              (list :note-id note-id
                    :deck-id deck

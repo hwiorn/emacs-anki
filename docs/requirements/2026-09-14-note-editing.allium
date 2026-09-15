@@ -82,3 +82,30 @@ entity NativeNote leaves-nothing-half-written: an edit fails partway → the not
 # still passes, which is the blind spot itself, reproduced.
 #
 # ✓ derives-the-sort-field-as-anki-does   anki-accepts-a-notetype-sorting-elsewhere
+
+# --- revalidation after the third review (2026-09-15) -------------------------
+# The third review measured this backend against Anki 26.08.1 and found the
+# earlier ✓ on card generation and sibling placement untrue for inputs the
+# tests did not vary.  Rules now come from rslib (text.rs, template.rs,
+# cloze.rs, notetype/cardgen.rs), read and captured to the wiki, and are pinned
+# by corpora recorded from Anki:
+#
+# ✓ generates-the-cards-the-note-now-needs   note-test every-cloze-gets-the-cards-anki-gave
+#   ({{c1,2::}}, unclosed, depth 10, cap 499), only-whitespace-and-line-breaks-earn-no-card;
+#   html-parity-test every-field-is-empty-as-anki-judged (37 cases)
+# ✓ puts-a-new-card-where-its-siblings-are   note-test a-template-deck-override-wins,
+#   an-override-to-a-missing-deck-falls-back-to-default,
+#   siblings-in-several-decks-send-it-to-the-last-deck, any-new-sibling-lends-its-position,
+#   two-cards-made-in-one-edit-share-a-position (7 mutations caught)
+# ✓ derives the sort field and checksum      html-parity-test every-field-strips-as-anki-did
+#   (167 fields: all-or-nothing entities, the 252 HTML 4 names, no surrogates, NBSP)
+# ✓ fields are composed to NFC               note-test fields-are-composed-to-nfc
+# ✓ tags within one call                     note-test a-tag-lends-its-spelling-within-one-call
+# ✓ an edit that changes nothing writes nothing  note-test an-edit-that-changes-nothing-writes-nothing
+# ✓ text read back byte for byte             note-test an-edit-keeps-other-fields-carriage-returns;
+#   sync-collect-test carriage-returns-go-out-as-stored
+#
+# Known gaps: full Unicode case folding for tags (`ß' against `ss'); a deck
+# whose options insert new cards in random order (Anki seeds its own RNG);
+# special fields (Tags, Deck, ...) in templates, since cards are chosen from
+# `req' rather than by rendering.
