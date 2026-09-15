@@ -159,6 +159,19 @@ case -- measured: `basic' and `BASIC' both find `Basic'."
                     :type 'user-error))
     (should-not (emacs-anki-elisp-notetype-test--model db "Bad"))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-only-the-first-cloze-card-needs-the-filter ()
+  "rslib's `ensure_cloze_if_cloze_notetype' looks at `parsed_templates.first()'
+only: a second card with no `cloze:' filter is accepted."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db `((name . "Cloze Two") (type . "cloze") (fields . ["Text" "Extra"])
+                        (templates . [((name . "Card 1") (qfmt . "{{cloze:Text}}")
+                                       (afmt . "{{cloze:Text}}"))
+                                      ((name . "Card 2") (qfmt . "{{Extra}}")
+                                       (afmt . "{{Extra}}"))])))))
+      (should (plist-get answer :created))
+      (should (equal (plist-get answer :template-count) 2)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-validates-the-spec-as-the-bridge-does ()
   (emacs-anki-elisp-notetype-test--with db
     (should-error (emacs-anki-elisp-notetype-ensure db '((fields . ["A"]))) :type 'user-error)

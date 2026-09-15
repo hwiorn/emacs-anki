@@ -93,7 +93,11 @@
           :css (format "%s" (or (alist-get 'css spec) "")))))
 
 (defun emacs-anki-elisp-notetype--check (name field-names templates cloze)
-  "Refuse TEMPLATES of note type NAME as Anki would, naming the problem."
+  "Refuse TEMPLATES of note type NAME as Anki would, naming the problem.
+
+CLOZE only has to hold for the first template: `ensure_cloze_if_cloze_notetype'
+in notetype/mod.rs looks at `parsed_templates.first()' alone, so a cloze note
+type's later cards may reference fields with no `cloze:' filter."
   (let ((fronts nil) (ord 0))
     (dolist (template templates)
       (let ((qfmt (plist-get template :qfmt)))
@@ -103,7 +107,7 @@
                       name (1+ ord)))
         (push qfmt fronts)
         (let ((problem (emacs-anki-elisp-template-problem
-                        qfmt (plist-get template :afmt) field-names cloze)))
+                        qfmt (plist-get template :afmt) field-names (and cloze (zerop ord)))))
           (when problem
             (user-error "Note type %s, card %s: %s" name (plist-get template :name) problem))))
       (setq ord (1+ ord)))))
