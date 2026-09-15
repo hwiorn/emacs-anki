@@ -3,6 +3,7 @@
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-14-note-editing.allium
+;;           docs/requirements/2026-09-14-note-creation.allium
 ;;
 ;; Every other test here compares this backend against what this project
 ;; believes Anki does.  This one asks Anki.
@@ -240,6 +241,100 @@ print('SAME', before == after)
                              "'BBB'"))
               ;; And the check found nothing to put right, including the
               ;; checksum it would have taken off the first field.
+              (should (equal (emacs-anki-elisp-interop-test--line output "SAME")
+                             "True"))))
+        (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-interop-test-anki-accepts-notes-made-and-removed-here ()
+  "Anki has nothing to repair in a collection this backend added to and removed from.
+
+Made here: a cloze note with two deletions, a conditional note that earns
+its second card, one that earns no card at all -- the case where adding
+differs from editing -- and a note in a deck that did not exist, under a
+notetype sorting on its second field.  Removed here: a note Anki made.
+Anki then reads the notes, cards and decks, runs its check, and reads them
+again; they must match, and the removal must have left the graves Anki
+would have left."
+  (emacs-anki-elisp-interop-test--with
+    (let* ((dir (make-temp-file "emacs-anki-interop" t))
+           (path (expand-file-name "collection.anki2" dir)))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-interop-test--run
+             (format "
+from anki.collection import Collection
+col = Collection(%S)
+deck = col.decks.id('interop')
+m = col.models.by_name('Basic')
+m['sortf'] = 1
+col.models.update_dict(m)
+gone = col.new_note(col.models.by_name('Basic')); gone['Front'] = 'gone'; gone['Back'] = 'x'
+col.add_note(gone, deck)
+col.close(downgrade=True)
+" path))
+            (let* ((emacs-anki-backend 'emacs-anki)
+                   (emacs-anki-collection-path path)
+                   (emacs-anki-elisp--db nil)
+                   (db (emacs-anki-elisp--db))
+                   (gone (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                              "select id from notes"))))
+              (emacs-anki-elisp-dispatch
+               "note_create" '((deck . "interop") (noteType . "Cloze")
+                               (fields . (("Text" . "{{c1::one}} {{c2::<b>two</b>}}")))
+                               (tags . ("made" "Made" "two words"))))
+              (emacs-anki-elisp-dispatch
+               "note_create" '((deck . "interop")
+                               (noteType . "Basic (optional reversed card)")
+                               (fields . ((Front . "f") (Back . "b") (Add\ Reverse . "y")))))
+              (emacs-anki-elisp-dispatch
+               "note_create" '((deck . "interop")
+                               (noteType . "Basic (optional reversed card)")
+                               (fields . (("Back" . "no front")))))
+              (emacs-anki-elisp-dispatch
+               "note_create" '((deck . " Created :: Child ") (noteType . "Basic")
+                               (fields . (("Front" . "<b>AAA</b>") ("Back" . "<i>BBB</i>")))))
+              (emacs-anki-elisp-dispatch "notes_delete" `((noteIds . [,gone])))
+              (emacs-anki-elisp-close))
+            (let ((output (emacs-anki-elisp-interop-test--run
+                           (format "
+from anki.collection import Collection
+col = Collection(%S)
+def state():
+    return (col.db.all('select id, guid, mid, sfld, csum, tags, flds from notes order by id'),
+            col.db.all('select id, nid, did, ord, type, queue, due from cards order by id'),
+            sorted((d.name, d.id) for d in col.decks.all_names_and_ids()))
+before = state()
+graves = sorted(col.db.all('select type from graves'))
+col.fix_integrity()
+after = state()
+ords = {}
+for _id, nid, did, o, *_ in before[1]:
+    ords.setdefault(nid, []).append(o)
+print('CARDS', sorted(sorted(v) for v in ords.values()))
+print('DECKS', [n for n, _ in before[2]])
+print('SFLD', repr(before[0][-1][3]))
+print('TAGS', repr(before[0][0][5]))
+print('GRAVES', [g[0] for g in graves])
+print('DUES', sorted(set(r[6] for r in before[1])))
+print('SAME', before == after)
+" path))))
+              ;; Cloze two cards; conditional two; no-card note given card 0;
+              ;; the Basic note in the new deck one.
+              (should (equal (emacs-anki-elisp-interop-test--line output "CARDS")
+                             "[[0], [0], [0, 1], [0, 1]]"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "DECKS")
+                             "['Created', 'Created::Child', 'Default', 'interop']"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "SFLD")
+                             "'BBB'"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "TAGS")
+                             "' made two words '"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "GRAVES")
+                             "[0, 1]"))
+              ;; One position per note, in the order they were made.  The
+              ;; note Anki made first took position 1, and removing it does
+              ;; not hand the position back.
+              (should (equal (emacs-anki-elisp-interop-test--line output "DUES")
+                             "[2, 3, 4, 5]"))
               (should (equal (emacs-anki-elisp-interop-test--line output "SAME")
                              "True"))))
         (delete-directory dir t)))))

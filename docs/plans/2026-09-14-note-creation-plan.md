@@ -228,17 +228,17 @@ collection's own usn is -- measured by forcing col.usn to 7 first."
 **Files:**
 - Modify: `test/emacs-anki-elisp-interop-test.el`
 
-- [ ] **Step 1: Write the failing test.** This backend creates notes --
+- [x] **Step 1: Write the failing test.** This backend creates notes --
       cloze, conditional, and one earning no card -- and deletes one. Anki
       opens the collection, reads its state, runs `fix_integrity`, reads it
       again, and the two must match. Use a notetype with `sortf` of 1, because
       that is the only shape that separates the sort field from the checksum.
 
-- [ ] **Step 2: Run — must fail** until Tasks 2-4 are in.
-- [ ] **Step 3: Mutation-check the test.** Break the forced-card-0 rule and
+- [x] **Step 2: Run — must fail** until Tasks 2-4 are in.
+- [x] **Step 3: Mutation-check the test.** Break the forced-card-0 rule and
       confirm the test fails; break the grave type and confirm it fails.
       A test that cannot fail is not evidence.
-- [ ] **Step 4: Commit** `test(note): let Anki judge a collection we built`.
+- [x] **Step 4: Commit** `test(note): let Anki judge a collection we built`.
 
 ---
 
