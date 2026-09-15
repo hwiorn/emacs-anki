@@ -40,7 +40,9 @@ from a directory rather than installing it."
                      emacs-anki-palace-bind-at-point
                      emacs-anki-connect-start
                      emacs-anki-connect-stop
-                     emacs-anki-ir-lookup))
+                     emacs-anki-ir-lookup
+                     emacs-anki-study-uncover-next
+                     emacs-anki-study-uncover-answer))
     (should (fboundp command))
     (should (commandp command)))
   ;; What the study path calls.  Not a command -- nobody invokes a reveal

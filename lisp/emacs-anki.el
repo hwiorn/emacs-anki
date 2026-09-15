@@ -382,6 +382,17 @@ Set to 0 to disable periodic sync."
   :type 'string
   :group 'emacs-anki)
 
+(defcustom emacs-anki-study-enhanced-cloze nil
+  "Hide every deletion on the front of an overlapping-cloze card.
+
+This is Enhanced Cloze: instead of showing the deletions just before the
+active one as context, the front starts with all of them hidden, and `v'
+uncovers the next one while `V' uncovers the card's own -- so no deletion
+gives another away before it has been recalled.  `v' and `V' work with this
+off too, uncovering what lies beyond the context."
+  :type 'boolean
+  :group 'emacs-anki)
+
 (defcustom emacs-anki-org-ovcloze-max-fields 20
   "How many deletions around the active one an ovcloze card shows by default.
 
@@ -728,7 +739,7 @@ that table was also offered unconditionally, which was most of the browser.")
   "Help-line entries for a deck\='s detail view.")
 
 (defconst emacs-anki--menu-hint-study
-  '(("SPC" "reveal") ("t" "type") ("1-4" "rate" "study_answer")
+  '(("SPC" "reveal") ("v/V" "uncover") ("t" "type") ("1-4" "rate" "study_answer")
     ("A/H/G/E" "answer" "study_answer") ("TAB" "buttons") ("RET" "trigger")
     ("m/z" "mark/leech" "note_tags_add") ("j/J" "tags" "note_tags_add"
      "note_tags_remove")
@@ -3355,14 +3366,48 @@ This provides a deck-driven custom study workflow."
         (match-string 1 value)
       value)))
 
+(defun emacs-anki--study-ovcloze-walk-range (count idx window context revealed)
+  "Return (START . END), the token positions to render for deletion IDX.
+
+The window decides what is shown around the active deletion, but it must
+not decide what the reader has already earned: an answered deletion in
+REVEALED outside it is walked to as well.  START is a zero-based position and
+END is exclusive, so deletion number N sits at position N - 1."
+  (let* ((range (emacs-anki--study-ovcloze-window-range count idx window context))
+         (known (seq-filter (lambda (n) (and (integerp n) (<= 1 n count)))
+                            revealed)))
+    (cons (if known (min (car range) (1- (apply #'min known))) (car range))
+          (if known (max (cdr range) (apply #'max known)) (cdr range)))))
+
+(defun emacs-anki--study-ovcloze-shown-p (n idx context revealed uncovered mask-all)
+  "Return non-nil when deletion N, not the active IDX, shows its content.
+
+One rule, used by the renderer and by the commands that uncover deletions,
+so what `v' thinks is hidden is exactly what the screen hides.  An earlier
+version kept the reveal rule in two places and they had drifted apart.
+
+UNCOVERED deletions always show.  Otherwise, with MASK-ALL -- Enhanced Cloze
+on the front -- nothing else does.  Without it, deletions answered on
+earlier cards (REVEALED) and the CONTEXT deletions just before IDX show, which
+is the overlapping-cloze style."
+  (or (memql n uncovered)
+      (and (not mask-all)
+           (or (memql n revealed)
+               (and (< n idx) (>= n (- idx context)))))))
+
 (defun emacs-anki--study-ovcloze-render-source (source config current-cloze is-back
-                                                      &optional revealed)
+                                                      &optional revealed uncovered
+                                                      mask-all)
   "Render SOURCE for CURRENT-CLOZE under CONFIG, for the back when IS-BACK.
 
 REVEALED is the cloze numbers this note has already been answered on.  They
 stay visible however far back they are: the window in CONFIG is a default
 for deletions the reader has not reached yet, not a rule about what they
-have already earned."
+have already earned.
+
+UNCOVERED is the deletions uncovered on this card so far, and MASK-ALL hides
+every other deletion on the front -- Enhanced Cloze.  See
+`emacs-anki--study-ovcloze-shown-p', which is the whole rule."
   (let* ((tokens (emacs-anki--study-ovcloze-collect-tokens source))
          (count (length tokens)))
     (if (zerop count)
@@ -3372,15 +3417,10 @@ have already earned."
              (context (max 0 (or (alist-get 'context config nil nil #'equal) 1)))
              (window (alist-get 'window config nil nil #'equal))
              (idx (max 1 (min count current-cloze)))
-             (range (emacs-anki--study-ovcloze-window-range count idx window context))
-             ;; The window decides what is shown around the active deletion,
-             ;; but it must not decide what the reader has already earned: an
-             ;; answered deletion outside it is walked to as well, and the
-             ;; ones in between stay hidden because they are not revealed.
-             (known (seq-filter (lambda (n) (and (integerp n) (<= 1 n count)))
-                                revealed))
-             (start (if known (min (car range) (1- (apply #'min known))) (car range)))
-             (end (if known (max (cdr range) (apply #'max known)) (cdr range)))
+             (range (emacs-anki--study-ovcloze-walk-range count idx window context
+                                                          revealed))
+             (start (car range))
+             (end (cdr range))
              (unordered-mode (string= mode "unordered"))
              (list-mode (or (string= mode "list") (string= mode "auto")))
              (line-mode (string= mode "line"))
@@ -3396,12 +3436,12 @@ have already earned."
                     (hint (alist-get 'hint token nil nil #'equal))
                     (gap-before (or (alist-get 'gapBefore token nil nil #'equal) 0))
                      (active (= (1+ cursor) idx))
-                     (context-visible (or (memql (1+ cursor) revealed)
-                                          (and (< cursor (1- idx))
-                                               (>= cursor (- (1- idx) context)))))
+                     (context-visible (emacs-anki--study-ovcloze-shown-p
+                                       (1+ cursor) idx context revealed
+                                       uncovered mask-all))
                      (shown (cond
                              (active
-                              (if is-back
+                              (if (or is-back (memql idx uncovered))
                                   content
                                 (let ((placeholder (format "[%s]" hint)))
                                   (if emacs-anki--study-mark-active-ovcloze-placeholder
@@ -3469,6 +3509,90 @@ carries both the note it belongs to and which deletion it is."
                source (not (string-empty-p (string-trim source))))
       (emacs-anki-ovcloze-record-reveal note index))))
 
+(defvar emacs-anki--study-uncovered nil
+  "Deletions uncovered on the card being studied, as (CARD-ID . NUMBERS).
+
+Keyed to the card rather than cleared when the card changes: answering,
+skipping, undoing and burying all replace the card by different paths, and a
+value that names the card it belongs to reads as empty for every other one
+without each of those paths having to remember to reset it.")
+
+(defun emacs-anki--study-uncovered-for (card)
+  "Return the deletions uncovered so far on CARD, or nil."
+  (let ((id (and card (alist-get 'cardId card nil nil #'equal))))
+    (and id (equal id (car emacs-anki--study-uncovered))
+         (cdr emacs-anki--study-uncovered))))
+
+(defun emacs-anki--study-enhanced-cloze-front-p (is-back)
+  "Return non-nil when Enhanced Cloze should hide every deletion.
+Only on the front: the back is the answer, and shows everything."
+  (and emacs-anki-study-enhanced-cloze (not is-back)))
+
+(defun emacs-anki--study-ovcloze-revealed-unless-masking (card is-back)
+  "Return CARD's cross-card reveal record, unless Enhanced Cloze is hiding all.
+
+The addon starts every card fully hidden.  Showing deletions answered on
+earlier cards would give back the context it exists to withhold, so while it
+is on the record does not decide what the front starts with."
+  (unless (emacs-anki--study-enhanced-cloze-front-p is-back)
+    (emacs-anki--study-ovcloze-revealed card)))
+
+(defun emacs-anki--study-ovcloze-plan (card)
+  "Return what uncovering needs to know about CARD, or refuse by name.
+
+A plist of :idx, the card's own deletion; :context; :start and :end, the
+positions on screen; and :revealed, as the renderer would use them."
+  (let ((source (and card (emacs-anki--study-ovcloze-source-from-fields card))))
+    (unless (and source (not (string-empty-p (string-trim source))))
+      (user-error "This card is not an overlapping cloze, so there is nothing to uncover"))
+    (let* ((count (length (emacs-anki--study-ovcloze-collect-tokens source)))
+           (config (emacs-anki--study-ovcloze-parse-config
+                    (emacs-anki--study-ovcloze-config-from-fields card)))
+           (context (max 0 (or (alist-get 'context config nil nil #'equal) 1)))
+           (idx (max 1 (min count (or (emacs-anki--study-cloze-index card) 1))))
+           (revealed (emacs-anki--study-ovcloze-revealed-unless-masking card nil))
+           (range (emacs-anki--study-ovcloze-walk-range
+                   count idx (alist-get 'window config nil nil #'equal) context revealed)))
+      (list :idx idx :context context :revealed revealed
+            :start (car range) :end (cdr range)))))
+
+(defun emacs-anki--study-uncover (card number)
+  "Record NUMBER as uncovered on CARD, and show the card again."
+  (let ((id (alist-get 'cardId card nil nil #'equal)))
+    (setq emacs-anki--study-uncovered
+          (cons id (sort (cl-adjoin number (emacs-anki--study-uncovered-for card))
+                         #'<)))
+    (emacs-anki--study-render)))
+
+(defun emacs-anki-study-uncover-next ()
+  "Uncover the next hidden deletion on this card, in reading order.
+
+The card's own deletion is skipped -- `emacs-anki-study-uncover-answer' shows
+that one -- so each of the others can be recalled before the next gives it
+away.  Only deletions on screen are uncovered."
+  (interactive)
+  (let* ((card emacs-anki--study-card)
+         (plan (emacs-anki--study-ovcloze-plan card))
+         (idx (plist-get plan :idx))
+         (uncovered (emacs-anki--study-uncovered-for card))
+         (next (cl-loop for n from (1+ (plist-get plan :start)) to (plist-get plan :end)
+                        unless (or (= n idx)
+                                   (emacs-anki--study-ovcloze-shown-p
+                                    n idx (plist-get plan :context)
+                                    (plist-get plan :revealed) uncovered
+                                    emacs-anki-study-enhanced-cloze))
+                        return n)))
+    (if next
+        (emacs-anki--study-uncover card next)
+      (message "Nothing left to uncover on this card"))))
+
+(defun emacs-anki-study-uncover-answer ()
+  "Uncover this card's own deletion, without turning the card or grading it."
+  (interactive)
+  (let* ((card emacs-anki--study-card)
+         (plan (emacs-anki--study-ovcloze-plan card)))
+    (emacs-anki--study-uncover card (plist-get plan :idx))))
+
 (defun emacs-anki--study-ovcloze-revealed (card)
   "Return the cloze numbers already answered on CARD\='s note.
 
@@ -3488,7 +3612,9 @@ and gets nil, which leaves the window in charge."
          (emacs-anki--study-ovcloze-config-from-fields target))
         (emacs-anki--study-cloze-index target)
         is-back
-        (emacs-anki--study-ovcloze-revealed target))
+        (emacs-anki--study-ovcloze-revealed-unless-masking target is-back)
+        (emacs-anki--study-uncovered-for target)
+        (emacs-anki--study-enhanced-cloze-front-p is-back))
        target))))
 
 (defun emacs-anki--study-render-ovcloze-template-html (html &optional card is-back)
@@ -3503,7 +3629,9 @@ and gets nil, which leaves the window in charge."
           (emacs-anki--study-ovcloze-parse-config settings)
           (emacs-anki--study-cloze-index target)
           (or is-back (not (null (emacs-anki--extract-element-inner-html-by-id raw "ovcloze-is-back"))))
-          (emacs-anki--study-ovcloze-revealed target))
+          (emacs-anki--study-ovcloze-revealed-unless-masking target is-back)
+          (emacs-anki--study-uncovered-for target)
+          (emacs-anki--study-enhanced-cloze-front-p is-back))
          target)
       raw)))
 
@@ -4837,6 +4965,8 @@ Note: Anki can also manage this tag automatically from lapse logic."
     (define-key map (kbd "e") #'emacs-anki-study-filtered-empty)
     (define-key map (kbd "u") #'emacs-anki-study-undo)
     (define-key map (kbd "L") #'emacs-anki-study-layout-menu)
+    (define-key map (kbd "v") #'emacs-anki-study-uncover-next)
+    (define-key map (kbd "V") #'emacs-anki-study-uncover-answer)
     (emacs-anki--add-common-nav-bindings map)
     (emacs-anki--install-menu-bar map)
     map))

@@ -250,12 +250,22 @@ the pure Emacs backend cannot yet run the note-type query or fetch the card
 it uses — and there is no command to create a palace yet. The "Memory Palace"
 note type and its locus notes have to exist already.
 
+## Enhanced Cloze: uncover deletions one at a time
+
+On an overlapping-cloze card, `v` uncovers the next hidden deletion on screen
+and `V` uncovers the card's own, without turning the card or grading it. Set
+`emacs-anki-study-enhanced-cloze` to start every front fully hidden — the
+deletions just before the active one included — so no deletion answers another
+before you have recalled it. This is the interaction of the Enhanced Cloze
+addon; unlike that addon, the note's text is stored once. What you uncover
+belongs to the card on screen and is forgotten when the card changes.
+
 ## Overlapping cloze: answered deletions stay visible
 
 While studying an overlapping-cloze note, a deletion you have answered stays
 shown on the note's later cards, even once the context window has moved past
 it. The record is kept for the Emacs session only, so it starts fresh after a
-restart.
+restart. With Enhanced Cloze on, fronts start fully hidden regardless.
 
 ## AnkiConnect-compatible endpoint
 
