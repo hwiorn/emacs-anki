@@ -1,0 +1,150 @@
+[
+ {
+  "field": "",
+  "empty": true
+ },
+ {
+  "field": " ",
+  "empty": true
+ },
+ {
+  "field": "\t",
+  "empty": true
+ },
+ {
+  "field": "\n",
+  "empty": true
+ },
+ {
+  "field": "\r",
+  "empty": true
+ },
+ {
+  "field": "\u000b",
+  "empty": true
+ },
+ {
+  "field": "\f",
+  "empty": true
+ },
+ {
+  "field": " ",
+  "empty": false
+ },
+ {
+  "field": " ",
+  "empty": false
+ },
+ {
+  "field": "　",
+  "empty": false
+ },
+ {
+  "field": "​",
+  "empty": false
+ },
+ {
+  "field": "<br>",
+  "empty": true
+ },
+ {
+  "field": "<BR>",
+  "empty": true
+ },
+ {
+  "field": "<br/>",
+  "empty": true
+ },
+ {
+  "field": "<br />",
+  "empty": true
+ },
+ {
+  "field": "<br  />",
+  "empty": false
+ },
+ {
+  "field": "</br>",
+  "empty": true
+ },
+ {
+  "field": "<div>",
+  "empty": true
+ },
+ {
+  "field": "</div>",
+  "empty": true
+ },
+ {
+  "field": "<div />",
+  "empty": true
+ },
+ {
+  "field": "<div></div>",
+  "empty": true
+ },
+ {
+  "field": " <div> <br> </div>\n",
+  "empty": true
+ },
+ {
+  "field": "<div class=a></div>",
+  "empty": false
+ },
+ {
+  "field": "<p></p>",
+  "empty": false
+ },
+ {
+  "field": "<b></b>",
+  "empty": false
+ },
+ {
+  "field": "<span> </span>",
+  "empty": false
+ },
+ {
+  "field": "<img src=\"x.jpg\">",
+  "empty": false
+ },
+ {
+  "field": "&nbsp;",
+  "empty": false
+ },
+ {
+  "field": "x",
+  "empty": false
+ },
+ {
+  "field": "<br>x",
+  "empty": false
+ },
+ {
+  "field": "<!-- -->",
+  "empty": false
+ },
+ {
+  "field": "0",
+  "empty": false
+ },
+ {
+  "field": "<div>x</div>",
+  "empty": false
+ },
+ {
+  "field": "<br/ >",
+  "empty": false
+ },
+ {
+  "field": "< br>",
+  "empty": false
+ },
+ {
+  "field": "<br >",
+  "empty": true
+ },
+ {
+  "field": "<div  >",
+  "empty": false
+ }
+]

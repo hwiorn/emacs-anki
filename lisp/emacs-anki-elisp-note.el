@@ -61,11 +61,55 @@ unique -- or, worse, makes two unrelated notes look like a pair."
 
 ;;; Which cards a note should have
 
-(defconst emacs-anki-elisp-note--cloze-marker "{{c\\([0-9]+\\)::"
-  "The start of a cloze deletion, and the number that names its card.
+(defconst emacs-anki-elisp-note--cloze-open "{{c\\([0-9,]*\\)::"
+  "The start of a cloze deletion and the ordinals it names, as Anki tokenizes it.")
 
-One-based on the page and zero-based in the card, which is the sort of
-off-by-one that shows up as a note whose first deletion never appears.")
+(defconst emacs-anki-elisp-note--cloze-depth 10
+  "How many deletions Anki keeps open at once; an eleventh opening is ignored.")
+
+(defconst emacs-anki-elisp-note--cloze-cards 500
+  "How many cards a cloze note can have.
+Measured: `{{c65535::}}' produced card ordinal 499, not 65534.")
+
+(defun emacs-anki-elisp-note--cloze-numbers (text)
+  "Return the numbers in `{{cN,M::' at the start of TEXT's match data, or nil.
+
+Anki reads the digits and commas, splits on commas, keeps what parses as a
+16-bit number and drops duplicates.  None left means it is not a deletion:
+`{{c::' and `{{c65536::' are text."
+  (let ((numbers nil))
+    (dolist (part (split-string (match-string 1 text) "," t))
+      (let ((n (string-to-number part)))
+        (when (<= n 65535)
+          (cl-pushnew n numbers))))
+    numbers))
+
+(defun emacs-anki-elisp-note--cloze-ordinals-in (text)
+  "Return the cloze numbers TEXT's closed deletions name, zero excluded.
+
+A port of Anki's tokenizer in rslib/src/cloze.rs.  An opening counts only
+once a `}}' closes it, so `{{c1::unclosed' names nothing; openings past ten
+deep are ignored while their closings still close; a `}}' with nothing open is
+text."
+  (let ((start 0) (open nil) (found nil) (case-fold-search nil))
+    (while (string-match "{{c\\([0-9,]*\\)::\\|}}" text start)
+      (let ((at (match-beginning 0)))
+        (if (equal (match-string 0 text) "}}")
+            (progn
+              (setq start (+ at 2))
+              (when open
+                (dolist (n (pop open))
+                  (unless (zerop n) (cl-pushnew n found)))))
+          (let ((numbers (emacs-anki-elisp-note--cloze-numbers text)))
+            (if numbers
+                (progn
+                  (when (< (length open) emacs-anki-elisp-note--cloze-depth)
+                    (push numbers open))
+                  (setq start (match-end 0)))
+              ;; Not a deletion: step past the brace and look again, as the
+              ;; tokenizer does one character at a time.
+              (setq start (1+ at)))))))
+    found))
 
 (defun emacs-anki-elisp-note--cloze-ordinals (fields)
   "Return the card ordinals the deletions in FIELDS call for.
@@ -77,13 +121,8 @@ A note carrying no deletion at all still wants one card, because Anki gives
 it one -- a note with no cards is a note nothing can find."
   (let ((ordinals nil))
     (dolist (field fields)
-      (let ((start 0))
-        (while (and field
-                    (string-match emacs-anki-elisp-note--cloze-marker field start))
-          (setq start (match-end 0))
-          (let ((number (string-to-number (match-string 1 field))))
-            (when (> number 0)
-              (cl-pushnew (1- number) ordinals))))))
+      (dolist (n (emacs-anki-elisp-note--cloze-ordinals-in (or field "")))
+        (cl-pushnew (min (1- n) (1- emacs-anki-elisp-note--cloze-cards)) ordinals)))
     (or (sort ordinals #'<) '(0))))
 
 (defun emacs-anki-elisp-note--required (rule fields)
@@ -153,7 +192,9 @@ misfiled, it is rewritten."
                     (t (user-error "Field %s takes text, not %S" name value)))))
     (when (string-search (string 31) text)
       (user-error "Field %s cannot hold the field separator" name))
-    text))
+    ;; Composed, as Anki composes every field before storing or deriving
+    ;; from it: measured, `가' written as two jamo is stored as one syllable.
+    (ucs-normalize-NFC-string text)))
 
 (defun emacs-anki-elisp-note--apply-fields (names current changes)
   "Return CURRENT with CHANGES applied, matching by the field NAMES.

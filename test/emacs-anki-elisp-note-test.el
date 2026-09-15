@@ -71,7 +71,9 @@ compares against Anki's arithmetic rather than against a restatement of it."
     (should (> (length cases) 40))
     (dolist (case cases)
       (let* ((text (emacs-anki-elisp-note-sort-text
-                    model (list (alist-get 'field case) "b")))
+                    ;; Composed first, as the note writer composes every
+                    ;; field before deriving anything from it.
+                    model (list (ucs-normalize-NFC-string (alist-get 'field case)) "b")))
              (got (emacs-anki-elisp-note-checksum text))
              (want (alist-get 'csum case)))
         (unless (equal got want)
@@ -112,14 +114,15 @@ compares against Anki's arithmetic rather than against a restatement of it."
                   emacs-anki-elisp-note-test--optional-reverse '("f" "" "y"))
                  '(0))))
 
-(ert-deftest emacs-anki-elisp-note-test-markup-alone-does-not-earn-a-card ()
-  "The emptiness rule is the one Anki uses, entity and all.
+(ert-deftest emacs-anki-elisp-note-test-only-whitespace-and-line-breaks-earn-no-card ()
+  "The emptiness rule is the one Anki uses: whitespace, `br' and `div' only.
 
-Measured: `<br>' and `<div></div>' are empty, `&nbsp;' is not.  The same rule
-decides conditionals in the renderer, and it had `&nbsp;' the wrong way round
-until it was measured."
+Measured: `<br>' and `<div></div>' are empty; `&nbsp;', an image alone and
+`<b></b>' are not.  An earlier version stripped every tag first and called an
+image-only field empty, withholding the card Anki makes for it."
   (dolist (case '(("" . (0)) (" " . (0)) ("<br>" . (0))
-                  ("<div></div>" . (0)) ("&nbsp;" . (0 1)) ("y" . (0 1))))
+                  ("<div></div>" . (0)) ("&nbsp;" . (0 1)) ("y" . (0 1))
+                  ("<img src=\"x.jpg\">" . (0 1)) ("<b></b>" . (0 1))))
     (should (equal (emacs-anki-elisp-note-wanted-ordinals
                     emacs-anki-elisp-note-test--optional-reverse
                     (list "f" "b" (car case)))
@@ -1000,6 +1003,55 @@ collection's own usn is."
       (should (= (emacs-anki-elisp-note-test--count db "notes") 1))
       (should (= (emacs-anki-elisp-note-test--count db "cards") 1))
       (should (= (emacs-anki-elisp-note-test--count db "graves") 3)))))
+
+;;; Cloze ordinals, as Anki finds them
+
+(ert-deftest emacs-anki-elisp-note-test-every-cloze-gets-the-cards-anki-gave ()
+  "Every recorded Cloze note gets exactly the card ordinals Anki gave it.
+
+Recorded by `scripts/capture-anki-field-rules.py'.  Covers `{{c1,2::}}', a
+repeated or empty ordinal, deletions left unclosed, nesting past ten levels,
+and `{{c65536::}}', which Anki does not read as a deletion at all."
+  (let* ((path (expand-file-name "test/data/anki-cloze-ordinals.json"
+                                 emacs-anki-elisp-note-test--root))
+         (cases (json-parse-string (with-temp-buffer
+                                     (insert-file-contents path)
+                                     (buffer-string))
+                                   :object-type 'alist :array-type 'list))
+         (model '((type . 1) (flds . (((name . "Text") (ord . 0))))))
+         (wrong nil))
+    (should (> (length cases) 20))
+    (dolist (case cases)
+      (let ((got (or (emacs-anki-elisp-note-wanted-ordinals
+                      model (list (alist-get 'field case)))
+                     '(0)))
+            (want (alist-get 'ords case)))
+        (unless (equal got want)
+          (push (format "%S: Anki %S, this %S" (alist-get 'field case) want got)
+                wrong))))
+    (should (equal wrong nil))))
+
+(ert-deftest emacs-anki-elisp-note-test-fields-are-composed-to-nfc ()
+  "A decomposed field is stored composed, and sorted and checksummed as such.
+
+Measured by the third review: Anki composes every field before deriving
+anything from it, so `가' written as its two jamo is stored as one syllable.
+Korean text that passed through macOS arrives decomposed."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((decomposed (string #x1100 #x1161))
+          (composed (string #xAC00)))
+      (emacs-anki-elisp-note-update db 200 :fields `(("Front" . ,decomposed)))
+      (should (equal (emacs-anki-elisp-note-test--row
+                      db "select flds, sfld, csum from notes where id = 200")
+                     (list (concat composed (string 31) "back" (string 31))
+                           composed
+                           (emacs-anki-elisp-note-checksum composed))))
+      (let ((made (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                                :fields `((Front . ,decomposed)))))
+        (should (equal (car (emacs-anki-elisp-note-test--row
+                             db "select sfld from notes where id = ?"
+                             (plist-get made :note-id)))
+                       composed))))))
 
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here
