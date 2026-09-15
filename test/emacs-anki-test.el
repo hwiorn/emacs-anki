@@ -4163,6 +4163,23 @@ content must survive."
            (back (alist-get "Back" fields nil nil #'equal)))
       (should (string-search (concat "mid" emacs-anki--org-import-leading-star-marker "line") back)))))
 
+(ert-deftest emacs-anki-org-subtree-fingerprint-ignores-trailing-whitespace ()
+  "N13 mutation-catching regression test: an insignificant trailing
+blank line or trailing whitespace must not change the fingerprint --
+re-stamping the properties that already end a heading's own drawer, or
+Org's own minor whitespace churn, must not itself look like an edit."
+  (let ((fp-a (with-temp-buffer
+                (insert "* Q\n:PROPERTIES:\n:END:\nBody text")
+                (org-mode)
+                (goto-char (point-min))
+                (emacs-anki--org-subtree-fingerprint)))
+        (fp-b (with-temp-buffer
+                (insert "* Q\n:PROPERTIES:\n:END:\nBody text\n\n  \n")
+                (org-mode)
+                (goto-char (point-min))
+                (emacs-anki--org-subtree-fingerprint))))
+    (should (equal fp-a fp-b))))
+
 (ert-deftest emacs-anki-study-undo-marks-dirty ()
   (let ((emacs-anki--sync-dirty nil))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
