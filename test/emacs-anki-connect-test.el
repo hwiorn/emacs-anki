@@ -682,6 +682,111 @@ whatever else it is doing for as long as that takes."
           (should (equal (alist-get 'result reply) [6 6]))
           (should (eq (alist-get 'error reply) :null)))))))
 
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-past-its-id-limit ()
+  "`cardsInfo' naming more card ids than the configured limit runs nothing.
+
+MAJOR-1, round 4 review: unbounded, a single `cardsInfo' call is one
+`browser_card' RPC -- rendering both sides' HTML and resolving audio
+tags -- per id named, with nothing else to bound how many that is; the
+reviewer's own queue.py measured a single request naming 30,000 ids (via
+`multi', see `emacs-anki-connect-test-multi-rejects-past-its-total-
+element-budget' below) taking 65.9 seconds, blocking every other request
+Emacs is single-threaded enough to be running for that long. Yomitan's
+own real usage (the reviewer's sim.js) never names more than a handful
+of ids in one call -- one note's own cards."
+  (let ((emacs-anki-connect-cards-info-max-ids 3) (calls 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (setq calls (1+ calls)) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "cardsInfo") (version . 6)
+                              (params . ((cards . [1 2 3 4]))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          ;; `emacs-anki--rpc' answering nil (rather than erroring) for any
+          ;; call proves the refusal, since a genuine per-card error would
+          ;; also leave `result' `:null' here -- the same false-positive
+          ;; this test would otherwise have if it could not tell "refused
+          ;; before running" from "ran and every call happened to fail".
+          (should (= calls 0)))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-admits-exactly-its-id-limit ()
+  "`cardsInfo' naming exactly the limit's worth of ids still runs."
+  (let ((emacs-anki-connect-cards-info-max-ids 2)
+        asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (push (alist-get 'cardId a) asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "cardsInfo") (version . 6)
+                              (params . ((cards . [1 2]))))))))
+          (should (eq (alist-get 'error reply) :null))
+          (should (equal (nreverse asked) '(1 2))))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-past-its-total-element-budget ()
+  "A `multi' whose actions together name more elements than the configured
+total budget runs nothing, even though each action alone -- and the
+number of actions itself -- is within its own separate limit.
+
+MAJOR-1, round 4 review: `emacs-anki-connect-multi-max-actions' bounds
+only how many actions one `multi' names, and (after this fix)
+`emacs-anki-connect-cards-info-max-ids' bounds only one `cardsInfo'
+call's own `cards' array -- neither alone stops `multi' naming many
+actions each with an array just under its own per-call cap (reviewer's
+own queue.py: `multi[1000 x cardsInfo(30 ids)]', 30,000 `browser_card'
+calls total, 65.9 seconds serving that one request while a second,
+concurrent request waited 74.8 seconds behind it). This is refused
+before any of `actions' runs, the same as the action-count cap."
+  (let ((emacs-anki-connect-multi-max-elements 5)
+        (emacs-anki-connect-cards-info-max-ids 10))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "no RPC should run"))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "multi") (version . 6)
+                              (params
+                               . ((actions
+                                   . [((action . "cardsInfo")
+                                       (params . ((cards . [1 2 3]))))
+                                      ((action . "cardsInfo")
+                                       (params . ((cards . [4 5 6]))))]))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply))))))))
+
+(ert-deftest emacs-anki-connect-test-multi-admits-exactly-its-total-element-budget ()
+  "A `multi' whose actions together name exactly the budget's worth of
+elements still runs every one of them."
+  (let ((emacs-anki-connect-multi-max-elements 6)
+        (emacs-anki-connect-cards-info-max-ids 10)
+        asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (push (alist-get 'cardId a) asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "multi") (version . 6)
+                              (params
+                               . ((actions
+                                   . [((action . "cardsInfo")
+                                       (params . ((cards . [1 2 3]))))
+                                      ((action . "cardsInfo")
+                                       (params . ((cards . [4 5 6]))))]))))))))
+          (should (eq (alist-get 'error reply) :null))
+          (should (equal (sort (copy-sequence asked) #'<) '(1 2 3 4 5 6))))))))
+
 (ert-deftest emacs-anki-connect-test-find-cards-does-not-fold-onto-notes ()
   "`findCards' answers card ids, not the notes they belong to."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)

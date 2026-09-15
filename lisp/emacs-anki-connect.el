@@ -256,6 +256,41 @@ before any of them run."
   :type 'integer
   :group 'emacs-anki-connect)
 
+(defcustom emacs-anki-connect-cards-info-max-ids 200
+  "Most card ids a single `cardsInfo' call may name.
+
+Each id named is one `browser_card' RPC -- rendering both sides' HTML and
+resolving audio tags -- so an unbounded `cards' array is as expensive as
+opening that many cards in the browser one at a time, with nothing else to
+bound how many that is (MAJOR-1, round 4 review; the reviewer's own
+queue.py measured 30,000 such calls, made through `multi', taking 65.9
+seconds and blocking a second, concurrent request for 74.8 seconds behind
+it).  200 is generous headroom above what Yomitan's own real usage (the
+reviewer's own sim.js) ever names in one call -- a handful of ids, one
+note's own cards -- while still being a bound rather than none.  A request
+naming more is refused before any of them run."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-multi-max-elements 2000
+  "Most RPC-costing elements a single `multi' request's actions may total.
+
+`emacs-anki-connect-multi-max-actions' bounds only how many actions one
+`multi' names, and `emacs-anki-connect-cards-info-max-ids' bounds only one
+`cardsInfo' call's own `cards' array -- neither alone stops `multi' naming
+many actions each with an array just under its own per-call cap (MAJOR-1,
+round 4 review; the reviewer's own queue.py: `multi[1000 x
+cardsInfo(30 ids)]', 30,000 `browser_card' calls in one request, serialized
+behind Emacs's single thread).  A `cardsInfo' or `addNotes' action costs
+the length of its own `cards'/`notes' array; every other action costs 1,
+the same as `emacs-anki-connect-multi-max-actions' already counts it.  2000
+is generous headroom above Yomitan's own real usage (the reviewer's own
+sim.js: two actions per `multi' call, a handful of ids per `cardsInfo')
+while still bounding the worst case to a few seconds rather than a minute.
+A request whose actions total more is refused before any of them run."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
 (define-error 'emacs-anki-connect-unsupported
   "This emacs-anki endpoint does not serve that AnkiConnect action")
 
@@ -424,10 +459,17 @@ alist is `listp' and not `stringp' the same as a real array is, and let
 `(append cards nil)' hand a bare cons cell to `browser_card' as if it
 were a card id.  A non-integer element (a nested array, an object,
 `null') is refused here, in this module's own wording, rather than
-reaching the backend to fail with whatever it happens to raise for it."
+reaching the backend to fail with whatever it happens to raise for it.
+
+More than `emacs-anki-connect-cards-info-max-ids' of them is refused
+outright, before any `browser_card' call runs (MAJOR-1, round 4 review):
+see that option's docstring for why."
   (let ((cards (alist-get 'cards params)))
     (unless (or (null cards) (vectorp cards))
       (user-error "cardsInfo needs an array of card ids"))
+    (when (> (length cards) emacs-anki-connect-cards-info-max-ids)
+      (user-error "cardsInfo named %d card ids, past the %d limit"
+                  (length cards) emacs-anki-connect-cards-info-max-ids))
     (setq cards (append cards nil))
     (dolist (card-id cards)
       (unless (integerp card-id)
@@ -449,6 +491,30 @@ reaching the backend to fail with whatever it happens to raise for it."
                       nil
                     (signal (car err) (cdr err))))))
              cards))))
+
+(defun emacs-anki-connect--action-element-cost (action)
+  "Return the RPC/element cost ACTION would use if it ran, without running it.
+
+One entry of `multi's own `actions'.  `cardsInfo' costs the length of its
+own `cards' array (each element is one `browser_card' call);
+`addNotes' costs the length of its own `notes' array (each element is at
+least one backend call); every other action costs 1, the same as
+`emacs-anki-connect-multi-max-actions' already counts it (MAJOR-1, round
+4 review).  ACTION need not itself be well-formed for this to answer
+something reasonable -- an absent or malformed `cards'/`notes' costs 1,
+the same as any other simple action; whether ACTION is well-formed enough
+to actually run is `emacs-anki-connect--answer's question, asked only
+once this budget has already been found to fit."
+  (let ((name (alist-get 'action action))
+        (params (alist-get 'params action)))
+    (cond
+     ((equal name "cardsInfo")
+      (let ((cards (alist-get 'cards params)))
+        (max 1 (length (and (vectorp cards) cards)))))
+     ((equal name "addNotes")
+      (let ((notes (alist-get 'notes params)))
+        (max 1 (length (and (vectorp notes) notes)))))
+     (t 1))))
 
 (defun emacs-anki-connect--multi (params)
   "Answer `multi' by running each of PARAMS' `actions' as its own request.
@@ -488,7 +554,16 @@ Refused outright rather than threading a shared, total-action budget
 through the recursive `emacs-anki-connect--answer' call below: Yomitan's
 own `_invokeMulti' (`ext/js/comm/anki-connect.js', the only real caller
 of `multi' this endpoint answers to) never nests one `multi' inside
-another, so no real caller is affected by closing this off entirely."
+another, so no real caller is affected by closing this off entirely.
+
+More than `emacs-anki-connect-multi-max-elements' of total
+`emacs-anki-connect--action-element-cost' is also refused outright,
+before any action runs (MAJOR-1, round 4 review): the action-count cap
+above bounds how many actions this names, and each `cardsInfo' action's
+own cap (`emacs-anki-connect-cards-info-max-ids') bounds its own `cards'
+array, but neither alone stops many actions each with an array just
+under its own per-call cap -- see that option's docstring for the
+reviewer's own reproduction."
   (let ((actions (alist-get 'actions params)))
     (unless (or (null actions) (vectorp actions))
       (user-error "multi needs an array of actions"))
@@ -502,6 +577,11 @@ another, so no real caller is affected by closing this off entirely."
     (dolist (action actions)
       (when (equal (alist-get 'action action) "multi")
         (user-error "multi does not allow a nested multi action")))
+    (let ((total (apply #'+ (mapcar #'emacs-anki-connect--action-element-cost
+                                    actions))))
+      (when (> total emacs-anki-connect-multi-max-elements)
+        (user-error "multi named actions totaling %d elements, past the %d limit"
+                    total emacs-anki-connect-multi-max-elements)))
     (vconcat (mapcar #'emacs-anki-connect--answer actions))))
 
 (defun emacs-anki-connect--find-cards (params)
