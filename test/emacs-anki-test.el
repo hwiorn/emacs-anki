@@ -6854,6 +6854,38 @@ stale value sync last pushed before the edit."
      (emacs-anki-test--r6-sync)
      (should (equal (emacs-anki-test--r6-card-for-back 7) "MY LOCAL EDIT")))))
 
+(ert-deftest emacs-anki-org-import-escape-leading-stars-only-escapes-heading-shaped-lines ()
+  "C5 (round 6, regression): only a line shaped like an Org heading --
+one or more literal `*' immediately followed by a space or tab -- needs
+the leading-star escape at all.  Before this fix, ANY leading `*' was
+escaped, including Org's own inline bold emphasis (`*bold*', no space
+after the opening `*'), which corrupted it into literal asterisks once
+the marker landed between the `*' and the export call on an
+HTML-exporting push (base Org would have rendered `<b>bold</b>')."
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*bold* text") "*bold* text"))
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*item")
+                 "*item"))
+  ;; Heading-shaped lines are unaffected by this fix -- still escaped the
+  ;; same way as before, so an existing note's push hash does not change.
+  (should (equal (emacs-anki--org-import-escape-leading-stars "* item")
+                 (concat emacs-anki--org-import-leading-star-marker "* item")))
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*** deep heading")
+                 (concat emacs-anki--org-import-leading-star-marker "*** deep heading")))
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*\tone-tab-heading")
+                 (concat emacs-anki--org-import-leading-star-marker "*\tone-tab-heading"))))
+
+(ert-deftest emacs-anki-org-import-render-note-html-push-keeps-inline-bold-at-a-fields-start ()
+  "C5 end-to-end: pushing a field whose body starts with Org's own bold
+emphasis (no space after the opening `*') as HTML must render it as
+`<b>...</b>', not leave it as literal asterisks."
+  (let ((emacs-anki-org-export-note-fields-on-push t))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Q\n:PROPERTIES:\n:ANKI_STYLE: field-headings\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nQ\n** Back\n*bold* text\n")
+      (goto-char (point-min))
+      (let ((back (alist-get "Back" (alist-get 'fields (emacs-anki--org-subtree-note-spec)) nil nil #'equal)))
+        (should (string-match-p "<b>bold</b>" back))))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

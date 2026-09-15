@@ -5750,36 +5750,52 @@ had.  See docs/specs/2026-09-15-org-anki-sync-state-design.md's MINOR-2
 section for the full reasoning and its limits.")
 
 (defun emacs-anki--org-import-escape-leading-stars (text)
-  "Escape a leading `*' on any line of TEXT so it is not read as a heading.
+  "Escape a leading, heading-SHAPED run of `*' on any line of TEXT so it
+is not read as a heading.
 
-A field's body is plain Anki text, not Org markup, and can contain a line
-that begins with a literal `*'.  Left as-is, that line matches Org's
-headline syntax the next time anything walks headings by scanning the
-buffer -- which the import machinery itself does, to find where a note's
-fields end, and does so with a plain regexp that does not know about
-`#+begin_...' blocks, so a line inside one is not protected just by
-being there -- and reads as a new headline; each re-import then wrote
-another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
+A field's body is plain Anki text, not Org markup, and can contain a
+line that begins with one or more literal `*' immediately followed by a
+space or tab -- the same shape (`^\\*+[ \\t]') Org's own heading regexp,
+and the plain regexp the import machinery itself scans with to find
+where a note's fields end (which does not know about `#+begin_...'
+blocks, so a line inside one is not protected just by being there),
+both read as a headline.  Left as-is, such a line reads as a new
+headline the next time anything walks headings that way; each
+re-import then wrote another copy of it (M2).
+`emacs-anki--org-subtree-body-raw' and
 `emacs-anki--org-subtree-fields-field-headings' undo this when reading a
 field back for a raw (org-text) push; `emacs-anki--org-normalize-fields'
 re-applies it, transiently, around an HTML-exporting push (CRITICAL-2:
-Org's own exporter reads an unescaped leading `*' as a real headline too,
-turning plain field text into a heading in the pushed HTML) and strips
-the marker back out of the exported HTML afterward.
+Org's own exporter reads an unescaped leading, heading-shaped `*' run as
+a real headline too, turning plain field text into a heading in the
+pushed HTML) and strips the marker back out of the exported HTML
+afterward.
+
+A line whose leading `*' is NOT followed by a space or tab -- Org's own
+inline emphasis syntax, `*bold*', in particular -- is left untouched
+(C5, round 6 regression): escaping it anyway broke Org's own emphasis
+parsing on an HTML-exporting push once the marker landed between the
+opening `*' and the word it wraps, since Org requires whitespace,
+certain punctuation, or a line start immediately before an emphasis
+marker with no non-whitespace character other than the marker itself in
+between -- turning `*bold*' into literal asterisks in the pushed HTML
+instead of `<b>bold</b>'.
 
 A line that already begins with the marker itself -- real Anki content
 happening to start with this Private Use Area character, or a line
-escaped by an earlier call -- is escaped by doubling the marker rather
-than left untouched, the same way a backslash-escaping scheme has to
-double a literal backslash.  This makes
-`emacs-anki--org-import-unescape-leading-stars' unconditionally safe to
-strip exactly one leading marker regardless of what follows it: a real
+escaped by an earlier call -- is ALWAYS escaped by doubling the marker,
+regardless of what follows it, rather than left untouched, the same way
+a backslash-escaping scheme has to double a literal backslash.  This
+makes `emacs-anki--org-import-unescape-leading-stars' unconditionally
+safe to strip exactly one leading marker from every line, whatever
+follows it and whether or not that line is heading-shaped: a real
 leading marker in the user's own content round-trips losslessly, and a
 marker left dangling after the user deletes only the visible `*' that
 followed it is cleanly removed on the next push instead of leaking into
 the field (MINOR-2, bugs a and c)."
   (replace-regexp-in-string
-   (concat "^\\(?:\\(" (regexp-quote emacs-anki--org-import-leading-star-marker) "\\)\\|\\(\\*\\)\\)")
+   (concat "^\\(?:\\(" (regexp-quote emacs-anki--org-import-leading-star-marker)
+           "\\)\\|\\(\\*+[ \t]\\)\\)")
    (concat emacs-anki--org-import-leading-star-marker "\\1\\2")
    (or text "")))
 
