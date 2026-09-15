@@ -337,6 +337,28 @@ in lower case, symbol field keys and a list of tags."
                    '((name . "Memory Palace") (created . nil) (updated . nil)
                      (fieldCount . 2) (templateCount . 1))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-honors-json-false ()
+  "`updateTemplates'/`updateCss' as `:json-false' -- what `json-parse-string'
+gives back for a JSON `false' when a caller does not ask for `:false-object
+nil' -- reads as false, not as a non-nil (so truthy) keyword symbol."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+    (let* ((changed (append emacs-anki-elisp-study-api-test--palace-spec nil))
+           (changed (cons (car changed)
+                         (cons (cons 'css ".json-false {}")
+                               (cdr changed)))))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{Concept}}")
+      (emacs-anki-elisp-dispatch
+       "note_type_ensure"
+       (list (cons 'spec changed) (cons 'updateTemplates :json-false)
+             (cons 'updateCss :json-false)))
+      (let ((model (cdr (seq-find
+                        (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{LocusName}}"))
+        (should-not (equal (alist-get 'css model) ".json-false {}"))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-create-makes-the-type-it-asks-for ()
   "A `noteTypeSpec' for a note type the collection lacks creates it, then the note."
   (emacs-anki-elisp-study-api-test--with
@@ -347,6 +369,29 @@ in lower case, symbol field keys and a list of tags."
                          '(fields . (("LocusName" . "Door")))))))
       (should (equal (alist-get 'noteType answer) "Memory Palace"))
       (should (= (alist-get 'cardsCreated answer) 1)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-applies-spec-css-on-creation ()
+  "`note_create' asks `note_type_ensure' for a brand-new note type with
+`updateTemplates'/`updateCss' both off -- the bridge's own note_create does,
+matching the bridge -- but that only means an already-existing note type's
+text and css are left alone; a note type made new here still gets the css
+the spec asked for, unlike the bridge, whose note_type_ensure gates even
+the creation-time css write behind `updateCss'.  Recorded as a deliberate
+difference: withholding the caller's own css from a note type nothing else
+has touched looks like a bridge quirk, not a rule worth porting."
+  (emacs-anki-elisp-study-api-test--with
+    (let* ((spec (append emacs-anki-elisp-study-api-test--palace-spec
+                         '((css . ".palace-custom {}"))))
+           (answer (emacs-anki-elisp-dispatch
+                    "note_create"
+                    (list '(deck . "Default") '(noteType . "Memory Palace")
+                          (cons 'noteTypeSpec spec)
+                          '(fields . (("LocusName" . "Door"))))))
+           (model (cdr (seq-find
+                       (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                       (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+      (should (equal (alist-get 'noteType answer) "Memory Palace"))
+      (should (equal (alist-get 'css model) ".palace-custom {}")))))
 
 (ert-deftest emacs-anki-elisp-study-api-test-a-refused-note-leaves-no-note-type ()
   "The note type and the note are one transaction: a refused note leaves neither."

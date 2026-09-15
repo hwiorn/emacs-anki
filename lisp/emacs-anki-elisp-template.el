@@ -29,6 +29,25 @@
 (defconst emacs-anki-elisp-template--alt-directive "{{=<% %>=}}"
   "The directive that switches a template to `<%' and `%>' delimiters.")
 
+(defconst emacs-anki-elisp-template-whitespace
+  (string #x9 #xA #xB #xC #xD #x20 #x85 #xA0 #x1680
+          #x2000 #x2001 #x2002 #x2003 #x2004 #x2005 #x2006 #x2007
+          #x2008 #x2009 #x200A #x2028 #x2029 #x202F #x205F #x3000)
+  "The code points Rust's `char::is_whitespace' recognizes (Unicode
+White_Space=Yes), which is what `str::trim' and `str::trim_start' strip in
+template.rs's `classify_handle' and `tokens' -- not just ASCII space, tab,
+newline and CR.")
+
+(defun emacs-anki-elisp-template-trim (string)
+  "Trim leading and trailing Unicode whitespace from STRING, as Rust's `trim'."
+  (string-trim string
+               (concat "[" emacs-anki-elisp-template-whitespace "]+")
+               (concat "[" emacs-anki-elisp-template-whitespace "]+")))
+
+(defun emacs-anki-elisp-template-trim-start (string)
+  "Trim leading Unicode whitespace from STRING, as Rust's `trim_start'."
+  (string-trim-left string (concat "[" emacs-anki-elisp-template-whitespace "]+")))
+
 (defconst emacs-anki-elisp-template--special-fields
   '("FrontSide" "Card" "CardFlag" "Deck" "Subdeck" "Tags" "Type" "CardID")
   "Names a template may use without a field of that name, as rslib lists them.")
@@ -37,16 +56,17 @@
 
 (defun emacs-anki-elisp-template--classify (inner)
   "Return the token for the text INNER between a pair of delimiters."
-  (let ((start (string-trim (replace-regexp-in-string "\\`{+" "" inner))))
+  (let ((start (emacs-anki-elisp-template-trim
+                (replace-regexp-in-string "\\`{+" "" inner))))
     (cond
      ;; rslib compares the byte length.
      ((< (string-bytes start) 2) (list 'replacement-token start))
      ((string-prefix-p "#" start)
-      (list 'open (string-trim-left (substring start 1))))
+      (list 'open (emacs-anki-elisp-template-trim-start (substring start 1))))
      ((string-prefix-p "/" start)
-      (list 'close (string-trim-left (substring start 1))))
+      (list 'close (emacs-anki-elisp-template-trim-start (substring start 1))))
      ((string-prefix-p "^" start)
-      (list 'open-negated (string-trim-left (substring start 1))))
+      (list 'open-negated (emacs-anki-elisp-template-trim-start (substring start 1))))
      (t (list 'replacement-token start)))))
 
 (defun emacs-anki-elisp-template--tokens (template)
@@ -54,7 +74,7 @@
 
 The earliest delimited handlebar or complete comment wins; a start delimiter
 with no end after it is text, and so is everything once none remains."
-  (let* ((trimmed (string-trim-left template))
+  (let* ((trimmed (emacs-anki-elisp-template-trim-start template))
          (alt (string-prefix-p emacs-anki-elisp-template--alt-directive trimmed))
          (text (if alt
                    (substring trimmed (length emacs-anki-elisp-template--alt-directive))
@@ -169,9 +189,20 @@ the whole set renders at all.  A template that does not parse requires
               (list "none" nil)))))
     (emacs-anki-elisp-template-parse-error (list "none" nil))))
 
+(defconst emacs-anki-elisp-template--u32-max 4294967295
+  "The largest value Rust's `u32::from_str' accepts.")
+
 (defun emacs-anki-elisp-template--cloze-conditional-p (key)
-  "Return non-nil when KEY is a card conditional such as `c1'."
-  (string-match-p "\\`c[0-9]+\\'" key))
+  "Return non-nil when KEY is a card conditional such as `c1'.
+
+rslib's `is_cloze_conditional' strips a leading `c' and parses the rest with
+`str::parse::<u32>', which takes an optional leading `+' and rejects a value
+over `u32::MAX' -- so `c+1' is a conditional and `c99999999999' is not, and
+is left to be checked as an ordinary field name."
+  (and (string-prefix-p "c" key)
+       (let ((digits (string-remove-prefix "+" (substring key 1))))
+         (and (string-match-p "\\`[0-9]+\\'" digits)
+              (<= (string-to-number digits) emacs-anki-elisp-template--u32-max)))))
 
 (defun emacs-anki-elisp-template--referenced (nodes cloze-only with-conditionals)
   "Return the field names NODES refer to.

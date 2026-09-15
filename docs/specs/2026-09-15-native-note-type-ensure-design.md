@@ -58,6 +58,32 @@ single `{{Front}}` card.
 `note_create` with a `noteTypeSpec` for a missing note type then creates it
 through the same function instead of refusing.
 
+**A case-only name match renames the stored note type.** The lookup matches
+ignoring case (`models.by_name`), and the bridge then sets
+`model["name"] = note_type_name` whenever it differs from the note type
+found -- unconditionally, not gated by `updateTemplates`/`updateCss` -- and
+marks it updated.  Measured directly (Anki 26.08.1, `models.update_dict`,
+schema 11): renaming this way, or changing only the CSS, moves neither
+`col.scm` nor `curModel`; `curModel` only ever gets set at creation.  So
+`note_type_ensure` renames the stored row to the spec's own spelling on a
+case-only match, and the answer's `name` already matched that spelling.
+
+**`note_create`'s implicit note type keeps the spec's css.** The bridge's
+`note_create` calls its own `note_type_ensure` with `updateTemplates` and
+`updateCss` both off, whatever the note type's state -- read in
+`scripts/emacs_anki_bridge.py`.  For an *existing* note type that only means
+its stored text and css are left alone, which is right: a note being added
+should not silently rewrite a note type other notes already use.  But the
+bridge's `updateCss` gate also covers the *creation* path, so a note type
+made brand new through `note_create` keeps Anki's default css even when the
+spec gave its own -- nothing else has touched this note type yet, so there
+is no established css for `updateCss: false` to be protecting.  That reads
+as an oversight in the bridge, not a rule worth porting: this backend
+applies the spec's css whenever it creates a note type, through
+`note_create` or `note_type_ensure` directly, regardless of `updateCss`.
+`updateCss`/`updateTemplates` only gate bringing an *existing* note type's
+text and css up to date, exactly as `notetype-ensure--update` already does.
+
 ## Out of scope
 
 Adding, removing, renaming or reordering fields and templates of an
