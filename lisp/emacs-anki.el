@@ -5773,6 +5773,60 @@ another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
            nil nil))))
     index))
 
+(defun emacs-anki--org-import-current-content-hash ()
+  "Compute the import-style content hash for the note heading at point.
+
+Reads fields the same raw, unexported way
+`emacs-anki--org-import-render-note' wrote them (plain org text, not the
+push pipeline's HTML-exported fields from `emacs-anki--org-subtree-note-spec'),
+so the result can be compared against a hash import itself wrote: the two
+pipelines represent the same field text differently, and comparing across
+them would read every freshly imported note as locally edited.  Only the
+two styles import writes, field-headings and heading-body, are supported;
+any other style yields nil, treated by the caller as no signal either
+way."
+  (let* ((style (emacs-anki--org-style-from-entry))
+         (deck (string-trim (or (org-entry-get (point) "ANKI_DECK" t)
+                                 emacs-anki-org-default-deck "")))
+         (note-type-entry (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) "")))
+         (note-type (if (string-empty-p note-type-entry)
+                        (emacs-anki--org-default-note-type-for-style style)
+                      note-type-entry))
+         (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
+         (fields (pcase style
+                   ('field-headings (emacs-anki--org-subtree-fields-field-headings))
+                   ('heading-body (emacs-anki--org-subtree-fields-heading-body note-type))
+                   (_ nil))))
+    (when fields
+      (emacs-anki--org-spec-content-hash
+       `((deck . ,deck)
+         (fields . ,fields)
+         (style . ,(emacs-anki--org-style-name style))
+         ,@(unless (string-empty-p note-type-entry) `((noteType . ,note-type-entry)))
+         ,@(when tags `((tags . ,tags))))))))
+
+(defun emacs-anki--org-import-existing-heading-locally-edited-p (marker)
+  "Return non-nil when the heading at MARKER no longer matches its own
+stored ANKI_CONTENT_HASH.
+
+The hash import last wrote there is a snapshot of the fields it wrote; a
+mismatch against what the same computation yields now means the org text
+changed since -- a local edit the user has not pushed -- and replacing
+the subtree would silently discard it (M3).  A heading with no stored
+hash at all, or whose current hash cannot be computed (see
+`emacs-anki--org-import-current-content-hash'), gives no such signal
+either way and is not treated as locally edited."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (let ((stored (emacs-anki--org-entry-content-hash (point)))
+                  (current (ignore-errors (emacs-anki--org-import-current-content-hash))))
+              (and stored current (not (equal stored current))))))))))
+
 (defun emacs-anki--org-import-existing-heading-owns-note-p (marker note-id)
   "Return non-nil when the heading at MARKER's own ANKI_NOTE_ID is NOTE-ID.
 
@@ -5957,6 +6011,10 @@ that plain text comparison alone would wrongly treat as safe to delete."
                           (when foreign
                             (user-error "Note %s holds headings import would delete: %s"
                                         note-id (string-join foreign ", ")))
+                          (when (emacs-anki--org-import-existing-heading-locally-edited-p
+                                 existing-marker)
+                            (user-error "Note %s has local changes not pushed to Anki; import left it alone"
+                                        note-id))
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
                           (setq updated (1+ updated)))
                       (with-current-buffer (marker-buffer marker)

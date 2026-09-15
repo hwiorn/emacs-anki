@@ -2014,7 +2014,8 @@ undoing the escape import wrote so the round trip is transparent (M2)."
 
 (ert-deftest emacs-anki-org-import-process-next-upserts-existing-note-by-note-id ()
   (with-temp-buffer
-    (insert "* Existing\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 42\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ\n** Back\nOldA\n")
+    (insert (format "* Existing\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 42\n:ANKI_CONTENT_HASH: %s\n:END:\n** Front\nOldQ\n** Back\nOldA\n"
+                     (emacs-anki-test--content-hash "* Existing\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nOldQ\n** Back\nOldA\n")))
     (org-mode)
     (goto-char (point-min))
     (let* ((existing-index (emacs-anki--org-import-build-note-index (current-buffer)))
@@ -2083,10 +2084,49 @@ stale, the way a real chunk boundary would."
   (let ((case-fold-search nil))
     (how-many (concat "^" (regexp-quote line) "$") (point-min) (point-max))))
 
+(defun emacs-anki-test--content-hash (subtree-text)
+  "Compute the content hash `emacs-anki--org-import-current-content-hash'
+would derive for SUBTREE-TEXT, a single already-rendered top-level
+subtree without an explicit ANKI_STYLE (defaulted to field-headings here
+regardless of the user's own customization, to keep this deterministic).
+
+Fixtures use this so a note's stored ANKI_CONTENT_HASH matches its own
+body exactly, the way a real import leaves it: with a matching hash, a
+reimport is judged not locally edited (M3), so a fixture built this way
+still updates normally when the mocked Anki content differs, exactly as
+it did before that check existed."
+  (let ((emacs-anki-org-note-style 'field-headings))
+    (with-temp-buffer
+      (insert subtree-text)
+      (org-mode)
+      (goto-char (point-min))
+      (emacs-anki--org-import-current-content-hash))))
+
 (defconst emacs-anki-test--two-imported-notes
-  (concat "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ1\n** Back\nOldA1\n"
-          "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ2\n** Back\nOldA2\n")
-  "Two notes already imported, both out of date.")
+  (concat (format "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: %s\n:END:\n** Front\nOldQ1\n** Back\nOldA1\n"
+                   (emacs-anki-test--content-hash "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nOldQ1\n** Back\nOldA1\n"))
+          (format "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: %s\n:END:\n** Front\nOldQ2\n** Back\nOldA2\n"
+                   (emacs-anki-test--content-hash "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nOldQ2\n** Back\nOldA2\n")))
+  "Two notes already imported, both out of date relative to Anki, whose
+stored content hash matches their current body exactly (see
+`emacs-anki-test--content-hash').")
+
+(ert-deftest emacs-anki-org-import-refuses-to-overwrite-a-locally-edited-note ()
+  "A note whose current content does not match its stored content hash is
+left alone even though Anki also changed: the mismatch means the user
+edited it locally since the last import, and replacing it would silently
+discard that edit (M3, reviewer S5)."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "OldA2")
+    (end-of-line)
+    (insert " USER-UNPUSHED")
+    (emacs-anki-test--org-import-run '(20) (point-max))
+    (should (string-search "USER-UNPUSHED" (buffer-string)))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
+    (should-not (string-search "NewQ2" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-works-in-a-narrowed-buffer ()
   "Importing while the buffer is narrowed to one note replaces the right note.
@@ -2247,7 +2287,8 @@ They were written as `** Front' whatever the note's level, so a nested note's
 fields became its siblings and the next subtree boundary fell in the wrong
 place."
   (with-temp-buffer
-    (insert "* Topic\n** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: stale\n:END:\n*** Front\nOldQ5\n")
+    (insert (format "* Topic\n** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: %s\n:END:\n*** Front\nOldQ5\n"
+                     (emacs-anki-test--content-hash "* Five\n:PROPERTIES:\n:END:\n** Front\nOldQ5\n")))
     (org-mode)
     (emacs-anki-test--org-import-run '(50) (point-max))
     (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))
@@ -2276,8 +2317,10 @@ Replacing note 1 took its nested note 5 with it, and note 5's marker moved to
 note 2's heading -- a note this import never asked about -- so note 5's card
 replaced note 2."
   (with-temp-buffer
-    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ1\n"
-            "** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: stale\n:END:\n*** Front\nOldQ5\n"
+    (insert (format "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: %s\n:END:\n** Front\nOldQ1\n"
+                     (emacs-anki-test--content-hash "* One\n:PROPERTIES:\n:END:\n** Front\nOldQ1\n"))
+            (format "** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: %s\n:END:\n*** Front\nOldQ5\n"
+                     (emacs-anki-test--content-hash "* Five\n:PROPERTIES:\n:END:\n** Front\nOldQ5\n"))
             "* Two\n:PROPERTIES:\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ2\n")
     (org-mode)
     (emacs-anki-test--org-import-run '(10 50) (point-max))
