@@ -1150,20 +1150,70 @@ deck OVERRIDE and its last-used deck LAST-DECK (either may be nil)."
     (should (equal (car (emacs-anki-elisp-note-test--reverse-card db)) 1))))
 
 (ert-deftest emacs-anki-elisp-note-test-siblings-in-several-decks-send-it-to-the-last-deck ()
-  "Siblings spread over decks name no deck, so the notetype's last deck is used."
-  (emacs-anki-elisp-note-test--with db
-    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
-                    (list (concat
-                           (substring (emacs-anki-elisp-note-test--placement-models nil 6) 0 -2)
-                           ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
-                           "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")))
-    (sqlite-execute (emacs-anki-elisp-db-handle db)
-                    "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+  "Siblings spread over decks name no deck, so the notetype's last deck is used.
+
+The last deck is the configuration's `_nt_<id>_lastDeck', which adding a
+note writes -- not the notetype's own `did'.  Measured against Anki 26.08.1:
+with siblings in two decks the new card goes to `lastDeck', and with no
+`lastDeck' to deck 1 whatever `did' says."
+  (dolist (case '(("{\"_nt_7_lastDeck\":6}" . 6) ("{}" . 1)))
+    (emacs-anki-elisp-note-test--with db
+      (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?, conf = ?"
+                      (list (concat
+                             (substring (emacs-anki-elisp-note-test--placement-models nil 4) 0 -2)
+                             ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
+                             "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")
+                            (car case)))
+      (sqlite-execute (emacs-anki-elisp-db-handle db)
+                      "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
 reps,lapses,left,odue,odid,flags,data) values (101,200,3,1,11,5,0,0,7,0,0,0,0,0,0,0,0,'{}')")
-    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
-    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
-                                        "select did from cards where nid = 200 and ord = 2"))
-                   6))))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select did from cards where nid = 200 and ord = 2"))
+                     (cdr case)))
+      (should (equal (emacs-anki-elisp-db--col-json db "conf" 'array)
+                     (json-parse-string (car case) :object-type 'alist
+                                        :array-type 'array))))))
+
+(ert-deftest emacs-anki-elisp-note-test-adding-a-note-remembers-its-deck-and-type ()
+  "Adding a note records the deck, the notetype and the current notetype.
+
+Anki's add_note_inner writes `_nt_<notetype>_lastDeck', `_deck_<deck>_lastNotetype'
+and `curModel' -- measured against Anki 26.08.1 -- and a later edit places a
+card by the first of them."
+  (emacs-anki-elisp-note-test--creating db
+    (emacs-anki-elisp-note-create db :deck-id 4 :notetype "Cloze" :now 1000
+                                  :fields '((Text . "{{c1::x}}")))
+    (let ((conf (emacs-anki-elisp-db--col-json db "conf" 'array)))
+      (should (equal (alist-get '_nt_8_lastDeck conf) 4))
+      (should (equal (alist-get '_deck_4_lastNotetype conf) 8))
+      (should (equal (alist-get 'curModel conf) 8))
+      (should (equal (alist-get 'nextPos conf) 6)))))
+
+(ert-deftest emacs-anki-elisp-note-test-the-current-notetype-is-the-bridges ()
+  "With no notetype named, a note takes the one `models.current()' returns.
+
+Measured against Anki 26.08.1: with `curModel' naming a notetype that is gone,
+the first notetype by name -- ignoring case -- and not the first by id; with
+no `curModel' at all, `models.current()' raises, so the note is refused."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((handle (emacs-anki-elisp-db-handle db)))
+      (sqlite-execute handle "update col set models = ?, conf = ?"
+                      (list (replace-regexp-in-string
+                             "\"Cloze\"" "\"cloze\""
+                             (replace-regexp-in-string
+                              "\"Basic\"" "\"Zed\"" emacs-anki-elisp-note-test--creation-models))
+                            "{\"curModel\":4242,\"nextPos\":5}"))
+      (should (equal (plist-get (emacs-anki-elisp-note-create
+                                 db :deck-id 2 :now 1000 :fields '((Text . "{{c1::x}}")))
+                                :notetype)
+                     "cloze"))
+      (sqlite-execute handle "update col set conf = ?" (list "{\"nextPos\":5}"))
+      (let ((count (emacs-anki-elisp-note-test--count db "notes")))
+        (should-error (emacs-anki-elisp-note-create
+                       db :deck-id 2 :now 1000 :fields '((Text . "{{c1::y}}")))
+                      :type 'user-error)
+        (should (equal (emacs-anki-elisp-note-test--count db "notes") count))))))
 
 (ert-deftest emacs-anki-elisp-note-test-any-new-sibling-lends-its-position ()
   "A new sibling lends its position even when it is not the first card."

@@ -390,6 +390,31 @@ stay together in the new queue instead of scattering through it."
     (emacs-anki-elisp-db-set-col-json db "conf" updated)
     position))
 
+(defun emacs-anki-elisp-note--last-deck-key (notetype-id)
+  "Return the configuration key naming NOTETYPE-ID's last deck."
+  (intern (format "_nt_%s_lastDeck" notetype-id)))
+
+(defun emacs-anki-elisp-note--last-deck (db notetype-id)
+  "Return the deck a note of NOTETYPE-ID was last added to in DB, or nil.
+
+An edit's new card goes there when its siblings name no deck.  It is the
+configuration entry adding a note writes, not the notetype's `did': measured
+against Anki 26.08.1, a notetype with no entry sends the card to deck 1."
+  (alist-get (emacs-anki-elisp-note--last-deck-key notetype-id)
+             (emacs-anki-elisp-db-config db)))
+
+(defun emacs-anki-elisp-note--remember-adding (db notetype-id deck)
+  "Record in DB that a note of NOTETYPE-ID was just added to DECK.
+
+rslib's add_note_inner: the notetype's last deck, the deck's last notetype,
+and the current notetype -- which is what the next add with no notetype
+named uses."
+  (let ((conf (copy-alist (emacs-anki-elisp-db--col-json db "conf" 'array))))
+    (setf (alist-get (emacs-anki-elisp-note--last-deck-key notetype-id) conf) deck
+          (alist-get (intern (format "_deck_%s_lastNotetype" deck)) conf) notetype-id
+          (alist-get 'curModel conf) notetype-id)
+    (emacs-anki-elisp-db-set-col-json db "conf" conf)))
+
 (defun emacs-anki-elisp-note--insert-card (db note-id deck ordinal now position)
   "Write a new card of note NOTE-ID at ORDINAL in DECK of DB, and return its id.
 
@@ -522,22 +547,23 @@ Anki's database check repairs that, and an edit will not guess which to drop"
               (emacs-anki-elisp-db-transaction
                db
                (lambda ()
-		 (sqlite-execute
-		  handle
-		  "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
+                 (sqlite-execute
+                  handle
+                  "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
 usn = ? where id = ?"
-		  (list (string-join fields (string 31)) tags
-			(emacs-anki-elisp-note-sort-text model fields)
-			(emacs-anki-elisp-note-checksum
-			 (emacs-anki-elisp-note-checksum-text fields))
-			now emacs-anki-elisp-note--unsent note-id))
-		 (when (plist-member options :tags)
-		   (emacs-anki-elisp-note--register-tags db tags))
-		 (let ((made (length (emacs-anki-elisp-note--generate
+                  (list (string-join fields (string 31)) tags
+                        (emacs-anki-elisp-note-sort-text model fields)
+                        (emacs-anki-elisp-note-checksum
+                         (emacs-anki-elisp-note-checksum-text fields))
+                        now emacs-anki-elisp-note--unsent note-id))
+                 (when (plist-member options :tags)
+                   (emacs-anki-elisp-note--register-tags db tags))
+                 (let ((made (length (emacs-anki-elisp-note--generate
                                       db note-id model fields now
-                                      (alist-get 'did model)))))
-		   (emacs-anki-elisp-db-touch db)
-		   (list :fields (length fields) :cards-created made)))))))))))
+                                      (emacs-anki-elisp-note--last-deck
+                                       db (alist-get 'id model))))))
+                   (emacs-anki-elisp-db-touch db)
+                   (list :fields (length fields) :cards-created made)))))))))))
 
 
 ;;; Creating
@@ -555,10 +581,17 @@ written for the type it asked for."
                         (equal (alist-get 'name model) (string-trim (format "%s" name))))
                       models)
             (user-error "No note type called %s in this collection" name))
-      (or (emacs-anki-elisp-db-model
-           db (alist-get 'curModel (emacs-anki-elisp-db-config db)))
-          (car models)
-          (user-error "This collection has no note types")))))
+      (let ((conf (emacs-anki-elisp-db-config db)))
+        ;; `models.current()': a missing `curModel' raises, and one naming a
+        ;; notetype that is gone falls back to the first by name, which
+        ;; Anki's notetype table orders ignoring case.
+        (unless (assq 'curModel conf)
+          (user-error "This collection has no current note type; name one"))
+        (or (emacs-anki-elisp-db-model db (alist-get 'curModel conf))
+            (car (sort (copy-sequence models)
+                       (lambda (a b) (string< (downcase (alist-get 'name a))
+                                              (downcase (alist-get 'name b))))))
+            (user-error "This collection has no note types"))))))
 
 (defun emacs-anki-elisp-note--deck-name (name known)
   "Return deck NAME spelled as Anki stores it, given KNOWN deck names.
@@ -717,6 +750,7 @@ values (?,?,?,?,?,?,?,?,?,0,'')"
            ;; target; a note earning no card still gets card 0 there.
            (let ((card-ids (emacs-anki-elisp-note--generate
                             db note-id model fields now deck)))
+             (emacs-anki-elisp-note--remember-adding db (alist-get 'id model) deck)
              (emacs-anki-elisp-db-touch db)
              (list :note-id note-id
                    :deck-id deck

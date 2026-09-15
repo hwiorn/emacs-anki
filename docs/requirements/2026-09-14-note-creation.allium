@@ -10,6 +10,8 @@
 entity NativeNote takes-a-deck-by-id-or-by-name: a note is created naming a deck that does not exist → the deck is created and the note goes in it, matching the other backend, so that one call does not succeed against one backend and fail against the other
 
 entity NativeNote takes-a-notetype-by-name: a note is created naming a notetype → that notetype is used, and naming none uses the collection's current one
+entity NativeNote current-notetype-as-the-bridge-finds-it: a note is created naming no notetype → `curModel' is used; when it names a notetype that is gone, the first notetype by name ignoring case; when the collection has no `curModel', the note is refused, because the bridge's models.current() raises
+entity NativeNote remembers-what-was-added: a note is created → the configuration records the notetype's last deck (`_nt_<id>_lastDeck'), the deck's last notetype (`_deck_<id>_lastNotetype') and `curModel', as add_note_inner does; an edit whose new card's siblings name no deck sends it to that last deck, or deck 1 without one
 
 # --- what adding a note writes -----------------------------------------------
 
@@ -74,6 +76,9 @@ entity NativeNote leaves-nothing-half-made: a creation or a removal fails partwa
 #
 # ✓ takes-a-deck-by-id-or-by-name          note-test a-missing-deck-is-created-with-its-parents, a-deck-name-finds-the-deck-ignoring-case; interop DECKS
 # ✓ takes-a-notetype-by-name               note-test the-current-notetype-is-used-when-none-is-named; study-api-test note-create-takes-each-notetype-key
+# ✓ current-notetype-as-the-bridge-finds-it  note-test the-current-notetype-is-the-bridges (case mutation caught)
+# ✓ remembers-what-was-added              note-test adding-a-note-remembers-its-deck-and-type,
+#   siblings-in-several-decks-send-it-to-the-last-deck (model `did' mutation caught)
 # ✓ gives-a-new-note-an-identity-...       guid-test (100 numbers against Anki); note-test a-new-note-has-the-shape-anki-writes
 # ✓ marks-a-new-note-unsent                note-test a-new-note-has-the-shape-anki-writes, a-new-note-gets-its-cards
 # ✓ derives-a-new-note-s-sort-field-...    note-test a-new-note-has-the-shape-anki-writes; interop SFLD with sortf 1
