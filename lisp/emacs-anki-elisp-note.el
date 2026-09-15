@@ -328,7 +328,11 @@ what the upload sends, puts a second spelling of the same tag on the server."
                (filled (emacs-anki-elisp-note--tag-blanks cleaned))
                (canonical (emacs-anki-elisp-note--canonical-tag filled known)))
           (unless (member-ignore-case canonical kept)
-            (push canonical kept)))))
+            (push canonical kept)
+            ;; A tag written earlier in the call spells a later one's
+            ;; ancestor, as a registered tag does: measured, ("FOO"
+            ;; "foo::bar") stores ` FOO FOO::bar '.
+            (push canonical known)))))
     (if kept
         (concat " "
                 (string-join (sort (nreverse kept)

@@ -1073,5 +1073,25 @@ rewrote Front and marked the damage for upload."
                                          'utf-8-unix)
                                         "")))))))
 
+(ert-deftest emacs-anki-elisp-note-test-a-tag-lends-its-spelling-within-one-call ()
+  "A tag written earlier in the same call spells a later one's ancestor.
+
+Measured by the third review against Anki 26.08.1: `(\"FOO\" \"foo::bar\")'
+stores ` FOO FOO::bar ', while `(\"Foo::a\" \"FOO::b\")' keeps `FOO::b' --
+`Foo::a' is not an ancestor of it.  Matching only the tags registered before
+the call put a second spelling, `foo::bar', on the server."
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("FOO" "foo::bar"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " FOO FOO::bar ")))
+  ;; A fresh collection: the call above registered `FOO', which would now
+  ;; spell `Foo::a' too.
+  (emacs-anki-elisp-note-test--with db
+    (emacs-anki-elisp-note-update db 200 :tags '("Foo::a" "FOO::b"))
+    (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                        "select tags from notes where id = 200"))
+                   " Foo::a FOO::b "))))
+
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here
