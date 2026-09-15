@@ -582,6 +582,44 @@ still leave this specific gap open."
       (should (emacs-anki-elisp-notetype-test--model db "NT US"))
       (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-file-separator-padded-name-is-trimmed-and-reuses ()
+  "MINOR-6 (review round 4), mutation-survivor coverage. The test above pads
+only with U+001F; a mutant dropping U+001C alone from
+`emacs-anki-elisp-notetype--python-whitespace' (keeping U+001D-U+001F)
+survived every existing test in this suite, because none padded with
+U+001C by itself.  Measured against the bridge: `str(chr(0x1c)).isspace()'
+is true in Python, so a name padded with the File Separator alone must
+trim and reuse the existing note type exactly as U+001F padding does."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT FS") (fields . ["Front" "Back"])))
+    (let* ((padded (concat (string ?\x1c) "NT FS"))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".fs {}")))))
+      (should (equal (plist-get answer :name) "NT FS"))
+      (should-not (plist-get answer :created))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))
+      (should (emacs-anki-elisp-notetype-test--model db "NT FS"))
+      (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-record-separator-padded-name-is-trimmed-and-reuses ()
+  "MINOR-6 (review round 4), mutation-survivor coverage. A mutant dropping
+U+001E alone from `emacs-anki-elisp-notetype--python-whitespace' (keeping
+U+001C, U+001D and U+001F) survived every existing test, because none
+padded with U+001E by itself.  Measured against the bridge:
+`str(chr(0x1e)).isspace()' is true in Python, so a name padded with the
+Record Separator alone must trim and reuse the existing note type exactly
+as U+001F padding does."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT RS") (fields . ["Front" "Back"])))
+    (let* ((padded (concat (string ?\x1e) "NT RS"))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".rs {}")))))
+      (should (equal (plist-get answer :name) "NT RS"))
+      (should-not (plist-get answer :created))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))
+      (should (emacs-anki-elisp-notetype-test--model db "NT RS"))
+      (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-unit-separator-padded-field-name-matches-raw ()
   "MINOR-1 (review round 3), the same Python-vs-Rust whitespace gap reached
 through `--raw-field-name': an update spec field padded with U+001F must
