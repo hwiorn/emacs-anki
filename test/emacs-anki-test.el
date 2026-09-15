@@ -1918,6 +1918,64 @@ its own tests."
     (should (string-match-p (regexp-quote "** Back\nA") text))
     (should (string-match-p ":ANKI_TAGS: tag1 topic::jp" text))))
 
+(ert-deftest emacs-anki-org-import-render-note-escapes-a-leading-star-in-a-field-body ()
+  "A field body line starting with `*' is escaped so it is not read as a
+heading.  Left bare, the buffer's own outline scan reads it as a new
+headline the next time anything walks headings, and each re-import
+inserts another copy of it (M2, reviewer S4)."
+  (let* ((card '((noteId . 30)
+                 (deck . "Default")
+                 (noteType . "Basic")
+                 (fields . (("Front" . "Q3") ("Back" . "* a\n* b")))))
+         (text (emacs-anki--org-import-render-note card 'field-headings)))
+    (should (string-match-p (regexp-quote "** Back\n,* a\n,* b") text))
+    (should-not (string-match-p "^\\* a$" text))
+    (should-not (string-match-p "^\\* b$" text))))
+
+(ert-deftest emacs-anki-org-import-render-note-escapes-a-leading-star-in-a-heading-body-body ()
+  "The same escaping applies to a plain (heading-body style) body."
+  (let* ((card '((noteId . 31)
+                 (deck . "Default")
+                 (noteType . "Basic")
+                 (fields . (("Front" . "Q4") ("Back" . "* a\n* b")))))
+         (text (emacs-anki--org-import-render-note card 'heading-body)))
+    (should (string-match-p (regexp-quote ",* a\n,* b") text))
+    (should-not (string-match-p "^\\* a$" text))))
+
+(ert-deftest emacs-anki-org-import-a-field-with-a-leading-star-does-not-corrupt-on-reimport ()
+  "Re-importing a note whose field body starts with `*' does not duplicate
+or otherwise corrupt its subtree (M2, reviewer S4)."
+  (with-temp-buffer
+    (insert "* Top\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(30) (point-max) '((30 3 "Q3" "* a\n* b")))
+    (emacs-anki-test--org-import-run '(30) (point-max) '((30 3 "Q3" "* a\n* c")))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 3")))
+    (should (= 1 (emacs-anki-test--org-line-count "* Q3")))
+    (should (= 1 (emacs-anki-test--org-line-count "** Back")))
+    (should (string-search ",* a" (buffer-string)))
+    (should (string-search ",* c" (buffer-string)))
+    (should-not (string-search "b\n" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-subtree-fields-field-headings-unescapes-a-leading-star ()
+  "Push reads a field body's escaped leading `*' back to a literal one,
+undoing the escape import wrote so the round trip is transparent (M2)."
+  (with-temp-buffer
+    (insert "* Q3\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ3\n** Back\n,* a\n,* b\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let ((fields (emacs-anki--org-subtree-fields-field-headings)))
+      (should (equal (alist-get "Back" fields nil nil #'equal) "* a\n* b")))))
+
+(ert-deftest emacs-anki-org-subtree-fields-heading-body-unescapes-a-leading-star ()
+  "Push undoes the same escape for a plain (heading-body style) body (M2)."
+  (with-temp-buffer
+    (insert "* Q3\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_STYLE: heading-body\n:END:\n,* a\n,* b\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let ((fields (emacs-anki--org-subtree-fields-heading-body "Basic")))
+      (should (equal (alist-get "Back" fields nil nil #'equal) "* a\n* b")))))
+
 (ert-deftest emacs-anki-org-import-render-note-remnote-style-bullets-answer ()
   (let* ((card '((noteId . 77)
                  (deck . "Deck")

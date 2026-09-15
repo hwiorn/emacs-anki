@@ -5529,6 +5529,23 @@ Search runs asynchronously over known org files."
       (setq text (replace-regexp-in-string (regexp-quote (car pair)) (cdr pair) text t t)))
     (string-trim-right text)))
 
+(defun emacs-anki--org-import-escape-leading-stars (text)
+  "Escape a leading `*' on any line of TEXT, Org's own convention for a
+line that must not be read as a heading.
+
+A field's body is plain Anki text, not Org markup, and can contain a line
+that begins with a literal `*'.  Left as-is, that line matches Org's
+headline syntax the next time anything walks headings by scanning the
+buffer -- which the import machinery itself does, to find where a note's
+fields end -- and reads as a new headline; each re-import then wrote
+another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
+`emacs-anki--org-subtree-fields-field-headings' undo this on push."
+  (replace-regexp-in-string "^\\*" ",*" (or text "")))
+
+(defun emacs-anki--org-import-unescape-leading-stars (text)
+  "Undo `emacs-anki--org-import-escape-leading-stars' on TEXT."
+  (replace-regexp-in-string "^,\\*" "*" (or text "")))
+
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
             (cons (car pair)
@@ -5687,7 +5704,7 @@ Search runs asynchronously over known org files."
                 (format "%s* %s\n%s"
                         heading-prefix
                         (car pair)
-                        (or (cdr pair) "")))
+                        (emacs-anki--org-import-escape-leading-stars (cdr pair))))
               fields
               "\n"))
             ('remnote
@@ -5700,9 +5717,10 @@ Search runs asynchronously over known org files."
                 (emacs-anki--org-import-ovcloze-source-text fields style)
                 import-mode))
              (_
-              (or (alist-get "Back" fields nil nil #'equal)
-                  (alist-get "Text" fields nil nil #'equal)
-                  "")))))
+              (emacs-anki--org-import-escape-leading-stars
+               (or (alist-get "Back" fields nil nil #'equal)
+                   (alist-get "Text" fields nil nil #'equal)
+                   ""))))))
     (concat heading-prefix " " heading "\n"
             (emacs-anki--org-import-note-properties
              deck
@@ -6685,7 +6703,8 @@ When QUERY is non-nil, set the browser query before refreshing."
     (org-end-of-meta-data t)
     (let ((start (point))
           (end (save-excursion (org-end-of-subtree t t) (point))))
-      (string-trim-right (buffer-substring-no-properties start end)))))
+      (emacs-anki--org-import-unescape-leading-stars
+       (string-trim-right (buffer-substring-no-properties start end))))))
 
 (defun emacs-anki--org-subtree-fields-field-headings ()
   (save-excursion
@@ -6701,7 +6720,8 @@ When QUERY is non-nil, set the browser query before refreshing."
                      (org-end-of-meta-data t)
                      (let ((start (point))
                            (end (save-excursion (org-end-of-subtree t t) (point))))
-                       (string-trim-right (buffer-substring-no-properties start end))))))
+                       (emacs-anki--org-import-unescape-leading-stars
+                        (string-trim-right (buffer-substring-no-properties start end)))))))
              (when (not (string-empty-p field))
                (push (cons field value) fields)))))
        nil 'tree)
