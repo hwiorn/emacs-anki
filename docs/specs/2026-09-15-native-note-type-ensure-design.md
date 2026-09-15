@@ -65,14 +65,15 @@ found -- unconditionally, not gated by `updateTemplates`/`updateCss` -- and
 marks it updated.  Measured by calling the bridge's own `note_type_ensure`
 (not `models.update_dict`, which `_models_commit_note_type` never reaches --
 it tries `save` first and only falls back when that method is missing):
-renaming this way, or changing only the CSS, moves neither `col.scm` nor
-`curModel` when nothing about the note type actually changed, but *does*
-move `curModel` to the note type whenever something is written -- a rename,
-template text, CSS, or all three -- because `models.save` moves it on any
-write, not only on create.  So `note_type_ensure` renames the stored row to
-the spec's own spelling on a case-only match, the answer's `name` already
-matched that spelling, and `curModel` moves to it if it was not already
-current.
+renaming this way, changing the CSS, or changing template text never moves
+`col.scm` -- none of them is a schema change.  `curModel` follows a
+different rule: it stays exactly where it was only when a call changes
+nothing at all (an exact repeat), and moves to the note type on *any*
+write -- a rename, template text, CSS, or all three -- because `models.save`
+moves it on any write, not only on create.  So `note_type_ensure` renames
+the stored row to the spec's own spelling on a case-only match, the
+answer's `name` already matched that spelling, and `curModel` moves to it
+if it was not already current.
 
 **`note_create`'s implicit note type keeps the spec's css.** The bridge's
 `note_create` calls its own `note_type_ensure` with `updateTemplates` and
