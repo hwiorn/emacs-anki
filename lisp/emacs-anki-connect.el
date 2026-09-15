@@ -143,10 +143,29 @@ only for a caller that needs to attach something larger still."
   :group 'emacs-anki-connect)
 
 (defcustom emacs-anki-connect-idle-seconds 10
-  "Seconds a connection may stay open without completing a request.
+  "Seconds a connection may go without sending any more of its request.
 
-AnkiConnect uses ten.  A connection that sends part of a request and goes
-quiet is closed when this runs out, so idle sockets cannot pile up."
+AnkiConnect uses ten.  Every byte received resets this: a connection
+that sends part of a request and then goes quiet -- rather than merely
+slowly -- is closed once this many seconds pass with nothing more
+arriving.  See `emacs-anki-connect-max-request-seconds' for the
+separate, absolute cap on a request that keeps trickling in forever
+without ever quite going idle."
+  :type 'number
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-max-request-seconds 180
+  "Most seconds one connection may take to send a whole request, in total.
+
+Independent of `emacs-anki-connect-idle-seconds', which resets on every
+byte received: without this, a connection sending one byte just before
+each idle timeout would never be closed at all, no matter how long it
+took.  180 seconds is well above how long even a slow local transfer of
+`emacs-anki-connect-max-request-bytes' (32 MiB by default) should
+reasonably take -- at a conservative 256 KiB/s that is 128 seconds --
+while still being a bound rather than none.  A connection open longer
+than this, whether or not it is still making token progress, is closed
+without an answer, the same as one that has gone idle."
   :type 'number
   :group 'emacs-anki-connect)
 
@@ -938,6 +957,95 @@ reasons, so both call this rather than each cancelling it their own way."
     (when (timerp timer) (cancel-timer timer)))
   (process-put proc 'emacs-anki-connect-timer nil))
 
+(defun emacs-anki-connect--reset-idle-timer (proc)
+  "Extend PROC's idle window, bounded by the overall request time cap.
+
+Called on connection accept and again on every chunk of a request that
+arrives afterward: each byte received is progress, and resets how long
+PROC may go without sending any more (`emacs-anki-connect-idle-seconds')
+-- unlike the single timer this endpoint used to set once at accept
+time and never move, which closed a connection sending a large body
+slower than that window even while bytes kept arriving (MAJOR-1).
+
+`emacs-anki-connect-max-request-seconds' still bounds the total,
+independent of how often PROC makes token progress: closed at once,
+with no further timer, once that many seconds have passed since accept,
+whether or not this call would otherwise have scheduled one."
+  (emacs-anki-connect--cancel-idle-timer proc)
+  (let* ((started (or (process-get proc 'emacs-anki-connect-started)
+                      (float-time)))
+         (remaining (- emacs-anki-connect-max-request-seconds
+                      (- (float-time) started))))
+    (if (<= remaining 0)
+        (emacs-anki-connect--close proc)
+      (process-put proc 'emacs-anki-connect-timer
+                   (run-at-time (min emacs-anki-connect-idle-seconds remaining)
+                                nil #'emacs-anki-connect--close proc)))))
+
+(defun emacs-anki-connect--buffer (proc)
+  "Return PROC's request accumulator buffer, creating it if needed.
+
+A unibyte buffer rather than a growing Lisp string: appending CHUNK to a
+buffer with `insert' is not a fresh copy of everything received so far
+the way `concat' is, which is what made receiving a large request
+quadratic in its size (MAJOR-1)."
+  (or (process-get proc 'emacs-anki-connect-buffer)
+      (let ((buffer (generate-new-buffer " *emacs-anki-connect-request*" t)))
+        (with-current-buffer buffer
+          (set-buffer-multibyte nil)
+          (buffer-disable-undo))
+        (process-put proc 'emacs-anki-connect-buffer buffer)
+        buffer)))
+
+(defun emacs-anki-connect--forget-buffer (proc)
+  "Kill PROC's request accumulator buffer, if it has one, and forget it."
+  (let ((buffer (process-get proc 'emacs-anki-connect-buffer)))
+    (when (buffer-live-p buffer) (kill-buffer buffer)))
+  (process-put proc 'emacs-anki-connect-buffer nil))
+
+(defun emacs-anki-connect--find-header-end (proc buffer)
+  "Search BUFFER for PROC's header terminator; return the position after it.
+
+Resumes from wherever the last search left off (minus three bytes, since
+the four-byte terminator can straddle a chunk boundary) instead of
+rescanning from the start of BUFFER on every call -- the other half of
+what made the header-not-yet-complete phase quadratic (MAJOR-1) once a
+request is split across many chunks.  Returns nil, and remembers where
+to resume, when the terminator has not arrived yet."
+  (with-current-buffer buffer
+    (let ((from (max (point-min)
+                     (- (or (process-get proc 'emacs-anki-connect-search-from)
+                            (point-min))
+                        3))))
+      (goto-char from)
+      (if (search-forward "\r\n\r\n" nil t)
+          (point)
+        (process-put proc 'emacs-anki-connect-search-from (point-max))
+        nil))))
+
+(defun emacs-anki-connect--parse-head (proc buffer header-end)
+  "Parse and cache PROC's request line and headers from BUFFER, once.
+
+HEADER-END is the position `emacs-anki-connect--find-header-end' found,
+right after the blank line ending the headers.  Everything this decides
+-- Content-Length, Origin and whether it is allowed, the method -- is
+computed here a single time and read back from the process, rather than
+re-derived from the growing buffer on every chunk that arrives after
+this (MAJOR-1)."
+  (let* ((head (with-current-buffer buffer
+                 (buffer-substring-no-properties (point-min) (- header-end 4))))
+         (origin (emacs-anki-connect--header head "origin")))
+    (process-put proc 'emacs-anki-connect-header-end header-end)
+    (process-put proc 'emacs-anki-connect-declared
+                 (emacs-anki-connect--content-length head))
+    (process-put proc 'emacs-anki-connect-origin origin)
+    (process-put proc 'emacs-anki-connect-origin-allowed-p
+                 (emacs-anki-connect--origin-allowed-p origin))
+    (process-put proc 'emacs-anki-connect-options-p
+                 (string-prefix-p "OPTIONS " head))
+    (process-put proc 'emacs-anki-connect-post-p
+                 (string-prefix-p "POST " head))))
+
 (defun emacs-anki-connect--maybe-answer (proc)
   "Answer PROC's request once enough of it has arrived to decide.
 
@@ -945,41 +1053,43 @@ Nothing is sent while the headers are still incomplete, since a short read is
 not a malformed request.  Everything that can refuse a request -- its size,
 its origin -- is decided from the headers alone, so a refused request is
 never read to the end and nothing it asks for ever runs."
-  (let* ((input (process-get proc 'emacs-anki-connect-input))
-         (split (string-match "\r\n\r\n" input))
-         (limit emacs-anki-connect-max-request-bytes))
+  (let* ((buffer (emacs-anki-connect--buffer proc))
+         (limit emacs-anki-connect-max-request-bytes)
+         (header-end (process-get proc 'emacs-anki-connect-header-end)))
+    (unless header-end
+      (setq header-end (emacs-anki-connect--find-header-end proc buffer))
+      (when header-end
+        (emacs-anki-connect--parse-head proc buffer header-end)))
     (cond
-     ((null split)
-      (when (> (length input) limit)
+     ((null header-end)
+      (when (> (buffer-size buffer) limit)
         (emacs-anki-connect--refuse-request
          proc "413 Content Too Large" "request headers exceed the size limit")))
      (t
-      (let* ((head (substring input 0 split))
-             (body (substring input (+ split 4)))
-             (declared (emacs-anki-connect--content-length head))
-             (origin (emacs-anki-connect--header head "origin"))
-             (allowed (emacs-anki-connect--origin-allowed-p origin)))
+      (let* ((declared (process-get proc 'emacs-anki-connect-declared))
+             (origin (process-get proc 'emacs-anki-connect-origin))
+             (allowed (process-get proc 'emacs-anki-connect-origin-allowed-p)))
         (cond
          ((not allowed)
           (emacs-anki-connect--refuse-request
            proc "403 Forbidden" (format "origin not allowed: %s" origin)))
-         ((string-prefix-p "OPTIONS " head)
+         ((process-get proc 'emacs-anki-connect-options-p)
           (emacs-anki-connect--send proc "200 OK" origin ""))
-         ((not (string-prefix-p "POST " head))
+         ((not (process-get proc 'emacs-anki-connect-post-p))
           (emacs-anki-connect--refuse-request
            proc "405 Method Not Allowed" "this endpoint answers POST only"))
          ((null declared)
           (emacs-anki-connect--refuse-request
            proc "411 Length Required"
            "a request without Content-Length cannot be read"))
-         ((> (+ split 4 declared) limit)
+         ((> (+ (1- header-end) declared) limit)
           (emacs-anki-connect--refuse-request
            proc "413 Content Too Large" "request body exceeds the size limit"))
-         ((>= (length body) declared)
+         ((>= (buffer-size buffer) (+ (1- header-end) declared))
           ;; The action this dispatches may call `emacs-anki--rpc', which
           ;; waits on a backend by pumping Emacs's process I/O -- including
-          ;; this very connection's.  Marking it as answering, and clearing
-          ;; what has been read so far, is what keeps a byte that arrives
+          ;; this very connection's.  Marking it as answering, and forgetting
+          ;; the accumulator buffer, is what keeps a byte that arrives
           ;; during that wait from being read as a second copy of the
           ;; request already in hand.  The idle timer is cancelled here too,
           ;; for the same reason: it would otherwise still be counting down
@@ -988,21 +1098,25 @@ never read to the end and nothing it asks for ever runs."
           ;; under the very answer it is waiting to send.
           (emacs-anki-connect--cancel-idle-timer proc)
           (process-put proc 'emacs-anki-connect-responding t)
-          (process-put proc 'emacs-anki-connect-input "")
-          ;; With the timer gone and input ignored, nothing else would ever
-          ;; close this connection: a non-local exit out of the answer --
-          ;; `C-g' while the backend is called, a throw -- has to close it
-          ;; here, or it holds a slot under the connection cap for good.
-          (let ((answered nil))
-            (unwind-protect
-                (progn
-                  (emacs-anki-connect--respond
-                   proc "200 OK"
-                   (emacs-anki-connect--answer-body (substring body 0 declared))
-                   origin)
-                  (setq answered t))
-              (unless answered
-                (emacs-anki-connect--close proc)))))))))))
+          (let ((body (with-current-buffer buffer
+                        (buffer-substring-no-properties
+                         header-end (+ header-end declared)))))
+            (emacs-anki-connect--forget-buffer proc)
+            ;; With the timer gone and the buffer forgotten, nothing else
+            ;; would ever close this connection: a non-local exit out of
+            ;; the answer -- `C-g' while the backend is called, a throw --
+            ;; has to close it here, or it holds a slot under the
+            ;; connection cap for good.
+            (let ((answered nil))
+              (unwind-protect
+                  (progn
+                    (emacs-anki-connect--respond
+                     proc "200 OK"
+                     (emacs-anki-connect--answer-body body)
+                     origin)
+                    (setq answered t))
+                (unless answered
+                  (emacs-anki-connect--close proc))))))))))))
 
 (defun emacs-anki-connect--filter (proc chunk)
   "Collect CHUNK from PROC and answer once a whole request has arrived.
@@ -1012,8 +1126,10 @@ see `emacs-anki-connect--maybe-answer' -- because a byte that arrives during
 that wait belongs to whatever comes after this request, if anything, and
 this connection closes as soon as the answer is sent regardless."
   (unless (process-get proc 'emacs-anki-connect-responding)
-    (process-put proc 'emacs-anki-connect-input
-                 (concat (process-get proc 'emacs-anki-connect-input) chunk))
+    (with-current-buffer (emacs-anki-connect--buffer proc)
+      (goto-char (point-max))
+      (insert chunk))
+    (emacs-anki-connect--reset-idle-timer proc)
     (emacs-anki-connect--maybe-answer proc)))
 
 (defun emacs-anki-connect--log (_server client _message)
@@ -1023,16 +1139,18 @@ A connection past `emacs-anki-connect-max-connections' already open is
 refused with 503 and closed at once, before any request of it is read.
 
 Otherwise, a timer closes it if no whole request arrives within
-`emacs-anki-connect-idle-seconds', so a client that goes quiet halfway
-through cannot hold a connection forever."
+`emacs-anki-connect-idle-seconds', extended as more of one does (see
+`emacs-anki-connect--reset-idle-timer'), so a client that goes quiet
+halfway through cannot hold a connection forever -- and neither can one
+that never quite goes quiet, bounded by
+`emacs-anki-connect-max-request-seconds' instead."
   (if (>= (length emacs-anki-connect--connections)
           emacs-anki-connect-max-connections)
       (emacs-anki-connect--refuse-request
        client "503 Service Unavailable" "too many connections")
     (push client emacs-anki-connect--connections)
-    (process-put client 'emacs-anki-connect-timer
-                 (run-at-time emacs-anki-connect-idle-seconds nil
-                              #'emacs-anki-connect--close client))))
+    (process-put client 'emacs-anki-connect-started (float-time))
+    (emacs-anki-connect--reset-idle-timer client)))
 
 (defun emacs-anki-connect--sentinel (proc _event)
   "Forget PROC once it is no longer live."
@@ -1041,8 +1159,9 @@ through cannot hold a connection forever."
           (delq proc emacs-anki-connect--connections))))
 
 (defun emacs-anki-connect--close (proc)
-  "Close PROC, cancel its idle timer, and forget it."
+  "Close PROC, cancel its idle timer, forget its buffer, and forget it."
   (emacs-anki-connect--cancel-idle-timer proc)
+  (emacs-anki-connect--forget-buffer proc)
   (setq emacs-anki-connect--connections
         (delq proc emacs-anki-connect--connections))
   (when (process-live-p proc)
