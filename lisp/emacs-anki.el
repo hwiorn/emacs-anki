@@ -5764,6 +5764,23 @@ property this needed was rarity, not invisibility, which U+200B already
 had.  See docs/specs/2026-09-15-org-anki-sync-state-design.md's MINOR-2
 section for the full reasoning and its limits.")
 
+(defconst emacs-anki--org-import-legacy-leading-star-marker (string #x200B)
+  "Round 4's leading-star escape marker (zero-width space), superseded by
+`emacs-anki--org-import-leading-star-marker' (round 5, MINOR-2) for the
+reasons that constant's own docstring explains, but still recognized on
+READ by `emacs-anki--org-import-unescape-leading-stars' so a note
+escaped under round 4's convention and never re-imported or re-pushed
+since keeps unescaping correctly (M2, round 6): before this fix, the
+unescape function only stripped the CURRENT marker, so a legacy note's
+raw push leaked this invisible character straight into the field value
+sent to Anki instead of being stripped the way round 4's own code
+would have.
+
+Never written again: `emacs-anki--org-import-escape-leading-stars'
+still only ever inserts the current marker, so this constant exists
+purely to migrate what is already on disk, not to keep using round 4's
+flawed choice.")
+
 (defun emacs-anki--org-import-escape-leading-stars (text)
   "Escape a leading, heading-SHAPED run of `*' on any line of TEXT so it
 is not read as a heading.
@@ -5816,9 +5833,16 @@ the field (MINOR-2, bugs a and c)."
 
 (defun emacs-anki--org-import-unescape-leading-stars (text)
   "Undo `emacs-anki--org-import-escape-leading-stars' on TEXT: strips
-exactly one leading marker from each line, whatever follows it."
+exactly one leading marker from each line, whatever follows it.
+
+Recognizes both the current marker and
+`emacs-anki--org-import-legacy-leading-star-marker' (round 4's, M2
+round 6), so a note escaped under the superseded convention still
+unescapes correctly; whichever one a given line starts with, exactly
+one is stripped."
   (replace-regexp-in-string
-   (concat "^" (regexp-quote emacs-anki--org-import-leading-star-marker))
+   (concat "^\\(?:" (regexp-quote emacs-anki--org-import-leading-star-marker)
+           "\\|" (regexp-quote emacs-anki--org-import-legacy-leading-star-marker) "\\)")
    "" (or text "")))
 
 (defun emacs-anki--org-import-strip-leading-star-marker (text)

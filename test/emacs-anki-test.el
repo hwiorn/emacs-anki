@@ -6944,6 +6944,23 @@ what the escape exists to prevent (M2)."
         (should-not (string-search emacs-anki--org-import-leading-star-marker back))
         (should (string-search "* config" back))))))
 
+(ert-deftest emacs-anki-org-subtree-fields-field-headings-unescapes-a-legacy-round4-marker ()
+  "M2 (round 6): a note escaped under round 4's now-superseded U+200B
+zero-width-space marker convention (MINOR-2, round 5, replaced it with
+the current Private Use Area marker, for reasons unrelated to whether
+old notes already on disk needed to keep working) must still unescape
+correctly on push. Before this fix, only the current marker was
+recognized, so a legacy-escaped note's raw push leaked the invisible
+round-4 marker straight into the field value sent to Anki instead of
+being stripped the way round 4's own code would have."
+  (with-temp-buffer
+    (insert (concat "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ\n** Back\n"
+                     (string #x200B) "* item\n"))
+    (org-mode)
+    (goto-char (point-min))
+    (let ((fields (emacs-anki--org-subtree-fields-field-headings)))
+      (should (equal (alist-get "Back" fields nil nil #'equal) "* item")))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
