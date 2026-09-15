@@ -92,6 +92,21 @@
                              :updated))
       (should (equal (emacs-anki-elisp-db--col-json db "models") before)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-name-matches-ignoring-case ()
+  "A spec whose name differs only in case finds the note type already there.
+The bridge looks it up with `models.by_name', which Anki matches ignoring
+case -- measured: `basic' and `BASIC' both find `Basic'."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((count (length (emacs-anki-elisp-db--col-json db "models")))
+          (answer (emacs-anki-elisp-notetype-ensure
+                   db (cons '(name . "memory PALACE")
+                            (cdr emacs-anki-elisp-notetype-test--palace))
+                   :now 2000)))
+      (should-not (plist-get answer :created))
+      (should (equal (plist-get answer :field-count) 3))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) count)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-updates-template-text-and-css ()
   "Text and css change, req follows, the row is unsent, and the schema stays."
   (emacs-anki-elisp-notetype-test--with db

@@ -1014,6 +1014,32 @@ notetype's last deck keep the id asked for."
                      1))
       (should (equal (alist-get '_nt_7_lastDeck (emacs-anki-elisp-db-config db)) 4242)))))
 
+(ert-deftest emacs-anki-elisp-note-test-a-notetype-name-matches-ignoring-case ()
+  "Measured: `models.by_name' finds `Basic' from `basic' and `BASIC'."
+  (emacs-anki-elisp-note-test--creating db
+    (should (equal (plist-get (emacs-anki-elisp-note-create
+                               db :deck-id 2 :notetype "bASIC" :now 1000
+                               :fields '(("Front" . "f")))
+                              :notetype)
+                   "Basic"))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-empty-first-field-is-no-duplicate ()
+  "Anki calls a note whose first field strips to nothing empty, not duplicate.
+Measured with `fields_check': a second note with Front `', `<br>' or ` '
+beside an identical one is EMPTY, and with `x' is DUPLICATE."
+  (dolist (front '("" "<br>" " "))
+    (emacs-anki-elisp-note-test--creating db
+      (dotimes (_ 2)
+        (should-not (plist-get (emacs-anki-elisp-note-create
+                                db :deck-id 2 :now 1000
+                                :fields `(("Front" . ,front) ("Back" . "b")))
+                               :duplicate)))))
+  (emacs-anki-elisp-note-test--creating db
+    (emacs-anki-elisp-note-create db :deck-id 2 :now 1000 :fields '(("Front" . "x")))
+    (should (plist-get (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                                     :fields '(("Front" . "x")))
+                       :duplicate))))
+
 (ert-deftest emacs-anki-elisp-note-test-a-refused-note-creates-no-deck ()
   "The deck a refused note named is not left behind."
   (emacs-anki-elisp-note-test--creating db

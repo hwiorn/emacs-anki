@@ -232,17 +232,16 @@ time separately, so the caller runs it inside one transaction."
          (update-css (if (plist-member options :update-css)
                          (plist-get options :update-css) t))
          (models (emacs-anki-elisp-db--col-json db "models" 'array))
-         (entry (seq-find (lambda (e) (equal (alist-get 'name (cdr e)) (plist-get parsed :name)))
-                          models))
+         (entry (emacs-anki-elisp-db-find-named models (plist-get parsed :name)))
          (created nil) (updated nil) row)
     (if entry
         (setq updated (emacs-anki-elisp-notetype--update
                        db models entry parsed now update-templates update-css))
       (setq row (emacs-anki-elisp-notetype--create db models parsed now)
             created t updated t))
-    (let ((final (or row (cdr (seq-find (lambda (e) (equal (alist-get 'name (cdr e))
-                                                           (plist-get parsed :name)))
-                                        (emacs-anki-elisp-db--col-json db "models" 'array))))))
+    (let ((final (or row (cdr (emacs-anki-elisp-db-find-named
+                               (emacs-anki-elisp-db--col-json db "models" 'array)
+                               (plist-get parsed :name))))))
       (when (or created updated)
         (emacs-anki-elisp-db-touch db))
       (list :name (plist-get parsed :name) :created created :updated (and updated t)

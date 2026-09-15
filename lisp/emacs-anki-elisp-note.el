@@ -577,9 +577,8 @@ rather than replaced by the current notetype: the caller's fields were
 written for the type it asked for."
   (let ((models (mapcar #'cdr (emacs-anki-elisp-db-models db))))
     (if (and name (not (string-empty-p (string-trim (format "%s" name)))))
-        (or (seq-find (lambda (model)
-                        (equal (alist-get 'name model) (string-trim (format "%s" name))))
-                      models)
+        (or (cdr (emacs-anki-elisp-db-find-named
+                  (emacs-anki-elisp-db-models db) (string-trim (format "%s" name))))
             (user-error "No note type called %s in this collection" name))
       (let ((conf (emacs-anki-elisp-db-config db)))
         ;; `models.current()': a missing `curModel' raises, and one naming a
@@ -593,10 +592,14 @@ written for the type it asked for."
                                               (downcase (alist-get 'name b))))))
             (user-error "This collection has no note types"))))))
 
+(defconst emacs-anki-elisp-note--white-space
+  "\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+  "Rust's `char::is_whitespace' -- Unicode's White_Space -- as the inside of a
+regexp character class.")
+
 (defconst emacs-anki-elisp-note--deck-step-edge
-  "[\t-\r :\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
-  "What Anki trims from each end of a deck name's step.
-Rust's `char::is_whitespace', which is Unicode's White_Space, and the colon.")
+  (concat "[" emacs-anki-elisp-note--white-space ":]+")
+  "What Anki trims from each end of a deck name's step: whitespace and colons.")
 
 (defconst emacs-anki-elisp-note--bridge-strip
   "\\`[\t-\r\u001c- \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*\\'"
@@ -728,16 +731,19 @@ trip at a time."
 Anki compares the stripped first field among notes of one type, and reports
 the match without refusing the note."
   (let ((text (emacs-anki-elisp-note-checksum-text fields)))
-    (seq-some (lambda (row)
-                (equal (emacs-anki-elisp-note-checksum-text
-                        (split-string (emacs-anki-elisp-db-text (car row)) (string 31)))
-                       text))
-              (sqlite-select (emacs-anki-elisp-db-handle db)
-                             "select cast(flds as blob) from notes where mid = ? \
+    ;; A first field that strips to nothing is reported empty, never duplicate.
+    (and (not (string-match-p (concat "\\`[" emacs-anki-elisp-note--white-space "]*\\'")
+                              text))
+         (seq-some (lambda (row)
+                     (equal (emacs-anki-elisp-note-checksum-text
+                             (split-string (emacs-anki-elisp-db-text (car row)) (string 31)))
+                            text))
+                   (sqlite-select (emacs-anki-elisp-db-handle db)
+                                  "select cast(flds as blob) from notes where mid = ? \
 and csum = ? and id != ?"
-                             (list (alist-get 'id model)
-                                   (emacs-anki-elisp-note-checksum text)
-                                   note-id)))))
+                                  (list (alist-get 'id model)
+                                        (emacs-anki-elisp-note-checksum text)
+                                        note-id))))))
 
 (defun emacs-anki-elisp-note-create (db &rest options)
   "Add a note to DB.  Return what was made, as a plist.

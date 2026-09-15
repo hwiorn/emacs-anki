@@ -123,6 +123,14 @@ rather than the number 2.  ID may be a number, a string or that symbol."
                    (t (intern (format "%s" id))))
              table))
 
+(defun emacs-anki-elisp-db-find-named (table name)
+  "Return the (ID . ROW) of TABLE whose row is called NAME, ignoring case.
+Anki keeps note type and deck names in a table that compares them ignoring
+case, so `models.by_name' finds `Basic' from `basic'."
+  (seq-find (lambda (entry)
+              (string= (downcase (alist-get 'name (cdr entry))) (downcase name)))
+            table))
+
 (defun emacs-anki-elisp-db-deck (db id)
   "Return the deck with ID from DB, or nil."
   (emacs-anki-elisp-db--by-id (emacs-anki-elisp-db-decks db) id))
