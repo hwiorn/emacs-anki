@@ -816,6 +816,17 @@ called Basic\\x1f\" instead of finding `Basic'."
                  :fields '(("Front" . "f") ("Back" . "b")))))
       (should (equal (plist-get made :notetype) "Basic")))))
 
+(ert-deftest emacs-anki-elisp-note-test-a-whitespace-only-notetype-name-uses-the-current-type ()
+  "Review round 5 (N1).  The bridge strips `noteType' before asking whether
+it is empty, so a name of only U+001F falls to `models.current()' as an
+absent name does.  A plain `string-trim' keeps U+001F, so the name would
+look non-empty and be refused as a note type that does not exist."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create
+                 db :deck-id 2 :notetype (string #x1f) :now 1000
+                 :fields '(("Front" . "f") ("Back" . "b")))))
+      (should (equal (plist-get made :notetype) "Basic")))))
+
 (ert-deftest emacs-anki-elisp-note-test-a-new-note-gets-its-cards ()
   "Every ordinal its content earns, in the deck it was added to, as new cards."
   (emacs-anki-elisp-note-test--creating db

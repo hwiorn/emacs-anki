@@ -217,18 +217,31 @@ elsewhere:
 - *A field key padded with Python whitespace is not trimmed before it is
   matched or stored.* The bridge builds each field's key with
   `field_name = str(key).strip()` before comparing it against the note
-  type's own field names -- so a key padded with U+001C-U+001F still
-  matches.  `emacs-anki-elisp-note--build-fields` compares GIVEN's raw
-  keys against the model's field names with no trim at all: measured,
-  `note_create` with a field key `"Front\x1f"` against a note type
-  carrying `Front` is refused here ("Unknown fields for note type:
-  Front\x1f") where the bridge succeeds.  Unlike the `noteType` *argument*
+  type's own field names -- so a key padded with any Python whitespace
+  still matches.  `emacs-anki-elisp-note--build-fields` compares GIVEN's
+  raw keys against the model's field names with no trim at all: measured
+  in review round 5, `note_create` with a field key padded by an ASCII
+  space, a tab, NBSP, U+3000 or U+001F against a note type carrying
+  `Front` is refused here ("Unknown fields for note type: ...") where the
+  bridge succeeds.  The native side fails closed with a clear error, and
+  callers in this tree send the note type's own field names.  Unlike the `noteType` *argument*
   fix in the same pass (`emacs-anki-elisp-note--notetype`, one call site),
   closing this reaches through `--build-fields`, `--apply-fields` and
   `--clean-field`, all of which would need to agree on which of "the
   key used to look up the field" and "the key stored in the note" gets
   trimmed and which does not -- deferred rather than done under a
   judgment call meant for a single-call-site fix.
+- *`spec: false` falls through to `noteTypeSpec`.* JSON `false` parses
+  to nil here, like `null` and `{}`, so `note_create` with `spec: false`
+  and a `noteTypeSpec` creates the note type where the bridge, whose
+  fall-through tests only `is None`, refuses (review round 5,
+  `r_spec_false_nts`).
+- *A top-level `noteType: 0` beside `notetype` is refused.* The bridge
+  reads `noteType or notetype or model` with Python `or`, so `0` falls
+  through to `notetype`; `emacs-anki-elisp--note-create` reads the
+  arguments with Lisp `or`, where `0` is truthy, and refuses "No note type
+  called 0" (review round 5, `r_nc_nt_zero`).  Same class as the
+  non-string names below: no caller in this tree sends it.
 - *A non-string `name`/`noteType` spelled `true` or an object stores
   differently than the bridge stores it.* `str(...)` on the Python side
   and `format "%s"` here do not print JSON `true`/an object the same way

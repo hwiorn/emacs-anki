@@ -719,19 +719,12 @@ closes the buffer, and the text is gone."
 `note_create'.
 
 Reads `spec' first, falling through to `noteTypeSpec', `notetypeSpec' and
-`note_type_spec' -- Python `or', which only falls through a truthy `spec'
-key, such as a non-empty dict or a non-empty string, never falls through.
-Every other case -- `spec' absent, `spec: null' (JSON `null' and a missing
-key both parse to Python `None', and, with this codebase's own
-`:null-object nil' convention, to the same Lisp nil as each other) and
-`spec: {}' (a real, present, non-`None' Python dict, but one this parser's
-own `:object-type \\='alist' also turns into nil, indistinguishable here
-from the other two) -- reads as nil and falls through the same as plain
-Lisp `or' already does; only the last of those three genuinely disagrees
-with the bridge, which does not fall through an explicit empty object,
-because nothing in this codebase's JSON parsing keeps `null' and `{}'
-apart once parsed.  Measured, accepted divergence, not fixable without
-changing what nil means for every other caller of this parser.
+`note_type_spec' -- the bridge falls through only when `spec' is `None',
+so a present `spec' of any other value, even an empty string, never does.
+Here JSON `null', a missing key, `{}' and `false' all parse to nil, so all
+four fall through.  The bridge agrees for the first two and refuses the
+last two; keeping them apart would change what nil means for every other
+caller of this parser, so the divergence is measured and accepted.
 
 Whatever key wins, the value is returned only when it is dict-shaped --
 nil or a proper alist -- the way the bridge's own `isinstance(raw, dict)'
@@ -796,9 +789,7 @@ and `\"\"' as false, the same as `False' or an absent key -- an explicit
 would, not apply it as a truthy value would.  Returns DEFAULT when KEY is
 absent from ARGS."
   (if (assq key args)
-      (let ((value (alist-get key args)))
-        (not (or (memq value '(nil :false :json-false))
-                 (equal value 0) (equal value 0.0) (equal value ""))))
+      (emacs-anki-elisp-notetype--truthy-p (alist-get key args))
     default))
 
 (defun emacs-anki-elisp--note-type-ensure (args)

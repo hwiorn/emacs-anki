@@ -411,6 +411,23 @@ truthy and applied a template-text update the bridge would have skipped."
         (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model)))
                        (alist-get 'qfmt (aref (alist-get 'templates emacs-anki-elisp-study-api-test--palace-spec) 0))))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-json-bool-reads-empty-and-zero-float-as-false ()
+  "Review round 5 (J2, J3).  Python's `bool' is false for `\"\"' and `0.0'
+as well as `0', so `updateTemplates: \"\"' or `0.0' skips the update."
+  (should-not (emacs-anki-elisp--json-bool '((updateTemplates . "")) 'updateTemplates t))
+  (should-not (emacs-anki-elisp--json-bool '((updateTemplates . 0.0)) 'updateTemplates t))
+  (should (emacs-anki-elisp--json-bool '((updateTemplates . "0")) 'updateTemplates nil)))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-reads-the-notetypespec-key ()
+  "Review round 5 (B2b).  `_note_type_spec_from_args' also falls back to the
+`notetypeSpec' spelling, so a spec sent under that key alone is ensured."
+  (emacs-anki-elisp-study-api-test--with
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_ensure"
+                    (list (cons 'notetypeSpec emacs-anki-elisp-study-api-test--palace-spec)))
+                   '((name . "Memory Palace") (created . t) (updated . t)
+                     (fieldCount . 2) (templateCount . 1))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-honors-json-false ()
   "`updateTemplates'/`updateCss' as `:json-false' -- what `json-parse-string'
 gives back for a JSON `false' when a caller does not ask for `:false-object

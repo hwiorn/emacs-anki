@@ -768,7 +768,7 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   earning none; one position per note; graves at usn -1. Anki's check finds
   nothing to repair; 5 unit and 4 interop mutations caught. Batches followed
   in `d0c38d8`. Review pending (folded into NOTE-EDIT-1 round five).
-- 🏗 **NATIVE-NOTE-TYPE-ENSURE** `note_type_ensure` served by the pure Emacs
+- ✅ **NATIVE-NOTE-TYPE-ENSURE** `note_type_ensure` served by the pure Emacs
   backend, and `noteTypeSpec` on `note_create`: `7b68e07` template parser and
   `req` (35 recorded cases), `826ef63`/`04b4cc7` create and text/css update
   without a schema change, `5ccccf5` handler, `7b0ac10` interop (Anki reads
@@ -983,8 +983,9 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   `keys.json' entries re-run against the bridge and native directly (the
   reviewer's read-only harness copied, with `lisp'/`test'/`scripts'
   pointed at this worktree instead of its own frozen snapshot, so every
-  comparison reflects this branch's actual code): the 149-entry set's 44
-  diverging scenarios are byte-for-byte the same list as before this
+  comparison reflects this branch's actual code): the 149-entry set's 46
+  diverging scenarios (review round 5's recount; 44 was a miscount) are
+  the same list as before this
   pass (no regression, no new divergence); of the 54-entry edge set, 20
   still diverge (down from 27) -- the fixed scenarios
   (`e_nc_empty_name_fallback'/`e_nc_zero_name_fallback',
