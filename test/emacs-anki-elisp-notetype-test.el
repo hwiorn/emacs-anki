@@ -1,0 +1,160 @@
+;;; emacs-anki-elisp-notetype-test.el --- Making a note type -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-09-15-native-note-type-ensure.allium
+;; Spec:     docs/specs/2026-09-15-native-note-type-ensure-design.md
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(defconst emacs-anki-elisp-notetype-test--root
+  (file-name-directory (directory-file-name
+                        (file-name-directory
+                         (or load-file-name (buffer-file-name))))))
+(dolist (dir '("lisp" "lisp/vendor" "test"))
+  (add-to-list 'load-path (expand-file-name dir emacs-anki-elisp-notetype-test--root)))
+(require 'emacs-anki-elisp-notetype)
+(require 'emacs-anki-elisp-fixture)
+
+(defmacro emacs-anki-elisp-notetype-test--with (db &rest body)
+  "Bind DB to a fixture collection with a Basic note type and scm 555."
+  (declare (indent 1))
+  `(let* ((path (emacs-anki-elisp-fixture-make 11 "{\"curModel\":7}"))
+          (,db (emacs-anki-elisp-db-open path)))
+     (unwind-protect
+         (progn
+           (sqlite-execute (emacs-anki-elisp-db-handle ,db) "update col set scm = 555")
+           ,@body)
+       (emacs-anki-elisp-db-close ,db)
+       (when (file-exists-p path) (delete-file path)))))
+
+(defconst emacs-anki-elisp-notetype-test--palace
+  '((name . "Memory Palace")
+    (type . "basic")
+    (fields . ["LocusName" "PalaceName" "Concept"])
+    (templates . [((name . "Card 1")
+                   (qfmt . "{{#Concept}}{{LocusName}}{{/Concept}}")
+                   (afmt . "{{FrontSide}}<hr id=answer>{{Concept}}"))])
+    (css . ".palace {}"))
+  "A spec shaped like the one `emacs-anki-palace-note-type-spec' sends.")
+
+(defun emacs-anki-elisp-notetype-test--model (db name)
+  (cdr (seq-find (lambda (entry) (equal (alist-get 'name (cdr entry)) name))
+                 (emacs-anki-elisp-db--col-json db "models"))))
+
+(defun emacs-anki-elisp-notetype-test--scm (db)
+  (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select scm from col")))
+
+(ert-deftest emacs-anki-elisp-notetype-test-creates-a-missing-note-type-as-anki-writes ()
+  "The row has every key Anki writes, in the types it writes them."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db emacs-anki-elisp-notetype-test--palace :now 1000))
+           (model (emacs-anki-elisp-notetype-test--model db "Memory Palace"))
+           (field (car (alist-get 'flds model)))
+           (template (car (alist-get 'tmpls model))))
+      (should (equal (plist-get answer :created) t))
+      (should (equal (plist-get answer :field-count) 3))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (sort (mapcar (lambda (e) (symbol-name (car e))) model) #'string<)
+                     '("css" "did" "flds" "id" "latexPost" "latexPre" "latexsvg" "mod"
+                       "name" "originalStockKind" "req" "sortf" "tmpls" "type" "usn")))
+      (should (equal (sort (mapcar (lambda (e) (symbol-name (car e))) field) #'string<)
+                     '("collapsed" "description" "excludeFromSearch" "font" "id" "name"
+                       "ord" "plainText" "preventDeletion" "rtl" "size" "sticky" "tag")))
+      (should (equal (sort (mapcar (lambda (e) (symbol-name (car e))) template) #'string<)
+                     '("afmt" "bafmt" "bfont" "bqfmt" "bsize" "did" "id" "name" "ord" "qfmt")))
+      (should (equal (alist-get 'req model) '((0 "all" (0 2)))))
+      (should (equal (alist-get 'usn model) -1))
+      (should (equal (alist-get 'mod model) 1000))
+      (should (equal (alist-get 'type model) 0))
+      (should (equal (alist-get 'css model) ".palace {}"))
+      (should (eq (alist-get 'did model) :null))
+      (should (eq (alist-get 'latexsvg model) :false))
+      (should (equal (alist-get 'font field) "Arial"))
+      (should (equal (alist-get 'size field) 20))
+      (should (eq (alist-get 'tag field) :null))
+      (should (integerp (alist-get 'id field)))
+      (should (equal (mapcar (lambda (f) (alist-get 'ord f)) (alist-get 'flds model)) '(0 1 2)))
+      (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db))
+                     (alist-get 'id model)))
+      ;; An ordinary change: no full sync.
+      (should (= (emacs-anki-elisp-notetype-test--scm db) 555)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-matching-note-type-is-left-alone ()
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((before (emacs-anki-elisp-db--col-json db "models")))
+      (should-not (plist-get (emacs-anki-elisp-notetype-ensure
+                              db emacs-anki-elisp-notetype-test--palace :now 2000)
+                             :updated))
+      (should (equal (emacs-anki-elisp-db--col-json db "models") before)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-updates-template-text-and-css ()
+  "Text and css change, req follows, the row is unsent, and the schema stays."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    ;; As if a sync had sent it, so the update has to mark it unsent again.
+    (emacs-anki-elisp-db-set-col-json
+     db "models" (mapcar (lambda (entry)
+                           (let ((row (copy-tree (cdr entry))))
+                             (setf (alist-get 'usn row) 5)
+                             (cons (car entry) row)))
+                         (emacs-anki-elisp-db--col-json db "models" 'array)))
+    (let ((changed (copy-tree emacs-anki-elisp-notetype-test--palace)))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{PalaceName}}")
+      (setf (alist-get 'css changed) ".changed {}")
+      (should (plist-get (emacs-anki-elisp-notetype-ensure db changed :now 2000) :updated))
+      (let ((model (emacs-anki-elisp-notetype-test--model db "Memory Palace")))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{PalaceName}}"))
+        (should (equal (alist-get 'css model) ".changed {}"))
+        (should (equal (alist-get 'req model) '((0 "any" (1)))))
+        (should (equal (alist-get 'mod model) 2000))
+        (should (equal (alist-get 'usn model) -1))
+        (should (= (emacs-anki-elisp-notetype-test--scm db) 555)))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{Concept}}")
+      (emacs-anki-elisp-notetype-ensure db changed :now 3000 :update-templates nil :update-css nil)
+      (should (equal (alist-get 'qfmt (car (alist-get 'tmpls (emacs-anki-elisp-notetype-test--model
+                                                              db "Memory Palace"))))
+                     "{{PalaceName}}")))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-refuses-a-schema-change ()
+  "A field or template the existing note type lacks is refused, naming it."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((before (emacs-anki-elisp-db--col-json db "models"))
+          (wider (copy-tree emacs-anki-elisp-notetype-test--palace)))
+      (setf (alist-get 'fields wider) ["LocusName" "PalaceName" "Concept" "Symbol"])
+      (let ((err (should-error (emacs-anki-elisp-notetype-ensure db wider :now 2000)
+                               :type 'user-error)))
+        (should (string-search "Symbol" (error-message-string err)))
+        (should (string-search "full sync" (error-message-string err))))
+      (should (equal (emacs-anki-elisp-db--col-json db "models") before))
+      (should (= (emacs-anki-elisp-notetype-test--scm db) 555)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-refuses-templates-anki-refuses ()
+  (emacs-anki-elisp-notetype-test--with db
+    (dolist (templates (list [((name . "Card 1") (qfmt . "no field") (afmt . "x"))]
+                             [((name . "Card 1") (qfmt . "{{A}}") (afmt . "x"))
+                              ((name . "Card 2") (qfmt . "{{A}}") (afmt . "y"))]))
+      (should-error (emacs-anki-elisp-notetype-ensure
+                     db `((name . "Bad") (fields . ["A"]) (templates . ,templates)))
+                    :type 'user-error))
+    (should-not (emacs-anki-elisp-notetype-test--model db "Bad"))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-validates-the-spec-as-the-bridge-does ()
+  (emacs-anki-elisp-notetype-test--with db
+    (should-error (emacs-anki-elisp-notetype-ensure db '((fields . ["A"]))) :type 'user-error)
+    (should-error (emacs-anki-elisp-notetype-ensure db '((name . "X") (fields . []))) :type 'user-error)
+    (let ((answer (emacs-anki-elisp-notetype-ensure db '((name . "Plain \"Q\"") (fields . ["Front" "Back" "front"])))))
+      (should (equal (plist-get answer :name) "Plain Q"))
+      (let ((model (emacs-anki-elisp-notetype-test--model db "Plain Q")))
+        (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                       '("Front" "Back" "front+")))
+        ;; No templates given: one {{Front}} card, as the bridge defaults.
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{Front}}"))))))
+
+(provide 'emacs-anki-elisp-notetype-test)
+;;; emacs-anki-elisp-notetype-test.el ends here
