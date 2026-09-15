@@ -4,6 +4,7 @@
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-14-note-editing.allium
 ;;           docs/requirements/2026-09-14-note-creation.allium
+;;           docs/requirements/2026-09-15-native-note-type-ensure.allium
 ;;
 ;; Every other test here compares this backend against what this project
 ;; believes Anki does.  This one asks Anki.
@@ -337,6 +338,105 @@ print('SAME', before == after)
                              "[2, 3, 4, 5]"))
               (should (equal (emacs-anki-elisp-interop-test--line output "SAME")
                              "True"))))
+        (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-interop-test-anki-accepts-note-types-made-here ()
+  "Anki opens note types this backend created and updated, and repairs nothing.
+
+Made here: a standard note type whose second card is conditional, and a cloze
+note type, each created by `note_type_ensure' and given notes through
+`note_create' with a spec; then the standard one's template text and css are
+updated.  Anki reads the note types, runs its check, and regenerates cards for
+every note -- it must find the fields and templates asked for, the updated
+text, nothing to repair and no card missing.  The schema stays unchanged, so
+no full sync is demanded."
+  (emacs-anki-elisp-interop-test--with
+    (let* ((dir (make-temp-file "emacs-anki-interop" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (standard '((name . "Interop Pair")
+                       (fields . ["Word" "Meaning" "Extra"])
+                       (templates . [((name . "Recall")
+                                      (qfmt . "{{Word}}")
+                                      (afmt . "{{FrontSide}}<hr id=answer>{{Meaning}}"))
+                                     ((name . "Reverse")
+                                      (qfmt . "{{#Extra}}{{Meaning}}{{/Extra}}")
+                                      (afmt . "{{FrontSide}}<hr id=answer>{{Word}}"))])
+                       (css . ".a {}")))
+           (cloze '((name . "Interop Cloze") (type . "cloze")
+                    (fields . ["Text" "Note"])
+                    (templates . [((name . "Cloze")
+                                   (qfmt . "{{cloze:Text}}")
+                                   (afmt . "{{cloze:Text}}<br>{{Note}}"))]))))
+      (unwind-protect
+          (let ((scm (emacs-anki-elisp-interop-test--line
+                      (emacs-anki-elisp-interop-test--run
+                       (format "
+from anki.collection import Collection
+col = Collection(%S)
+col.decks.id('interop')
+col.close(downgrade=True)
+col = Collection(%S)
+print('SCM', col.db.scalar('select scm from col'))
+col.close(downgrade=True)
+" path path))
+                      "SCM")))
+            (let* ((emacs-anki-backend 'emacs-anki)
+                   (emacs-anki-collection-path path)
+                   (emacs-anki-elisp--db nil))
+              (emacs-anki-elisp--db)
+              (emacs-anki-elisp-dispatch "note_type_ensure" `((spec . ,standard)))
+              (emacs-anki-elisp-dispatch
+               "note_create" `((deck . "interop") (noteTypeSpec . ,standard)
+                               (fields . (("Word" . "w1") ("Meaning" . "m1") ("Extra" . "x")))))
+              (emacs-anki-elisp-dispatch
+               "note_create" `((deck . "interop") (noteTypeSpec . ,standard)
+                               (fields . (("Word" . "w2") ("Meaning" . "m2")))))
+              (emacs-anki-elisp-dispatch
+               "note_create" `((deck . "interop") (noteTypeSpec . ,cloze)
+                               (fields . (("Text" . "{{c1::a}} {{c3::b}}")))))
+              (emacs-anki-elisp-dispatch
+               "note_type_ensure"
+               `((spec . ,(append '((css . ".a { color: red }"))
+                                  (seq-remove (lambda (e) (eq (car e) 'css)) standard)))
+                 (updateTemplates . t) (updateCss . t)))
+              (emacs-anki-elisp-close))
+            (let ((output (emacs-anki-elisp-interop-test--run
+                           (format "
+from anki.collection import Collection
+col = Collection(%S)
+def state():
+    return (col.db.all('select id, guid, mid, sfld, csum, tags, flds from notes order by id'),
+            col.db.all('select id, nid, did, ord, type, queue, due from cards order by id'),
+            [(m.id, m.name) for m in col.models.all_names_and_ids()])
+before = state()
+for name in ('Interop Pair', 'Interop Cloze'):
+    m = col.models.by_name(name)
+    print('MODEL', name, m['type'], [f['name'] for f in m['flds']],
+          [t['name'] for t in m['tmpls']])
+print('CSS', repr(col.models.by_name('Interop Pair')['css']))
+problems = col.fix_integrity()
+col.after_note_updates([n[0] for n in before[0]], mark_modified=False, generate_cards=True)
+after = state()
+ords = {}
+for _id, nid, did, o, *_ in after[1]:
+    ords.setdefault(nid, []).append(o)
+print('CARDS', sorted(sorted(v) for v in ords.values()))
+print('SAME', before == after)
+print('SCM', col.db.scalar('select scm from col'))
+" path))))
+              (should (equal (emacs-anki-elisp-interop-test--line output "MODEL Interop Pair")
+                             "0 ['Word', 'Meaning', 'Extra'] ['Recall', 'Reverse']"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "MODEL Interop Cloze")
+                             "1 ['Text', 'Note'] ['Cloze']"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "CSS")
+                             "'.a { color: red }'"))
+              ;; w1 earns both cards, w2 only Recall, the cloze note c1 and c3.
+              (should (equal (emacs-anki-elisp-interop-test--line output "CARDS")
+                             "[[0], [0, 1], [0, 2]]"))
+              (should (equal (emacs-anki-elisp-interop-test--line output "SAME")
+                             "True"))
+              (should scm)
+              (should (equal (emacs-anki-elisp-interop-test--line output "SCM") scm))))
         (delete-directory dir t)))))
 
 (provide 'emacs-anki-elisp-interop-test)
