@@ -8183,6 +8183,53 @@ also match a heading nested under some other note."
                             (org-entry-get (point) "ANKI_NOTE_ID"))
                            note-id))))))))
 
+(defun emacs-anki--org-sync-fetch-import-hash (note-id style)
+  "Return the `ANKI_IMPORT_HASH' a fresh re-fetch of NOTE-ID computes, or
+nil when STYLE is not one `emacs-anki--org-import-note-hash' supports, or
+the fetch itself fails.
+
+Re-fetches NOTE-ID with `browser_search'/`browser_card' -- the same RPCs
+`emacs-anki-org-force-import-note-at-point' already uses -- and hashes the
+result with `emacs-anki--org-import-note-hash', the exact function import
+itself calls on a freshly fetched card.  `browser_card' always answers
+with EVERY field the note's type defines, in that type's own field order
+(`scripts/emacs_anki_bridge.py' builds it from `note.keys()'); predicting
+this value instead from the org-authored spec's own `fields' alist
+(`emacs-anki--org-spec-import-hash') assumes that alist already matches
+what Anki will echo back in name, order, and count, which does not hold
+whenever the note type has a field the org heading did not mention,
+orders its fields differently than the heading wrote them, or
+`ANKI_NOTE_TYPE' was omitted and the note was created under a different
+note type than the spec assumed.  Any of those made import's later skip
+check miss -- the stored `ANKI_IMPORT_HASH' never equalled a real fetch's
+`note-hash' -- and import rewrote the note from Anki's own HTML-exported
+echo, discarding org-only markup (tables, source blocks, comments) the
+user's text held (CRITICAL-1)."
+  (when (and (numberp note-id) (> note-id 0)
+             (memq style '(field-headings heading-body)))
+    (condition-case nil
+        (let ((card-id (emacs-anki--org-import-card-id-for-note note-id)))
+          (when card-id
+            (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20)))
+              (emacs-anki--org-import-note-hash card style nil))))
+      (error nil))))
+
+(defun emacs-anki--org-sync-entry-import-hash (entry note-id)
+  "Return the `ANKI_IMPORT_HASH' sync should stamp for ENTRY after pushing
+NOTE-ID.
+
+Prefers `emacs-anki--org-sync-fetch-import-hash''s real re-fetch over
+ENTRY's own `:import-hash-computed' (the `emacs-anki--org-spec-import-hash'
+prediction collected before the push ran); falls back to that prediction
+only when the re-fetch itself fails (offline backend, the note not yet
+searchable) rather than leaving `ANKI_IMPORT_HASH' unset, since an
+imperfect signal is still better than none for the note's very next
+import."
+  (let ((style (emacs-anki--org-import-style-from-choice
+                (alist-get 'style (plist-get entry :spec) nil nil #'equal))))
+    (or (emacs-anki--org-sync-fetch-import-hash note-id style)
+        (plist-get entry :import-hash-computed))))
+
 (defun emacs-anki--org-sync-apply-update-results (entries results)
   (let ((fallback-index 0))
     (dolist (item results)
@@ -8193,7 +8240,6 @@ also match a heading nested under some other note."
                               (setq fallback-index (1+ fallback-index)))))
              (entry (nth entry-index entries))
              (content-hash (and entry (plist-get entry :content-hash-computed)))
-             (import-hash (and entry (plist-get entry :import-hash-computed)))
              (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
         (when (and entry content-hash
                    ;; Refuses to write anything when the marker no longer
@@ -8203,8 +8249,13 @@ also match a heading nested under some other note."
                    ;; now sits on would corrupt that unrelated note.
                    (emacs-anki--org-sync-update-entry-owns-marker-p entry))
           (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash)
-          (when import-hash
-            (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash))
+          ;; A real re-fetch, not a prediction from the pushed spec's own
+          ;; field set (CRITICAL-1) -- see
+          ;; `emacs-anki--org-sync-entry-import-hash'.
+          (let ((import-hash (emacs-anki--org-sync-entry-import-hash
+                               entry (plist-get entry :note-id))))
+            (when import-hash
+              (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
           ;; The fingerprint stamped is the one collected *before* the
           ;; push ran, not one recomputed from the buffer now: on a
           ;; chunked sync, the user can edit a later chunk's note while an
@@ -8227,7 +8278,6 @@ also match a heading nested under some other note."
              (payload (or (alist-get 'result item nil nil #'equal) item))
              (note-id (alist-get 'noteId payload nil nil #'equal))
              (content-hash (and entry (plist-get entry :content-hash-computed)))
-             (import-hash (and entry (plist-get entry :import-hash-computed)))
              (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
         (when entry
           (if (emacs-anki--org-sync-entry-still-there-p entry)
@@ -8236,8 +8286,12 @@ also match a heading nested under some other note."
                 (when content-hash
                   (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
                                                               content-hash))
-                (when import-hash
-                  (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash))
+                ;; A real re-fetch, not a prediction from the pushed
+                ;; spec's own field set (CRITICAL-1) -- see
+                ;; `emacs-anki--org-sync-entry-import-hash'.
+                (let ((import-hash (emacs-anki--org-sync-entry-import-hash entry note-id)))
+                  (when import-hash
+                    (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
                 ;; Stamped after the note id and content hash are in
                 ;; place, for the same reason as the update path above.
                 ;; `emacs-anki--org-sync-entry-still-there-p' already

@@ -3469,10 +3469,18 @@ it back onto the replacement, and the next card overwrote the first note."
                         (failed . 0)
                         (results . (((index . 0) (result . ((noteId . 888) (cardsCreated . 1))))))
                         (errors . nil)))
+                     ;; C1: after each push, sync re-fetches the note to
+                     ;; stamp a real `ANKI_IMPORT_HASH' instead of
+                     ;; predicting one from the pushed spec's own field
+                     ;; set; no card exists in this fake backend, so the
+                     ;; lookup finds nothing and sync falls back to its
+                     ;; prediction, same as before this call existed.
+                     ("browser_search" '((rows . nil)))
                      (_ (error "Unexpected API %s" api))))))
         (emacs-anki-org-sync-buffer nil))
       (should (equal (mapcar #'car (nreverse calls))
-                     '("notes_update_batch" "notes_create_batch")))
+                     '("notes_update_batch" "browser_search"
+                       "notes_create_batch" "browser_search")))
       (goto-char (point-min))
       (search-forward "* New")
       (org-back-to-heading t)
@@ -3592,10 +3600,13 @@ on that marker's own heading, not on the edge of the narrowing (m1)."
                         (failed . 0)
                         (results . (((index . 0) (result . ((noteId . 888) (cardsCreated . 1))))) )
                         (errors . nil)))
+                     ;; C1: see the same comment in
+                     ;; `emacs-anki-org-sync-buffer-upserts-by-note-id'.
+                     ("browser_search" '((rows . nil)))
                      (_ (error "Unexpected API %s" api))))))
         (emacs-anki-org-sync-buffer nil))
       (should (equal (mapcar #'car (nreverse calls))
-                     '("notes_create_batch")))
+                     '("notes_create_batch" "browser_search")))
       (goto-char (point-min))
       (search-forward "* Existing")
       (org-back-to-heading t)
@@ -6525,6 +6536,138 @@ Org's own minor whitespace churn, must not itself look like an edit."
       (should (equal (nth 1 bounds) 10))
       (should (equal (nth 2 bounds) 40))
       (should (equal (nth 3 bounds) 50)))))
+
+;;; ORG-IMPORT-UPSERT-1 round 6: remediation, per the round-6 independent
+;;; review's reproductions in scratchpad/import-r6 (job 0c672f15-c069-4d7c-
+;;; a740-bd94f01aac68).  This fake Anki backend, unlike
+;;; `emacs-anki-test--matrix-rpc' (round 5), echoes a note's FULL set of
+;;; model fields in MODEL order from `browser_card' and `notes_update_batch'
+;;; only touches the fields a payload actually names -- the same shape
+;;; `scripts/emacs_anki_bridge.py's `browser_card'/`notes_update_batch' and
+;;; the reviewer's own r6-lib.el fake produce, and the shape round 5's
+;;; matrix fake (which just echoes back whatever was last sent, verbatim)
+;;; does not reproduce.  CRITICAL-1 (predicting `ANKI_IMPORT_HASH' from the
+;;; org-authored spec's own field set instead of what Anki actually
+;;; returns) is invisible under the round-5 fake for exactly this reason.
+
+(defvar emacs-anki-test--r6-models
+  '(("Basic" "Front" "Back") ("BasicX" "Front" "Back" "Extra")
+    ("Cloze" "Text" "Back Extra"))
+  "note-type -> field names in model order, standing in for Anki's schema.")
+(defvar emacs-anki-test--r6-anki nil
+  "note-id -> plist (:type :fields :tags :deck), standing in for Anki.")
+(defvar emacs-anki-test--r6-next-id 100)
+
+(defun emacs-anki-test--r6-fields-ordered (type fields)
+  (mapcar (lambda (f) (cons f (or (cdr (assoc f fields)) "")))
+          (cdr (assoc type emacs-anki-test--r6-models))))
+
+(defun emacs-anki-test--r6-card-for (id)
+  (let ((n (gethash id emacs-anki-test--r6-anki)))
+    `((noteId . ,id) (cardId . ,id) (deck . ,(plist-get n :deck))
+      (noteType . ,(plist-get n :type)) (tags . ,(plist-get n :tags))
+      (fields . ,(plist-get n :fields)))))
+
+(defun emacs-anki-test--r6-put (id type fields &optional tags deck)
+  (puthash id (list :type type
+                     :fields (emacs-anki-test--r6-fields-ordered type fields)
+                     :tags tags :deck (or deck "Default"))
+           emacs-anki-test--r6-anki))
+
+(defun emacs-anki-test--r6-rpc (api args &optional _timeout)
+  (pcase api
+    ("browser_card" (emacs-anki-test--r6-card-for (alist-get 'cardId args)))
+    ("browser_search"
+     (let ((query (alist-get 'query args)))
+       (if (string-match "\\`nid:\\([0-9]+\\)\\'" query)
+           (let ((id (string-to-number (match-string 1 query))))
+             (if (gethash id emacs-anki-test--r6-anki)
+                 `((rows . (((cardId . ,id) (noteId . ,id)))))
+               '((rows . nil))))
+         (error "Unexpected r6 browser_search query %s" query))))
+    ("notes_update_batch"
+     (let ((i -1) res)
+       (dolist (n (alist-get 'notes args))
+         (cl-incf i)
+         (let* ((id (alist-get 'noteId n))
+                (note (gethash id emacs-anki-test--r6-anki)))
+           (dolist (fv (alist-get 'fields n))
+             (let ((cell (assoc (format "%s" (car fv)) (plist-get note :fields))))
+               (if cell (setcdr cell (cdr fv))
+                 (error "Unknown field %s" (car fv)))))
+           (when (assq 'tags n) (plist-put note :tags (alist-get 'tags n))))
+         (push `((index . ,i) (noteId . ,(alist-get 'noteId n)) (updated . t)) res))
+       `((count . ,(1+ i)) (results . ,(nreverse res)))))
+    ("notes_create_batch"
+     (let ((i -1) res)
+       (dolist (n (alist-get 'notes args))
+         (cl-incf i)
+         (let ((id (cl-incf emacs-anki-test--r6-next-id))
+               (type (or (alist-get 'noteType n) "Basic")))
+           (emacs-anki-test--r6-put
+            id (if (equal type "") "Basic" type)
+            (mapcar (lambda (fv) (cons (format "%s" (car fv)) (cdr fv)))
+                    (alist-get 'fields n))
+            (alist-get 'tags n) (alist-get 'deck n))
+           (push `((index . ,i) (result . ((noteId . ,id)))) res)))
+       `((count . ,(1+ i)) (results . ,(nreverse res)))))
+    (_ (error "Unexpected r6 rpc %s" api))))
+
+(defmacro emacs-anki-test--r6-with-rpc (&rest body)
+  `(cl-letf (((symbol-function 'emacs-anki--rpc) #'emacs-anki-test--r6-rpc)
+             ((symbol-function 'emacs-anki--org-ensure-context) #'ignore)
+             ((symbol-function 'emacs-anki--mark-dirty) #'ignore))
+     ,@body))
+
+(defun emacs-anki-test--r6-sync ()
+  (emacs-anki-test--r6-with-rpc
+   (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))))
+
+(defun emacs-anki-test--r6-import (ids &optional style)
+  (let ((emacs-anki-org-import-chunk-size (max 1 (length ids))) result)
+    (setq emacs-anki--org-import-job
+          (list :pending-card-ids ids :style (or style 'field-headings)
+                :target-marker (copy-marker (point-max) t)
+                :imported 0 :updated 0 :skipped 0 :failed 0
+                :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))))
+    (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
+              ((symbol-function 'message) #'ignore)
+              ((symbol-function 'emacs-anki--org-import-finish)
+               (lambda () (setq result emacs-anki--org-import-job))))
+      (emacs-anki-test--r6-with-rpc (emacs-anki--org-import-process-next)))
+    result))
+
+(defmacro emacs-anki-test--r6-scenario (&rest body)
+  "Run BODY in a fresh temp org buffer with a fresh fake Anki backend."
+  `(with-temp-buffer
+     (org-mode)
+     (let ((emacs-anki-test--r6-anki (make-hash-table))
+           (emacs-anki-test--r6-next-id 100))
+       ,@body)))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-10-field-order-differs-from-model-order-still-skips ()
+  "C1: `ANKI_IMPORT_HASH' must reflect what a real `browser_card' fetch
+echoes back -- ALL of the note type's fields, in MODEL order -- not a
+prediction from only the fields the org heading itself wrote, in
+whatever order it wrote them.  Here the org heading writes `Back' before
+`Front', the reverse of Basic's own field order; a real re-fetch after
+the push returns Front, Back (model order) regardless, so a mispredicted
+`ANKI_IMPORT_HASH' would make every later import see \"changed\" even
+though Anki's fields never moved, replacing the subtree from Anki's own
+HTML-exported echo and discarding the org-authored table the user's Back
+field held (reviewer r6-scen1.el, scenario P1)."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Back\n| a | b |\n|---+---|\n| 1 | 2 |\n** Front\nQ\n")
+       (emacs-anki-test--r6-sync)
+       (let ((note-id (car (hash-table-keys emacs-anki-test--r6-anki))))
+         (dotimes (_ 2)
+           (let ((result (emacs-anki-test--r6-import (list note-id))))
+             (should (= 0 (plist-get result :updated)))
+             (should (= 1 (plist-get result :skipped))))
+           (emacs-anki-test--r6-sync)))
+       (should (string-search "| 1 | 2 |" (buffer-string)))))))
 
 (provide 'emacs-anki-test)
 
