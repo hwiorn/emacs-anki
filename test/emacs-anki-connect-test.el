@@ -534,7 +534,12 @@ AnkiConnect's own `canAddNotes' has no special case for an empty list --
         (should (equal (alist-get 'result reply) []))))))
 
 (ert-deftest emacs-anki-connect-test-add-notes-with-empty-list-answers-empty-list ()
-  "`addNotes' with no notes answers `[]' without any backend write."
+  "`addNotes' with no notes answers `[]' without any backend call.
+
+Sequential per-note checking (see `emacs-anki-connect--add-notes') maps
+over the empty notes list, so no RPC of any kind runs -- stronger than
+the old batched implementation, which still asked `notes_can_add' once
+with an empty list."
   (let (asked)
     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                (lambda (&rest _) t))
@@ -546,7 +551,7 @@ AnkiConnect's own `canAddNotes' has no special case for an empty list --
                             '((action . "addNotes") (version . 6)
                               (params . ((notes . []))))))))
           (should (equal (alist-get 'result reply) []))
-          (should (equal asked '("notes_can_add"))))))))
+          (should (null asked)))))))
 
 (ert-deftest emacs-anki-connect-test-can-add-notes-with-error-detail-passes-error-through ()
   "`canAddNotesWithErrorDetail' keeps the error string, unlike `canAddNotes'."
@@ -675,20 +680,30 @@ directory's parent."
           (should (stringp (alist-get 'error reply)))
           (should (null asked)))))))
 
+(defun emacs-anki-connect-test--note-front (rpc-args)
+  "Return the `Front' field's value from RPC-ARGS' `notes' or `fields'.
+
+Reads either a `notes_can_add'-shaped payload (one note under `notes',
+a vector) or a `note_create'-shaped payload (`fields' directly on
+RPC-ARGS itself), whichever RPC-ARGS is -- both stringify field keys the
+same way."
+  (let* ((notes (alist-get 'notes rpc-args))
+         (note (if (and notes (> (length notes) 0)) (aref notes 0) rpc-args)))
+    (cdr (assoc "Front" (alist-get 'fields note)))))
+
 (ert-deftest emacs-anki-connect-test-add-notes-answers-id-or-null-per-note ()
   "`addNotes' answers one note id, or null for a failed one, per request order."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
              (lambda (&rest _) t))
             ((symbol-function 'emacs-anki--rpc)
-             (lambda (api &rest _)
+             (lambda (api &optional a &rest _)
                (cond
                 ((equal api "notes_can_add")
-                 (list '((canAdd . t) (error . nil))
-                       '((canAdd . t) (error . nil))))
-                ((equal api "notes_create_batch")
-                 '((count . 1) (failed . 1)
-                   (results . (((index . 0) (result . ((noteId . 42))))))
-                   (errors . (((index . 1) (error . "cannot create note because it is a duplicate"))))))
+                 (list (if (equal (emacs-anki-connect-test--note-front a) "b")
+                           '((canAdd . nil)
+                             (error . "cannot create note because it is a duplicate"))
+                         '((canAdd . t) (error . nil)))))
+                ((equal api "note_create") '((noteId . 42)))
                 (t (error "Unexpected API %s" api))))))
     (emacs-anki-connect-test--with-shim
       (let* ((document (json-serialize
@@ -698,24 +713,23 @@ directory's parent."
         (should (equal (alist-get 'result reply) [42 :null]))))))
 
 (ert-deftest emacs-anki-connect-test-add-notes-skips-what-notes-can-add-refuses ()
-  "A note `notes_can_add' refuses never reaches `notes_create_batch';
+  "A note `notes_can_add' refuses never reaches `note_create';
 it answers null for that slot without a backend write, matching
 AnkiConnect's own `addNotes' catching every note's own `addNote' failure
 and answering null for it."
-  (let (batch-args)
+  (let (created)
     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional a &rest _)
                  (cond
                   ((equal api "notes_can_add")
-                   (list '((canAdd . t) (error . nil))
-                         '((canAdd . nil) (error . "deck was not found: Ghost"))))
-                  ((equal api "notes_create_batch")
-                   (setq batch-args a)
-                   '((count . 1) (failed . 0)
-                     (results . (((index . 0) (result . ((noteId . 42))))))
-                     (errors . ())))
+                   (list (if (equal (emacs-anki-connect-test--note-front a) "b")
+                             '((canAdd . nil) (error . "deck was not found: Ghost"))
+                           '((canAdd . t) (error . nil)))))
+                  ((equal api "note_create")
+                   (push (emacs-anki-connect-test--note-front a) created)
+                   '((noteId . 42)))
                   (t (error "Unexpected API %s" api))))))
       (emacs-anki-connect-test--with-shim
         (let* ((document (json-serialize
@@ -724,7 +738,45 @@ and answering null for it."
                (reply (emacs-anki-connect-test--post port document)))
           (should (equal (alist-get 'result reply) [42 :null]))
           ;; Only the surviving note was ever sent to be created.
-          (should (equal (length (alist-get 'notes batch-args)) 1)))))))
+          (should (equal created '("a"))))))))
+
+(ert-deftest emacs-anki-connect-test-add-notes-checks-sequentially-against-earlier-notes-in-the-batch ()
+  "A duplicate within the same `addNotes' batch is refused, not written twice.
+
+MAJOR-2: the previous implementation checked every note in the batch
+against `notes_can_add' before creating any of them, so two duplicates
+of each other in the same batch both passed the check (neither was in
+the collection yet) and both were written.  This fakes a backend that
+tracks what `note_create' has actually created so far, the way a real
+collection would, and checks that the second of two identical notes in
+one batch is refused once the first has been created -- not merely
+because both were pre-checked against an unwritten collection."
+  (let (created)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_can_add")
+                   (let ((front (emacs-anki-connect-test--note-front a)))
+                     (list (if (member front created)
+                               '((canAdd . nil)
+                                 (error . "cannot create note because it is a duplicate"))
+                             '((canAdd . t) (error . nil))))))
+                  ((equal api "note_create")
+                   (push (emacs-anki-connect-test--note-front a) created)
+                   `((noteId . ,(length created))))
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((params '((notes
+                          . [((deckName . "Default") (modelName . "Basic")
+                              (fields . ((Front . "a"))))
+                             ((deckName . "Default") (modelName . "Basic")
+                              (fields . ((Front . "a"))))])))
+               (document (json-serialize `((action . "addNotes") (version . 6)
+                                            (params . ,params))))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (equal (alist-get 'result reply) [1 :null])))))))
 
 (defconst emacs-anki-connect-test--update-note-fields-info
   '((noteId . 501) (modelName . "Basic")
@@ -824,7 +876,7 @@ in `scripts/emacs_anki_bridge.py', unchanged here on purpose."
                   ("canAddNotes" . "notes_can_add")
                   ("canAddNotesWithErrorDetail" . "notes_can_add")
                   ("storeMediaFile" . "media_write_file")
-                  ("addNotes" . "notes_create_batch")
+                  ("addNotes" . "note_create")
                   ("updateNoteFields" . "note_update")
                   ("findCards" . "browser_search")
                   ("cardsInfo" . "browser_card")))

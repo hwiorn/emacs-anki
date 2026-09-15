@@ -201,7 +201,7 @@ different-length ones still take the same shape of comparison."
     ("findNotes"                  "browser_search"     emacs-anki-connect--find-notes)
     ("findCards"                  "browser_search"     emacs-anki-connect--find-cards)
     ("addNote"                    "note_create"        emacs-anki-connect--add-note)
-    ("addNotes"                   "notes_create_batch" emacs-anki-connect--add-notes)
+    ("addNotes"                   "note_create"        emacs-anki-connect--add-notes)
     ("updateNoteFields"           "note_update"        emacs-anki-connect--update-note-fields)
     ("modelNames"                 "note_types_list"    emacs-anki-connect--model-names)
     ("modelFieldNames"            "note_type_fields"   emacs-anki-connect--model-field-names)
@@ -419,40 +419,33 @@ link, so the fields are taken as given and nothing is fetched."
 (defun emacs-anki-connect--add-notes (params)
   "Answer `addNotes' with one note id, or null for a failed one, per note.
 
-Each note is asked about through `notes_can_add' first -- one batched
-request, matching the check `addNote' now makes per note -- and only the
-notes it does not refuse are sent to `notes_create_batch'; a refused note
-becomes null without ever reaching the backend, the same way AnkiConnect's
-own `addNotes' answers null for a note whose `addNote' call raised, without
-this file re-deriving what upstream's `createNote' already checks.
-`notes_create_batch' is still asked with `continueOnError', so a note that
-fails for a reason `notes_can_add' does not check (a backend error on
-write) does not abort the rest of the batch either."
-  (let* ((notes (append (alist-get 'notes params) nil))
-         (final (make-vector (length notes) :null))
-         (checks (emacs-anki-connect--notes-can-add `((notes . ,notes))))
-         (survivors nil)
-         (original-indices nil))
-    (let ((index 0))
-      (dolist (note notes)
-        (when (alist-get 'canAdd (nth index checks))
-          (push note survivors)
-          (push index original-indices))
-        (setq index (1+ index))))
-    (setq survivors (nreverse survivors))
-    (setq original-indices (nreverse original-indices))
-    (when survivors
-      (let ((batch (emacs-anki--rpc
-                    "notes_create_batch"
-                    `((continueOnError . t)
-                      (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
-                                                 survivors)))))))
-        (dolist (row (alist-get 'results batch))
-          (let ((index (alist-get 'index row))
-                (note-id (alist-get 'noteId (alist-get 'result row))))
-            (when (and index note-id)
-              (aset final (nth index original-indices) note-id))))))
-    final))
+Each note is checked through `notes_can_add' and, when it survives,
+created through `note_create' immediately -- one note at a time, in the
+same order `addNotes' received them -- rather than checking the whole
+batch first and only then creating the survivors (the previous
+implementation here, and MAJOR-2 in round two review): checking every
+note against `notes_can_add' before any of them were written let two
+duplicates of each other in the same batch both pass the check, since
+neither was in the collection yet, and both got written.  AnkiConnect's
+own `addNotes' has the identical property for the identical reason: it
+calls `addNote' once per note, in order, so a note written earlier in
+the same batch is a real duplicate by the time an identical later one in
+the batch is checked.  A refused note becomes null without ever reaching
+`note_create', the same way AnkiConnect's own `addNotes' answers null
+for a note whose `addNote' call raised."
+  (let ((notes (append (alist-get 'notes params) nil)))
+    (vconcat
+     (mapcar
+      (lambda (note)
+        (let ((check (car (emacs-anki-connect--notes-can-add
+                           `((notes . ,(list note)))))))
+          (if (alist-get 'canAdd check)
+              (or (alist-get 'noteId
+                             (emacs-anki--rpc "note_create"
+                                              (emacs-anki-connect--note-payload note)))
+                  :null)
+            :null)))
+      notes))))
 
 (defun emacs-anki-connect--note-field-names (note-id)
   "Return NOTE-ID's own field names, as strings, from `notes_info'.
