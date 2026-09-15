@@ -104,7 +104,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   cross-card record. `v`/`V` uncover inside one card; option
   `emacs-anki-study-enhanced-cloze` hides every deletion on the front
   (`2ec5526` contract, `9f7d4d8` implementation; 9 tests, 4 mutations caught).
-- 🏗 **ABSORB-PALACE-CREATE** Org `palace` style creates the note type and one
+- ✅ **ABSORB-PALACE-CREATE** Org `palace` style creates the note type and one
   ordered locus note per child heading (`df2c28a`). Review 1 REQUEST CHANGES
   (push duplicated every locus; inherited note id/type; buffer refusals
   swallowed) fixed: palaces are created by `emacs-anki-org-sync-buffer` only,
