@@ -1145,9 +1145,17 @@ signal and reach the reader."
   "Return the sentence the collection has to say about TERM given ROWS.
 An empty ROWS is an answer rather than a failure: learning that a term is
 new is what tells a reader to make a note of it."
-  (if rows
-      (format "[IR] %d note(s) hold \"%s\"" (length rows) term)
-    (format "[IR] Not in the collection: \"%s\"" term)))
+  (if (null rows)
+      (format "[IR] Not in the collection: \"%s\"" term)
+    ;; ROWS are cards, and a note with two cards is still one note holding
+    ;; the term.  A page as long as the limit may not be the whole answer.
+    (let ((notes (length (delete-dups (mapcar (lambda (row) (alist-get 'noteId row))
+                                              rows)))))
+      (format "[IR] %s%d %s \"%s\""
+              (if (>= (length rows) emacs-anki-ir-lookup-limit) "at least " "")
+              notes
+              (if (= notes 1) "note holds" "notes hold")
+              term))))
 
 (defun emacs-anki-ir--lookup-render (term rows)
   "Show ROWS as the collection's answer about TERM, and return the buffer.

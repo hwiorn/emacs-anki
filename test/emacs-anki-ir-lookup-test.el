@@ -158,6 +158,39 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,0,0,0,2500,0,0,0,0
 
 ;;; reports-absence
 
+(ert-deftest emacs-anki-ir-lookup-test-counts-notes-not-cards ()
+  "The report counts notes, because `browser_search' answers cards.
+
+A note with a forward and a reverse card is one note holding the term; the
+report said two."
+  (let ((case-fold-search nil)
+        (emacs-anki-ir-lookup-limit 20))
+    (should (string-search
+             "1 note holds"
+             (emacs-anki-ir--lookup-report
+              "mitochondria"
+              '(((cardId . 1) (noteId . 10)) ((cardId . 2) (noteId . 10))))))
+    (should (string-search
+             "2 notes hold"
+             (emacs-anki-ir--lookup-report
+              "mitochondria"
+              '(((cardId . 1) (noteId . 10)) ((cardId . 2) (noteId . 11))))))))
+
+(ert-deftest emacs-anki-ir-lookup-test-says-when-the-list-was-cut-short ()
+  "A page as long as the limit may not be all of it, and the report says so.
+
+With three hundred matches and a limit of twenty it used to say twenty."
+  (let ((case-fold-search nil)
+        (emacs-anki-ir-lookup-limit 2))
+    (should (string-search
+             "at least"
+             (emacs-anki-ir--lookup-report
+              "cell" '(((cardId . 1) (noteId . 10)) ((cardId . 2) (noteId . 11))))))
+    (should-not (string-search
+                 "at least"
+                 (emacs-anki-ir--lookup-report
+                  "cell" '(((cardId . 1) (noteId . 10))))))))
+
 (ert-deftest emacs-anki-ir-lookup-test-reports-absence ()
   "A term no note holds is said to be absent, and the saying is the answer."
   (emacs-anki-ir-lookup-test--reading
