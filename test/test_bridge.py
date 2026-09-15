@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import base64
+import json
 import unittest
 import tempfile
 import os
+import subprocess
+import sys
 import threading
 import zlib
 
@@ -529,6 +532,11 @@ class BridgeBrowserCardTests(unittest.TestCase):
         self.assertTrue(result["marked"])
         self.assertTrue(result["leech"])
         self.assertIn("typedAnswerRequired", result)
+        # MINOR-6: a mutation removing this field from browser_card's
+        # return dict survived every other test in this class -- cardsInfo
+        # (emacs-anki-connect.el) reads it under the same key, and nothing
+        # else here asserted it was ever there.
+        self.assertEqual(result["queue"], 2)
 
     def test_queued_summary_includes_note_type_name(self):
         class _FakeQueuedEntry:
@@ -2315,6 +2323,22 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "path separators"):
             bridge.media_write_file({"name": "../evil.svg", "data": "x"})
 
+    def test_rejects_dot(self):
+        # MINOR-5: "." carries no path separator, so the separator check
+        # alone lets it through, and `deleteExisting`'s default
+        # `col.media.trash_files(["."])` would then act on the media
+        # directory itself rather than a file inside it.
+        bridge, _written, _trashed = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "\\."):
+            bridge.media_write_file({"name": ".", "data": "x"})
+
+    def test_rejects_dot_dot(self):
+        # Same as test_rejects_dot: ".." has no path separator either, and
+        # would name the media directory's parent.
+        bridge, _written, _trashed = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "\\.\\."):
+            bridge.media_write_file({"name": "..", "data": "x"})
+
     def test_rejects_invalid_base64(self):
         bridge, _written, _trashed = self._bridge_with_media()
         with self.assertRaisesRegex(ValueError, "base64"):
@@ -2370,6 +2394,162 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
 
         result = bridge.dispatch("media_write_file", {"name": "a.svg", "data": "x"})
         self.assertEqual(result["filename"], "a.svg")
+
+
+class BridgeLocaleRegressionInteropTests(unittest.TestCase):
+    """MAJOR-3: the bridge's collection language must not follow $LANG.
+
+    `_ensure_lang_initialized` used to call
+    `anki.lang.set_lang(anki.lang.get_def_lang()[1])`, and `get_def_lang()`
+    with no argument reads the process locale (`LC_ALL`/`LANG`).  Under a
+    Japanese locale that translated the bridge's own default deck name
+    ("Default" -> "デフォルト"), its stock note type names (`col.models
+    .by_name("Basic")` answered `None`), and every error message -- and
+    Yomitan is configured for the literal English names, so it could not
+    add a card to a fresh collection running under that locale.  Each test
+    here runs the bridge in a real subprocess -- module-level `anki.lang`
+    state cannot be reset between tests in this same process -- under an
+    explicit environment and compares it against an `en_US` run.
+
+    Skipped unless the bundled Anki package this project ships under
+    `refs/` is importable; see the class docstring on
+    `BridgeRealCollectionDuplicateCheckInteropTests` for why these are
+    interop tests rather than using a fake collection.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import anki  # noqa: F401
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def _probe(self, lang, extra_env=None):
+        """Run a fresh bridge, under LANG, and return its probe facts.
+
+        A brand-new temporary collection is created inside the
+        subprocess, so what comes back reflects only what the collection
+        looks like right after `_col_obj()` first opens it -- the same
+        moment `_ensure_lang_initialized` runs.
+        """
+        script = (
+            "import sys, os, tempfile, json\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import scripts.emacs_anki_bridge as eb\n"
+            "tmpdir = tempfile.mkdtemp()\n"
+            "bridge = eb.Bridge.__new__(eb.Bridge)\n"
+            "bridge.collection_path = os.path.join(tmpdir, 'collection.anki2')\n"
+            "bridge._col = None\n"
+            "col = bridge._col_obj()\n"
+            "deck_names = sorted(d.name for d in col.decks.all_names_and_ids())\n"
+            "model_names = sorted(m.name for m in col.models.all_names_and_ids())\n"
+            "try:\n"
+            "    col.get_note(999999)\n"
+            "    not_found = None\n"
+            "except Exception as exc:\n"
+            "    not_found = str(exc)\n"
+            "print(json.dumps({\n"
+            "    'deck_names': deck_names,\n"
+            "    'model_names': model_names,\n"
+            "    'not_found': not_found,\n"
+            "    'basic_present': col.models.by_name('Basic') is not None,\n"
+            "}))\n"
+            "bridge.close()\n"
+        )
+        env = dict(os.environ)
+        env.pop("LC_ALL", None)
+        env.pop("LANGUAGE", None)
+        env["LANG"] = lang
+        env["LC_ALL"] = lang
+        if extra_env:
+            env.update(extra_env)
+        result = subprocess.run(
+            [sys.executable, "-c", script, self.repo_root],
+            cwd=self.repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"probe under LANG={lang} failed:\n{result.stderr}",
+        )
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_default_deck_and_model_names_do_not_follow_the_locale(self):
+        en = self._probe("en_US.UTF-8")
+        ja = self._probe("ja_JP.UTF-8")
+        self.assertEqual(en["deck_names"], ja["deck_names"])
+        self.assertEqual(en["model_names"], ja["model_names"])
+        self.assertIn("Default", en["deck_names"])
+        self.assertTrue(ja["basic_present"])
+
+    def test_a_not_found_error_message_does_not_follow_the_locale(self):
+        en = self._probe("en_US.UTF-8")
+        ja = self._probe("ja_JP.UTF-8")
+        self.assertEqual(en["not_found"], ja["not_found"])
+
+
+class BridgeErrorSanitizationInteropTests(unittest.TestCase):
+    """MINOR-4: an RPC error must not leak a Python traceback or a path.
+
+    `main()`'s dispatch loop used to answer `error: traceback.format_exc()`
+    for any exception -- every frame's `File "<absolute path>", line N, in
+    <function>` included -- exposing this machine's own directory layout
+    to whatever called the endpoint (an AnkiConnect action's error text is
+    shown to the person using the dictionary extension) and burying the
+    actual message under stack-frame noise. Runs the bridge as its own
+    subprocess and sends one line over its stdin, the same way
+    `emacs-anki-start' does.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import anki  # noqa: F401
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cls.bridge_script = os.path.join(
+            cls.repo_root, "scripts", "emacs_anki_bridge.py"
+        )
+
+    def test_a_note_create_failure_answers_only_its_own_message(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        env = dict(os.environ)
+        env["EMACS_ANKI_COLLECTION_PATH"] = os.path.join(
+            tmpdir.name, "collection.anki2"
+        )
+        request = json.dumps(
+            {
+                "id": 1,
+                "api": "note_create",
+                "args": {
+                    "noteType": "Basic",
+                    "deck": "Default",
+                    "fields": {"NoSuchField": "x"},
+                },
+            }
+        )
+        result = subprocess.run(
+            [sys.executable, self.bridge_script],
+            input=request + "\n",
+            cwd=self.repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        response = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertFalse(response["ok"])
+        self.assertNotIn("Traceback", response["error"])
+        self.assertNotIn(self.repo_root, response["error"])
+        self.assertNotIn(".py", response["error"])
+        self.assertIn("Unknown fields for note type", response["error"])
 
 
 if __name__ == "__main__":

@@ -231,6 +231,44 @@ answer -- which is what the endpoint did before, extensions included."
         (should (equal (nth 0 reply) 200))
         (should (string-search "Default" (nth 2 reply)))))))
 
+(ert-deftest emacs-anki-connect-security-test-multi-checks-each-sub-actions-own-key ()
+  "A `multi' sub-action's own `key' is checked, not the outer request's.
+
+MINOR-6: a mutation making every sub-action answer as if no key were
+configured, regardless of what it actually named, survived every other
+test here -- `multi's own docstring already claims each sub-action's
+`key' (not the outer request's) is what its own key check consults,
+but nothing exercised a sub-action naming the wrong one.  With a key
+configured, the outer `multi' request itself must still carry it (the
+outer request is checked once, before `multi' ever runs -- see
+`emacs-anki-connect--answer'), but a sub-action naming none, or the
+wrong one, must be refused for that slot alone, not silently admitted."
+  (let ((emacs-anki-connect-api-key "s3cret"))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--post
+                    port (concat "{\"action\":\"multi\",\"version\":6,\"key\":\"s3cret\","
+                                 "\"params\":{\"actions\":["
+                                 "{\"action\":\"deckNames\",\"version\":6},"
+                                 "{\"action\":\"deckNames\",\"version\":6,\"key\":\"s3cret\"}"
+                                 "]}}"))))
+        (should (equal (nth 0 reply) 200))
+        (let* ((body (json-parse-string (nth 2 reply) :array-type 'array
+                                        :object-type 'alist :null-object nil
+                                        :false-object nil))
+               (result (alist-get 'result body))
+               (first (aref result 0))
+               (second (aref result 1)))
+          ;; The first sub-action named no key: refused, its own error --
+          ;; each sub-reply is itself enveloped, since it named version 6.
+          (should (null (alist-get 'result first)))
+          (should (string-search "api key" (downcase (alist-get 'error first))))
+          ;; The second named the real key: served.
+          (should (equal (alist-get 'result second) ["Default"]))
+          (should (null (alist-get 'error second))))
+        (should (equal (length (seq-filter (lambda (w) (equal (car w) "deck_tree_flat"))
+                                           writes))
+                       1))))))
+
 ;;; an-empty-key-counts-as-none
 
 (ert-deftest emacs-anki-connect-security-test-an-empty-key-does-not-require-itself ()
@@ -302,6 +340,21 @@ Python quirk of `\"\" != None' also being true."
   (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cre"))
   (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cretx"))
   (should-not (emacs-anki-connect--constant-time-string-equal-p "" "x")))
+
+(ert-deftest emacs-anki-connect-security-test-constant-time-compare-length-term-alone-catches-a-common-prefix ()
+  "The length XOR itself, not just the byte loop, must reject a mismatch.
+
+MINOR-6: a mutation dropping `(logxor alen blen)' -- starting `diff' at
+a plain `0' instead -- survived every other test here.  A shorter
+string that is an exact prefix of the longer one, differing only past
+its own length, is the one case where the byte loop alone cannot tell
+them apart: for every index past the shorter string's end, this
+function reads 0 for its side, and 0 also happens to be what
+`aref'-ing a NUL byte at that same index on the longer side would
+read, if that byte is exactly one embedded NUL -- 0 XOR 0 leaves `diff'
+untouched, so only the length term rejects it."
+  (should-not (emacs-anki-connect--constant-time-string-equal-p
+              "secret" (concat "secret" "\0"))))
 
 ;;; limits-concurrent-connections
 
@@ -446,6 +499,157 @@ times its clients out after ten seconds."
           (when (process-live-p proc) (delete-process proc)))))))
 
 ;;; reports-every-write
+
+;;; the-receive-loop-does-not-do-quadratic-work-and-the-idle-timer-extends
+
+(ert-deftest emacs-anki-connect-security-test-parses-headers-only-once-across-many-chunks ()
+  "Headers are parsed once, however many chunks the request arrives in.
+
+MAJOR-1: the old receive loop re-ran `string-match' for the header
+terminator, and re-derived Content-Length/Origin/method from scratch,
+on every single chunk -- O(n) work on the whole buffer so far, on every
+one of O(n) chunks. This pins the fix structurally: however many chunks
+a request is split into, `emacs-anki-connect--content-length' -- called
+exactly once per request by the header-parsing path -- runs exactly
+once, not once per chunk."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) '(((fullname . "Default")))))
+              ((symbol-function 'emacs-anki-connect--content-length)
+               (let ((orig (symbol-function 'emacs-anki-connect--content-length)))
+                 (lambda (&rest args)
+                   (setq calls (1+ calls))
+                   (apply orig args)))))
+      (emacs-anki-connect-security-test--with-shim writes
+        (let* ((body "{\"action\":\"deckNames\",\"version\":6}")
+               (document (concat "POST / HTTP/1.1\r\n"
+                                 (format "Host: 127.0.0.1:%d\r\n" port)
+                                 (format "Content-Length: %d\r\n" (length body))
+                                 "\r\n" body))
+               (reply "") (closed nil)
+               (proc (make-network-process
+                      :name "emacs-anki-connect-chunked-client"
+                      :host "127.0.0.1" :service port :family 'ipv4
+                      :coding 'binary :noquery t
+                      :filter (lambda (_p chunk) (setq reply (concat reply chunk)))
+                      :sentinel (lambda (_p _e) (setq closed t))))
+               (deadline (+ (float-time) 5.0)))
+          (unwind-protect
+              (progn
+                ;; One byte per `process-send-string', each pumped through
+                ;; before the next: as many chunks as the request has
+                ;; bytes, split right across the header/body boundary too.
+                (dotimes (i (length document))
+                  (process-send-string proc (substring document i (1+ i)))
+                  (accept-process-output nil 0.001))
+                (while (and (not closed) (< (float-time) deadline))
+                  (accept-process-output proc 0.05))
+                (should (string-search "200" reply))
+                (should (= calls 1)))
+            (when (process-live-p proc) (delete-process proc))))))))
+
+(ert-deftest emacs-anki-connect-security-test-answers-an-8mib-body-delivered-slower-than-the-idle-window ()
+  "A large body paced slower than the idle window still gets answered.
+
+MAJOR-1: the idle timer used to start once, at connection accept, and
+never move -- so a transfer taking longer than
+`emacs-anki-connect-idle-seconds' in total was killed partway through
+regardless of whether bytes kept arriving.  8 MiB, in 512 KiB pieces
+paced past a short idle window, reproduces review's exact finding
+(storeMediaFile resetting instead of answering); each piece resets the
+idle timer here, so the connection survives."
+  (let ((emacs-anki-connect-idle-seconds 1.0))
+    (emacs-anki-connect-security-test--with-shim writes
+      ;; `--with-shim' already stubs `emacs-anki-backend-supports-p' and
+      ;; `emacs-anki--rpc' for the actions the other tests in this file
+      ;; need; nested here (innermost wins), this extends `emacs-anki--rpc'
+      ;; with `media_write_file' for `storeMediaFile', which none of them
+      ;; use.
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api &rest _)
+                   (pcase api
+                     ("notes_can_add" (list '((canAdd . t) (error . nil))))
+                     ("media_write_file" '((filename . "shot.png")))
+                     (_ (error "Unexpected API %s" api))))))
+        (let* ((payload (make-string (* 8 1024 1024) ?a))
+               (body (concat "{\"action\":\"storeMediaFile\",\"version\":6,"
+                             "\"params\":{\"filename\":\"shot.png\",\"data\":\""
+                             payload "\"}}"))
+               (document (concat "POST / HTTP/1.1\r\n"
+                                 (format "Host: 127.0.0.1:%d\r\n" port)
+                                 (format "Content-Length: %d\r\n" (length body))
+                                 "\r\n" body))
+               (total (length document))
+               (chunk-size (* 512 1024))
+               (reply "") (closed nil)
+               (proc (make-network-process
+                      :name "emacs-anki-connect-slow-client"
+                      :host "127.0.0.1" :service port :family 'ipv4
+                      :coding 'binary :noquery t
+                      :filter (lambda (_p chunk) (setq reply (concat reply chunk)))
+                      :sentinel (lambda (_p _e) (setq closed t))))
+               (deadline (+ (float-time) 30.0))
+               (started (float-time)))
+          (unwind-protect
+              (progn
+                (let ((offset 0))
+                  (while (< offset total)
+                    (let ((end (min total (+ offset chunk-size))))
+                      (process-send-string proc (substring document offset end))
+                      (setq offset end))
+                    ;; Paced past `emacs-anki-connect-idle-seconds' in total
+                    ;; (16 pieces x >=0.15s real elapsed > 1.0s), so only a
+                    ;; timer that extends on each piece's arrival keeps this
+                    ;; alive.  `accept-process-output' alone does not
+                    ;; guarantee it waits its full SECONDS argument -- it
+                    ;; returns as soon as any process event is handled, not
+                    ;; only this one's -- so the wait is re-run until that
+                    ;; much real time has actually passed.
+                    (let ((until (+ (float-time) 0.15)))
+                      (while (< (float-time) until)
+                        (accept-process-output nil 0.02)))))
+                (while (and (not closed)
+                            (not (string-match "\r\n\r\n" reply))
+                            (< (float-time) deadline))
+                  (accept-process-output proc 0.05))
+                (should (string-search "200" reply))
+                (should (string-search "shot.png" reply))
+                (message "MAJOR-1: 8 MiB delivered+answered in %.2fs"
+                         (- (float-time) started)))
+            (when (process-live-p proc) (delete-process proc))))))))
+
+(ert-deftest emacs-anki-connect-security-test-closes-past-the-absolute-request-time-cap-despite-progress ()
+  "Continuous small progress does not exempt a connection from the absolute cap.
+
+MAJOR-1's fix extends the idle timer on every byte, which by itself
+would let a connection that never quite goes idle stay open forever;
+`emacs-anki-connect-max-request-seconds' bounds the total regardless."
+  (let ((emacs-anki-connect-idle-seconds 5.0)
+        (emacs-anki-connect-max-request-seconds 0.6))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let* ((closed nil)
+             (proc (make-network-process
+                    :name "emacs-anki-connect-trickle-client"
+                    :host "127.0.0.1" :service port :family 'ipv4
+                    :coding 'binary :noquery t
+                    :sentinel (lambda (_p _e) (setq closed t))))
+             (deadline (+ (float-time) 5.0))
+             (started (float-time)))
+        (unwind-protect
+            (progn
+              (process-send-string proc "POST / HTTP/1.1\r\n")
+              ;; Never idle for as long as `emacs-anki-connect-idle-seconds'
+              ;; (5s): one byte every 0.1s, well inside that window, for
+              ;; longer than `emacs-anki-connect-max-request-seconds' (0.6s).
+              (while (and (not closed) (< (float-time) deadline))
+                (process-send-string proc "x")
+                (accept-process-output nil 0.1))
+              (should closed)
+              (should (> (- (float-time) started) 0.5))
+              (should (< (- (float-time) started) 3.0)))
+          (when (process-live-p proc) (delete-process proc)))))))
 
 (ert-deftest emacs-anki-connect-security-test-reports-every-write ()
   "Adding a note through the endpoint tells the user where it went."

@@ -374,6 +374,92 @@ back to the parent so "built but unreachable" could be checked in one place.
   crash/quirk directly against the bundled Anki package rather than a
   fake standing in for it (C2, the Cloze `canAdd` case, `all_names`'
   deprecation warning).
+- ✅ **CONNECT-YOMITAN-1-REMEDIATION-2** Round 2 review (2026-09-15) REQUEST
+  CHANGES, all findings fixed via TDD, one commit per finding, on top of the
+  state above. `docs/specs/2026-09-15-connect-yomitan-design.md` has a full
+  "Round 2 remediation" section; `docs/requirements/2026-09-15-connect-
+  yomitan.allium` has a matching addendum.
+  MAJOR-1 `b0edcba`: the receive loop rebuilt the whole request with
+  `(concat input chunk)` on every chunk — O(n) copy work on every one of
+  O(n) chunks a large body is split into — and re-parsed headers from
+  scratch each time; the "idle" timer was set once at connection accept and
+  never moved, so any transfer longer in total than `emacs-anki-connect-
+  idle-seconds` was killed regardless of progress. Measured before the fix
+  (reviewer's own `probe.py`): a 4 MiB `storeMediaFile` body took 7.3s,
+  8/16/24 MiB reset with no reply — the documented 32 MiB limit was never
+  reachable. Rewritten around a unibyte accumulator buffer (`insert`, not
+  `concat`); headers parsed and cached exactly once
+  (`emacs-anki-connect--parse-head`); the idle timer now extends on every
+  chunk (`emacs-anki-connect--reset-idle-timer`), and a new
+  `emacs-anki-connect-max-request-seconds` (180s default) bounds one
+  connection's total lifetime regardless of progress. Measured after, real
+  bridge + real collection: 1 MiB 0.41s, 4 MiB 1.49s, 8 MiB 2.93s, 16 MiB
+  5.78s, 24 MiB 8.54s (linear); 32 MiB+1 still 413 immediately.
+  MAJOR-2 `db6a610`: `addNotes` checked the whole batch against
+  `notes_can_add` before creating any of it, so two duplicates of each
+  other in the same batch both passed (neither was in the collection yet)
+  and both got written. Now checks and creates one note at a time, via
+  `note_create` directly, matching AnkiConnect's own per-note `addNote`
+  loop; confirmed end to end through Yomitan's own `addNotes` client call
+  submitting two identical notes in one batch (first created, second null).
+  MAJOR-3 `6ca1f30`: `_ensure_lang_initialized` called `anki.lang.set_lang
+  (anki.lang.get_def_lang()[1])`, which reads the process locale — under
+  `ja_JP` this translated the bridge's default deck name, its stock note
+  type names (`Basic` then not found), and every error message, breaking
+  every caller written against the English names. Pinned to `set_lang
+  ("en")`; regression test compares a fresh collection's default names and
+  a not-found error's text between `en_US` and `ja_JP` runs (subprocess,
+  since `anki.lang` state is module-global). A deck-scoped-duplicate
+  end-to-end scenario (the exact `field_checksum` → `strip_html_media` →
+  `anki.lang.current_i18n` path both this and round 1's C2 crashed on) was
+  added against a real bridge subprocess.
+  MINOR-1 `07d2ba7` `c34e8c6`: a non-integer `version` (including JSON
+  `null`, found re-running `probe.py` after the first fix — `alist-get`'s
+  default does not cover a key present with a `nil` value) let the action
+  run before `emacs-anki-connect--envelope-p` crashed on it afterward; now
+  validated (`emacs-anki-connect--invalid-version-p`, `assq`-based) before
+  `--serve` runs anything.
+  MINOR-2 `5416658`: `cardsInfo` caught every error per card as `{}`,
+  matching AnkiConnect's own `cardsInfo` only for a `NotFoundError`; a
+  string `cards` param (`"12"`) iterated as character codes 49/50 in Emacs
+  Lisp. Now distinguishes not-found (matched by the bundled package's own
+  wording) from a real error, and validates `cards` is an array.
+  MINOR-3 `a907a50`: `multi`'s `actions` had the same string-iterates-as-
+  character-codes gap, and no count bound (Emacs is single-threaded). Added
+  `emacs-anki-connect-multi-max-actions` (1000 default) and array
+  validation.
+  MINOR-4 `cb248d0`: `notes_can_add`'s case-insensitive field matching and
+  `note_create`'s exact-case check disagreed, so a note the precheck
+  allowed for field-name casing alone could still fail creation — fixed via
+  `emacs-anki-connect--normalize-note-fields`. The bridge's dispatch loop
+  answered every error as a full Python traceback with absolute paths —
+  now only the exception's own message, traceback still to stderr. A
+  non-object element in `addNotes`' `notes` array escaped the whole
+  function as `wrong-type-argument` — now `null` for just that slot.
+  MINOR-5 `4393158`: `storeMediaFile`/`media_write_file` accepted `.` and
+  `..` as a filename (neither carries a path separator); rejected on both
+  the Lisp and Python sides.
+  MINOR-6 `703a23f`: mutation testing (adapted from the reviewer's script)
+  found four survivors — `browser_card`'s bridge `queue` field, `multi`'s
+  per-sub-action key check, the constant-time compare's length term, and
+  (found while writing this round's own MAJOR-1 test) the idle-timer
+  reset's real gap in that same new test's pacing — each now has a test
+  that kills it. A "constant-time compare replaced with plain `equal`"
+  mutation still survives, undocumented as anything but a known limit: no
+  behavioral test can catch a timing-only difference. The end-to-end
+  test's Anki path was hardcoded to one machine's home directory; now
+  computed from the project root, falling back to the main checkout via
+  the repository's own worktree-aware common-dir lookup. Three more
+  end-to-end scenarios added: `version:2` (what Yomitan actually sends),
+  `multi`, and the deck-scoped duplicate check.
+  Verification: full ERT (`test/*-test.el`, 45 files) 1141/1141 as expected
+  (0 unexpected, 15 skipped, unchanged); bridge suite 124/124 under both
+  `LANG=en_US.UTF-8` and `LANG=ja_JP.utf8`; byte-compile clean, warnings as
+  errors; reviewer's own `probe.py` (version/multi/key/big/cards) and the
+  Yomitan `sim.js` simulation (via `bun`, against a real seeded collection)
+  both re-run clean against the fixed code — `sim.js`'s two remaining
+  "FAIL" lines are its own explicitly-expected-to-throw cases
+  (disallowed-duplicate `addNote`, `sync`), not bugs.
 - ✅ **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
   word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
   (every mask zero-size), merge ignores distance, overlaps dropped instead of

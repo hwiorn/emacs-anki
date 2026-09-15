@@ -172,3 +172,170 @@ review finding M3).
 .basename(name) != name`, already how `media_write_batch` and
 `media_export` guard filenames) and on an embedded NUL, before it reaches
 `col.media.write_data`.
+
+## Round 2 remediation (review 2026-09-15, second pass)
+
+Everything above describes the shape this endpoint answers in; this
+section records what changed to make the size limit above actually
+reachable, and everything else the second review round found.
+
+**MAJOR-1, the receive loop and the idle timer.** The claim just above
+-- that 32 MiB is reachable -- was false as written: the receive loop
+rebuilt the whole request with `(concat input chunk)` on every chunk (a
+fresh copy of everything received so far, on every one of the many
+chunks a large body is split into), and the header-terminator search
+and Content-Length/Origin/method derivation all re-ran from scratch on
+every chunk too. Measured against the pre-fix code with the reviewer's
+own `probe.py`: a 4 MiB `storeMediaFile` body took 7.3 seconds, and
+8/16/24 MiB reset the connection with no reply at all. Separately, the
+"idle" timer was set once at connection accept and never moved, so
+*any* transfer -- not just a slow one -- taking longer in total than
+`emacs-anki-connect-idle-seconds` (10s default) was killed partway
+through.
+
+Rewritten around a unibyte accumulator buffer (`insert` does not copy
+what is already there, unlike `concat`) instead of a growing string:
+`emacs-anki-connect--find-header-end` resumes searching from where it
+left off instead of rescanning from the start, and
+`emacs-anki-connect--parse-head` parses and caches Content-Length,
+Origin (and whether it is allowed), and the method exactly once, the
+first time the full header block is available. The idle timer is now
+reset on every chunk that arrives (true progress), via
+`emacs-anki-connect--reset-idle-timer`; a new option,
+`emacs-anki-connect-max-request-seconds` (180s default), bounds one
+connection's total lifetime regardless of how often it keeps
+progressing, so a connection trickling in one byte just before each
+idle timeout still cannot hold the endpoint open forever.
+
+Measured against the fix, through the real bridge and a real
+collection (`probe.py big`, not a faked backend): 1 MiB 0.41s, 4 MiB
+1.49s, 8 MiB 2.93s, 16 MiB 5.78s, 24 MiB 8.54s -- roughly linear, and
+every size answers. The 32 MiB default limit itself is unchanged; a
+request past it is still refused with 413 immediately, confirmed at the
+exact boundary.
+
+**MAJOR-2, `addNotes` checks and creates one note at a time.**
+`addNotes` used to check every note in a batch against `notes_can_add`
+before creating any of them, so two duplicates of each other in the
+same batch both passed the check (neither was in the collection yet)
+and both got written -- AnkiConnect's own `addNotes` does not have this
+gap, because it calls `addNote` once per note, in order, so a note
+written earlier in the same batch is a real duplicate by the time an
+identical later one is checked. `emacs-anki-connect--add-notes` now
+does the same: check, then create, one note at a time, using
+`note_create` directly (not `notes_create_batch`, which keeps its
+existing behaviour and its other callers -- `emacs-anki-image-
+occlusion.el`, `emacs-anki.el` -- unchanged). Confirmed end to end
+through Yomitan's own `addNotes` client call
+(`ext/js/comm/anki-connect.js`) submitting two identical notes in one
+batch: the first is created, the second answers `null`.
+
+**MAJOR-3, the bridge's language is pinned to English.**
+`_ensure_lang_initialized` (added for round 1's C2) called
+`anki.lang.set_lang(anki.lang.get_def_lang()[1])`, and `get_def_lang()`
+with no argument reads the process locale (`LC_ALL`/`LANG`). Under a
+Japanese locale this translated the bridge's own default deck name
+("Default" -> "デフォルト"), its stock note type names
+(`col.models.by_name("Basic")` then answered `None`), and every error
+message -- while every RPC and every caller of this endpoint is written
+against the English names and text, so the endpoint could not add a
+card to a fresh collection running under that locale at all. Fixed by
+calling `set_lang("en")` explicitly instead of the system default; a
+subprocess-based regression test compares a fresh collection's default
+deck/model names and a not-found error's text between `en_US` and
+`ja_JP` runs (module-level `anki.lang` state cannot be reset between
+tests in one process, hence the subprocess). The end-to-end test suite
+also gained a deck-scoped-duplicate scenario through a real bridge
+subprocess -- the exact code path (`anki.utils.field_checksum` ->
+`strip_html_media` -> `anki.lang.current_i18n`) both this and round
+one's C2 crashed on.
+
+**MINOR-1, a non-integer `version` is refused before the action runs.**
+`emacs-anki-connect--envelope-p`'s `(> (alist-get 'version request 4)
+4)` signalled `wrong-type-argument` for a non-integer `version`, but
+only *after* `emacs-anki-connect--serve` had already run the action --
+matching AnkiConnect's own request schema, which validates the whole
+request (`version` typed as `integer` when present) before its handler,
+which performs the write, ever runs. `emacs-anki-connect--invalid-
+version-p` now runs first. A residual case -- `version` present as JSON
+`null`, which `alist-get`'s default does not cover (a key present with
+a `nil' value still reads back `nil', not the default) -- surfaced only
+when re-running `probe.py` after the first fix, and was closed the same
+way, using `assq` for presence instead.
+
+**MINOR-2, `cardsInfo` distinguishes not-found from a real error, and
+validates its `cards` param.** `cardsInfo` caught every error per card
+and answered `{}`, matching AnkiConnect's own `cardsInfo` only for a
+`NotFoundError` (`except NotFoundError:` in `FooSoft/anki-connect
+@1f7fc80`) -- catching everything hid a genuine backend problem behind
+what looked like a successful, empty answer. `emacs-anki-connect--card-
+not-found-error-p` now matches only the bundled `anki` package's own
+`NotFoundError` wording for a missing card; anything else re-signals.
+Separately, `(append (alist-get 'cards params) nil)` on a string
+`cards` value (`"cards":"12"`, malformed input) iterates its character
+codes as if each were a card id, in Emacs Lisp; `cards` is now validated
+to be an array (or absent) first. No lighter existing RPC answers only
+`cardId`/`note`/`queue`/`flags` than `browser_card`'s full per-card
+render, so `cardsInfo` on many ids remains as expensive as opening each
+one in the browser individually -- a purpose-built lighter RPC would be
+a new backend surface, out of scope here, documented rather than built.
+
+**MINOR-3, `multi`'s `actions` is validated and capped.** Same string-
+iterates-as-character-codes class of bug as `cardsInfo`'s `cards`, plus
+no bound on how many actions one request could name -- Emacs is
+single-threaded, so running an unbounded number of them blocks whatever
+else it is doing for as long as that takes. A new option,
+`emacs-anki-connect-multi-max-actions` (1000 default), bounds it;
+`actions` must be an array or absent.
+
+**MINOR-4, three related gaps.** (1) `notes_can_add`'s field-name
+matching is case-insensitive (ported from AnkiConnect's own
+`createNote`), but `note_create`'s own field-name check is exact-case,
+so a note the precheck allowed for a field name that only matched
+case-insensitively still failed creation; `emacs-anki-connect--
+normalize-note-fields` now resolves the model's real field names via
+`note_type_fields` and remaps onto them before `note_create` ever sees
+the note, falling back to the fields unchanged if that lookup itself
+fails. (2) The bridge's stdin/stdout dispatch loop answered every
+exception's `error` as `traceback.format_exc()` -- every stack frame's
+absolute file path on this machine, shown to whoever called the
+endpoint -- now logs the full traceback to stderr and answers only the
+exception's own message. (3) `addNotes` let a non-object element in its
+`notes` array escape `emacs-anki-connect--add-notes` entirely (`alist-
+get` signalling `wrong-type-argument`) and refuse the whole batch;
+each note's check-and-create is now wrapped in its own `condition-
+case`, answering `null` for only that element.
+
+**MINOR-5, `storeMediaFile` rejects `.` and `..`.** Neither carries a
+path separator, so the existing guard let both through; `.` would name
+the media directory itself and `..` its parent, and
+`media_write_file`'s default `deleteExisting=True` calls
+`col.media.trash_files([name])` on whatever name is given. Rejected
+explicitly on both `lisp/emacs-anki-connect.el` and
+`scripts/emacs_anki_bridge.py`'s `media_write_file` (defense in depth).
+
+**MINOR-6, mutation-testing survivors and the end-to-end test's path.**
+Four mutations (adapted from the reviewer's own script) survived the
+test suite as it stood after the fixes above: `browser_card`'s bridge
+`queue` field had no assertion anywhere; `multi`'s per-sub-action key
+check had no test naming a sub-action with the wrong key while the
+outer request's was correct; the constant-time compare's length term
+(`(logxor alen blen)`) had no test isolating its own contribution
+(every existing different-length case also differed within the
+compared bytes); and the idle-timer reset itself (MAJOR-1, this same
+round) had a test whose pacing relied on `accept-process-output`'s
+`SECONDS` argument as a guaranteed minimum wait, which it is not. All
+four now have tests that kill the corresponding mutation. A
+"replace the constant-time compare with plain `equal`" mutation still
+survives and is not fixed: no *behavioral* test can catch it, since
+`equal` and the constant-time compare answer the identical boolean for
+every input, differing only in a timing side channel. The end-to-end
+test's bundled-Anki path was hardcoded to one machine's home directory;
+`emacs-anki-connect-test--anki-root` now computes it from the project
+root this file loads from, falling back to the main checkout's root
+(found through the repository's own worktree-aware common-dir lookup)
+since a worktree does not carry its own copy of `refs/anki-linux`.
+Three more end-to-end scenarios were added through the same real
+bridge subprocess: `version:2` (bare reply, what Yomitan actually
+sends), `multi`, and the deck-scoped duplicate check described under
+MAJOR-3 above.

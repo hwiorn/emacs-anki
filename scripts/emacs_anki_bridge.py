@@ -332,9 +332,21 @@ class Bridge:
         the first duplicate check needing a checksum (`duplicateScope`
         `"deck"`, or `checkAllModels`) crashed with `AttributeError:
         'NoneType' object has no attribute 'strip_html'`.
+
+        Always "en", not `anki.lang.get_def_lang()`'s own answer: that
+        reads the process locale (`LC_ALL`/`LANG`), and under a
+        non-English one it translated the collection's own default deck
+        name ("Default" -> "デフォルト" under `ja_JP`), its stock note
+        type names (`col.models.by_name("Basic")` then answered `None`),
+        and every error message this bridge raises -- while every RPC and
+        every caller of this endpoint, Yomitan included, is written
+        against the English names and text.  This bridge has never had a
+        way to configure a language of its own, so English is what it
+        must keep answering in regardless of the host process's own
+        locale.
         """
         if _anki_lang is not None and _anki_lang.current_i18n is None:
-            _anki_lang.set_lang(_anki_lang.get_def_lang()[1])
+            _anki_lang.set_lang("en")
 
     def _col_obj(self):
         if self._col is None:
@@ -1989,6 +2001,13 @@ class Bridge:
             raise ValueError("name is required")
         if os.path.basename(name) != name or "\x00" in name:
             raise ValueError(f"filename must not include path separators: {name}")
+        if name in (".", ".."):
+            # Neither carries a path separator, so the check above lets
+            # both through; `.` would name the media directory itself and
+            # `..` its parent, and `deleteExisting`'s default
+            # `col.media.trash_files([name])` would then act on one of
+            # those instead of a file inside the media directory.
+            raise ValueError(f"filename must not be . or ..: {name}")
 
         data = args.get("data")
         # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
@@ -2447,12 +2466,20 @@ def main() -> int:
 
                 result = _dispatch_safely(bridge, api, args)
                 _json_response({"id": req_id, "ok": True, "result": result})
-            except Exception:
+            except Exception as exc:
+                # The full traceback -- every frame's absolute file path
+                # included -- goes to stderr for whoever is debugging this
+                # process (Emacs keeps the bridge's stderr in its own
+                # buffer); only the exception's own message is answered
+                # over the wire, since an RPC caller sees this text
+                # directly (an AnkiConnect action's error is shown to the
+                # person using the dictionary extension it came from).
+                traceback.print_exc(file=sys.stderr)
                 _json_response(
                     {
                         "id": req_id,
                         "ok": False,
-                        "error": traceback.format_exc(),
+                        "error": str(exc) or exc.__class__.__name__,
                     }
                 )
     finally:

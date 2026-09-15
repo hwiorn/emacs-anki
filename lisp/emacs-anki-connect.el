@@ -143,10 +143,29 @@ only for a caller that needs to attach something larger still."
   :group 'emacs-anki-connect)
 
 (defcustom emacs-anki-connect-idle-seconds 10
-  "Seconds a connection may stay open without completing a request.
+  "Seconds a connection may go without sending any more of its request.
 
-AnkiConnect uses ten.  A connection that sends part of a request and goes
-quiet is closed when this runs out, so idle sockets cannot pile up."
+AnkiConnect uses ten.  Every byte received resets this: a connection
+that sends part of a request and then goes quiet -- rather than merely
+slowly -- is closed once this many seconds pass with nothing more
+arriving.  See `emacs-anki-connect-max-request-seconds' for the
+separate, absolute cap on a request that keeps trickling in forever
+without ever quite going idle."
+  :type 'number
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-max-request-seconds 180
+  "Most seconds one connection may take to send a whole request, in total.
+
+Independent of `emacs-anki-connect-idle-seconds', which resets on every
+byte received: without this, a connection sending one byte just before
+each idle timeout would never be closed at all, no matter how long it
+took.  180 seconds is well above how long even a slow local transfer of
+`emacs-anki-connect-max-request-bytes' (32 MiB by default) should
+reasonably take -- at a conservative 256 KiB/s that is 128 seconds --
+while still being a bound rather than none.  A connection open longer
+than this, whether or not it is still making token progress, is closed
+without an answer, the same as one that has gone idle."
   :type 'number
   :group 'emacs-anki-connect)
 
@@ -157,6 +176,20 @@ AnkiConnect does not bound this, but an editor that keeps accepting while
 sockets pile up eventually runs out of descriptors for its own work.  A
 connection past this limit is refused with 503 and closed at once, rather
 than accepted and left to wait."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-multi-max-actions 1000
+  "Most actions a single `multi' request may name.
+
+AnkiConnect itself does not bound this, but Emacs is single-threaded: a
+`multi' naming an unbounded number of actions blocks whatever else Emacs
+is doing for as long as running every one of them takes, and each is a
+full request in its own right (including, potentially, another `multi').
+1000 is generous headroom above what a dictionary popup's own batched
+lookups (Yomitan's real caller of `multi') ever names in one call, while
+still being a bound rather than none.  A request naming more is refused
+before any of them run."
   :type 'integer
   :group 'emacs-anki-connect)
 
@@ -201,7 +234,7 @@ different-length ones still take the same shape of comparison."
     ("findNotes"                  "browser_search"     emacs-anki-connect--find-notes)
     ("findCards"                  "browser_search"     emacs-anki-connect--find-cards)
     ("addNote"                    "note_create"        emacs-anki-connect--add-note)
-    ("addNotes"                   "notes_create_batch" emacs-anki-connect--add-notes)
+    ("addNotes"                   "note_create"        emacs-anki-connect--add-notes)
     ("updateNoteFields"           "note_update"        emacs-anki-connect--update-note-fields)
     ("modelNames"                 "note_types_list"    emacs-anki-connect--model-names)
     ("modelFieldNames"            "note_type_fields"   emacs-anki-connect--model-field-names)
@@ -281,16 +314,37 @@ notes than exist is bad; never answering at all is worse."
         (setq offset (if rows (+ offset (length rows)) total))))
     (vconcat (nreverse ids))))
 
+(defun emacs-anki-connect--card-not-found-error-p (err)
+  "Return non-nil when ERR, a Lisp error condition, means a card was not found.
+
+The backend signals `anki.errors.NotFoundError' for a card id
+`browser_card' cannot find, whose message always names what it looked
+for -- \"No such card: ...\" in the bundled `anki' package, confirmed
+directly against it -- which is the marker matched here.  Anything else
+(a backend crash, an unsupported query) is not this, and must not be
+silently turned into an empty result the way `NotFoundError' is."
+  (string-search "No such card" (error-message-string err)))
+
 (defun emacs-anki-connect--cards-info (params)
   "Answer `cardsInfo' with per-card details for PARAMS' card ids.
 
 Built from `browser_card', one request per id, because that is the API
 this endpoint already has for a single card's full detail -- unlike
-`notesInfo', `notes_info' has no per-card equivalent to batch this over. A
-requested id `browser_card' cannot find answers `{}', matching AnkiConnect's
-own `cardsInfo', which appends `{}' on a `NotFoundError' rather than
-dropping the slot, so the reply still lines up positionally with the ids
-that were asked for.
+`notesInfo', `notes_info' has no per-card equivalent to batch this over.
+Evaluated once, ahead of time (see `emacs-anki-connect--card-not-found-
+error-p's docstring for the tradeoff this implies): no lighter existing
+RPC answers only `cardId'/`note'/`queue'/`flags', and `browser_card'
+also renders both sides' HTML and resolves audio tags per call, so
+`cardsInfo' on many ids is as expensive as opening each one in the
+browser individually; a purpose-built lighter RPC would be a new
+backend surface, out of scope for this fix.
+
+A requested id `browser_card' cannot find answers `{}', matching
+AnkiConnect's own `cardsInfo', which appends `{}' only on a
+`NotFoundError' -- see `emacs-anki-connect--card-not-found-error-p' --
+rather than dropping the slot, so the reply still lines up positionally
+with the ids that were asked for; any other error refuses the whole
+request instead of hiding it behind an empty-looking answer.
 
 Not every field AnkiConnect's own `cardsInfo' answers is here -- `fields',
 `css', `factor', `interval', and the rest `browser_card' has no equivalent
@@ -298,20 +352,31 @@ for are left out -- but `cardId', `note', `queue', and `flags' are, which is
 what Yomitan's own normalizer (`ext/anki-connect.js's
 `_normalizeCardInfoArray') reads: the first two are required, or the card is
 dropped as unrecognised; the other two are read with a default when absent."
-  (vconcat
-   (mapcar (lambda (card-id)
-             (condition-case nil
-                 (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)))))
-                   `((cardId . ,(alist-get 'cardId card))
-                     (note . ,(alist-get 'noteId card))
-                     (deckName . ,(alist-get 'deck card))
-                     (modelName . ,(alist-get 'noteType card))
-                     (question . ,(alist-get 'front card))
-                     (answer . ,(alist-get 'back card))
-                     (queue . ,(alist-get 'queue card))
-                     (flags . ,(or (alist-get 'flag card) 0))))
-               (error nil)))
-           (append (alist-get 'cards params) nil))))
+  (let ((cards (alist-get 'cards params)))
+    ;; `cards' decodes to a vector for a JSON array, or nil for one that
+    ;; is empty or absent; a string is neither -- `listp' answers nil for
+    ;; it too, but named explicitly since that is the actual malformed
+    ;; input under test (`(append "12" nil)' would otherwise iterate the
+    ;; string's character codes as card ids).
+    (unless (or (null cards) (vectorp cards) (and (listp cards) (not (stringp cards))))
+      (user-error "cardsInfo needs an array of card ids"))
+    (vconcat
+     (mapcar (lambda (card-id)
+               (condition-case err
+                   (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)))))
+                     `((cardId . ,(alist-get 'cardId card))
+                       (note . ,(alist-get 'noteId card))
+                       (deckName . ,(alist-get 'deck card))
+                       (modelName . ,(alist-get 'noteType card))
+                       (question . ,(alist-get 'front card))
+                       (answer . ,(alist-get 'back card))
+                       (queue . ,(alist-get 'queue card))
+                       (flags . ,(or (alist-get 'flag card) 0))))
+                 (error
+                  (if (emacs-anki-connect--card-not-found-error-p err)
+                      nil
+                    (signal (car err) (cdr err))))))
+             (append cards nil)))))
 
 (defun emacs-anki-connect--multi (params)
   "Answer `multi' by running each of PARAMS' `actions' as its own request.
@@ -321,9 +386,21 @@ each element of `actions' is answered exactly the way a top-level request
 would be: its own `key' (not the outer request's) is what its own key check
 consults, and its own `version' (not the outer request's) decides whether
 its reply is enveloped -- see `emacs-anki-connect--answer' and
-`emacs-anki-connect--envelope-p'."
-  (vconcat (mapcar #'emacs-anki-connect--answer
-                   (append (alist-get 'actions params) nil))))
+`emacs-anki-connect--envelope-p'.
+
+`actions' must be an array (or absent, meaning none): a string value
+would otherwise be iterated by `append' as its own character codes, the
+same class of bug `cardsInfo's `cards' param had.  More than
+`emacs-anki-connect-multi-max-actions' of them is refused outright,
+before any run -- see that option's docstring for why."
+  (let ((actions (alist-get 'actions params)))
+    (unless (or (null actions) (vectorp actions) (and (listp actions) (not (stringp actions))))
+      (user-error "multi needs an array of actions"))
+    (setq actions (append actions nil))
+    (when (> (length actions) emacs-anki-connect-multi-max-actions)
+      (user-error "multi named %d actions, past the %d limit"
+                  (length actions) emacs-anki-connect-multi-max-actions))
+    (vconcat (mapcar #'emacs-anki-connect--answer actions))))
 
 (defun emacs-anki-connect--find-cards (params)
   "Answer `findCards' with the card ids matching the query in PARAMS.
@@ -357,19 +434,54 @@ otherwise fail that match even when the name itself is right."
   (mapcar (lambda (field) (cons (format "%s" (car field)) (cdr field)))
           fields))
 
+(defun emacs-anki-connect--normalize-note-fields (model-name fields)
+  "Return FIELDS matched onto MODEL-NAME's real field names.
+
+Case-insensitively, first match wins, and a name with no match is
+dropped -- mirrors AnkiConnect's own `createNote' field loop (`for name,
+value in note_args[\\='fields\\='].items(): for k in an.keys(): if
+name.lower() == k.lower(): an[k] = value; break'), which is also what
+this file's own `notes_can_add' precheck already does on the backend.
+`note_create's own field-name check is exact-case, though, and would
+otherwise refuse a note the precheck already allowed for differing only
+in a field name's letter case.
+
+MODEL-NAME not resolving to a real note type is not signalled here: the
+precheck already reports that case with its own wording, so this simply
+answers FIELDS unchanged rather than raising a second, less specific
+error ahead of it."
+  (or (ignore-errors
+        (let ((real-names
+               (append (emacs-anki--rpc
+                        "note_type_fields" `((modelName . ,model-name)))
+                       nil)))
+          (delq nil
+                (mapcar (lambda (field)
+                          (let ((match (seq-find
+                                        (lambda (name)
+                                          (eq t (compare-strings
+                                                 name nil nil (car field) nil nil t)))
+                                        real-names)))
+                            (when match (cons match (cdr field)))))
+                        fields))))
+      fields))
+
 (defun emacs-anki-connect--note-payload (note)
   "Convert NOTE, an AnkiConnect note object, into `note_create' args.
 
-Unvalidated on purpose: both `addNote' and `addNotes' ask `notes_can_add'
-about a note before this is ever called on it, so what reaches here has
-already passed that check; `notes_create_batch's own `continueOnError'
-remains the guard against whatever `notes_can_add' does not check (a
-backend error on write), without one such note aborting the rest of an
-`addNotes' batch."
-  `((deck . ,(alist-get 'deckName note))
-    (noteType . ,(alist-get 'modelName note))
-    (fields . ,(emacs-anki-connect--stringify-field-keys (alist-get 'fields note)))
-    ,@(let ((tags (alist-get 'tags note))) (when tags (list (cons 'tags tags))))))
+Unvalidated on purpose beyond the field-name normalization below: both
+`addNote' and `addNotes' ask `notes_can_add' about a note before this is
+ever called on it, so what reaches here has already passed that check;
+`notes_create_batch's own `continueOnError' remains the guard against
+whatever `notes_can_add' does not check (a backend error on write),
+without one such note aborting the rest of an `addNotes' batch."
+  (let ((model (alist-get 'modelName note)))
+    `((deck . ,(alist-get 'deckName note))
+      (noteType . ,model)
+      (fields . ,(emacs-anki-connect--normalize-note-fields
+                  model
+                  (emacs-anki-connect--stringify-field-keys (alist-get 'fields note))))
+      ,@(let ((tags (alist-get 'tags note))) (when tags (list (cons 'tags tags)))))))
 
 (defun emacs-anki-connect--add-note (params)
   "Answer `addNote' by creating the note PARAMS describes.
@@ -419,40 +531,42 @@ link, so the fields are taken as given and nothing is fetched."
 (defun emacs-anki-connect--add-notes (params)
   "Answer `addNotes' with one note id, or null for a failed one, per note.
 
-Each note is asked about through `notes_can_add' first -- one batched
-request, matching the check `addNote' now makes per note -- and only the
-notes it does not refuse are sent to `notes_create_batch'; a refused note
-becomes null without ever reaching the backend, the same way AnkiConnect's
-own `addNotes' answers null for a note whose `addNote' call raised, without
-this file re-deriving what upstream's `createNote' already checks.
-`notes_create_batch' is still asked with `continueOnError', so a note that
-fails for a reason `notes_can_add' does not check (a backend error on
-write) does not abort the rest of the batch either."
-  (let* ((notes (append (alist-get 'notes params) nil))
-         (final (make-vector (length notes) :null))
-         (checks (emacs-anki-connect--notes-can-add `((notes . ,notes))))
-         (survivors nil)
-         (original-indices nil))
-    (let ((index 0))
-      (dolist (note notes)
-        (when (alist-get 'canAdd (nth index checks))
-          (push note survivors)
-          (push index original-indices))
-        (setq index (1+ index))))
-    (setq survivors (nreverse survivors))
-    (setq original-indices (nreverse original-indices))
-    (when survivors
-      (let ((batch (emacs-anki--rpc
-                    "notes_create_batch"
-                    `((continueOnError . t)
-                      (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
-                                                 survivors)))))))
-        (dolist (row (alist-get 'results batch))
-          (let ((index (alist-get 'index row))
-                (note-id (alist-get 'noteId (alist-get 'result row))))
-            (when (and index note-id)
-              (aset final (nth index original-indices) note-id))))))
-    final))
+Each note is checked through `notes_can_add' and, when it survives,
+created through `note_create' immediately -- one note at a time, in the
+same order `addNotes' received them -- rather than checking the whole
+batch first and only then creating the survivors (the previous
+implementation here, and MAJOR-2 in round two review): checking every
+note against `notes_can_add' before any of them were written let two
+duplicates of each other in the same batch both pass the check, since
+neither was in the collection yet, and both got written.  AnkiConnect's
+own `addNotes' has the identical property for the identical reason: it
+calls `addNote' once per note, in order, so a note written earlier in
+the same batch is a real duplicate by the time an identical later one in
+the batch is checked.  A refused note becomes null without ever reaching
+`note_create', the same way AnkiConnect's own `addNotes' answers null
+for a note whose `addNote' call raised.
+
+Wrapped in `condition-case' per note: a note that is not itself an
+object signals `wrong-type-argument' while its `notes_can_add' payload
+is being built, and answering null for only that element -- rather than
+letting the error escape and turn the whole batch into a refusal -- is
+what AnkiConnect's own per-note `addNote' catch already gets for it
+too."
+  (let ((notes (append (alist-get 'notes params) nil)))
+    (vconcat
+     (mapcar
+      (lambda (note)
+        (condition-case nil
+            (let ((check (car (emacs-anki-connect--notes-can-add
+                               `((notes . ,(list note)))))))
+              (if (alist-get 'canAdd check)
+                  (or (alist-get 'noteId
+                                 (emacs-anki--rpc "note_create"
+                                                  (emacs-anki-connect--note-payload note)))
+                      :null)
+                :null))
+          (error :null)))
+      notes))))
 
 (defun emacs-anki-connect--note-field-names (note-id)
   "Return NOTE-ID's own field names, as strings, from `notes_info'.
@@ -598,6 +712,12 @@ action they refuse."
                   filename))
     (when (string-search "\0" filename)
       (user-error "storeMediaFile filename must not contain a NUL byte"))
+    (when (member filename '("." ".."))
+      ;; Neither carries a path separator, so the check above lets both
+      ;; through; `.' would name the media directory itself and `..' its
+      ;; parent, and the backend's default `deleteExisting' would then act
+      ;; on one of those instead of a file inside the media directory.
+      (user-error "storeMediaFile filename must not be . or ..: %s" filename))
     (unless (stringp data)
       (user-error "storeMediaFile needs base64 data"))
     (alist-get 'filename
@@ -645,6 +765,33 @@ A refusal's own shape never depends on this: `format_exception_reply'
 always answers the enveloped form, so only a success reply consults it."
   (> (alist-get 'version request 4) 4))
 
+(defun emacs-anki-connect--invalid-version-p (request)
+  "Return non-nil when REQUEST names a `version' that is not an integer.
+
+AnkiConnect's own request schema (plugin/web.py's `request_schema')
+types `version' as `integer' when present -- not required, so a request
+naming none is fine, and JSON `null' does not satisfy `{\"type\":
+\"integer\"}' any more than a string or a float does -- and
+`jsonschema.validate' refuses the whole request before its own handler,
+which performs the write, ever runs when that type does not match.
+Checked here for the same reason and at the same point, before
+`emacs-anki-connect--serve' runs anything: the `(> (alist-get \\='version
+request 4) 4)' comparison inside `emacs-anki-connect--envelope-p' would
+otherwise signal `wrong-type-argument' for a non-number `version' too,
+but only after the action already ran, so a malformed request could
+still write to the collection and be reported as invalid only
+afterward.
+
+`assq', not `alist-get', is what makes an explicit `null' distinct from
+an absent `version': `alist-get's default (4) is used only when the key
+is missing from REQUEST entirely, but a key present with a `null' value
+decodes to a cons whose `cdr' is already `nil' -- `alist-get' would read
+that `nil' back, not fall through to its default, so a request naming
+`\"version\":null' needs its own presence check rather than only a
+`null' value check on what `alist-get' returns."
+  (let ((cell (assq 'version request)))
+    (and cell (not (integerp (cdr cell))))))
+
 (defun emacs-anki-connect--key-mismatch-p (request)
   "Return non-nil when REQUEST's `key' does not satisfy what is configured.
 
@@ -683,6 +830,8 @@ it -- see `emacs-anki-connect--envelope-p' -- and is the bare result
 otherwise."
   (condition-case err
       (progn
+        (when (emacs-anki-connect--invalid-version-p request)
+          (error "version must be an integer"))
         (when (emacs-anki-connect--key-mismatch-p request)
           ;; AnkiConnect's own wording, so a client that recognises it can
           ;; tell the user what to configure.
@@ -818,6 +967,95 @@ reasons, so both call this rather than each cancelling it their own way."
     (when (timerp timer) (cancel-timer timer)))
   (process-put proc 'emacs-anki-connect-timer nil))
 
+(defun emacs-anki-connect--reset-idle-timer (proc)
+  "Extend PROC's idle window, bounded by the overall request time cap.
+
+Called on connection accept and again on every chunk of a request that
+arrives afterward: each byte received is progress, and resets how long
+PROC may go without sending any more (`emacs-anki-connect-idle-seconds')
+-- unlike the single timer this endpoint used to set once at accept
+time and never move, which closed a connection sending a large body
+slower than that window even while bytes kept arriving (MAJOR-1).
+
+`emacs-anki-connect-max-request-seconds' still bounds the total,
+independent of how often PROC makes token progress: closed at once,
+with no further timer, once that many seconds have passed since accept,
+whether or not this call would otherwise have scheduled one."
+  (emacs-anki-connect--cancel-idle-timer proc)
+  (let* ((started (or (process-get proc 'emacs-anki-connect-started)
+                      (float-time)))
+         (remaining (- emacs-anki-connect-max-request-seconds
+                      (- (float-time) started))))
+    (if (<= remaining 0)
+        (emacs-anki-connect--close proc)
+      (process-put proc 'emacs-anki-connect-timer
+                   (run-at-time (min emacs-anki-connect-idle-seconds remaining)
+                                nil #'emacs-anki-connect--close proc)))))
+
+(defun emacs-anki-connect--buffer (proc)
+  "Return PROC's request accumulator buffer, creating it if needed.
+
+A unibyte buffer rather than a growing Lisp string: appending CHUNK to a
+buffer with `insert' is not a fresh copy of everything received so far
+the way `concat' is, which is what made receiving a large request
+quadratic in its size (MAJOR-1)."
+  (or (process-get proc 'emacs-anki-connect-buffer)
+      (let ((buffer (generate-new-buffer " *emacs-anki-connect-request*" t)))
+        (with-current-buffer buffer
+          (set-buffer-multibyte nil)
+          (buffer-disable-undo))
+        (process-put proc 'emacs-anki-connect-buffer buffer)
+        buffer)))
+
+(defun emacs-anki-connect--forget-buffer (proc)
+  "Kill PROC's request accumulator buffer, if it has one, and forget it."
+  (let ((buffer (process-get proc 'emacs-anki-connect-buffer)))
+    (when (buffer-live-p buffer) (kill-buffer buffer)))
+  (process-put proc 'emacs-anki-connect-buffer nil))
+
+(defun emacs-anki-connect--find-header-end (proc buffer)
+  "Search BUFFER for PROC's header terminator; return the position after it.
+
+Resumes from wherever the last search left off (minus three bytes, since
+the four-byte terminator can straddle a chunk boundary) instead of
+rescanning from the start of BUFFER on every call -- the other half of
+what made the header-not-yet-complete phase quadratic (MAJOR-1) once a
+request is split across many chunks.  Returns nil, and remembers where
+to resume, when the terminator has not arrived yet."
+  (with-current-buffer buffer
+    (let ((from (max (point-min)
+                     (- (or (process-get proc 'emacs-anki-connect-search-from)
+                            (point-min))
+                        3))))
+      (goto-char from)
+      (if (search-forward "\r\n\r\n" nil t)
+          (point)
+        (process-put proc 'emacs-anki-connect-search-from (point-max))
+        nil))))
+
+(defun emacs-anki-connect--parse-head (proc buffer header-end)
+  "Parse and cache PROC's request line and headers from BUFFER, once.
+
+HEADER-END is the position `emacs-anki-connect--find-header-end' found,
+right after the blank line ending the headers.  Everything this decides
+-- Content-Length, Origin and whether it is allowed, the method -- is
+computed here a single time and read back from the process, rather than
+re-derived from the growing buffer on every chunk that arrives after
+this (MAJOR-1)."
+  (let* ((head (with-current-buffer buffer
+                 (buffer-substring-no-properties (point-min) (- header-end 4))))
+         (origin (emacs-anki-connect--header head "origin")))
+    (process-put proc 'emacs-anki-connect-header-end header-end)
+    (process-put proc 'emacs-anki-connect-declared
+                 (emacs-anki-connect--content-length head))
+    (process-put proc 'emacs-anki-connect-origin origin)
+    (process-put proc 'emacs-anki-connect-origin-allowed-p
+                 (emacs-anki-connect--origin-allowed-p origin))
+    (process-put proc 'emacs-anki-connect-options-p
+                 (string-prefix-p "OPTIONS " head))
+    (process-put proc 'emacs-anki-connect-post-p
+                 (string-prefix-p "POST " head))))
+
 (defun emacs-anki-connect--maybe-answer (proc)
   "Answer PROC's request once enough of it has arrived to decide.
 
@@ -825,41 +1063,43 @@ Nothing is sent while the headers are still incomplete, since a short read is
 not a malformed request.  Everything that can refuse a request -- its size,
 its origin -- is decided from the headers alone, so a refused request is
 never read to the end and nothing it asks for ever runs."
-  (let* ((input (process-get proc 'emacs-anki-connect-input))
-         (split (string-match "\r\n\r\n" input))
-         (limit emacs-anki-connect-max-request-bytes))
+  (let* ((buffer (emacs-anki-connect--buffer proc))
+         (limit emacs-anki-connect-max-request-bytes)
+         (header-end (process-get proc 'emacs-anki-connect-header-end)))
+    (unless header-end
+      (setq header-end (emacs-anki-connect--find-header-end proc buffer))
+      (when header-end
+        (emacs-anki-connect--parse-head proc buffer header-end)))
     (cond
-     ((null split)
-      (when (> (length input) limit)
+     ((null header-end)
+      (when (> (buffer-size buffer) limit)
         (emacs-anki-connect--refuse-request
          proc "413 Content Too Large" "request headers exceed the size limit")))
      (t
-      (let* ((head (substring input 0 split))
-             (body (substring input (+ split 4)))
-             (declared (emacs-anki-connect--content-length head))
-             (origin (emacs-anki-connect--header head "origin"))
-             (allowed (emacs-anki-connect--origin-allowed-p origin)))
+      (let* ((declared (process-get proc 'emacs-anki-connect-declared))
+             (origin (process-get proc 'emacs-anki-connect-origin))
+             (allowed (process-get proc 'emacs-anki-connect-origin-allowed-p)))
         (cond
          ((not allowed)
           (emacs-anki-connect--refuse-request
            proc "403 Forbidden" (format "origin not allowed: %s" origin)))
-         ((string-prefix-p "OPTIONS " head)
+         ((process-get proc 'emacs-anki-connect-options-p)
           (emacs-anki-connect--send proc "200 OK" origin ""))
-         ((not (string-prefix-p "POST " head))
+         ((not (process-get proc 'emacs-anki-connect-post-p))
           (emacs-anki-connect--refuse-request
            proc "405 Method Not Allowed" "this endpoint answers POST only"))
          ((null declared)
           (emacs-anki-connect--refuse-request
            proc "411 Length Required"
            "a request without Content-Length cannot be read"))
-         ((> (+ split 4 declared) limit)
+         ((> (+ (1- header-end) declared) limit)
           (emacs-anki-connect--refuse-request
            proc "413 Content Too Large" "request body exceeds the size limit"))
-         ((>= (length body) declared)
+         ((>= (buffer-size buffer) (+ (1- header-end) declared))
           ;; The action this dispatches may call `emacs-anki--rpc', which
           ;; waits on a backend by pumping Emacs's process I/O -- including
-          ;; this very connection's.  Marking it as answering, and clearing
-          ;; what has been read so far, is what keeps a byte that arrives
+          ;; this very connection's.  Marking it as answering, and forgetting
+          ;; the accumulator buffer, is what keeps a byte that arrives
           ;; during that wait from being read as a second copy of the
           ;; request already in hand.  The idle timer is cancelled here too,
           ;; for the same reason: it would otherwise still be counting down
@@ -868,21 +1108,25 @@ never read to the end and nothing it asks for ever runs."
           ;; under the very answer it is waiting to send.
           (emacs-anki-connect--cancel-idle-timer proc)
           (process-put proc 'emacs-anki-connect-responding t)
-          (process-put proc 'emacs-anki-connect-input "")
-          ;; With the timer gone and input ignored, nothing else would ever
-          ;; close this connection: a non-local exit out of the answer --
-          ;; `C-g' while the backend is called, a throw -- has to close it
-          ;; here, or it holds a slot under the connection cap for good.
-          (let ((answered nil))
-            (unwind-protect
-                (progn
-                  (emacs-anki-connect--respond
-                   proc "200 OK"
-                   (emacs-anki-connect--answer-body (substring body 0 declared))
-                   origin)
-                  (setq answered t))
-              (unless answered
-                (emacs-anki-connect--close proc)))))))))))
+          (let ((body (with-current-buffer buffer
+                        (buffer-substring-no-properties
+                         header-end (+ header-end declared)))))
+            (emacs-anki-connect--forget-buffer proc)
+            ;; With the timer gone and the buffer forgotten, nothing else
+            ;; would ever close this connection: a non-local exit out of
+            ;; the answer -- `C-g' while the backend is called, a throw --
+            ;; has to close it here, or it holds a slot under the
+            ;; connection cap for good.
+            (let ((answered nil))
+              (unwind-protect
+                  (progn
+                    (emacs-anki-connect--respond
+                     proc "200 OK"
+                     (emacs-anki-connect--answer-body body)
+                     origin)
+                    (setq answered t))
+                (unless answered
+                  (emacs-anki-connect--close proc))))))))))))
 
 (defun emacs-anki-connect--filter (proc chunk)
   "Collect CHUNK from PROC and answer once a whole request has arrived.
@@ -892,8 +1136,10 @@ see `emacs-anki-connect--maybe-answer' -- because a byte that arrives during
 that wait belongs to whatever comes after this request, if anything, and
 this connection closes as soon as the answer is sent regardless."
   (unless (process-get proc 'emacs-anki-connect-responding)
-    (process-put proc 'emacs-anki-connect-input
-                 (concat (process-get proc 'emacs-anki-connect-input) chunk))
+    (with-current-buffer (emacs-anki-connect--buffer proc)
+      (goto-char (point-max))
+      (insert chunk))
+    (emacs-anki-connect--reset-idle-timer proc)
     (emacs-anki-connect--maybe-answer proc)))
 
 (defun emacs-anki-connect--log (_server client _message)
@@ -903,16 +1149,18 @@ A connection past `emacs-anki-connect-max-connections' already open is
 refused with 503 and closed at once, before any request of it is read.
 
 Otherwise, a timer closes it if no whole request arrives within
-`emacs-anki-connect-idle-seconds', so a client that goes quiet halfway
-through cannot hold a connection forever."
+`emacs-anki-connect-idle-seconds', extended as more of one does (see
+`emacs-anki-connect--reset-idle-timer'), so a client that goes quiet
+halfway through cannot hold a connection forever -- and neither can one
+that never quite goes quiet, bounded by
+`emacs-anki-connect-max-request-seconds' instead."
   (if (>= (length emacs-anki-connect--connections)
           emacs-anki-connect-max-connections)
       (emacs-anki-connect--refuse-request
        client "503 Service Unavailable" "too many connections")
     (push client emacs-anki-connect--connections)
-    (process-put client 'emacs-anki-connect-timer
-                 (run-at-time emacs-anki-connect-idle-seconds nil
-                              #'emacs-anki-connect--close client))))
+    (process-put client 'emacs-anki-connect-started (float-time))
+    (emacs-anki-connect--reset-idle-timer client)))
 
 (defun emacs-anki-connect--sentinel (proc _event)
   "Forget PROC once it is no longer live."
@@ -921,8 +1169,9 @@ through cannot hold a connection forever."
           (delq proc emacs-anki-connect--connections))))
 
 (defun emacs-anki-connect--close (proc)
-  "Close PROC, cancel its idle timer, and forget it."
+  "Close PROC, cancel its idle timer, forget its buffer, and forget it."
   (emacs-anki-connect--cancel-idle-timer proc)
+  (emacs-anki-connect--forget-buffer proc)
   (setq emacs-anki-connect--connections
         (delq proc emacs-anki-connect--connections))
   (when (process-live-p proc)

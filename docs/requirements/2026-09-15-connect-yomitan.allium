@@ -43,3 +43,22 @@ entity NewActions pass-through-existing-access-control: a request for any of the
 
 entity Multi runs-each-action-as-its-own-request: `multi` is called with `actions`, a list of `{action, params}` (and optionally `key`, `version`) objects → the reply's `result` is a JSON array of one reply per action, each produced exactly as a top-level request for it would be, so a sub-action's own `key` and `version` (not the outer request's) decide its key check and its reply's shape
 entity CardsInfo answers-yomitan-required-fields: `cardsInfo` is called with a list of card ids → each reply entry carries at least `cardId` and `note` (the owning note's id), the fields Yomitan's own normalizer requires to accept an entry, plus `queue` and `flags` when the backend has them; a card id the backend cannot find answers `{}` at that position, matching AnkiConnect's own `cardsInfo`
+
+# Round 2 remediation (review 2026-09-15, second pass): MAJOR-1/2/3, MINOR-1..6.
+# Everything above is unchanged; these add to it.
+
+rule bridge-language-pinned: the bridge's collection language is always English, regardless of the host process's `LANG`/`LC_ALL`
+rule receive-loop-linear: a request's bytes, however many chunks they arrive in, are accumulated without re-copying everything received so far on each chunk, and its headers are parsed at most once per request
+rule idle-window-extends-on-progress: `emacs-anki-connect-idle-seconds` measures time since the connection's *last* byte, not since it was accepted; `emacs-anki-connect-max-request-seconds` separately bounds one connection's total lifetime regardless of how often it makes progress
+rule add-notes-sequential: `addNotes` checks and creates each note in request order, one at a time, rather than checking the whole batch before creating any of them
+rule version-validated-before-dispatch: a request whose `version` member is present and is not a JSON integer (including JSON `null`) is refused before any action runs
+rule bridge-errors-sanitized: an RPC error answered to a caller carries only the raised exception's own message, never a Python traceback or an absolute file path; the full traceback is still available on the bridge's own stderr
+rule store-media-file-rejects-dot-and-dot-dot: `storeMediaFile`'s (and the bridge's `media_write_file`'s) `filename`/`name` of exactly `.` or `..` is refused, on both sides, in addition to the existing path-separator/NUL checks
+
+entity AddNotes rejects-a-later-duplicate-of-an-earlier-note-in-the-same-batch: `addNotes` is called with two notes that are duplicates of each other by the active duplicate-check rule, and neither exists in the collection yet → the first is created and the second's slot is null, matching AnkiConnect's own `addNotes` (`addNote` called once per note, in order)
+entity AddNotes tolerates-a-non-object-element: `addNotes`' `notes` array contains an element that is not an object → that element's slot in the reply is null, and every other note in the same request is still processed
+entity AddNoteFieldCasing matches-the-precheck: a note's field name matches a real field of its note type only case-insensitively (e.g. `front` for `Front`) → `notes_can_add`'s precheck and the actual `note_create` call agree: if the precheck allows the note, creating it does not fail for that field's casing
+entity CardsInfo distinguishes-not-found-from-a-real-error: a requested card id does not exist → that position answers `{}`; any other error asking about a card id (a malformed request, a backend crash) refuses the whole `cardsInfo` call instead of silently answering `{}` for it
+entity CardsInfo rejects-a-non-array-cards-param: `cardsInfo`'s `cards` param is present and is not an array → the reply carries a non-null `error` and no `browser_card` call is made
+entity Multi rejects-a-non-array-actions-param: `multi`'s `actions` param is present and is not an array → the reply carries a non-null `error` and no sub-action runs
+entity Multi caps-action-count: `multi`'s `actions` array names more than `emacs-anki-connect-multi-max-actions` entries → the reply carries a non-null `error` and no sub-action runs; exactly the limit's worth still runs

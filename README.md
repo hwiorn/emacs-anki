@@ -339,11 +339,18 @@ decide its key check and reply shape.
 matching AnkiConnect's own `addNote`/`createNote`, which raises before
 `collection.addNote` runs on exactly the same reasons (unknown note type or
 deck, an empty first field, a duplicate without `options.allowDuplicate`).
-`addNote` signals that refusal's own error text; `addNotes` answers null for
-that note without ever sending it to `notes_create_batch`, leaving the rest
-of the batch unaffected. `note_create` and `notes_create_batch` themselves
-are unchanged -- their own existing callers still see the same behaviour;
-only this endpoint's path to them now asks first.
+`addNote` signals that refusal's own error text; `addNotes` checks and
+creates each note in request order, one at a time — not the whole batch
+checked before any of it is created — so two duplicates of each other in the
+same batch are not both written; a refused note answers null without ever
+reaching `note_create`, leaving the rest of the batch unaffected. A note
+whose field name matches its note type only case-insensitively (`front` for
+`Front`) is remapped onto the real name before `note_create` sees it, so a
+note the precheck allowed does not then fail creation over letter case.
+`note_create` and `notes_create_batch` themselves are unchanged -- their own
+existing callers still see the same behaviour; only this endpoint's path to
+them now asks first. A request whose `version` member is present and is not
+a JSON integer is refused before any action runs, rather than after.
 
 It follows AnkiConnect's own access rules: requests without an `Origin`
 (local programs) are served; web pages are refused unless their origin is in
@@ -358,8 +365,25 @@ so it relies entirely on the Origin allowlist above and on a browser always
 attaching an Origin header to a cross-origin request.
 `emacs-anki-connect-max-connections` bounds how many connections may be open
 at once (503 past it); every note added through it is reported in the echo
-area. It is never started automatically — `M-x emacs-anki-connect-stop`
-stops it.
+area. `emacs-anki-connect-max-request-bytes` (32 MiB by default) bounds one
+request's size (413 past it) — a large `storeMediaFile` body arrives in
+many chunks, accumulated without re-copying what has already arrived on
+each one, so this limit is actually reachable rather than the connection
+resetting partway through; `emacs-anki-connect-idle-seconds` (10s default)
+resets on every chunk received, so it bounds how long a connection may go
+*without* sending more of its request, not the whole transfer, while
+`emacs-anki-connect-max-request-seconds` (180s default) separately bounds
+one connection's total lifetime regardless of how often it keeps making
+progress. `emacs-anki-connect-multi-max-actions` (1000 default) bounds how
+many actions one `multi` request may name, since Emacs is single-threaded
+and would otherwise block on running an unbounded number of them. It is
+never started automatically — `M-x emacs-anki-connect-stop` stops it.
+
+The bridge's own collection language is always English, independent of the
+host process's locale (`LANG`/`LC_ALL`), since every RPC and every caller of
+this endpoint is written against the English deck/note-type names and error
+text; a fresh collection's default deck is `"Default"`, never a translated
+name, regardless of where Emacs itself is running.
 
 ## Image Occlusion
 
