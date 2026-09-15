@@ -281,16 +281,37 @@ notes than exist is bad; never answering at all is worse."
         (setq offset (if rows (+ offset (length rows)) total))))
     (vconcat (nreverse ids))))
 
+(defun emacs-anki-connect--card-not-found-error-p (err)
+  "Return non-nil when ERR, a Lisp error condition, means a card was not found.
+
+The backend signals `anki.errors.NotFoundError' for a card id
+`browser_card' cannot find, whose message always names what it looked
+for -- \"No such card: ...\" in the bundled `anki' package, confirmed
+directly against it -- which is the marker matched here.  Anything else
+(a backend crash, an unsupported query) is not this, and must not be
+silently turned into an empty result the way `NotFoundError' is."
+  (string-search "No such card" (error-message-string err)))
+
 (defun emacs-anki-connect--cards-info (params)
   "Answer `cardsInfo' with per-card details for PARAMS' card ids.
 
 Built from `browser_card', one request per id, because that is the API
 this endpoint already has for a single card's full detail -- unlike
-`notesInfo', `notes_info' has no per-card equivalent to batch this over. A
-requested id `browser_card' cannot find answers `{}', matching AnkiConnect's
-own `cardsInfo', which appends `{}' on a `NotFoundError' rather than
-dropping the slot, so the reply still lines up positionally with the ids
-that were asked for.
+`notesInfo', `notes_info' has no per-card equivalent to batch this over.
+Evaluated once, ahead of time (see `emacs-anki-connect--card-not-found-
+error-p's docstring for the tradeoff this implies): no lighter existing
+RPC answers only `cardId'/`note'/`queue'/`flags', and `browser_card'
+also renders both sides' HTML and resolves audio tags per call, so
+`cardsInfo' on many ids is as expensive as opening each one in the
+browser individually; a purpose-built lighter RPC would be a new
+backend surface, out of scope for this fix.
+
+A requested id `browser_card' cannot find answers `{}', matching
+AnkiConnect's own `cardsInfo', which appends `{}' only on a
+`NotFoundError' -- see `emacs-anki-connect--card-not-found-error-p' --
+rather than dropping the slot, so the reply still lines up positionally
+with the ids that were asked for; any other error refuses the whole
+request instead of hiding it behind an empty-looking answer.
 
 Not every field AnkiConnect's own `cardsInfo' answers is here -- `fields',
 `css', `factor', `interval', and the rest `browser_card' has no equivalent
@@ -298,20 +319,31 @@ for are left out -- but `cardId', `note', `queue', and `flags' are, which is
 what Yomitan's own normalizer (`ext/anki-connect.js's
 `_normalizeCardInfoArray') reads: the first two are required, or the card is
 dropped as unrecognised; the other two are read with a default when absent."
-  (vconcat
-   (mapcar (lambda (card-id)
-             (condition-case nil
-                 (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)))))
-                   `((cardId . ,(alist-get 'cardId card))
-                     (note . ,(alist-get 'noteId card))
-                     (deckName . ,(alist-get 'deck card))
-                     (modelName . ,(alist-get 'noteType card))
-                     (question . ,(alist-get 'front card))
-                     (answer . ,(alist-get 'back card))
-                     (queue . ,(alist-get 'queue card))
-                     (flags . ,(or (alist-get 'flag card) 0))))
-               (error nil)))
-           (append (alist-get 'cards params) nil))))
+  (let ((cards (alist-get 'cards params)))
+    ;; `cards' decodes to a vector for a JSON array, or nil for one that
+    ;; is empty or absent; a string is neither -- `listp' answers nil for
+    ;; it too, but named explicitly since that is the actual malformed
+    ;; input under test (`(append "12" nil)' would otherwise iterate the
+    ;; string's character codes as card ids).
+    (unless (or (null cards) (vectorp cards) (and (listp cards) (not (stringp cards))))
+      (user-error "cardsInfo needs an array of card ids"))
+    (vconcat
+     (mapcar (lambda (card-id)
+               (condition-case err
+                   (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)))))
+                     `((cardId . ,(alist-get 'cardId card))
+                       (note . ,(alist-get 'noteId card))
+                       (deckName . ,(alist-get 'deck card))
+                       (modelName . ,(alist-get 'noteType card))
+                       (question . ,(alist-get 'front card))
+                       (answer . ,(alist-get 'back card))
+                       (queue . ,(alist-get 'queue card))
+                       (flags . ,(or (alist-get 'flag card) 0))))
+                 (error
+                  (if (emacs-anki-connect--card-not-found-error-p err)
+                      nil
+                    (signal (car err) (cdr err))))))
+             (append cards nil)))))
 
 (defun emacs-anki-connect--multi (params)
   "Answer `multi' by running each of PARAMS' `actions' as its own request.

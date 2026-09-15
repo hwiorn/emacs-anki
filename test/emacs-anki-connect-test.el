@@ -459,19 +459,66 @@ numbers, or the whole card is dropped as unrecognised -- plus the optional
 (ert-deftest emacs-anki-connect-test-cards-info-answers-empty-object-for-missing-card ()
   "A card id `browser_card' cannot find answers `{}', not a dropped slot.
 
-Matches AnkiConnect's own `cardsInfo', which appends `{}' on a
+Matches AnkiConnect's own `cardsInfo', which appends `{}' only on a
 `NotFoundError' so the reply's ids still line up positionally with the
-request's."
+request's.  The stubbed message is the bundled `anki' package's own
+`NotFoundError' text for a missing card id (confirmed directly against
+it), which is the only thing MINOR-2's fix recognises as \"not found\" --
+see `emacs-anki-connect-test-cards-info-propagates-a-genuine-backend-
+error' for what happens to anything else."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
              (lambda (&rest _) t))
             ((symbol-function 'emacs-anki--rpc)
-             (lambda (&rest _) (user-error "Card not found"))))
+             (lambda (&rest _)
+               (user-error
+                (concat "Your database appears to be in an inconsistent "
+                        "state. Please use the Check Database action. "
+                        "No such card: '999'")))))
     (emacs-anki-connect-test--with-shim
       (let ((reply (emacs-anki-connect-test--post
                     port (json-serialize
                           '((action . "cardsInfo") (version . 6)
                             (params . ((cards . [999]))))))))
         (should (equal (aref (alist-get 'result reply) 0) '()))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-propagates-a-genuine-backend-error ()
+  "An error that is not `browser_card's not-found refuses the whole request.
+
+MINOR-2: the previous implementation caught every error per card and
+turned each into `{}', which is what AnkiConnect's own `cardsInfo' does
+only for a `NotFoundError' -- catching everything hid a genuine backend
+problem (a crash, an unsupported query) behind what looks like a
+successful, empty answer."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) (error "the backend process is not running"))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "cardsInfo") (version . 6)
+                            (params . ((cards . [999]))))))))
+        (should (eq (alist-get 'result reply) :null))
+        (should (string-search "not running" (alist-get 'error reply)))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-a-non-array-cards-param ()
+  "A `cards' param that is not an array is refused, not iterated char by char.
+
+MINOR-2: `(append \"12\" nil)' in Emacs Lisp turns the two-character
+string \"12\" into the character-code list `(49 50)', silently asking
+`browser_card' about card ids 49 and 50 instead of refusing the
+malformed request."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _) (push a asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"cardsInfo\",\"version\":6,\"params\":{\"cards\":\"12\"}}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
 
 (ert-deftest emacs-anki-connect-test-multi-runs-each-action-and-shapes-its-reply ()
   "`multi' answers one reply per action, each shaped by its own `version'.
