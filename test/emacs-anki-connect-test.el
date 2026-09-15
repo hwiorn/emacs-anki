@@ -603,6 +603,47 @@ short audio clip needs, while still being a bound rather than none."
           (should (stringp (alist-get 'error reply)))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-store-media-file-refuses-dot-unasked ()
+  "A filename of exactly `.' is refused before the backend is ever asked.
+
+MINOR-5: `.' carries no path separator, so the separator check alone lets
+it through, and the backend's default `deleteExisting' would then act on
+the media directory itself rather than a file inside it."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _) (push api asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "storeMediaFile") (version . 6)
+                              (params . ((filename . ".")
+                                         (data . "eA=="))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
+
+(ert-deftest emacs-anki-connect-test-store-media-file-refuses-dot-dot-unasked ()
+  "A filename of exactly `..' is refused before the backend is ever asked.
+
+Same as the `.' case: no path separator, and it would name the media
+directory's parent."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _) (push api asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "storeMediaFile") (version . 6)
+                              (params . ((filename . "..")
+                                         (data . "eA=="))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-add-notes-answers-id-or-null-per-note ()
   "`addNotes' answers one note id, or null for a failed one, per request order."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)

@@ -2001,6 +2001,13 @@ class Bridge:
             raise ValueError("name is required")
         if os.path.basename(name) != name or "\x00" in name:
             raise ValueError(f"filename must not include path separators: {name}")
+        if name in (".", ".."):
+            # Neither carries a path separator, so the check above lets
+            # both through; `.` would name the media directory itself and
+            # `..` its parent, and `deleteExisting`'s default
+            # `col.media.trash_files([name])` would then act on one of
+            # those instead of a file inside the media directory.
+            raise ValueError(f"filename must not be . or ..: {name}")
 
         data = args.get("data")
         # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:

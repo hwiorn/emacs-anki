@@ -598,6 +598,12 @@ action they refuse."
                   filename))
     (when (string-search "\0" filename)
       (user-error "storeMediaFile filename must not contain a NUL byte"))
+    (when (member filename '("." ".."))
+      ;; Neither carries a path separator, so the check above lets both
+      ;; through; `.' would name the media directory itself and `..' its
+      ;; parent, and the backend's default `deleteExisting' would then act
+      ;; on one of those instead of a file inside the media directory.
+      (user-error "storeMediaFile filename must not be . or ..: %s" filename))
     (unless (stringp data)
       (user-error "storeMediaFile needs base64 data"))
     (alist-get 'filename

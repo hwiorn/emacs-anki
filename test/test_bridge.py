@@ -2318,6 +2318,22 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "path separators"):
             bridge.media_write_file({"name": "../evil.svg", "data": "x"})
 
+    def test_rejects_dot(self):
+        # MINOR-5: "." carries no path separator, so the separator check
+        # alone lets it through, and `deleteExisting`'s default
+        # `col.media.trash_files(["."])` would then act on the media
+        # directory itself rather than a file inside it.
+        bridge, _written, _trashed = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "\\."):
+            bridge.media_write_file({"name": ".", "data": "x"})
+
+    def test_rejects_dot_dot(self):
+        # Same as test_rejects_dot: ".." has no path separator either, and
+        # would name the media directory's parent.
+        bridge, _written, _trashed = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "\\.\\."):
+            bridge.media_write_file({"name": "..", "data": "x"})
+
     def test_rejects_invalid_base64(self):
         bridge, _written, _trashed = self._bridge_with_media()
         with self.assertRaisesRegex(ValueError, "base64"):
