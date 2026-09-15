@@ -922,6 +922,40 @@ the reply."
           (should (equal (alist-get 'result reply) 7))
           (should (eq (alist-get 'error reply) :null)))))))
 
+;;; a-reply-that-cannot-be-encoded
+
+(ert-deftest emacs-anki-connect-test-a-reply-json-serialize-cannot-encode-still-answers ()
+  "A result `json-serialize' cannot encode still gets a valid JSON reply.
+
+`emacs-anki-connect--respond' used to call `json-serialize' outside any
+`condition-case': a value it cannot represent -- an IEEE infinity, used
+here because it is a value ordinary Lisp arithmetic can produce without
+any handler needing to construct one on purpose, standing in for
+whatever a handler or a backend reply this file did not anticipate
+might embed -- would signal past `--respond' entirely, dropping the
+connection with nothing sent rather than answering with a reply the
+caller could read.  The caller must see a network failure over one it
+can tell was this endpoint's own fault.
+
+`notesInfo' is the vehicle: its handler passes a row's member values
+through as given (`(alist-get \\='noteId row)'), so the poison value
+reaches the final payload without a type check inside the handler
+itself catching it first, the way every other action's own list/vector
+building would."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _)
+               (list `((noteId . ,(/ 1.0 0.0)) (modelName . "Basic")
+                       (tags . nil) (fields . nil) (cards . nil))))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "notesInfo") (version . 6)
+                            (params . ((notes . [501]))))))))
+        (should (eq (alist-get 'result reply) :null))
+        (should (stringp (alist-get 'error reply)))))))
+
 ;;; refuses-unknown-actions
 
 (ert-deftest emacs-anki-connect-test-refuses-unknown-action-by-name ()

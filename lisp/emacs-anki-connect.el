@@ -782,10 +782,27 @@ to do then is close."
   (emacs-anki-connect--close proc))
 
 (defun emacs-anki-connect--respond (proc status payload &optional origin)
-  "Send PAYLOAD to PROC as a JSON reply with STATUS, naming ORIGIN for CORS."
+  "Send PAYLOAD to PROC as a JSON reply with STATUS, naming ORIGIN for CORS.
+
+PAYLOAD failing to encode -- a value `json-serialize' cannot represent
+(an IEEE infinity or NaN, for instance), reaching here from a handler or
+a backend reply this file did not anticipate -- still answers PROC a
+reply it can read, rather than letting the error escape this function
+and drop the connection with nothing sent at all: the caller would
+otherwise see a network failure instead of a message telling it what
+went wrong."
   (emacs-anki-connect--send
    proc status origin
-   (encode-coding-string (json-serialize payload :null-object :null) 'utf-8 t)))
+   (condition-case err
+       (encode-coding-string (json-serialize payload :null-object :null) 'utf-8 t)
+     (error
+      (encode-coding-string
+       (json-serialize
+        `((result . :null)
+          (error . ,(format "could not encode the reply: %s"
+                            (error-message-string err))))
+        :null-object :null)
+       'utf-8 t)))))
 
 (defun emacs-anki-connect--refuse-request (proc status reason)
   "Refuse PROC's request with STATUS and REASON, running nothing."
