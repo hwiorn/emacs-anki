@@ -8,7 +8,7 @@
 # --- how it is asked for -----------------------------------------------------
 
 entity NativeNote takes-a-deck-by-id-or-by-name: a note is created naming a deck that does not exist → the deck is created and the note goes in it, matching the other backend, so that one call does not succeed against one backend and fail against the other
-entity NativeNote names-a-deck-as-anki-does: a note is created naming a deck → each `::' step is composed to NFC, loses its ASCII control characters and then Unicode whitespace and colons at both ends, and an empty step is `blank'; a name the bridge's strip() empties is refused
+entity NativeNote names-a-deck-as-anki-does: a note is created naming a deck → each `::' step is composed to NFC, loses its ASCII control characters and then Unicode whitespace and colons at both ends, and an empty step is `blank'; a name the bridge's strip() empties is refused. One difference is kept on purpose: a step that becomes `a::b' once its control characters go (`q:\x01:r') is stored with its parent `q' created, where Anki 26.08.1 stores `q::r' alone and its own database check then adds `q' -- measured -- so the collection is already in the state that check produces
 entity NativeNote refuses-a-deck-anki-cannot-create: a note names a new deck whose nearest existing ancestor is filtered, or with more than eleven steps that do not exist yet → it is refused and nothing is written, as Anki raises
 entity NativeNote passes-an-unknown-deck-id-through: a note is created with a positive deck id the collection lacks → the note is made, its cards go to deck 1, and the answer and the notetype's last deck keep the id asked for, as the bridge and Anki do
 

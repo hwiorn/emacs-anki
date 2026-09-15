@@ -515,6 +515,21 @@ would give the note more fields than its notetype has."
     (should (equal (emacs-anki-elisp-note-test--fields db)
                    (list (concat "ab" (string 10) "c" (string 9) "d") "back" "")))))
 
+(ert-deftest emacs-anki-elisp-note-test-a-note-narrower-than-its-notetype-is-padded ()
+  "A note holding fewer fields than its notetype is padded when an edit writes.
+
+Kept on purpose, as the editing contract records: the bridge raises
+IndexError here, while a notetype that just gained a field is an ordinary
+state.  Sending the values it already holds still writes nothing."
+  (emacs-anki-elisp-note-test--with db
+    (let ((handle (emacs-anki-elisp-db-handle db)))
+      (sqlite-execute handle "update notes set flds = ? where id = 200"
+                      (list (concat "front" (string 31) "back")))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Front" . "front")))
+      (should (equal (caar (sqlite-select handle "select usn from notes where id = 200")) 5))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Front" . "new")))
+      (should (equal (emacs-anki-elisp-note-test--fields db) '("new" "back" ""))))))
+
 (ert-deftest emacs-anki-elisp-note-test-a-note-wider-than-its-notetype-is-refused ()
   "A note holding more fields than its notetype declares is refused, not trimmed.
 
