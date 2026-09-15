@@ -280,6 +280,42 @@ performs the write) ever runs."
                            ("Back" . "back content"))))
           (should (equal (alist-get 'tags args) ["yomichan"])))))))
 
+(ert-deftest emacs-anki-connect-test-add-note-normalizes-field-name-case-before-creating ()
+  "A field name `notes_can_add' matches case-insensitively also survives
+`note_create', whose own field-name check is exact-case.
+
+MINOR-4: `notes_can_add's own field loop (ported from AnkiConnect's
+`createNote') matches a note's field names onto the note type
+case-insensitively and silently drops one with no match, so a note
+naming `front' for a note type whose real field is `Front' passes the
+precheck -- but `note_create's own `available_fields' check is
+exact-case, and would then refuse the very note the precheck just
+allowed."
+  (let (create-args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  ((equal api "note_type_fields") ["Front" "Back"])
+                  ((equal api "note_create")
+                   (setq create-args a)
+                   '((noteId . 42) (deckId . 1)))
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "addNote") (version . 6)
+                              (params
+                               . ((note . ((deckName . "Default")
+                                           (modelName . "Basic")
+                                           (fields . ((front . "x")
+                                                      (Back . "y"))))))))))))
+          (should (equal (alist-get 'result reply) 42))
+          (should (equal (alist-get 'fields create-args)
+                         '(("Front" . "x") ("Back" . "y")))))))))
+
 (ert-deftest emacs-anki-connect-test-add-note-refuses-what-notes-can-add-refuses ()
   "`addNote' checks `notes_can_add' first and never reaches `note_create'
 when it refuses, answering AnkiConnect's own error for the reason -- the
@@ -740,6 +776,33 @@ and answering null for it."
           ;; Only the surviving note was ever sent to be created.
           (should (equal created '("a"))))))))
 
+(ert-deftest emacs-anki-connect-test-add-notes-answers-null-for-a-non-object-element ()
+  "A non-object element in `addNotes's `notes' array is null, not an error
+for the whole request.
+
+MINOR-4: a note that is not an object (a string, say) makes
+`alist-get' signal `wrong-type-argument' while building its
+`notes_can_add'/`note_create' payload, which the previous implementation
+let escape all the way out of `emacs-anki-connect--add-notes' and turn
+the entire batch into a refusal -- including every other, well-formed
+note in it."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (cond
+                ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                ((equal api "note_create") '((noteId . 42)))
+                (t (error "Unexpected API %s" api))))))
+    (emacs-anki-connect-test--with-shim
+      (let* ((document (concat "{\"action\":\"addNotes\",\"version\":6,"
+                               "\"params\":{\"notes\":["
+                               "{\"deckName\":\"Default\",\"modelName\":\"Basic\","
+                               "\"fields\":{\"Front\":\"a\"}},"
+                               "\"not an object\"]}}"))
+             (reply (emacs-anki-connect-test--post port document)))
+        (should (equal (alist-get 'result reply) [42 :null]))))))
+
 (ert-deftest emacs-anki-connect-test-add-notes-checks-sequentially-against-earlier-notes-in-the-batch ()
   "A duplicate within the same `addNotes' batch is refused, not written twice.
 
@@ -940,6 +1003,7 @@ one does, or this reentrancy never has a chance to happen."
                (lambda (api &optional _args &rest _)
                  (cond
                   ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  ((equal api "note_type_fields") ["Front" "Back"])
                   (t
                    (when (equal api "note_create")
                      (setq calls (1+ calls))
@@ -1035,6 +1099,7 @@ the reply."
                (lambda (api &optional _args &rest _)
                  (cond
                   ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  ((equal api "note_type_fields") ["Front" "Back"])
                   (t
                    (when (equal api "note_create")
                      ;; Longer than the idle window on purpose.

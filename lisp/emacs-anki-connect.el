@@ -357,19 +357,54 @@ otherwise fail that match even when the name itself is right."
   (mapcar (lambda (field) (cons (format "%s" (car field)) (cdr field)))
           fields))
 
+(defun emacs-anki-connect--normalize-note-fields (model-name fields)
+  "Return FIELDS matched onto MODEL-NAME's real field names.
+
+Case-insensitively, first match wins, and a name with no match is
+dropped -- mirrors AnkiConnect's own `createNote' field loop (`for name,
+value in note_args[\\='fields\\='].items(): for k in an.keys(): if
+name.lower() == k.lower(): an[k] = value; break'), which is also what
+this file's own `notes_can_add' precheck already does on the backend.
+`note_create's own field-name check is exact-case, though, and would
+otherwise refuse a note the precheck already allowed for differing only
+in a field name's letter case.
+
+MODEL-NAME not resolving to a real note type is not signalled here: the
+precheck already reports that case with its own wording, so this simply
+answers FIELDS unchanged rather than raising a second, less specific
+error ahead of it."
+  (or (ignore-errors
+        (let ((real-names
+               (append (emacs-anki--rpc
+                        "note_type_fields" `((modelName . ,model-name)))
+                       nil)))
+          (delq nil
+                (mapcar (lambda (field)
+                          (let ((match (seq-find
+                                        (lambda (name)
+                                          (eq t (compare-strings
+                                                 name nil nil (car field) nil nil t)))
+                                        real-names)))
+                            (when match (cons match (cdr field)))))
+                        fields))))
+      fields))
+
 (defun emacs-anki-connect--note-payload (note)
   "Convert NOTE, an AnkiConnect note object, into `note_create' args.
 
-Unvalidated on purpose: both `addNote' and `addNotes' ask `notes_can_add'
-about a note before this is ever called on it, so what reaches here has
-already passed that check; `notes_create_batch's own `continueOnError'
-remains the guard against whatever `notes_can_add' does not check (a
-backend error on write), without one such note aborting the rest of an
-`addNotes' batch."
-  `((deck . ,(alist-get 'deckName note))
-    (noteType . ,(alist-get 'modelName note))
-    (fields . ,(emacs-anki-connect--stringify-field-keys (alist-get 'fields note)))
-    ,@(let ((tags (alist-get 'tags note))) (when tags (list (cons 'tags tags))))))
+Unvalidated on purpose beyond the field-name normalization below: both
+`addNote' and `addNotes' ask `notes_can_add' about a note before this is
+ever called on it, so what reaches here has already passed that check;
+`notes_create_batch's own `continueOnError' remains the guard against
+whatever `notes_can_add' does not check (a backend error on write),
+without one such note aborting the rest of an `addNotes' batch."
+  (let ((model (alist-get 'modelName note)))
+    `((deck . ,(alist-get 'deckName note))
+      (noteType . ,model)
+      (fields . ,(emacs-anki-connect--normalize-note-fields
+                  model
+                  (emacs-anki-connect--stringify-field-keys (alist-get 'fields note))))
+      ,@(let ((tags (alist-get 'tags note))) (when tags (list (cons 'tags tags)))))))
 
 (defun emacs-anki-connect--add-note (params)
   "Answer `addNote' by creating the note PARAMS describes.
@@ -432,19 +467,28 @@ calls `addNote' once per note, in order, so a note written earlier in
 the same batch is a real duplicate by the time an identical later one in
 the batch is checked.  A refused note becomes null without ever reaching
 `note_create', the same way AnkiConnect's own `addNotes' answers null
-for a note whose `addNote' call raised."
+for a note whose `addNote' call raised.
+
+Wrapped in `condition-case' per note: a note that is not itself an
+object signals `wrong-type-argument' while its `notes_can_add' payload
+is being built, and answering null for only that element -- rather than
+letting the error escape and turn the whole batch into a refusal -- is
+what AnkiConnect's own per-note `addNote' catch already gets for it
+too."
   (let ((notes (append (alist-get 'notes params) nil)))
     (vconcat
      (mapcar
       (lambda (note)
-        (let ((check (car (emacs-anki-connect--notes-can-add
-                           `((notes . ,(list note)))))))
-          (if (alist-get 'canAdd check)
-              (or (alist-get 'noteId
-                             (emacs-anki--rpc "note_create"
-                                              (emacs-anki-connect--note-payload note)))
-                  :null)
-            :null)))
+        (condition-case nil
+            (let ((check (car (emacs-anki-connect--notes-can-add
+                               `((notes . ,(list note)))))))
+              (if (alist-get 'canAdd check)
+                  (or (alist-get 'noteId
+                                 (emacs-anki--rpc "note_create"
+                                                  (emacs-anki-connect--note-payload note)))
+                      :null)
+                :null))
+          (error :null)))
       notes))))
 
 (defun emacs-anki-connect--note-field-names (note-id)

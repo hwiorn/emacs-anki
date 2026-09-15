@@ -2488,5 +2488,64 @@ class BridgeLocaleRegressionInteropTests(unittest.TestCase):
         self.assertEqual(en["not_found"], ja["not_found"])
 
 
+class BridgeErrorSanitizationInteropTests(unittest.TestCase):
+    """MINOR-4: an RPC error must not leak a Python traceback or a path.
+
+    `main()`'s dispatch loop used to answer `error: traceback.format_exc()`
+    for any exception -- every frame's `File "<absolute path>", line N, in
+    <function>` included -- exposing this machine's own directory layout
+    to whatever called the endpoint (an AnkiConnect action's error text is
+    shown to the person using the dictionary extension) and burying the
+    actual message under stack-frame noise. Runs the bridge as its own
+    subprocess and sends one line over its stdin, the same way
+    `emacs-anki-start' does.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import anki  # noqa: F401
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cls.bridge_script = os.path.join(
+            cls.repo_root, "scripts", "emacs_anki_bridge.py"
+        )
+
+    def test_a_note_create_failure_answers_only_its_own_message(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        env = dict(os.environ)
+        env["EMACS_ANKI_COLLECTION_PATH"] = os.path.join(
+            tmpdir.name, "collection.anki2"
+        )
+        request = json.dumps(
+            {
+                "id": 1,
+                "api": "note_create",
+                "args": {
+                    "noteType": "Basic",
+                    "deck": "Default",
+                    "fields": {"NoSuchField": "x"},
+                },
+            }
+        )
+        result = subprocess.run(
+            [sys.executable, self.bridge_script],
+            input=request + "\n",
+            cwd=self.repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        response = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertFalse(response["ok"])
+        self.assertNotIn("Traceback", response["error"])
+        self.assertNotIn(self.repo_root, response["error"])
+        self.assertNotIn(".py", response["error"])
+        self.assertIn("Unknown fields for note type", response["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

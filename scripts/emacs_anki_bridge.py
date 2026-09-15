@@ -2466,12 +2466,20 @@ def main() -> int:
 
                 result = _dispatch_safely(bridge, api, args)
                 _json_response({"id": req_id, "ok": True, "result": result})
-            except Exception:
+            except Exception as exc:
+                # The full traceback -- every frame's absolute file path
+                # included -- goes to stderr for whoever is debugging this
+                # process (Emacs keeps the bridge's stderr in its own
+                # buffer); only the exception's own message is answered
+                # over the wire, since an RPC caller sees this text
+                # directly (an AnkiConnect action's error is shown to the
+                # person using the dictionary extension it came from).
+                traceback.print_exc(file=sys.stderr)
                 _json_response(
                     {
                         "id": req_id,
                         "ok": False,
-                        "error": traceback.format_exc(),
+                        "error": str(exc) or exc.__class__.__name__,
                     }
                 )
     finally:
