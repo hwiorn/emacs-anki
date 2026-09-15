@@ -51,7 +51,16 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   still passed. Assertions now compare with `equal`, and all four mutations
   (register, blank, controls, checksum) are caught. Gate: **762 tests, 0
   unexpected, 0 skipped** with both variables forced; byte-compile exit 0.
-- ⏳ **NOTE-EDIT-1-REREVIEW-3** Pending review of `3aa8ba6..HEAD`.
+- 🏗 **NOTE-EDIT-1-REREVIEW-3** Round three (2026-09-15) returned REQUEST
+  CHANGES, measured field by field against Anki 26.08.1. Fixed with the rules
+  taken from rslib source (text.rs, template.rs, cloze.rs, cardgen.rs) and
+  pinned by recorded corpora: `07e72fa` entities all-or-nothing (the CRITICAL
+  invalid-UTF-8 write), HTML 4 names, emptiness, `{{c1,2::}}` tokenizer, field
+  NFC; `3a65888` text read back byte for byte (CRLF was rewritten on edit and
+  upload — found while fixing); `c10a1aa` tags within one call; `bafec63`
+  card placement and no-op edits. Known gaps in the editing allium. Full
+  gate after all of it, with interop, live sync and tesseract forced:
+  955 tests, 0 unexpected, 0 skipped. Awaiting round four.
 
 ## Slice: Absorbing four addon capabilities (2026-09-14)
 
@@ -93,7 +102,9 @@ back to the parent so "built but unreachable" could be checked in one place.
   idle timer drops a connection mid-request after the note is written; E1 a
   card that comes back (undo, relearn) shows its uncovered answer on the front;
   E2 `v` on the back disagrees with the screen; minors on docs, empty API key,
-  connection cap. Fixes in progress.
+  connection cap. **Fixed:** R1–R6 in `8ad4be3` (merged `a7fdb87`; 29 connect
+  tests, 5 mutations), E1/E2 in `a205c6d` (state keyed to the showing of a
+  card; `v` uses the side on screen). Awaiting the next review round.
   Original round: three-lens review returned **REQUEST CHANGES** from all
   three. RM reproduced a web page writing a note into the collection through
   the AnkiConnect endpoint. EM reproduced an answered cloze deletion outside
@@ -129,7 +140,9 @@ back to the parent so "built but unreachable" could be checked in one place.
   adjacent-note case is fixed, but inserting a new note at the start of an
   existing heading still drags that note's marker onto the new one, and
   replacing a parent whose subtree holds another indexed note now sends that
-  child's marker to the next sibling. Fixes in progress.
+  child's marker to the next sibling. **Fixed** in `ac4acbe` (insert pushes
+  markers forward; nested index entries forgotten before replacement; tests
+  pinned to one batch). Awaiting review.
   Pre-existing data loss found by the palace
   re-review and reproduced: re-importing replaced a note, then the next note's
   card overwrote it, because deleting the old subtree first dragged the next
@@ -155,8 +168,8 @@ back to the parent so "built but unreachable" could be checked in one place.
   replaces existing masks, needing no graphical frame. Design:
   `docs/specs/2026-09-15-io-ocr-masking-design.md` · Allium:
   `docs/requirements/2026-09-15-io-ocr-masking.allium` · Plan:
-  `docs/plans/2026-09-15-io-ocr-masking-plan.md`. Gate: 902/0/0, 12 skipped
-  (pre-existing interop/live-sync only); the new suite's real-tesseract
+  `docs/plans/2026-09-15-io-ocr-masking-plan.md`. Merged `3bbd462`. Gate
+  measured on its branch: 902/0/0, 12 skipped (interop/live-sync only); the new suite's real-tesseract
   test ran (not skipped) against a label rasterized with `rsvg-convert`
   (ImageMagick absent on this machine) and passed, and still passes under
   `EMACS_ANKI_REQUIRE_TESSERACT=1`. Byte-compile clean. Three mutations
