@@ -274,6 +274,28 @@ object with a `result' of `null' and an `error' string, not a bare string."
             (should (equal (alist-get 'tags row) ["animal"]))
             (should (equal (alist-get 'cards row) [9001]))))))))
 
+(ert-deftest emacs-anki-connect-test-notes-info-answers-empty-object-for-missing-note ()
+  "A note id the backend cannot find answers `{}' at its own position.
+
+`notes_info' now answers `{}' for a missing id rather than omitting the
+slot (see `scripts/emacs_anki_bridge.py's `notes_info'), so this must keep
+that placement -- a real row after it must not shift into its place."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (_api &rest _)
+               (list nil
+                     '((noteId . 501) (modelName . "Basic")
+                       (tags . ("animal")) (fields . ())
+                       (cards . (9001)))))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "notesInfo") (version . 6)
+                            (params . ((notes . [999 501]))))))))
+        (should (equal (aref (alist-get 'result reply) 0) '()))
+        (should (equal (alist-get 'noteId (aref (alist-get 'result reply) 1)) 501))))))
+
 (ert-deftest emacs-anki-connect-test-cards-info-answers-anki-connect-shape ()
   "`cardsInfo' answers per-card details built from `browser_card'.
 

@@ -1837,10 +1837,16 @@ class BridgeNotesInfoTests(unittest.TestCase):
         self.assertEqual(row["fields"]["Front"], {"value": "cat", "order": 0})
         self.assertEqual(row["fields"]["Back"], {"value": "猫", "order": 1})
 
-    def test_notes_info_skips_missing_notes(self):
+    def test_notes_info_answers_empty_object_for_missing_notes(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+        # notesInfo: a NotFoundError appends {} rather than skipping the
+        # slot, so the reply still lines up positionally with the ids
+        # that were asked for.
         bridge = self._bridge_with_notes()
-        result = bridge.notes_info({"notes": [501, 999]})
-        self.assertEqual([row["noteId"] for row in result], [501])
+        result = bridge.notes_info({"notes": [999, 501, 998]})
+        self.assertEqual(result[0], {})
+        self.assertEqual(result[1]["noteId"], 501)
+        self.assertEqual(result[2], {})
 
     def test_notes_info_rejects_non_list(self):
         bridge = self._bridge_with_notes()

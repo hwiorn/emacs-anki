@@ -2,8 +2,8 @@
 # Design: docs/specs/2026-09-15-connect-yomitan-design.md
 # Research: docs/research/2026-09-15-yomitan-ankiconnect-actions.md
 
-rule served-actions: `modelNames`, `modelFieldNames`, `canAddNotes`, `canAddNotesWithErrorDetail`, `notesInfo`, `storeMediaFile`, `addNotes`, `updateNoteFields`, `findCards` are each dispatched through `emacs-anki-connect--serve` the same way `addNote` already is
-rule out-of-scope-actions-still-refused: `guiBrowse`, `guiEditNote`, `sync`, `apiReflect`, `multi` remain refused by name, unchanged from today
+rule served-actions: `modelNames`, `modelFieldNames`, `canAddNotes`, `canAddNotesWithErrorDetail`, `notesInfo`, `storeMediaFile`, `addNotes`, `updateNoteFields`, `findCards`, `cardsInfo`, `multi` are each dispatched through `emacs-anki-connect--serve` the same way `addNote` already is
+rule out-of-scope-actions-still-refused: `guiBrowse`, `guiEditNote`, `sync`, `apiReflect` remain refused by name, unchanged from today
 rule existing-rpc-contracts-unchanged: `note_create`, `notes_create_batch`, `note_update`, `browser_search`, `media_write_batch` keep their existing argument shapes, return shapes, and behaviour; no caller of them is broken
 
 entity ModelNames answers-note-type-names: `modelNames` is called → the reply's `result` is every note type name the active backend's collection has, as a JSON array of strings
@@ -21,7 +21,7 @@ entity CanAddNotes allows-duplicate-when-flagged: every rejection above except t
 entity CanAddNotes never-raises-past-one-note: any error constructing or checking one note in the batch (bad shape, backend error) is captured as that note's own `canAdd: false` (and, for the error-detail variant, `error` naming it) rather than failing the whole `canAddNotes`/`canAddNotesWithErrorDetail` call
 
 entity NotesInfo answers-fields-tags-cards: `notesInfo` is called with a list of note ids that exist → each reply entry carries `noteId`, `modelName`, `tags` (array of strings), `cards` (array of card ids belonging to that note), and `fields` — an object keyed by field name, each value `{value, order}` with `order` the field's position in the note type
-entity NotesInfo skips-missing-notes: a requested note id does not exist → the reply array has no entry carrying that `noteId` (rather than an error aborting the whole call)
+entity NotesInfo answers-empty-object-for-missing-notes: a requested note id does not exist → that position in the reply array is `{}` (rather than the slot being omitted, which would shift every id after it out of position, or an error aborting the whole call)
 
 entity StoreMediaFile decodes-base64-to-the-media-folder: `storeMediaFile` is called with `filename` and base64 `data` → the decoded bytes are written to the active collection's media folder under that name (or Anki's own renamed variant on a content collision), and the reply's `result` is the name actually written
 entity StoreMediaFile rejects-path-escaping-filenames: `filename` contains a path separator, is an absolute path, or contains a NUL byte → the reply carries a non-null `error` and nothing is written
@@ -35,5 +35,8 @@ entity UpdateNoteFields leaves-tags-untouched: `updateNoteFields` is called → 
 
 entity FindCards answers-card-ids-not-folded-onto-notes: `findCards` is called with a `query` matching three cards across two notes → the reply's `result` has three card ids, not two note ids
 
-entity NewActions honor-backend-capability: any of the nine actions above is called while `emacs-anki-backend-supports-p` answers nil for the RPC it needs → the reply carries a non-null `error` naming both the action and the RPC, and no backend call is made, exactly as `addNote` already behaves when the active backend cannot serve `note_create`
-entity NewActions pass-through-existing-access-control: a request for any of the nine actions is subject to the same Origin allowlist, API key, request-size limit, idle timeout, and connection-count limit as `addNote` and `findNotes` already are, because it reaches them through the same `emacs-anki-connect--maybe-answer` path before its action name is even read
+entity NewActions honor-backend-capability: any of the ten actions above whose API is not nil is called while `emacs-anki-backend-supports-p` answers nil for the RPC it needs → the reply carries a non-null `error` naming both the action and the RPC, and no backend call is made, exactly as `addNote` already behaves when the active backend cannot serve `note_create`
+entity NewActions pass-through-existing-access-control: a request for any of the eleven actions is subject to the same Origin allowlist, API key, request-size limit, idle timeout, and connection-count limit as `addNote` and `findNotes` already are, because it reaches them through the same `emacs-anki-connect--maybe-answer` path before its action name is even read
+
+entity Multi runs-each-action-as-its-own-request: `multi` is called with `actions`, a list of `{action, params}` (and optionally `key`, `version`) objects → the reply's `result` is a JSON array of one reply per action, each produced exactly as a top-level request for it would be, so a sub-action's own `key` and `version` (not the outer request's) decide its key check and its reply's shape
+entity CardsInfo answers-yomitan-required-fields: `cardsInfo` is called with a list of card ids → each reply entry carries at least `cardId` and `note` (the owning note's id), the fields Yomitan's own normalizer requires to accept an entry, plus `queue` and `flags` when the backend has them; a card id the backend cannot find answers `{}` at that position, matching AnkiConnect's own `cardsInfo`

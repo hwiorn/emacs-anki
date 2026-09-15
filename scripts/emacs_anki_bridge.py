@@ -1693,10 +1693,11 @@ class Bridge:
     def notes_info(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         """Fields, tags, and cards for the requested note ids, for `notesInfo`.
 
-        A requested id that does not exist is skipped rather than raising:
-        Yomitan reads a missing entry the same way it reads one whose
-        `noteId` member is absent, and a partial answer is more useful to it
-        than none at all for the rest of the batch.
+        Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+        `notesInfo`: a requested id that does not exist answers `{}` at
+        that position rather than being skipped, so the reply still lines
+        up positionally with the ids that were asked for -- skipping it
+        would shift every id after it out of position instead.
         """
         raw_ids = args.get("notes")
         if not isinstance(raw_ids, list):
@@ -1707,10 +1708,12 @@ class Bridge:
             try:
                 note_id = int(raw_id)
             except (TypeError, ValueError):
+                rows.append({})
                 continue
             try:
                 note = col.get_note(note_id)
             except Exception:
+                rows.append({})
                 continue
             model = note.note_type() if hasattr(note, "note_type") else None
             model_name = str(model.get("name") or "") if isinstance(model, dict) else ""

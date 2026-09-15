@@ -422,20 +422,26 @@ does not read them."
 (defun emacs-anki-connect--notes-info (params)
   "Answer `notesInfo' with fields, tags, and cards for PARAMS' note ids.
 
-A requested id that does not exist is simply absent from the answer,
-matching `notes_info's own contract -- there is nothing further to
-translate here. `tags' and `cards' come back from the bridge as plain
-Lisp lists (every JSON array does, on this decode path); `json-serialize'
-only recognises a vector as a JSON array, so each is rebuilt into one
-here -- `fields' is left as the alist it already is, since that is what
-`json-serialize' turns into the JSON object it needs to stay."
+A requested id that does not exist answers `{}' at its own position,
+matching `notes_info's own contract and AnkiConnect's own `notesInfo' --
+skipping it instead would shift every id after it out of position, which
+is worse than answering nothing for it.  The bridge already reports that
+case as an empty row, which arrives here as nil (`notes_info's `{}' and
+the empty alist decode to the same Lisp value), so it is passed through
+rather than turned into an object full of null fields.  `tags' and
+`cards' come back from the bridge as plain Lisp lists (every JSON array
+does, on this decode path); `json-serialize' only recognises a vector as
+a JSON array, so each is rebuilt into one here -- `fields' is left as
+the alist it already is, since that is what `json-serialize' turns into
+the JSON object it needs to stay."
   (vconcat
    (mapcar (lambda (row)
-             `((noteId . ,(alist-get 'noteId row))
-               (modelName . ,(alist-get 'modelName row))
-               (tags . ,(vconcat (alist-get 'tags row)))
-               (fields . ,(alist-get 'fields row))
-               (cards . ,(vconcat (alist-get 'cards row)))))
+             (when row
+               `((noteId . ,(alist-get 'noteId row))
+                 (modelName . ,(alist-get 'modelName row))
+                 (tags . ,(vconcat (alist-get 'tags row)))
+                 (fields . ,(alist-get 'fields row))
+                 (cards . ,(vconcat (alist-get 'cards row))))))
            (emacs-anki--rpc "notes_info" `((notes . ,(alist-get 'notes params)))))))
 
 (defun emacs-anki-connect--json-bool (value)

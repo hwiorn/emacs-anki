@@ -53,9 +53,14 @@ Four are new; nothing already served by the bridge changes shape or name.
   dict shape the rest of this file already works with — kept for
   consistency rather than switching to the pylib helper mid-file).
 - **`notes_info`** — for each requested note id, `col.get_note(id)`; a
-  missing note is skipped (Yomitan's own `notesInfo` maps a missing id to
-  `null` client-side by checking for a numeric `noteId` in the reply, so an
-  entry this RPC omits reads the same as one whose `noteId` were absent).
+  missing note answers `{}` at that position rather than being skipped.
+  Yomitan's own normalizer (`_normalizeNoteInfoArray`) walks the reply by
+  index with no separate check against how many ids it asked for, so an
+  entry this RPC omitted would shift every id after it out of position
+  instead of reading as a `null`; `{}` is what upstream's own `notesInfo`
+  answers for a missing id too (a `NotFoundError` caught per id), and
+  `_normalizeNoteInfoArray` reads it as `null` at the right position by
+  finding no numeric `noteId` on it.
   Answers `{noteId, modelName, tags, fields: {name: {value, order}}, cards}`
   per note, `fields` ordered by each field's position in the note type.
 - **`notes_can_add`** — the one genuinely new piece of logic, because it
