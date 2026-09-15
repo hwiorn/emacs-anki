@@ -713,6 +713,37 @@ closes the buffer, and the text is gone."
 
 ;;; Making and removing notes
 
+(defun emacs-anki-elisp--note-type-spec-from-args (args)
+  "Return the note type spec ARGS carries, the way the bridge's own
+`_note_type_spec_from_args' resolves it for both `note_type_ensure' and
+`note_create'.
+
+Reads `spec' first, falling through to `noteTypeSpec', `notetypeSpec' and
+`note_type_spec' -- Python `or', which only falls through a truthy `spec'
+key, such as a non-empty dict or a non-empty string, never falls through.
+Every other case -- `spec' absent, `spec: null' (JSON `null' and a missing
+key both parse to Python `None', and, with this codebase's own
+`:null-object nil' convention, to the same Lisp nil as each other) and
+`spec: {}' (a real, present, non-`None' Python dict, but one this parser's
+own `:object-type \\='alist' also turns into nil, indistinguishable here
+from the other two) -- reads as nil and falls through the same as plain
+Lisp `or' already does; only the last of those three genuinely disagrees
+with the bridge, which does not fall through an explicit empty object,
+because nothing in this codebase's JSON parsing keeps `null' and `{}'
+apart once parsed.  Measured, accepted divergence, not fixable without
+changing what nil means for every other caller of this parser.
+
+Whatever key wins, the value is returned only when it is dict-shaped --
+nil or a proper alist -- the way the bridge's own `isinstance(raw, dict)'
+judges it; any other shape, a JSON array (a vector, parsed this way) or a
+bare string among them, answers nil rather than being handed to code that
+expects an alist, matching the bridge's own `return None' for a `spec'
+that is present but not a dict -- which, being truthy, also correctly
+never falls through here, the same as it does not there."
+  (let ((raw (or (alist-get 'spec args) (alist-get 'noteTypeSpec args)
+                 (alist-get 'notetypeSpec args) (alist-get 'note_type_spec args))))
+    (and (or (null raw) (consp raw)) raw)))
+
 (defun emacs-anki-elisp--note-create (args)
   "Answer `note_create' for ARGS the way the bridge answers it.
 
@@ -732,8 +763,7 @@ on creation, while this backend's fixed fallback finds it.  Measured,
 accepted divergence -- see `emacs-anki-elisp-notetype-name'.  Answers
 `noteId', `deckId', `noteType', `cardIds' and `cardsCreated', plus
 `duplicate' -- Anki reports a duplicate first field without refusing it."
-  (let* ((spec (or (alist-get 'spec args) (alist-get 'noteTypeSpec args)
-                   (alist-get 'notetypeSpec args) (alist-get 'note_type_spec args)))
+  (let* ((spec (emacs-anki-elisp--note-type-spec-from-args args))
          (name (or (alist-get 'noteType args) (alist-get 'notetype args)
                    (alist-get 'model args)
                    (and spec (emacs-anki-elisp-notetype-name spec))))
@@ -767,11 +797,12 @@ reads a JSON `false' as true.  Returns DEFAULT when KEY is absent from ARGS."
 (defun emacs-anki-elisp--note-type-ensure (args)
   "Answer `note_type_ensure' for ARGS the way the bridge answers it.
 
-The spec comes under `spec' or `noteTypeSpec'; `updateTemplates' and
-`updateCss' default to true.  A schema change is refused -- see
+The spec comes under `spec', `noteTypeSpec', `notetypeSpec' or
+`note_type_spec' -- see `emacs-anki-elisp--note-type-spec-from-args', the
+same resolution `note_create' shares; `updateTemplates' and `updateCss'
+default to true.  A schema change is refused -- see
 `emacs-anki-elisp-notetype-ensure'."
-  (let* ((spec (or (alist-get 'spec args) (alist-get 'noteTypeSpec args)
-                   (alist-get 'notetypeSpec args)))
+  (let* ((spec (emacs-anki-elisp--note-type-spec-from-args args))
          (db (emacs-anki-elisp--db)))
     (unless (consp spec)
       (user-error "spec (or noteTypeSpec) must be an object"))

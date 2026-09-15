@@ -337,6 +337,39 @@ in lower case, symbol field keys and a list of tags."
                    '((name . "Memory Palace") (created . nil) (updated . nil)
                      (fieldCount . 2) (templateCount . 1))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-reads-the-note-type-spec-key ()
+  "MINOR-3 (review round 4). The bridge's own `note_type_ensure' resolves its
+spec via the shared `_note_type_spec_from_args', which reads `spec' first
+and falls back to `noteTypeSpec', `notetypeSpec' or `note_type_spec' -- the
+handler here read only the first three, refusing \"spec (or noteTypeSpec)
+must be an object\" for a caller sending the spec under the snake_case
+`note_type_spec' key alone."
+  (emacs-anki-elisp-study-api-test--with
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_ensure"
+                    (list (cons 'note_type_spec emacs-anki-elisp-study-api-test--palace-spec)))
+                   '((name . "Memory Palace") (created . t) (updated . t)
+                     (fieldCount . 2) (templateCount . 1))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-a-non-dict-spec-is-ignored-like-the-bridge ()
+  "MINOR-3 (review round 4). `_note_type_spec_from_args' reads `spec' first
+whenever the key is present at all -- even holding a non-object value --
+and only returns it when it `isinstance(raw, dict)'; a `spec' that is a
+bare string is not a dict, so the bridge answers `None', silently ignoring
+it rather than falling back to `noteTypeSpec' or crashing.  Reading `spec'
+with plain Lisp `or' here could not tell \"present but not a spec\" from
+\"absent\": a truthy string flowed straight into code that expects an
+alist, and `alist-get'/`consp' calls on it signalled `wrong-type-argument
+listp' instead of the note being made in the current (`Basic') note type,
+as the bridge does."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default") '(notetype . "Basic") '(spec . "x")
+                         (cons 'noteTypeSpec '((name . "NT A") (fields . ["Front" "Back"])))
+                         '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType answer) "Basic")))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-updates-templates-by-default ()
   "MINOR-5/M29. `updateTemplates' defaults to true when the caller omits it
 entirely, matching the bridge's own `bool(args.get(\"updateTemplates\",
