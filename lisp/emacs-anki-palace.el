@@ -184,7 +184,9 @@ at point, OWN-STYLE being the ANKI_STYLE in the child's own drawer or nil."
 (defun emacs-anki-palace--org-child ()
   "Return (TITLE . POSITION . OWN-STYLE) for the heading at point."
   (cons (emacs-anki-palace--org-title)
-        (cons (point) (org-entry-get (point) "ANKI_STYLE"))))
+        (cons (point)
+              (let ((style (string-trim (or (org-entry-get (point) "ANKI_STYLE") ""))))
+                (unless (string-empty-p style) style)))))
 
 (defun emacs-anki-palace--org-check-distinct-names (palace-name children)
   "Signal when a child of the palace PALACE-NAME is untitled or shares a title.

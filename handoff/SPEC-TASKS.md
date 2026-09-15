@@ -114,7 +114,15 @@ back to the parent so "built but unreachable" could be checked in one place.
   Fixed: import leaves palace notes in Anki and counts them; other styles
   refuse the palace note type; refusals stop a buffer only inside a real
   palace; a palace child with its own style is refused. 27 tests, 12
-  mutations caught, gate 876/0/0. Third review pending.
+  mutations caught, gate 876/0/0 (`9c57863`). Third review **APPROVED**; its
+  minors fixed: a misplaced palace note type stops the buffer by name, an
+  empty child ANKI_STYLE stays a locus, README names the note-type clash.
+  29 tests, gate 878/0/0.
+- 🏗 **ORG-IMPORT-UPSERT-1** Pre-existing data loss found by the palace
+  re-review and reproduced: re-importing after one note changed replaces the
+  next note's subtree too (index markers are dragged to the replaced start),
+  so a note disappears and another is duplicated. Reproduces before palace
+  work (`df2c28a~1`).
   Known gaps: deleting a locus heading leaves its note; org markup sent as text;
   names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
 - ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.

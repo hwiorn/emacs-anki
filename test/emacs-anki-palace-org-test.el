@@ -384,5 +384,29 @@ without being a locus there."
                              :type 'user-error)))
       (should (string-search "Card" (error-message-string err))))))
 
+;;; Third review: N7, N9
+
+(ert-deftest emacs-anki-palace-org-test-buffer-sync-names-misplaced-palace-note ()
+  "A heading naming the palace note type outside palace style stops the
+buffer by name instead of being passed over without a word."
+  (emacs-anki-palace-org-test--in
+      (concat "* Capital\n:PROPERTIES:\n:ANKI_STYLE: heading-body\n"
+              ":ANKI_DECK: G\n:ANKI_NOTE_TYPE: Basic\n:END:\nCanberra\n"
+              "* Imported note 555\n:PROPERTIES:\n:ANKI_STYLE: field-headings\n"
+              ":ANKI_DECK: Palaces\n:ANKI_NOTE_TYPE: Memory Palace\n:END:\n"
+              "** LocusIndex\n2\n")
+    (let ((err (should-error (emacs-anki--org-collect-entries 'file)
+                             :type 'user-error)))
+      (should (string-search "Imported note 555" (error-message-string err))))))
+
+(ert-deftest emacs-anki-palace-org-test-empty-child-style-is-a-locus ()
+  "An empty ANKI_STYLE in a child's drawer sets no style, so it stays a locus."
+  (emacs-anki-palace-org-test--in
+      (concat "* P\n:PROPERTIES:\n:ANKI_STYLE: palace\n:ANKI_DECK: D\n:END:\n"
+              "** Door\n:PROPERTIES:\n:ANKI_STYLE:\n:END:\n** Hall\n")
+    (should (equal (emacs-anki-palace-org-test--field
+                    "LocusIndex" (emacs-anki-palace-org-test--spec-at "Hall"))
+                   "2"))))
+
 (provide 'emacs-anki-palace-org-test)
 ;;; emacs-anki-palace-org-test.el ends here

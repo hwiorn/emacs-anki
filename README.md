@@ -270,7 +270,9 @@ opened. A palace always uses the "Memory Palace" note type, whatever
 `ANKI_NOTE_TYPE` says around it, and a heading in any other style that names
 that note type is refused. Anki -> Org import leaves palace notes in Anki and
 says how many: it has no palace layout, and a locus written in another style
-would come back with its position wrapped in HTML.
+would come back with its position wrapped in HTML. If you already use a note
+type called "Memory Palace" for something else, set
+`emacs-anki-palace-note-type` to another name before creating a palace.
 
 Reordering the headings and syncing again renumbers the walk. A locus with an
 empty body sends no item, so syncing never erases one bound with `b`; a locus

@@ -7043,11 +7043,15 @@ When QUERY is non-nil, set the browser query before refreshing."
   "Return what COLLECT returns for the heading at point, or nil on error.
 A heading that cannot become a note is passed over when walking a buffer,
 except inside a palace: a palace is one walk, so leaving out a refused locus
-would create it with a place missing, and the refusal is signalled instead."
+would create it with a place missing, and the refusal is signalled instead.
+A heading outside palace style that names the palace note type is signalled
+too, so the note it holds is not left out without a word."
   (condition-case err
       (funcall collect)
     (error
-     (if (emacs-anki-palace--org-within-palace-p)
+     (if (or (emacs-anki-palace--org-within-palace-p)
+             (equal (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) ""))
+                    emacs-anki-palace-note-type))
          (signal (car err) (cdr err))
        nil))))
 
