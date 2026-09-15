@@ -1095,14 +1095,21 @@ is, so the fixture is an SVG label rasterized through it instead."
                                masks))))
         (delete-directory dir t)))))
 
+(defmacro emacs-anki-io-ocr-test--with-real-tesseract (&rest body)
+  "Run BODY when tesseract and `rsvg-convert' are both installed.
+Skips otherwise, and fails under EMACS_ANKI_REQUIRE_TESSERACT.  A macro
+because `skip-unless' exists only inside a test's body."
+  (declare (indent 0))
+  `(let ((ready (and (emacs-anki-io-ocr--tesseract-available-p)
+                     (executable-find "rsvg-convert"))))
+     (if (getenv "EMACS_ANKI_REQUIRE_TESSERACT")
+         (should ready)
+       (skip-unless ready))
+     ,@body))
+
 (defun emacs-anki-io-ocr-test--real-masks (svg)
-  "Rasterize SVG with `rsvg-convert', run real tesseract, return the masks.
-Skips, or fails under EMACS_ANKI_REQUIRE_TESSERACT, when either is missing."
-  (let ((ready (and (emacs-anki-io-ocr--tesseract-available-p)
-                    (executable-find "rsvg-convert"))))
-    (if (getenv "EMACS_ANKI_REQUIRE_TESSERACT")
-        (should ready)
-      (skip-unless ready))
+  "Rasterize SVG with `rsvg-convert', run real tesseract, return the masks."
+  (progn
     (let* ((dir (make-temp-file "emacs-anki-io-ocr-test-real" t))
            (svg-file (expand-file-name "fixture.svg" dir))
            (image (expand-file-name "fixture.png" dir)))
@@ -1117,37 +1124,39 @@ Skips, or fails under EMACS_ANKI_REQUIRE_TESSERACT, when either is missing."
 (ert-deftest emacs-anki-io-ocr-test-real-tesseract-merges-a-wrapped-label ()
   "At the default page segmentation a two-line label is one mask.
 The fixture is round three's: 20px text, lines 30px apart."
-  (let ((masks (emacs-anki-io-ocr-test--real-masks
-                (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"160\">"
-                        "<rect width=\"400\" height=\"160\" fill=\"white\"/>"
-                        "<text x=\"40\" y=\"60\" font-family=\"DejaVu Sans\" font-size=\"20\">Hippocampus</text>"
-                        "<text x=\"40\" y=\"90\" font-family=\"DejaVu Sans\" font-size=\"20\">region of brain</text>"
-                        "</svg>"))))
-    (should (equal (mapcar (lambda (m) (plist-get m :ocr-text)) masks)
-                   '("Hippocampus region of brain")))))
+  (emacs-anki-io-ocr-test--with-real-tesseract
+   (let ((masks (emacs-anki-io-ocr-test--real-masks
+                 (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"160\">"
+                         "<rect width=\"400\" height=\"160\" fill=\"white\"/>"
+                         "<text x=\"40\" y=\"60\" font-family=\"DejaVu Sans\" font-size=\"20\">Hippocampus</text>"
+                         "<text x=\"40\" y=\"90\" font-family=\"DejaVu Sans\" font-size=\"20\">region of brain</text>"
+                         "</svg>"))))
+     (should (equal (mapcar (lambda (m) (plist-get m :ocr-text)) masks)
+                    '("Hippocampus region of brain"))))))
 
 (ert-deftest emacs-anki-io-ocr-test-real-tesseract-keeps-table-cells-apart ()
   "A ruled table of lowercase cells gives one mask per cell.
 Round three's fixture: 16px text, rows 22px apart; six pairs of cells in
 one column used to become single masks."
-  (let* ((rows '(("Name" "Organ" "Size") ("alpha" "liver" "large")
-                 ("beta" "heart" "small") ("gamma" "lung" "medium")))
-         (masks (emacs-anki-io-ocr-test--real-masks
-                 (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"380\" height=\"110\">"
-                         "<rect width=\"380\" height=\"110\" fill=\"white\"/>"
-                         (mapconcat
-                          (lambda (row)
-                            (let ((y (+ 30 (* 22 (cl-position row rows)))))
-                              (mapconcat
-                               (lambda (cell)
-                                 (format "<text x=\"%d\" y=\"%d\" font-family=\"DejaVu Sans\" font-size=\"16\">%s</text>"
-                                         (+ 10 (* 120 (cl-position cell row))) y cell))
-                               row "")))
-                          rows "")
-                         "</svg>")))
-         (texts (mapcar (lambda (m) (plist-get m :ocr-text)) masks)))
-    (should (> (length masks) 6))
-    (should-not (cl-some (lambda (text) (string-search " " text)) texts))))
+  (emacs-anki-io-ocr-test--with-real-tesseract
+   (let* ((rows '(("Name" "Organ" "Size") ("alpha" "liver" "large")
+                  ("beta" "heart" "small") ("gamma" "lung" "medium")))
+          (masks (emacs-anki-io-ocr-test--real-masks
+                  (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"380\" height=\"110\">"
+                          "<rect width=\"380\" height=\"110\" fill=\"white\"/>"
+                          (mapconcat
+                           (lambda (row)
+                             (let ((y (+ 30 (* 22 (cl-position row rows)))))
+                               (mapconcat
+                                (lambda (cell)
+                                  (format "<text x=\"%d\" y=\"%d\" font-family=\"DejaVu Sans\" font-size=\"16\">%s</text>"
+                                          (+ 10 (* 120 (cl-position cell row))) y cell))
+                                row "")))
+                           rows "")
+                          "</svg>")))
+          (texts (mapcar (lambda (m) (plist-get m :ocr-text)) masks)))
+     (should (> (length masks) 6))
+     (should-not (cl-some (lambda (text) (string-search " " text)) texts)))))
 
 (provide 'emacs-anki-io-ocr-test)
 ;;; emacs-anki-io-ocr-test.el ends here
