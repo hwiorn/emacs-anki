@@ -107,6 +107,27 @@ case -- measured: `basic' and `BASIC' both find `Basic'."
       (should (equal (plist-get answer :field-count) 3))
       (should (= (length (emacs-anki-elisp-db--col-json db "models")) count)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-case-only-match-renames-the-stored-type ()
+  "The bridge sets `model[\"name\"]' to the spec's own spelling whenever it
+differs from the matched note type's -- measured against Anki 26.08.1
+(models.update_dict): the stored name takes the spec's case, `usn' becomes
+-1, and neither `col.scm' nor `curModel' moves for a name- or css-only
+change."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let* ((cur-model (alist-get 'curModel (emacs-anki-elisp-db-config db)))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db (cons '(name . "memory PALACE")
+                            (cdr emacs-anki-elisp-notetype-test--palace))
+                    :now 2000)))
+      (should (equal (plist-get answer :name) "memory PALACE"))
+      (should (plist-get answer :updated))
+      (let ((model (emacs-anki-elisp-notetype-test--model db "memory PALACE")))
+        (should (equal (alist-get 'name model) "memory PALACE"))
+        (should (equal (alist-get 'usn model) -1))
+        (should (= (emacs-anki-elisp-notetype-test--scm db) 555))
+        (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) cur-model))))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-updates-template-text-and-css ()
   "Text and css change, req follows, the row is unsent, and the schema stays."
   (emacs-anki-elisp-notetype-test--with db

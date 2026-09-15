@@ -10,6 +10,7 @@ entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → 
 entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
 entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only in case from an existing note type → that note type is used, as models.by_name finds it, and no second one is added
+entity NativeNoteType renames-on-a-case-only-match: the spec's name differs only in case from an existing note type → the stored note type's name becomes the spec's spelling, marked updated, unsent, without moving curModel or changing the schema
 
 # --- validated 2026-09-15 ----------------------------------------------------
 #
@@ -31,3 +32,10 @@ entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only
 #
 # Found on the way: applyChanges serialized collection JSON null as nil, so
 # syncing a note type made here (did null) failed -- fixed in c7da4ad.
+
+# --- validated 2026-09-15 (review round 2) -----------------------------------
+#
+# ✓ renames-on-a-case-only-match  notetype-test a-case-only-match-renames-the-stored-type;
+#   measured directly against Anki 26.08.1 (models.update_dict, schema 11
+#   downgrade): a case-only rename, and a css-only change on an exact-case
+#   match, move neither col.scm nor curModel -- curModel only moves on create.

@@ -257,6 +257,14 @@ full sync, which the pure Emacs backend does not do -- make the change in Anki"
                                                     missing-templates)
                                             (and kind-changed '("its kind")))
                                     ", ")))
+    ;; The bridge sets `model["name"] = note_type_name' whenever it differs
+    ;; from the note type `by_name' matched -- unconditionally, the same as
+    ;; a missing field would be, not gated by `update-templates'/`update-css'.
+    ;; Measured against Anki 26.08.1: the rename alone changes neither
+    ;; `col.scm' nor `curModel'.
+    (unless (equal (alist-get 'name row) name)
+      (setf (alist-get 'name row) name)
+      (setq changed t))
     (when update-templates
       (dolist (template (plist-get parsed :templates))
         (let ((tmpl (seq-find (lambda (tm) (equal (alist-get 'name tm) (plist-get template :name)))

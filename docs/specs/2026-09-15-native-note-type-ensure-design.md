@@ -58,6 +58,16 @@ single `{{Front}}` card.
 `note_create` with a `noteTypeSpec` for a missing note type then creates it
 through the same function instead of refusing.
 
+**A case-only name match renames the stored note type.** The lookup matches
+ignoring case (`models.by_name`), and the bridge then sets
+`model["name"] = note_type_name` whenever it differs from the note type
+found -- unconditionally, not gated by `updateTemplates`/`updateCss` -- and
+marks it updated.  Measured directly (Anki 26.08.1, `models.update_dict`,
+schema 11): renaming this way, or changing only the CSS, moves neither
+`col.scm` nor `curModel`; `curModel` only ever gets set at creation.  So
+`note_type_ensure` renames the stored row to the spec's own spelling on a
+case-only match, and the answer's `name` already matched that spelling.
+
 ## Out of scope
 
 Adding, removing, renaming or reordering fields and templates of an
