@@ -79,6 +79,22 @@ entity ConnectShim refuses-a-request-it-cannot-bound: request whose headers or d
 
 entity ConnectShim reports-every-write: a note is added through the shim → the user is told, naming where it went, because a write from outside Emacs is otherwise invisible
 
+# --- added 2026-09-15, after an independent review reproduced these on a real
+# socket against the rules above ---------------------------------------------
+#
+# `emacs-anki--rpc` waits on a backend by pumping Emacs's own process I/O,
+# which includes whatever is waiting on the connection being answered.  The
+# rules below close what that reentrancy, and the timer meant only for idle
+# connections, could otherwise do to a request already being served.
+
+entity ConnectShim answers-a-request-once: more bytes arrive on a connection while its one complete request is being answered → they are not read as a second request, so the action behind it does not run twice for the one call the caller made
+
+entity ConnectShim keeps-a-slow-backends-connection: a whole request has been read and its backend call is still outstanding → the idle timer no longer applies to that connection, so a backend slower than `emacs-anki-connect-idle-seconds` does not have its answer lost to a timeout meant for a connection that never sent one
+
+entity ConnectShim treats-an-empty-key-as-none: `emacs-anki-connect-api-key` is set to the empty string → requests need not carry a key, and listening outside loopback is refused the same as with no key configured, because a key a caller can satisfy by sending none is not a key requirement
+
+entity ConnectShim bounds-concurrent-connections: a connection is accepted while `emacs-anki-connect-max-connections` are already open → the new one is refused with 503 and closed before any request of it is read, rather than accepted and left to wait
+
 # --- navigation -------------------------------------------------------------
 
 entity TagTree shows-hierarchy: tags requested → tags sharing a prefix appear under it, and a tag used by no note is distinguishable from one that is
