@@ -171,6 +171,28 @@ sending `\"key\":\"\"', which is a key requirement in name only."
   (and (stringp emacs-anki-connect-api-key)
        (not (string-empty-p emacs-anki-connect-api-key))))
 
+(defun emacs-anki-connect--constant-time-string-equal-p (a b)
+  "Return non-nil when strings A and B hold the same text.
+
+Every byte of both is looked at regardless of an earlier mismatch, unlike
+`equal' or `string-equal', which may return as soon as they find one:
+comparing an attacker-supplied key against the configured one that way
+leaks, through how long the reply takes, how many leading bytes it got
+right.  Encoded length -- unavoidable without hashing first -- is the
+only thing here allowed to take a shortcut, and it is compared with
+`logxor' rather than by branching on it, so equal-length strings and
+different-length ones still take the same shape of comparison."
+  (let* ((abytes (encode-coding-string a 'utf-8 t))
+         (bbytes (encode-coding-string b 'utf-8 t))
+         (alen (length abytes))
+         (blen (length bbytes))
+         (diff (logxor alen blen)))
+    (dotimes (i (max alen blen))
+      (setq diff (logior diff
+                         (logxor (if (< i alen) (aref abytes i) 0)
+                                 (if (< i blen) (aref bbytes i) 0)))))
+    (zerop diff)))
+
 ;;; The actions served
 
 (defconst emacs-anki-connect--actions
@@ -623,6 +645,33 @@ A refusal's own shape never depends on this: `format_exception_reply'
 always answers the enveloped form, so only a success reply consults it."
   (> (alist-get 'version request 4) 4))
 
+(defun emacs-anki-connect--key-mismatch-p (request)
+  "Return non-nil when REQUEST's `key' does not satisfy what is configured.
+
+Mirrors AnkiConnect's own check (`plugin/__init__.py's `handler'):
+`key != util.setting(\\='apiKey\\=')', whose unset default is Python `None'.
+A request naming no `key' decodes to nil here too, so it is treated the
+same as `None' there, and matches an unconfigured key.  A request naming
+a real, non-empty `key' does not match `None', and is refused even with
+none configured here -- the same as upstream -- so a caller misconfigured
+to send one is told so rather than believing it authenticated.  An
+empty-string `key' is still treated as none on both sides of the
+comparison, rather than reproducing the narrower, accidental-looking
+Python quirk where `\"\" != None' is also true.
+
+The two real, non-empty strings case compares in constant time -- see
+`emacs-anki-connect--constant-time-string-equal-p' -- since that is the
+one comparison here an attacker able to send many requests could time."
+  (let ((configured (and (emacs-anki-connect--key-configured-p)
+                         emacs-anki-connect-api-key))
+        (provided (let ((key (alist-get 'key request)))
+                    (and (stringp key) (not (string-empty-p key)) key))))
+    (cond
+     ((and (null configured) (null provided)) nil)
+     ((or (null configured) (null provided)) t)
+     (t (not (emacs-anki-connect--constant-time-string-equal-p
+              configured provided))))))
+
 (defun emacs-anki-connect--answer (request)
   "Return the reply object for REQUEST, an AnkiConnect request object.
 
@@ -634,8 +683,7 @@ it -- see `emacs-anki-connect--envelope-p' -- and is the bare result
 otherwise."
   (condition-case err
       (progn
-        (when (and (emacs-anki-connect--key-configured-p)
-                   (not (equal (alist-get 'key request) emacs-anki-connect-api-key)))
+        (when (emacs-anki-connect--key-mismatch-p request)
           ;; AnkiConnect's own wording, so a client that recognises it can
           ;; tell the user what to configure.
           (error "valid api key must be provided"))
