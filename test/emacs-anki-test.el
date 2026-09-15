@@ -2063,6 +2063,70 @@ failed instead, whichever order its cards arrive in."
       (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
       (should (string-search "OldQ1" (buffer-string))))))
 
+(ert-deftest emacs-anki-org-import-a-target-mid-heading-line-does-not-split-the-drawer ()
+  "A target mid a heading line inserts after that note, not into its drawer.
+
+Moving to the next line landed between the heading and its `:PROPERTIES:'
+drawer for a heading that has one: the drawer no longer immediately
+followed the heading, so Org stopped recognizing it, and the note lost
+its `ANKI_NOTE_ID' (C2)."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (goto-char (point-min))
+    (forward-char 3)
+    (emacs-anki-test--org-import-run '(90) (point))
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    (should (equal (org-entry-get (point) "ANKI_NOTE_ID") "1"))
+    (should (= 1 (emacs-anki-test--org-line-count "* NewQ9")))
+    (should (string-search "OldQ1" (buffer-string)))
+    (should (string-search "OldA1" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-import-a-target-at-bol-in-a-body-does-not-split-it ()
+  "A target at bol inside a note's body inserts after that note, not into it.
+
+Point being at the start of a line was taken as safe to insert at
+unconditionally, but a body line starts a line too; splitting it put the
+new note's heading between the body's two halves, so the second half
+became part of the new note's subtree and a later re-import of that note
+deleted it (C2)."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: h1\n:END:\nline1\nline2 USER TEXT\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "line2")
+    (beginning-of-line)
+    (emacs-anki-test--org-import-run '(90) (point))
+    (let ((line2-pos (progn (goto-char (point-min))
+                             (search-forward "line2 USER TEXT")
+                             (match-beginning 0)))
+          (newq9-pos (progn (goto-char (point-min))
+                             (search-forward "* NewQ9")
+                             (match-beginning 0))))
+      (should (< line2-pos newq9-pos)))))
+
+(ert-deftest emacs-anki-org-import-a-new-note-target-outside-a-narrowing-appends-after-the-last-note ()
+  "A new-note target after widening a narrowed buffer inserts at the end.
+
+Regression coverage for narrowing at the new-note insertion point (m1,
+reviewer S12): the buffer is narrowed to the first note while the import
+is started, and the target marker sits at the true end of the buffer."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:END:\nx\n"
+            "* Two\n:PROPERTIES:\n:ANKI_NOTE_ID: 2\n:END:\ny\n")
+    (org-mode)
+    (let ((target (copy-marker (point-max) t)))
+      (goto-char (point-min))
+      (org-narrow-to-subtree)
+      (emacs-anki-test--org-import-run '(90) target)
+      (widen)
+      (should (string-search "x" (buffer-string)))
+      (should (string-search "y" (buffer-string)))
+      (should (= 1 (emacs-anki-test--org-line-count "* NewQ9")))
+      (should (< (progn (goto-char (point-min)) (search-forward "y") (point))
+                 (progn (goto-char (point-min)) (search-forward "* NewQ9") (point)))))))
+
 (ert-deftest emacs-anki-org-import-a-target-inside-a-line-starts-on-the-next ()
   "A target in the middle of a line does not glue the new heading onto it."
   (with-temp-buffer

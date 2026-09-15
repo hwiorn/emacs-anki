@@ -5963,12 +5963,33 @@ never pushed -- so the caller refuses the replacement when any are found."
                         (save-excursion
                          (save-restriction
                           (widen)
-                          (goto-char marker)
-                          ;; A heading has to start a line; a target in the
-                          ;; middle of one would glue the new note onto it.
-                          (unless (bolp)
-                            (forward-line 1)
-                            (unless (bolp) (insert "\n")))
+                          ;; A heading has to start its own line, and only a
+                          ;; target that already sits at exactly a top-level
+                          ;; note's own heading start is left where it is
+                          ;; (inserting the new note right before it).
+                          ;; Anywhere else in an entry -- mid a heading
+                          ;; line, in its drawer, on a heading nested under
+                          ;; another note, or in a body line -- moving to
+                          ;; the next line was not enough: it could still
+                          ;; land inside a drawer (breaking it and losing
+                          ;; that note's ANKI_NOTE_ID), or right in the
+                          ;; middle of a body (splitting it, so its second
+                          ;; half looked like part of the new note and a
+                          ;; later re-import of that note deleted it).
+                          ;; Moving to the end of the top-level entry the
+                          ;; target falls inside is always a safe boundary.
+                          (let ((orig (marker-position marker)))
+                            (goto-char orig)
+                            (if (ignore-errors (org-back-to-heading t) t)
+                                (progn
+                                  (while (org-up-heading-safe))
+                                  (unless (= (point) orig)
+                                    (org-end-of-subtree t t)
+                                    (unless (bolp) (insert "\n"))))
+                              (goto-char orig)
+                              (unless (bolp)
+                                (forward-line 1)
+                                (unless (bolp) (insert "\n")))))
                           (let* ((insert-start (point))
                                  ;; A note whose heading starts here comes
                                  ;; after the new text; only its index marker
