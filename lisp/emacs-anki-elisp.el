@@ -748,6 +748,46 @@ create note types yet (note_type_ensure)" name))
   `((deleted . ,(emacs-anki-elisp-notes-delete (emacs-anki-elisp--db)
                                                (alist-get 'noteIds args)))))
 
+(defun emacs-anki-elisp--batch (args handle)
+  "Apply HANDLE to each of ARGS' `notes', collecting results as the bridge does.
+
+HANDLE takes one note's arguments and returns its result entry, without the
+index, or signals.  With `continueOnError' a failure becomes an entry in
+`errors' naming its index and the rest go on; without it the first failure
+is raised, and notes already handled stay handled -- each is its own
+transaction, as each is its own call in the bridge."
+  (let ((notes (append (alist-get 'notes args) nil))
+        (continue (alist-get 'continueOnError args))
+        (index 0)
+        (results nil)
+        (errors nil))
+    (unless notes
+      (user-error "notes must be a non-empty list"))
+    (dolist (note notes)
+      (if continue
+          (condition-case err
+              (push (cons (cons 'index index) (funcall handle note)) results)
+            (error
+             (push `((index . ,index) (error . ,(error-message-string err))) errors)))
+        (push (cons (cons 'index index) (funcall handle note)) results))
+      (setq index (1+ index)))
+    `((count . ,(length results))
+      (failed . ,(length errors))
+      (results . ,(nreverse results))
+      (errors . ,(nreverse errors)))))
+
+(defun emacs-anki-elisp--notes-create-batch (args)
+  "Answer `notes_create_batch' for ARGS: `note_create' per note."
+  (emacs-anki-elisp--batch
+   args (lambda (note) `((result . ,(emacs-anki-elisp--note-create note))))))
+
+(defun emacs-anki-elisp--notes-update-batch (args)
+  "Answer `notes_update_batch' for ARGS: `note_update' per note."
+  (emacs-anki-elisp--batch
+   args (lambda (note)
+          (emacs-anki-elisp--note-update note)
+          `((noteId . ,(alist-get 'noteId note)) (updated . t)))))
+
 ;;; Dispatch
 
 (defconst emacs-anki-elisp--implemented
@@ -757,7 +797,9 @@ create note types yet (note_type_ensure)" name))
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("note_create" . emacs-anki-elisp--note-create)
     ("note_update" . emacs-anki-elisp--note-update)
+    ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)
     ("notes_delete" . emacs-anki-elisp--notes-delete)
+    ("notes_update_batch" . emacs-anki-elisp--notes-update-batch)
     ("stats_report" . emacs-anki-elisp--stats-report)
     ("study_answer" . emacs-anki-elisp--study-answer)
     ("study_next" . emacs-anki-elisp--study-next)

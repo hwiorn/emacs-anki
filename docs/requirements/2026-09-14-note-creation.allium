@@ -92,3 +92,10 @@ entity NativeNote leaves-nothing-half-made: a creation or a removal fails partwa
 # ✓ stores-tags-the-way-anki-would-have    note-test a-new-notes-tags-are-normalised; interop TAGS
 # ✓ tells-the-collection-about-a-new-tag   note-test a-new-notes-tags-are-normalised
 # ✓ leaves-nothing-half-made               note-test a-failure-inside-creation-leaves-nothing, a-refused-note-creates-no-deck
+
+# --- batches (2026-09-15) ----------------------------------------------------
+entity NativeNote answers-a-batch-as-the-bridge-does: notes are created or updated in a batch → each note is handled as a single call would handle it and the answer carries count, failed, results by index and errors by index, matching the other backend
+entity NativeNote stops-a-batch-at-the-first-failure-unless-told-to-continue: a batch without continueOnError meets a failing note → that failure is raised, and notes already handled stay handled, as each is its own transaction
+entity NativeNote refuses-an-empty-batch: a batch names no notes → it is refused
+# ✓ all three: study-api-test a-create-batch-answers-as-the-bridge-does,
+#   a-batch-without-continue-stops-at-the-bad-note, an-update-batch-answers-as-the-bridge-does

@@ -327,5 +327,70 @@ and takes the vector `emacs-anki-image-occlusion.el' sends."
     (should-error (emacs-anki-elisp-dispatch "notes_delete" '((noteIds . [])))
                   :type 'user-error)))
 
+;;; Batches, as org push and sync send them
+
+(ert-deftest emacs-anki-elisp-study-api-test-batches-are-served ()
+  (should (emacs-anki-elisp-serves-p "notes_create_batch"))
+  (should (emacs-anki-elisp-serves-p "notes_update_batch")))
+
+(ert-deftest emacs-anki-elisp-study-api-test-a-create-batch-answers-as-the-bridge-does ()
+  "Each note is made as `note_create' makes it; with continueOnError a bad one
+is reported by index and the rest are still made."
+  (emacs-anki-elisp-study-api-test--with
+    (let* ((answer (emacs-anki-elisp-dispatch
+                    "notes_create_batch"
+                    '((notes . [((deck . "JP::Core") (noteType . "Basic")
+                                 (fields . (("Front" . "one"))))
+                                ((deck . "JP::Core") (noteType . "Basic")
+                                 (fields . (("Nope" . "x"))))
+                                ((deckId . 2) (noteType . "Basic")
+                                 (fields . ((Front . "three"))))])
+                      (continueOnError . t))))
+           (results (alist-get 'results answer))
+           (errors (alist-get 'errors answer)))
+      (should (= (alist-get 'count answer) 2))
+      (should (= (alist-get 'failed answer) 1))
+      (should (equal (mapcar (lambda (r) (alist-get 'index r)) results) '(0 2)))
+      (should (integerp (alist-get 'noteId (alist-get 'result (car results)))))
+      (should (equal (alist-get 'index (car errors)) 1))
+      (should (string-search "Nope" (alist-get 'error (car errors))))
+      (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                      "select count(*) from notes"))
+                 3)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-a-batch-without-continue-stops-at-the-bad-note ()
+  "Without continueOnError the first failure is raised, as the bridge raises it;
+notes made before it stay made."
+  (emacs-anki-elisp-study-api-test--with
+    (should-error (emacs-anki-elisp-dispatch
+                   "notes_create_batch"
+                   '((notes . [((deckId . 2) (noteType . "Basic") (fields . (("Front" . "a"))))
+                               ((deckId . 2) (noteType . "Basic") (fields . (("Nope" . "b"))))
+                               ((deckId . 2) (noteType . "Basic") (fields . (("Front" . "c"))))]))))
+    (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                    "select count(*) from notes"))
+               2))
+    (should-error (emacs-anki-elisp-dispatch "notes_create_batch" '((notes . [])))
+                  :type 'user-error)))
+
+(ert-deftest emacs-anki-elisp-study-api-test-an-update-batch-answers-as-the-bridge-does ()
+  "Each entry is `note_update'; results carry index, noteId and updated."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "notes_update_batch"
+                   '((notes . [((noteId . 200) (fields . (("Front" . "changed"))))
+                               ((noteId . 999) (fields . (("Front" . "x"))))])
+                     (continueOnError . t)))))
+      (should (= (alist-get 'count answer) 1))
+      (should (= (alist-get 'failed answer) 1))
+      (should (equal (car (alist-get 'results answer))
+                     '((index . 0) (noteId . 200) (updated . t))))
+      (should (equal (alist-get 'index (car (alist-get 'errors answer))) 1))
+      (should (equal (car (split-string
+                           (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                                "select flds from notes where id = 200"))
+                           (string 31)))
+                     "changed")))))
+
 (provide 'emacs-anki-elisp-study-api-test)
 ;;; emacs-anki-elisp-study-api-test.el ends here
