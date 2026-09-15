@@ -1049,7 +1049,16 @@ ever being entered a second time."
 
 Refused with 503 at once, rather than queued, once
 `emacs-anki-connect-max-queued-requests' are already waiting -- see that
-option's docstring for why an unbounded queue is not the alternative."
+option's docstring for why an unbounded queue is not the alternative.
+
+Appends to `emacs-anki-connect--queue' in both branches below, never
+overwrites it (MINOR-3, round 4 review): the queue is empty whenever
+`emacs-anki-connect--serving' is nil in the ordinary case --
+`emacs-anki-connect--drain-queue's `while' only exits once it is -- but a
+non-local exit out of that loop can leave entries still queued with
+`--serving' already reset to nil by its own `unwind-protect'; the
+previous `(setq emacs-anki-connect--queue (list (list proc body
+origin)))' here would then silently drop every one of them."
   (if emacs-anki-connect--serving
       (if (>= (length emacs-anki-connect--queue)
               emacs-anki-connect-max-queued-requests)
@@ -1057,7 +1066,8 @@ option's docstring for why an unbounded queue is not the alternative."
            proc "503 Service Unavailable" "too many requests already queued")
         (setq emacs-anki-connect--queue
               (nconc emacs-anki-connect--queue (list (list proc body origin)))))
-    (setq emacs-anki-connect--queue (list (list proc body origin)))
+    (setq emacs-anki-connect--queue
+          (nconc emacs-anki-connect--queue (list (list proc body origin))))
     (emacs-anki-connect--drain-queue)))
 
 (defun emacs-anki-connect--header (head name)

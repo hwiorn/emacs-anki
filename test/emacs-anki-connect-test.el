@@ -1734,6 +1734,120 @@ that is already dead -- nothing ever kills it again."
       (when proc (delete-process proc))
       (should-not proc))))
 
+;;; The queue itself: append not overwrite, FIFO, the cap, dead skips, reset
+
+(ert-deftest emacs-anki-connect-test-enqueue-or-serve-appends-rather-than-overwrites ()
+  "A request that arrives while `--serving' is nil never drops what is
+already queued.
+
+MINOR-3, round 4 review: `emacs-anki-connect--enqueue-or-serve's `else'
+branch (taken when nothing is currently being served) used to do `(setq
+emacs-anki-connect--queue (list (list proc body origin)))', overwriting
+whatever was already in the queue rather than appending to it. Normally
+the queue is empty whenever `--serving' is nil -- `--drain-queue's
+`while' only exits once it is -- but a non-local exit out of that loop
+\(an interrupt, a throw unwinding through `--serve-one') can leave entries
+still queued with `--serving' already reset to nil by its own
+`unwind-protect', and the next request to arrive used to silently drop
+every one of them: held open forever, with nothing left that would ever
+serve them."
+  (let (served)
+    (cl-letf (((symbol-function 'emacs-anki-connect--serve-one)
+               (lambda (proc body origin) (push (list proc body origin) served))))
+      (let ((emacs-anki-connect--queue (list (list 'stale-proc "stale body" nil)))
+            (emacs-anki-connect--serving nil))
+        (emacs-anki-connect--enqueue-or-serve 'new-proc "new body" nil)
+        (should (equal (nreverse served)
+                       '((stale-proc "stale body" nil)
+                         (new-proc "new body" nil))))))))
+
+(ert-deftest emacs-anki-connect-test-drain-queue-serves-in-fifo-arrival-order ()
+  "Queued requests are served in the order their requests finished
+arriving, not last-in-first-out.
+
+MINOR-3, round 4 review (mutation testing survivor): swapping
+`--queue's append-at-tail/pop-from-head (FIFO) for a push-at-head (LIFO)
+order survives every existing test that exercises the queue through
+real, timed sockets -- none of them assert on serve order precisely
+enough to distinguish the two once more than two requests are ever
+queued together."
+  (let (served)
+    (cl-letf (((symbol-function 'emacs-anki-connect--serve-one)
+               (lambda (proc &rest _) (push proc served))))
+      (let ((emacs-anki-connect--queue (list (list 'proc-1 "b1" nil)
+                                             (list 'proc-2 "b2" nil)
+                                             (list 'proc-3 "b3" nil)))
+            (emacs-anki-connect--serving nil))
+        (emacs-anki-connect--drain-queue)
+        (should (equal (nreverse served) '(proc-1 proc-2 proc-3)))))))
+
+(ert-deftest emacs-anki-connect-test-enqueue-or-serve-refuses-past-the-queue-cap ()
+  "A request past `emacs-anki-connect-max-queued-requests' is refused with
+503 at once, rather than queued.
+
+MINOR-3, round 4 review (mutation testing survivor): no existing test
+fails when this cap check is removed entirely -- every existing
+queue-depth test drives the queue through real sockets and a slow fake
+RPC, which exercises the busy flag and FIFO order but never actually
+fills the queue past its configured limit far enough to reach the
+refusal branch."
+  (let ((emacs-anki-connect-max-queued-requests 2)
+        refused)
+    (cl-letf (((symbol-function 'emacs-anki-connect--serve-one) (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki-connect--refuse-request)
+               (lambda (proc status reason) (push (list proc status reason) refused))))
+      (let ((emacs-anki-connect--queue nil)
+            (emacs-anki-connect--serving t))
+        (emacs-anki-connect--enqueue-or-serve 'proc-1 "b1" nil)
+        (emacs-anki-connect--enqueue-or-serve 'proc-2 "b2" nil)
+        (emacs-anki-connect--enqueue-or-serve 'proc-3 "b3" nil)
+        (should (= (length emacs-anki-connect--queue) 2))
+        (should (equal refused
+                       (list (list 'proc-3 "503 Service Unavailable"
+                                   "too many requests already queued"))))))))
+
+(ert-deftest emacs-anki-connect-test-serve-one-skips-a-dead-queued-process ()
+  "`--serve-one' does nothing for a PROC that already died before its turn.
+
+MINOR-3, round 4 review (mutation testing survivor): removing the
+`process-live-p' guard in `emacs-anki-connect--serve-one' has no
+existing test catching it -- answering an already-dead process would
+just signal from `process-send-string', caught by `--send's own
+`condition-case', so nothing short of asserting `--respond' was never
+called distinguishes 'skipped a dead process' from 'tried and the send
+merely failed'."
+  (let (responded)
+    (cl-letf (((symbol-function 'emacs-anki-connect--respond)
+               (lambda (&rest args) (push args responded))))
+      (let ((proc (make-network-process
+                   :name "emacs-anki-connect-test-dead-queued"
+                   :host "127.0.0.1" :service t :family 'ipv4
+                   :coding 'binary :noquery t :server t)))
+        (delete-process proc)
+        (should-not (process-live-p proc))
+        (emacs-anki-connect--serve-one proc "body" nil)
+        (should-not responded)))))
+
+(ert-deftest emacs-anki-connect-test-stop-resets-the-queue-and-serving-flag ()
+  "`emacs-anki-connect-stop' clears the queue and the busy flag too, not
+just the connection list.
+
+MINOR-3, round 4 review (mutation testing survivor): a stale `--queue'
+or a `--serving' flag stuck on `t' -- from an earlier bug, or simply an
+earlier session -- would otherwise be inherited by the next
+`emacs-anki-connect-start', silently queuing every future request behind
+entries whose connections are already gone and will never be served."
+  (let ((emacs-anki-connect-port t))
+    (unwind-protect
+        (progn
+          (emacs-anki-connect-start)
+          (setq emacs-anki-connect--queue (list (list 'stale-proc "stale" nil)))
+          (setq emacs-anki-connect--serving t)
+          (emacs-anki-connect-stop)
+          (should (null emacs-anki-connect--queue))
+          (should (null emacs-anki-connect--serving)))
+      (when (emacs-anki-connect-running-p) (emacs-anki-connect-stop)))))
+
 ;;; end-to-end-against-a-real-bridge
 
 (defun emacs-anki-connect-test--git-common-dir (root)
