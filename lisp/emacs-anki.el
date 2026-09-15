@@ -6488,6 +6488,80 @@ LIMIT controls max cards fetched from Anki browser search."
       (message "Importing %d notes to org (%s)..." (length card-ids) style)
       (emacs-anki--org-import-schedule-next))))
 
+(defun emacs-anki-org-accept-local-state ()
+  "Accept the current org subtree at point as the agreed sync baseline.
+
+Stamps `emacs-anki--org-fingerprint-property' with the subtree's current
+raw-text fingerprint, without contacting Anki, so a later import no longer
+refuses this note as locally edited for a reason that is no longer true --
+the user has just confirmed the current org text is what they want kept.
+Anki's own fields are untouched here; run `emacs-anki-org-sync-subtree' or
+a buffer sync afterward if they also need to catch up.
+
+Use this to resolve a standoff
+`emacs-anki--org-import-existing-heading-locally-edited-p' raised for a
+reason unrelated to the note's actual field content -- adding an `:ID:'
+property, running `org-indent-region', or any other edit to the heading's
+own text that Anki was never going to see (MAJOR-C). For the opposite
+case -- Anki's version should win instead -- use
+`emacs-anki-org-force-import-note-at-point'."
+  (interactive)
+  (emacs-anki--org-ensure-context)
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((note-id (org-entry-get (point) "ANKI_NOTE_ID")))
+      (unless note-id
+        (user-error "Heading has no ANKI_NOTE_ID; nothing to accept a baseline for"))
+      (org-entry-put (point) emacs-anki--org-fingerprint-property
+                      (emacs-anki--org-subtree-fingerprint))
+      (message "Accepted current org text as the synced baseline for note %s" note-id))))
+
+(defun emacs-anki--org-import-card-id-for-note (note-id)
+  "Return an Anki card id belonging to NOTE-ID, or nil if none is found."
+  (let* ((result (emacs-anki--rpc "browser_search"
+                                  `((query . ,(format "nid:%d" note-id)) (limit . 1))
+                                  20))
+         (rows (alist-get 'rows result nil nil #'equal)))
+    (alist-get 'cardId (car rows) nil nil #'equal)))
+
+(defun emacs-anki-org-force-import-note-at-point ()
+  "Overwrite the org subtree at point with its current Anki field values,
+bypassing the local-edit refusal.
+
+Use this when `emacs-anki-org-accept-local-state' is the wrong call --
+the org text should not win, Anki's current fields should. Still refuses
+when the subtree holds a heading import would delete (see
+`emacs-anki--org-import-foreign-headings'); that protects content
+unrelated to this conflict and is never what this command is for
+(MAJOR-C). Supports only the two styles import itself renders,
+`field-headings' and `heading-body'; for any other `ANKI_STYLE' use the
+buffer or query-based import commands instead."
+  (interactive)
+  (emacs-anki--org-ensure-context)
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((note-id (emacs-anki--org-entry-note-id (org-entry-get (point) "ANKI_NOTE_ID")))
+           (style (emacs-anki--org-style-from-entry))
+           (marker (point-marker)))
+      (unless (and (numberp note-id) (> note-id 0))
+        (user-error "Heading has no ANKI_NOTE_ID to import from Anki"))
+      (unless (memq style '(field-headings heading-body))
+        (user-error "Force-import only supports field-headings/heading-body styles; this heading's ANKI_STYLE is %s" style))
+      (let* ((card-id (emacs-anki--org-import-card-id-for-note note-id))
+             (_ (unless card-id (user-error "No Anki card found for note %s" note-id)))
+             (card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
+             (target-dir (emacs-anki--org-import-media-target-dir marker))
+             (note-hash (emacs-anki--org-import-note-hash card style target-dir))
+             (heading-level (emacs-anki--org-outline-level-at-marker marker))
+             (text (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))
+             (foreign (emacs-anki--org-import-foreign-headings marker text)))
+        (when foreign
+          (user-error "Note %s holds headings import would delete: %s" note-id (string-join foreign ", ")))
+        (emacs-anki--org-replace-subtree-at-marker marker text)
+        (emacs-anki--org-set-fingerprint-at-marker marker)
+        (emacs-anki--org-set-import-hash-at-marker marker note-hash)
+        (message "Force-imported note %s from Anki" note-id)))))
+
 (defvar emacs-anki-card-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
@@ -8005,6 +8079,34 @@ STYLE must be one of:
        payload))
    entries))
 
+(defun emacs-anki--org-sync-bootstrap-missing-fingerprint (entry)
+  "Stamp ENTRY's collected fingerprint when sync is skipping its push and
+the heading has no `emacs-anki--org-fingerprint-property' yet.
+
+A note synced before that property existed (or whose property was
+otherwise lost) has no baseline for
+`emacs-anki--org-import-existing-heading-locally-edited-p' to compare
+against; its fallback then compares hashes from two different push/import
+representations (the same mismatch CRITICAL-A fixed for import's skip
+check) and reads the note as locally edited forever, because a *skipped*
+push never used to reach the code that would otherwise stamp one
+(MAJOR-C, reviewer LEG1). Content unchanged enough for sync to skip
+pushing is exactly the condition under which it is safe to adopt the
+current org text as that baseline.
+
+Does nothing when a fingerprint is already present, even a stale one: an
+edit outside the pushed fields (a heading, a tag, an :ID:,
+`org-indent-region') legitimately changes the fingerprint without
+changing what sync would push, and overwriting it here on every skip
+would silently erase the very protection that mismatch exists for
+\(MAJOR-2, round 4\). That case is for
+`emacs-anki-org-accept-local-state' to resolve explicitly instead."
+  (let ((marker (plist-get entry :marker))
+        (fingerprint (plist-get entry :org-fingerprint-computed)))
+    (when (and (markerp marker) (marker-buffer marker) fingerprint
+               (null (emacs-anki--org-entry-fingerprint marker)))
+      (emacs-anki--org-set-raw-fingerprint-at-marker marker fingerprint))))
+
 (defun emacs-anki--org-sync-select-update-entries (entries)
   (if (not emacs-anki-org-sync-update-changed-only)
       entries
@@ -8012,9 +8114,12 @@ STYLE must be one of:
      (lambda (entry)
        (let ((current-hash (plist-get entry :content-hash-current))
              (computed-hash (plist-get entry :content-hash-computed)))
-         (or (null current-hash)
-             (null computed-hash)
-             (not (string= current-hash computed-hash)))))
+         (if (or (null current-hash)
+                 (null computed-hash)
+                 (not (string= current-hash computed-hash)))
+             t
+           (emacs-anki--org-sync-bootstrap-missing-fingerprint entry)
+           nil)))
      entries)))
 
 (defun emacs-anki--org-sync-update-entry-owns-marker-p (entry)

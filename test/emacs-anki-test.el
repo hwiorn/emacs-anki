@@ -3928,6 +3928,120 @@ false-positive against the stale pre-reimport fingerprint."
     (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
                     (emacs-anki--org-subtree-fingerprint)))))
 
+(ert-deftest emacs-anki-org-sync-state-matrix-6-legacy-note-without-fingerprint-resolves-not-permanent ()
+  "Scenario 6 (MAJOR-C, reviewer LEG1): a note synced before
+ANKI_ORG_FINGERPRINT existed must not refuse import forever once Anki
+changes -- it must converge within a bounded number of import/sync
+cycles instead."
+  (emacs-anki-test--matrix-scenario
+   (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA\n")
+   (emacs-anki-test--matrix-sync)
+   (goto-char (point-min))
+   (flush-lines (regexp-quote ":ANKI_ORG_FINGERPRINT:"))
+   (let ((note-id (car (hash-table-keys emacs-anki-test--matrix-anki)))
+         (resolved nil))
+     (puthash note-id '(("Front" . "Q") ("Back" . "A from phone")) emacs-anki-test--matrix-anki)
+     (dotimes (_ 3)
+       (unless resolved
+         (let ((import-result (emacs-anki-test--matrix-import (list note-id))))
+           (when (= 1 (plist-get import-result :updated))
+             (setq resolved t)))
+         (emacs-anki-test--matrix-sync)))
+     (should resolved)
+     (should (string-search "A from phone" (buffer-string))))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-7-id-property-refuses-then-recovery-command-resolves ()
+  "Scenario 7 (MAJOR-C): adding an :ID: property changes the fingerprint
+on purpose (a real org-text edit); import correctly refuses, and stays
+refused, until the user explicitly accepts the current local state with
+`emacs-anki-org-accept-local-state'."
+  (emacs-anki-test--matrix-scenario
+   (puthash 1 '(("Front" . "Q") ("Back" . "A")) emacs-anki-test--matrix-anki)
+   (emacs-anki-test--matrix-import '(1))
+   (goto-char (point-min))
+   (org-entry-put (point) "ID" "1f2e-uuid")
+   (puthash 1 '(("Front" . "Q") ("Back" . "A from phone")) emacs-anki-test--matrix-anki)
+   (let ((refused (emacs-anki-test--matrix-import '(1))))
+     (should (= 1 (plist-get refused :failed))))
+   ;; Refuses again on a second try -- not a one-shot fluke.
+   (let ((still-refused (emacs-anki-test--matrix-import '(1))))
+     (should (= 1 (plist-get still-refused :failed))))
+   (goto-char (point-min))
+   (emacs-anki-org-accept-local-state)
+   (let ((resolved (emacs-anki-test--matrix-import '(1))))
+     (should (= 1 (plist-get resolved :updated))))
+   (should (string-search "A from phone" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-bootstrap-missing-fingerprint-does-not-overwrite-a-stale-one ()
+  "MAJOR-C unit test: bootstrap must only fill in an absent fingerprint,
+never overwrite one that already disagrees with the current text -- doing
+so on every skip would erase MAJOR-2's protection for an edit sync never
+pushes (a title, tag, or :ID: change)."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_ORG_FINGERPRINT: stale-value\n:END:\nBody\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let ((entry (list :marker (point-marker)
+                        :org-fingerprint-computed "freshly-collected-value")))
+      (emacs-anki--org-sync-bootstrap-missing-fingerprint entry)
+      (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "stale-value")))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-restamps-the-fingerprint-without-contacting-anki ()
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_ORG_FINGERPRINT: stale\n:END:\n** Front\nQ\n** Back\nA\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "must not contact Anki"))))
+      (emacs-anki-org-accept-local-state))
+    (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
+                    (emacs-anki--org-subtree-fingerprint)))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-refuses-a-heading-without-a-note-id ()
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:END:\nBody\n")
+    (org-mode)
+    (goto-char (point-min))
+    (should-error (emacs-anki-org-accept-local-state) :type 'user-error)))
+
+(ert-deftest emacs-anki-org-import-force-import-note-at-point-overwrites-a-locally-edited-note ()
+  "MAJOR-C: force-import bypasses the local-edit refusal deliberately --
+that is the whole point of the command."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:ANKI_ORG_FINGERPRINT: stale\n:END:\n** Front\nQ\n** Back\nOld local\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (pcase api
+                   ("browser_search" '((rows . (((noteId . 1) (cardId . 1))))))
+                   ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                                      (fields . (("Front" . "Q") ("Back" . "From Anki"))))
+                    )
+                   (_ (error "Unexpected API %s" api))))))
+      (emacs-anki-org-force-import-note-at-point))
+    (should (string-search "From Anki" (buffer-string)))
+    (should-not (string-search "Old local" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-import-force-import-note-at-point-still-refuses-a-nested-note ()
+  "Force-import bypasses only the local-edit refusal; the foreign-heading
+protection against deleting unrelated nested content stays in force."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nOld\n** Nested\n:PROPERTIES:\n:ANKI_NOTE_ID: 99\n:END:\nBody\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (pcase api
+                   ("browser_search" '((rows . (((noteId . 1) (cardId . 1))))))
+                   ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                                      (fields . (("Front" . "Q") ("Back" . "From Anki"))))
+                    )
+                   (_ (error "Unexpected API %s" api))))))
+      (should-error (emacs-anki-org-force-import-note-at-point) :type 'user-error))
+    (should (string-search "Old" (buffer-string)))
+    (should (string-search "Nested" (buffer-string)))))
+
 (ert-deftest emacs-anki-study-undo-marks-dirty ()
   (let ((emacs-anki--sync-dirty nil))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
