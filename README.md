@@ -366,18 +366,35 @@ attaching an Origin header to a cross-origin request.
 `emacs-anki-connect-max-connections` bounds how many connections may be open
 at once (503 past it); every note added through it is reported in the echo
 area. `emacs-anki-connect-max-request-bytes` (32 MiB by default) bounds one
-request's size (413 past it) — a large `storeMediaFile` body arrives in
-many chunks, accumulated without re-copying what has already arrived on
-each one, so this limit is actually reachable rather than the connection
-resetting partway through; `emacs-anki-connect-idle-seconds` (10s default)
-resets on every chunk received, so it bounds how long a connection may go
-*without* sending more of its request, not the whole transfer, while
+request's size (413 past it) once its headers are complete — a large
+`storeMediaFile` body arrives in many chunks, accumulated without
+re-copying what has already arrived on each one, so this limit is actually
+reachable rather than the connection resetting partway through.
+`emacs-anki-connect-max-header-bytes` (64 KiB by default) separately bounds
+the header-only phase before that (431 past it), far smaller than the
+whole-request limit, since a connection sending nothing but header-shaped
+bytes should never need anywhere near that much room.
+`emacs-anki-connect-idle-seconds` (10s default) resets on every chunk
+received, so it bounds how long a connection may go *without* sending more
+of its request, not the whole transfer, while
 `emacs-anki-connect-max-request-seconds` (180s default) separately bounds
-one connection's total lifetime regardless of how often it keeps making
-progress. `emacs-anki-connect-multi-max-actions` (1000 default) bounds how
-many actions one `multi` request may name, since Emacs is single-threaded
-and would otherwise block on running an unbounded number of them. It is
-never started automatically — `M-x emacs-anki-connect-stop` stops it.
+one connection's total lifetime once its headers are complete, regardless
+of how often it keeps making progress; `emacs-anki-connect-max-header-
+seconds` (10s default) bounds the same thing for the header-receiving phase
+specifically, well below the whole-request cap, so a connection trickling
+only header bytes cannot hold a slot for anywhere near as long as one
+already sending a large body. `emacs-anki-connect-multi-max-actions` (1000
+default) bounds how many actions one `multi` request may name, since Emacs
+is single-threaded and would otherwise block on running an unbounded number
+of them; a `multi` naming another `multi` among its own actions is refused
+outright, since that cap otherwise checks each nesting level independently
+and never sees the true total. Every connection's action runs one at a
+time, across the whole endpoint — a second connection's request completing
+while an earlier one is still being answered is queued rather than run
+immediately, up to `emacs-anki-connect-max-queued-requests` (64 default,
+503 past it) — so two callers racing an identical `addNote` or `addNotes`
+cannot both see no duplicate yet and both write one. It is never started
+automatically — `M-x emacs-anki-connect-stop` stops it.
 
 The bridge's own collection language is always English, independent of the
 host process's locale (`LANG`/`LC_ALL`), since every RPC and every caller of
