@@ -5754,6 +5754,26 @@ Search runs asynchronously over known org files."
            nil nil))))
     index))
 
+(defun emacs-anki--org-import-existing-heading-owns-note-p (marker note-id)
+  "Return non-nil when the heading at MARKER's own ANKI_NOTE_ID is NOTE-ID.
+
+A chunk boundary lets the user delete a tracked note's subtree between
+chunks; its marker then falls on whatever heading follows, which can be a
+different tracked note.  Reading the property without inheritance and
+comparing it against NOTE-ID catches that -- an inherited value would also
+match a heading nested under some other note, which is exactly the kind of
+heading a stale marker lands on."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (and (ignore-errors (org-back-to-heading t) t)
+               (equal (emacs-anki--org-entry-note-id
+                       (org-entry-get (point) "ANKI_NOTE_ID"))
+                      note-id)))))))
+
 (defun emacs-anki--org-replace-subtree-at-marker (marker text)
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
@@ -5897,10 +5917,26 @@ never pushed -- so the caller refuses the replacement when any are found."
                        (target-dir (emacs-anki--org-import-media-target-dir marker))
                        (note-hash (emacs-anki--org-import-note-hash card style target-dir))
                        (existing-marker
-                        (and emacs-anki-org-import-upsert-existing
-                             (numberp note-id)
-                             (> note-id 0)
-                             (gethash note-id existing-index)))
+                        (let ((candidate
+                               (and emacs-anki-org-import-upsert-existing
+                                    (numberp note-id)
+                                    (> note-id 0)
+                                    (gethash note-id existing-index))))
+                          ;; The index can go stale between chunks: the user
+                          ;; deletes the tracked note's subtree, and the
+                          ;; marker falls onto the next heading -- some
+                          ;; other tracked note.  Without this check that
+                          ;; note's card silently replaced the note found
+                          ;; there.  Dropping the stale entry and falling
+                          ;; through to the new-note path imports the card
+                          ;; as new instead: nothing in the buffer holds
+                          ;; this note id any more, so that is not a
+                          ;; duplicate, and no existing content is touched.
+                          (if (and candidate
+                                   (not (emacs-anki--org-import-existing-heading-owns-note-p
+                                         candidate note-id)))
+                              (progn (remhash note-id existing-index) nil)
+                            candidate)))
                        (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
                        (text (unless palace
                                (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))))

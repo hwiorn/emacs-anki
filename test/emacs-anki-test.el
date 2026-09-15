@@ -1993,16 +1993,20 @@ its own tests."
       (org-back-to-heading t)
       (should (not (equal (org-entry-get (point) "ANKI_CONTENT_HASH" t) "stale"))))))
 
-(defun emacs-anki-test--org-import-run (card-ids target &optional cards)
+(defun emacs-anki-test--org-import-run (card-ids target &optional cards index)
   "Import CARD-IDS into the current org buffer at TARGET, a position.
 CARDS maps a card id to (NOTE-ID FRONT BACK); by default card N*10 is note N
 with fields NewQN and NewAN.  Runs one batch holding every card, with the
-follow-up timer stubbed, so the outcome does not depend on the chunk size."
+follow-up timer stubbed, so the outcome does not depend on the chunk size.
+INDEX, when given, is used as the job's existing-note-index instead of one
+built fresh from the current buffer -- callers use this to pass in an index
+built before some buffer edit, so the run sees a marker that has gone
+stale, the way a real chunk boundary would."
   (let ((emacs-anki-org-import-chunk-size (length card-ids)))
     (setq emacs-anki--org-import-job
           (list :pending-card-ids card-ids :style 'field-headings
                 :target-marker (copy-marker target t) :imported 0 :updated 0 :skipped 0
-                :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))
+                :existing-note-index (or index (emacs-anki--org-import-build-note-index (current-buffer)))
                 :failed 0))
     (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
               ((symbol-function 'message) #'ignore)
@@ -2129,6 +2133,30 @@ replaced note 2."
     (should (string-search "OldQ1" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
     (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))))
+
+(ert-deftest emacs-anki-org-import-stale-index-marker-does-not-overwrite-a-different-note ()
+  "A note deleted between chunks does not let its stale index marker
+overwrite whatever heading now sits at that position.
+
+The index is built once for the whole import, but the user can delete a
+tracked note's subtree between chunks; the deleted note's marker then
+falls on the next heading -- some other tracked note.  Without an
+ownership check, that other note's card silently replaced the note found
+there.  The heading is checked for its own (uninherited) ANKI_NOTE_ID
+before replacing it; a mismatch drops the stale entry and imports the
+card as new instead, since nothing in the buffer holds that note's id."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (let ((index (emacs-anki--org-import-build-note-index (current-buffer))))
+      (goto-char (point-min))
+      (org-cut-subtree)
+      (emacs-anki-test--org-import-run '(10) (point-max) nil index))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
+    (should (string-search "OldQ2" (buffer-string)))
+    (should (string-search "OldA2" (buffer-string)))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 1")))
+    (should (string-search "NewQ1" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-process-next-upsert-keeps-the-next-note ()
   "Replacing one note leaves the next note where it was.
