@@ -662,4 +662,75 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   response probed by a `note_type_ensure`-shaped extractor in the
   comparison harness itself (pre-existing, not a product behavior), the
   already-tested note-type-rollback-on-refused-note strength, and the
-  MINOR-2/3 divergences above. Review pending.
+  MINOR-2/3 divergences above.
+  Review round 3 remediation (this pass), TDD per finding, each measured
+  by calling the bridge's own `note_type_ensure`/`note_create` methods
+  directly: `7646dc1` MAJOR-A, the update path judged a schema change by
+  the spec's *fixed* field/template name against the existing note type's
+  stored name instead of the bridge's own *raw*, only-`.strip()'d basis --
+  a spec field `Front:' or template `"Card 1"' fixes to an existing name
+  and was wrongly matched instead of refused; `--parse-spec' now carries
+  each field's and template's raw name alongside its fixed one, and
+  `--update' judges "missing" by the raw name; `790ad11` MAJOR-B (a
+  pre-existing defect), `note_create`'s handler only read
+  `noteTypeSpec'/`notetypeSpec', missing the bridge's own `spec' and
+  `note_type_spec' keys, and its implicit-name fallback used the spec's
+  raw name instead of the fixed name `note_type_ensure' actually stores it
+  under; fixed by reading all four spec keys and a new
+  `emacs-anki-elisp-notetype-name' (a pure wrapper on
+  `--fix-notetype-name') for the fallback; `2fb5eea` MINOR-1, every
+  bridge-`.strip()'-emulating trim used Rust's narrower whitespace set
+  instead of Python's, which also treats U+001C-001F as whitespace --
+  measured directly (`str(chr(0x1f)).isspace()' true in Python, Rust's
+  `char::is_whitespace' false); fixed with a new
+  `emacs-anki-elisp-notetype--python-whitespace'/`--python-trim' used at
+  all five raw-trim call sites; `7320686` MINOR-2, the note type's own
+  name resolution used plain Lisp `or', which treats an explicit `name:
+  ""' as truthy and so never fell back to `noteType'/`notetype', unlike
+  the bridge's own Python `or'; fixed via the existing `--py-or';
+  `e7ae581` MINOR-3, three unvalidated input shapes: a `fields' value that
+  is a JSON string exploded into one field per character code via
+  `append'; a falsy fields-list item (`0', `false', `null') kept as a
+  field literally named for that value instead of dropped like the
+  bridge's own `or'; a `templates' row that is not an object at all
+  crashed `alist-get' instead of being skipped like the bridge's own
+  `isinstance' guard; `b9c161b` MINOR-4, documented (no code change) that
+  the bridge's session-level cache can answer a stale, memoized result for
+  a spec byte-identical to an earlier call, where this backend always
+  re-consults the stored row and genuinely re-applies; `b80227c` MINOR-5,
+  added the missing R10/R11/R13 mutant-killing test (a raw template name
+  padded with U+001F, reached through MAJOR-A's raw-name comparison in the
+  update path) and documented why the pre-existing
+  `field-name-trims-unicode-whitespace' test cannot kill these; `707ce51`
+  MINOR-6, strengthened `curModel' coverage: the existing case-only-rename
+  test only ever created the one note type it renamed, so `curModel'
+  already pointed at it before the rename and proved nothing about
+  whether the rename moved it; added a test with a second, different
+  current note type, and a `note_create'-path curModel test; `fffa933`
+  MINOR-7, untangled a self-contradictory sentence in the design doc about
+  `col.scm'/`curModel' on a case-only rename.
+  Gate: 1193 tests total across `test/*-test.el`, 0 unexpected, 0 skipped
+  outside `emacs-anki-elisp-sync-live-test` (needs live sync credentials);
+  interop (`EMACS_ANKI_REQUIRE_INTEROP=1`) green for
+  notetype/template/study-api/interop/note/db; byte-compile clean with
+  warnings as errors on both touched files (five unrelated, pre-existing
+  files elsewhere in `lisp/` still fail warnings-as-errors, untouched by
+  this branch).  All 149 of the round-3 reviewer's `scenarios.json`
+  entries re-run against the bridge and native directly (a stale symlink
+  and a fresh comparison harness sync were needed first): 46 diverge, all
+  accounted for -- 8 are this pass's own new schema-change refusals, 9 are
+  the quote/NFD-name divergence, 3 the Unicode case-fold divergence, 1 the
+  session-cache divergence documented above, 5 a pre-existing note-type
+  fixture-content mismatch in the comparison harness itself (unrelated to
+  product behavior), 1 the already-tested note-type-rollback-on-refused-
+  note strength, and 19 both backends refusing for the same underlying
+  reason with different message text (already true before this pass).
+  Mutation testing re-run: all of the round-3 reviewer's own mutants
+  killed except three pre-existing, already-documented equivalent mutants
+  (M04, N15, and M30, the last unrelated to this file) -- nine of the
+  reviewer's mutants' exact target text no longer matched after this
+  pass's refactor (`--parse-spec'/`--raw-templates' restructured to carry
+  raw names, the trim swap); re-run with the mutation text updated to
+  match the current source, all killed except N03, already documented as
+  no longer observable through the public API (unrelated to this pass).
+  Review pending.
