@@ -1871,8 +1871,12 @@ class Bridge:
         checking N notes before adding them needs an answer for all N.
         """
         notes = args.get("notes")
-        if not isinstance(notes, list) or not notes:
-            raise ValueError("notes must be a non-empty list")
+        if not isinstance(notes, list):
+            raise ValueError("notes must be a list of note objects")
+        if not notes:
+            # AnkiConnect's own canAddNotes has no special case for an
+            # empty list -- `for note in notes: ...` just answers [].
+            return []
         col = self._col_obj()
         results: list[dict[str, Any]] = []
         for note_args in notes:

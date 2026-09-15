@@ -1984,8 +1984,14 @@ class BridgeNotesCanAddTests(unittest.TestCase):
 
     def test_rejects_non_list_notes(self):
         bridge = self._bridge_default_scope(dupe_state=0)
-        with self.assertRaisesRegex(ValueError, "notes must be a non-empty list"):
-            bridge.notes_can_add({"notes": []})
+        with self.assertRaisesRegex(ValueError, "notes must be a list"):
+            bridge.notes_can_add({"notes": "not-a-list"})
+
+    def test_empty_notes_list_answers_empty_list(self):
+        # AnkiConnect's own canAddNotes is `for note in notes: ...` with
+        # no special case for an empty list -- it just answers [].
+        bridge = self._bridge_default_scope(dupe_state=0)
+        self.assertEqual(bridge.notes_can_add({"notes": []}), [])
 
     def test_dispatch_routes_notes_can_add(self):
         bridge = Bridge.__new__(Bridge)

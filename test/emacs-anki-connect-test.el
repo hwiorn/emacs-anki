@@ -486,6 +486,37 @@ that decides."
         ;; nil instead. See `emacs-anki-connect--json-bool'.
         (should (equal (alist-get 'result reply) [t nil]))))))
 
+(ert-deftest emacs-anki-connect-test-can-add-notes-with-empty-list-answers-empty-list ()
+  "`canAddNotes' with no notes answers `[]', not an error.
+
+AnkiConnect's own `canAddNotes' has no special case for an empty list --
+`for note in notes: ...' just answers `[]'."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) nil)))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "canAddNotes") (version . 6)
+                            (params . ((notes . []))))))))
+        (should (equal (alist-get 'result reply) []))))))
+
+(ert-deftest emacs-anki-connect-test-add-notes-with-empty-list-answers-empty-list ()
+  "`addNotes' with no notes answers `[]' without any backend write."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _) (push api asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "addNotes") (version . 6)
+                              (params . ((notes . []))))))))
+          (should (equal (alist-get 'result reply) []))
+          (should (equal asked '("notes_can_add"))))))))
+
 (ert-deftest emacs-anki-connect-test-can-add-notes-with-error-detail-passes-error-through ()
   "`canAddNotesWithErrorDetail' keeps the error string, unlike `canAddNotes'."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
