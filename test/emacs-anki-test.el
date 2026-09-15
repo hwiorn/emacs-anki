@@ -2026,6 +2026,75 @@ follow-up timer stubbed, so the outcome does not depend on the chunk size."
           "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ2\n** Back\nOldA2\n")
   "Two notes already imported, both out of date.")
 
+(ert-deftest emacs-anki-org-import-works-in-a-narrowed-buffer ()
+  "Importing while the buffer is narrowed to one note replaces the right note.
+
+Moving to a marker outside the narrowing lands on the edge of it, so note 2's
+card replaced part of note 1 and `ANKI_NOTE_ID: 2' appeared twice."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (goto-char (point-min))
+    (org-narrow-to-subtree)
+    (emacs-anki-test--org-import-run '(20) (point-max))
+    (widen)
+    (should (string-search "OldA1" (buffer-string)))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
+    (should (= 1 (emacs-anki-test--org-line-count "* NewQ2")))))
+
+(ert-deftest emacs-anki-org-import-never-deletes-headings-it-did-not-write ()
+  "A note whose subtree holds headings the import would not write is left alone.
+
+Replacing it deleted a nested note, or the user's own notes under it --
+unrecoverable when they were never pushed.  Such a note is reported as
+failed instead, whichever order its cards arrive in."
+  (dolist (order '((10) (50 10) (10 50)))
+    (with-temp-buffer
+      (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ1\n** Back\nOldA1\n"
+              "** My private notes\nkeep me\n"
+              "** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: stale\n:END:\n*** Front\nOldQ5\n")
+      (org-mode)
+      (emacs-anki-test--org-import-run order (point-max))
+      (should (string-search "keep me" (buffer-string)))
+      (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
+      (should (string-search "OldQ1" (buffer-string))))))
+
+(ert-deftest emacs-anki-org-import-a-target-inside-a-line-starts-on-the-next ()
+  "A target in the middle of a line does not glue the new heading onto it."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "OldA")
+    (emacs-anki-test--org-import-run '(90 10 20) (point))
+    (dolist (line '("* NewQ9" "* NewQ1" "* NewQ2" ":ANKI_NOTE_ID: 9"
+                    ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
+      (should (= 1 (emacs-anki-test--org-line-count line))))))
+
+(ert-deftest emacs-anki-org-import-leaves-the-users-point-where-it-was ()
+  "Inserting a note where point is does not carry point past the new text."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (goto-char (point-min))
+    (emacs-anki-test--org-import-run '(90) (point-min))
+    (should (= (point) (point-min)))
+    (should (looking-at-p "\\* NewQ9"))))
+
+(ert-deftest emacs-anki-org-import-a-nested-note-keeps-its-fields-under-it ()
+  "Re-importing a note at level 2 writes its field headings at level 3.
+
+They were written as `** Front' whatever the note's level, so a nested note's
+fields became its siblings and the next subtree boundary fell in the wrong
+place."
+  (with-temp-buffer
+    (insert "* Topic\n** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: stale\n:END:\n*** Front\nOldQ5\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(50) (point-max))
+    (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))
+    (should (= 1 (emacs-anki-test--org-line-count "*** Front")))
+    (should (= 0 (emacs-anki-test--org-line-count "** Front")))))
+
 (ert-deftest emacs-anki-org-import-a-new-note-inserted-before-a-heading-leaves-that-note ()
   "Importing a new note where an existing note's heading starts keeps that note.
 
@@ -2055,8 +2124,11 @@ replaced note 2."
     (emacs-anki-test--org-import-run '(10 50) (point-max))
     (should (string-search "OldQ2" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
-    (should (= 1 (emacs-anki-test--org-line-count "* NewQ1")))
-    (should (= 1 (emacs-anki-test--org-line-count "* NewQ5")))))
+    ;; Note 1 holds note 5, so replacing it is refused rather than deleting
+    ;; note 5; note 5 is updated where it is.
+    (should (string-search "OldQ1" (buffer-string)))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
+    (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))))
 
 (ert-deftest emacs-anki-org-import-process-next-upsert-keeps-the-next-note ()
   "Replacing one note leaves the next note where it was.
@@ -2861,6 +2933,29 @@ it back onto the replacement, and the next card overwrote the first note."
       (org-back-to-heading t)
       (should (equal (org-entry-get (point) "ANKI_NOTE_ID" t) "888"))
       (should emacs-anki--sync-dirty))))
+
+(ert-deftest emacs-anki-org-sync-never-writes-a-new-id-onto-another-heading ()
+  "A created note's id is written only to the heading it was collected from.
+
+During an asynchronous sync the user deleted that heading; its marker fell
+onto the next heading, and the created note's id replaced that heading's own
+`ANKI_NOTE_ID', severing it from its note."
+  (with-temp-buffer
+    (insert "* B\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ2\n"
+            "* C\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 7\n:END:\n** Front\nQ3\n")
+    (org-mode)
+    (let* ((entries (emacs-anki--org-collect-entries 'file))
+           (created (seq-find (lambda (e) (null (plist-get e :note-id))) entries)))
+      (goto-char (point-min))
+      (delete-region (point) (progn (search-forward "* C") (match-beginning 0)))
+      (let (said)
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+          (emacs-anki--org-sync-apply-create-results
+           (list created) '(((index . 0) (result . ((noteId . 101)))))))
+        (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 7")))
+        (should (= 0 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 101")))
+        (should (seq-some (lambda (line) (string-search "101" line)) said))))))
 
 (ert-deftest emacs-anki-org-sync-buffer-skips-unchanged-hash-matches ()
   (with-temp-buffer

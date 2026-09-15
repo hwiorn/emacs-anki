@@ -5419,9 +5419,13 @@ Search runs asynchronously over known org files."
              (not (string-empty-p content-hash)))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
-        (goto-char marker)
-        (org-back-to-heading t)
-        (org-entry-put (point) emacs-anki--org-content-hash-property content-hash)))))
+        (save-restriction
+          ;; A marker outside a narrowing would land on its edge, and the
+          ;; hash would be written onto whichever heading is there.
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-entry-put (point) emacs-anki--org-content-hash-property content-hash))))))
 
 (defun emacs-anki--org-import-media-filename (target)
   (let* ((raw (string-trim (or target "")))
@@ -5670,7 +5674,10 @@ Search runs asynchronously over known org files."
             ('field-headings
              (mapconcat
               (lambda (pair)
-                (format "** %s\n%s"
+                ;; One level below the note, whatever the note's level: a
+                ;; hard-coded `**' made a nested note's fields its siblings.
+                (format "%s* %s\n%s"
+                        heading-prefix
                         (car pair)
                         (or (cdr pair) "")))
               fields
@@ -5744,6 +5751,10 @@ Search runs asynchronously over known org files."
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
+       (save-restriction
+        ;; Widened: in a narrowed buffer a marker outside the narrowing lands
+        ;; on its edge, and the wrong subtree would be replaced.
+        (widen)
         (goto-char marker)
         (org-back-to-heading t)
         ;; Insert before deleting.  The next note's index marker sits where
@@ -5759,7 +5770,7 @@ Search runs asynchronously over known org files."
           (insert text)
           (delete-region (+ start text-length) (+ end text-length))
           (set-marker marker start)
-          marker)))))
+          marker))))))
 
 (defun emacs-anki--org-import-forget-nested (index marker)
   "Drop from INDEX every note whose heading lies inside the subtree at MARKER.
@@ -5770,6 +5781,8 @@ Forgotten, a nested note's card is imported as a new note instead of
 overwriting its neighbour."
   (with-current-buffer (marker-buffer marker)
     (save-excursion
+     (save-restriction
+      (widen)
       (goto-char marker)
       (org-back-to-heading t)
       (let ((start (point))
@@ -5783,16 +5796,47 @@ overwriting its neighbour."
                      (push note-id nested)))
                  index)
         (dolist (note-id nested)
-          (remhash note-id index))))))
+          (remhash note-id index)))))))
+
+(defun emacs-anki--org-import-foreign-headings (marker text)
+  "Return the headings inside the subtree at MARKER that TEXT would not write.
+
+Replacing a subtree deletes everything under it.  A nested note, or headings
+the user keeps under a note, would go with it -- unrecoverably when they were
+never pushed -- so the caller refuses the replacement when any are found."
+  (let ((case-fold-search nil)
+        (written (let ((lines nil) (start 0))
+                   (while (string-match "^\\(\\*+ .*\\)$" text start)
+                     (push (string-trim-right (match-string 1 text)) lines)
+                     (setq start (match-end 0)))
+                   (cdr (nreverse lines)))))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (let ((end (save-excursion (org-end-of-subtree t t) (point)))
+                (foreign nil))
+            (forward-line 1)
+            (while (re-search-forward "^\\*+ " end t)
+              (let ((line (string-trim-right
+                           (buffer-substring-no-properties
+                            (line-beginning-position) (line-end-position)))))
+                (unless (member line written)
+                  (push line foreign))))
+            (nreverse foreign)))))))
 
 (defun emacs-anki--org-outline-level-at-marker (marker)
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
-        (goto-char marker)
-        (if (ignore-errors (org-back-to-heading t) t)
-            (org-outline-level)
-          1)))))
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (if (ignore-errors (org-back-to-heading t) t)
+              (org-outline-level)
+            1))))))
 
 (defun emacs-anki--org-import-cancel-timer ()
   (when (timerp emacs-anki--org-import-timer)
@@ -5864,25 +5908,46 @@ overwriting its neighbour."
                       (setq skipped (1+ skipped)))
                    (t
                     (if existing-marker
-                        (progn
+                        (let ((foreign (emacs-anki--org-import-foreign-headings
+                                        existing-marker text)))
+                          (when foreign
+                            (user-error "Note %s holds headings import would delete: %s"
+                                        note-id (string-join foreign ", ")))
                           (emacs-anki--org-import-forget-nested existing-index existing-marker)
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
                           (setq updated (1+ updated)))
                       (with-current-buffer (marker-buffer marker)
                         (save-excursion
+                         (save-restriction
+                          (widen)
                           (goto-char marker)
-                          (let ((insert-start (point)))
-                            ;; Before markers: a note whose heading starts
-                            ;; here comes after the new text, and its index
-                            ;; marker must move with it rather than stay in
-                            ;; front and point at the note just inserted.
-                            (insert-before-markers text)
+                          ;; A heading has to start a line; a target in the
+                          ;; middle of one would glue the new note onto it.
+                          (unless (bolp)
+                            (forward-line 1)
+                            (unless (bolp) (insert "\n")))
+                          (let* ((insert-start (point))
+                                 ;; A note whose heading starts here comes
+                                 ;; after the new text; only its index marker
+                                 ;; moves with it.  Inserting before every
+                                 ;; marker would carry the user's point too.
+                                 (following
+                                  (let (found)
+                                    (maphash (lambda (_id m)
+                                               (when (and (markerp m)
+                                                          (eq (marker-buffer m) (current-buffer))
+                                                          (= (marker-position m) insert-start))
+                                                 (push m found)))
+                                             existing-index)
+                                    found)))
+                            (insert text)
+                            (dolist (m following) (set-marker m (point)))
                             (set-marker marker (point))
                             (when (and (numberp note-id) (> note-id 0))
                               (save-excursion
                                 (goto-char insert-start)
                                 (org-back-to-heading t)
-                                (puthash note-id (point-marker) existing-index))))))
+                                (puthash note-id (point-marker) existing-index)))))))
                       (setq imported (1+ imported))))))
               (error
                (setq failed (1+ failed)))))))
@@ -7353,6 +7418,7 @@ STYLE must be one of:
     (let ((spec (emacs-anki--org-subtree-note-spec allow-empty)))
       (when spec
         (list :marker (point-marker)
+              :heading (org-get-heading t t t t)
               ;; A locus owns its note id: inherited, one id above a palace
               ;; would make every locus overwrite the same note.
               :note-id (emacs-anki--org-entry-note-id
@@ -7401,9 +7467,11 @@ STYLE must be one of:
              (> note-id 0))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
-        (goto-char marker)
-        (org-back-to-heading t)
-        (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string note-id))))))
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string note-id)))))))
 
 (defun emacs-anki--org-sync-partition-entries (entries)
   (let (create-entries update-entries)
@@ -7468,9 +7536,34 @@ STYLE must be one of:
              (note-id (alist-get 'noteId payload nil nil #'equal))
              (content-hash (and entry (plist-get entry :content-hash-computed))))
         (when entry
-          (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id)
-          (when content-hash
-            (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash)))))))
+          (if (emacs-anki--org-sync-entry-still-there-p entry)
+              (progn
+                (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id)
+                (when content-hash
+                  (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
+                                                              content-hash)))
+            ;; The heading moved or went away while the sync ran, and its
+            ;; marker now sits on another one.  Writing the id there would
+            ;; replace that heading's own and cut it off from its note.
+            (message "Created note %s, but its heading %S changed during the sync; \
+ANKI_NOTE_ID was not written" note-id (plist-get entry :heading))))))))
+
+(defun emacs-anki--org-sync-entry-still-there-p (entry)
+  "Return non-nil when ENTRY's marker is still on the heading it was read from.
+That heading had no note id of its own when it was collected; one that has
+now, or a different title, means the marker fell onto another heading."
+  (let ((marker (plist-get entry :marker)))
+    (and (markerp marker)
+         (marker-buffer marker)
+         (with-current-buffer (marker-buffer marker)
+           (save-excursion
+             (save-restriction
+               (widen)
+               (goto-char marker)
+               (and (ignore-errors (org-back-to-heading t) t)
+                    (= (point) (marker-position marker))
+                    (equal (org-get-heading t t t t) (plist-get entry :heading))
+                    (null (org-entry-get (point) "ANKI_NOTE_ID")))))))))
 
 (defun emacs-anki--org-sync-run-entries (entries)
   (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
