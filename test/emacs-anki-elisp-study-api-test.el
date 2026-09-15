@@ -249,5 +249,83 @@ editor cannot recover from: it closes the buffer and the text is gone."
                    "note_update" '((noteId . 999)
                                    (fields . (("Front" . "x"))))))))
 
+;;; Making and removing notes
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-and-delete-are-served ()
+  (should (emacs-anki-elisp-serves-p "note_create"))
+  (should (emacs-anki-elisp-serves-p "notes_delete")))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-answers-as-the-bridge-does ()
+  "`note_create' answers noteId, deckId, noteType, cardIds and cardsCreated.
+
+The payload is the one `emacs-anki-ir.el' builds: a deck by name, `notetype'
+in lower case, symbol field keys and a list of tags."
+  (emacs-anki-elisp-study-api-test--with
+    (let* ((answer (emacs-anki-elisp-dispatch
+                    "note_create"
+                    '((deck . "JP::Core")
+                      (notetype . "Basic")
+                      (fields . ((Front . "new front") (Back . 7)))
+                      (tags . ("ir")))))
+           (db (emacs-anki-elisp--db))
+           (note-id (alist-get 'noteId answer)))
+      (should (integerp note-id))
+      (should (= (alist-get 'deckId answer) 2))
+      (should (equal (alist-get 'noteType answer) "Basic"))
+      (should (= (alist-get 'cardsCreated answer) 1))
+      (should (equal (alist-get 'cardIds answer)
+                     (mapcar #'car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                                  "select id from cards where nid = ?"
+                                                  (list note-id)))))
+      ;; nil, as the bridge's JSON `false' reads on the frontend.
+      (should (assq 'duplicate answer))
+      (should-not (alist-get 'duplicate answer))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select flds from notes where id = ?"
+                                          (list note-id)))
+                     (concat "new front" (string 31) "7"))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-takes-each-notetype-key ()
+  "`noteType', `notetype' and `model' all name the notetype, and `deckId' a deck."
+  (emacs-anki-elisp-study-api-test--with
+    (dolist (key '(noteType notetype model))
+      (should (equal (alist-get 'noteType
+                                (emacs-anki-elisp-dispatch
+                                 "note_create"
+                                 `((deckId . 2) (,key . "Basic")
+                                   (fields . (("Front" . ,(symbol-name key)))))))
+                     "Basic")))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-refuses-a-type-it-cannot-make ()
+  "A `noteTypeSpec' for a notetype the collection lacks is refused by name.
+
+The other backend creates the notetype from the spec; this one cannot yet,
+and making the note in some other type would put the fields in the wrong
+place."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((err (should-error
+                (emacs-anki-elisp-dispatch
+                 "note_create"
+                 '((deck . "Default") (noteType . "Memory Palace")
+                   (noteTypeSpec . ((name . "Memory Palace")))
+                   (fields . (("LocusName" . "Door")))))
+                :type 'user-error)))
+      (should (string-search "Memory Palace" (error-message-string err))))
+    (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                    "select count(*) from notes"))
+               1))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-notes-delete-answers-the-count-asked ()
+  "`notes_delete' answers `deleted' as the number asked for, as the bridge does,
+and takes the vector `emacs-anki-image-occlusion.el' sends."
+  (emacs-anki-elisp-study-api-test--with
+    (should (equal (emacs-anki-elisp-dispatch "notes_delete" '((noteIds . [200 999])))
+                   '((deleted . 2))))
+    (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                    "select count(*) from notes"))
+               0))
+    (should-error (emacs-anki-elisp-dispatch "notes_delete" '((noteIds . [])))
+                  :type 'user-error)))
+
 (provide 'emacs-anki-elisp-study-api-test)
 ;;; emacs-anki-elisp-study-api-test.el ends here

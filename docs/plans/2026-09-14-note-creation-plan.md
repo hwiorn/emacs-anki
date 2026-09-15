@@ -210,16 +210,16 @@ collection's own usn is -- measured by forcing col.usn to 7 first."
       shipped a handler five in-tree callers could not use because this
       question was asked afterwards.
 
-- [ ] **Step 2: Write the failing tests**, including the payload shapes the
+- [x] **Step 2: Write the failing tests**, including the payload shapes the
       in-tree callers build — symbol keys and numeric values, the way
       `emacs-anki-ir-*.el` builds them — and the two answers above, field by
       field.
 
-- [ ] **Step 3: Run — must fail** (`note_create` refused by name).
-- [ ] **Step 4: Implement** the two handlers and add them to
+- [x] **Step 3: Run — must fail** (`note_create` refused by name).
+- [x] **Step 4: Implement** the two handlers and add them to
       `emacs-anki-elisp--implemented`.
-- [ ] **Step 5: Run — must pass.**
-- [ ] **Step 6: Commit** `feat(backend): serve note_create and notes_delete`.
+- [x] **Step 5: Run — must pass.**
+- [x] **Step 6: Commit** `feat(backend): serve note_create and notes_delete`.
 
 ---
 

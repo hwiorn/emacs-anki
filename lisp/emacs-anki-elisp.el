@@ -705,6 +705,49 @@ closes the buffer, and the text is gone."
             (when (assq 'tags args) (list :tags (alist-get 'tags args)))))
     t))
 
+;;; Making and removing notes
+
+(defun emacs-anki-elisp--note-create (args)
+  "Answer `note_create' for ARGS the way the bridge answers it.
+
+ARGS carries `deckId' or `deck' (a name, created when missing), the notetype
+under `noteType', `notetype' or `model', `fields' and `tags'.  Answers
+`noteId', `deckId', `noteType', `cardIds' and `cardsCreated', plus
+`duplicate' -- Anki reports a duplicate first field without refusing it.
+
+A `noteTypeSpec' asks the bridge to create the notetype first.  This backend
+cannot create one yet, so when the named notetype is missing the call is
+refused by that name rather than made in whatever type is current."
+  (let* ((db (emacs-anki-elisp--db))
+         (name (or (alist-get 'noteType args) (alist-get 'notetype args)
+                   (alist-get 'model args)
+                   (alist-get 'name (alist-get 'noteTypeSpec args))))
+         (spec (alist-get 'noteTypeSpec args)))
+    (when (and spec name
+               (not (seq-find (lambda (entry)
+                                (equal (alist-get 'name (cdr entry)) name))
+                              (emacs-anki-elisp-db-models db))))
+      (user-error "Note type %s is missing, and the pure Emacs backend cannot \
+create note types yet (note_type_ensure)" name))
+    (let ((made (emacs-anki-elisp-note-create
+                 db
+                 :deck-id (alist-get 'deckId args)
+                 :deck (alist-get 'deck args)
+                 :notetype name
+                 :fields (alist-get 'fields args)
+                 :tags (alist-get 'tags args))))
+      `((noteId . ,(plist-get made :note-id))
+        (deckId . ,(plist-get made :deck-id))
+        (noteType . ,(plist-get made :notetype))
+        (cardIds . ,(plist-get made :card-ids))
+        (cardsCreated . ,(plist-get made :cards-created))
+        (duplicate . ,(plist-get made :duplicate))))))
+
+(defun emacs-anki-elisp--notes-delete (args)
+  "Answer `notes_delete' for ARGS: `deleted' is the count asked for."
+  `((deleted . ,(emacs-anki-elisp-notes-delete (emacs-anki-elisp--db)
+                                               (alist-get 'noteIds args)))))
+
 ;;; Dispatch
 
 (defconst emacs-anki-elisp--implemented
@@ -712,7 +755,9 @@ closes the buffer, and the text is gone."
     ("browser_search" . emacs-anki-elisp--browser-search)
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
+    ("note_create" . emacs-anki-elisp--note-create)
     ("note_update" . emacs-anki-elisp--note-update)
+    ("notes_delete" . emacs-anki-elisp--notes-delete)
     ("stats_report" . emacs-anki-elisp--stats-report)
     ("study_answer" . emacs-anki-elisp--study-answer)
     ("study_next" . emacs-anki-elisp--study-next)
