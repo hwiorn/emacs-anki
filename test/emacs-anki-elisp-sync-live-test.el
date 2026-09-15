@@ -282,6 +282,18 @@ A fresh client takes the server's whole collection and reports what is in it.
 That is the assertion an upload actually needs: a request the server accepted
 and data that arrived are different claims, and only another client can tell
 them apart."
+  (emacs-anki-elisp-sync-live-test--server-report
+   (concat "print('revlog=%d cards=%d notes=%d'\n"
+           "      % (col.db.scalar('select count(*) from revlog'),\n"
+           "         col.db.scalar('select count(*) from cards'),\n"
+           "         col.db.scalar('select count(*) from notes')))\n"
+           "rows = col.db.all('select ease, factor from revlog')\n"
+           "print('reviews=%s' % rows)\n")))
+
+(defun emacs-anki-elisp-sync-live-test--server-report (report)
+  "Download the test server's collection into a fresh client and run REPORT.
+REPORT is Python run with `col' open on the downloaded collection; return
+what it printed."
   (let* ((root emacs-anki-elisp-sync-live-test--root)
          (python (expand-file-name "refs/anki-linux/python/bin/python3" root))
          (packages (expand-file-name "refs/anki-linux/app_packages" root))
@@ -298,12 +310,7 @@ them apart."
             (insert "col.full_upload_or_download(auth=auth, server_usn=None, upload=False)\n")
             (insert "col.close()\n")
             (insert (format "col = Collection(%S)\n" path))
-            (insert "print('revlog=%d cards=%d notes=%d'\n")
-            (insert "      % (col.db.scalar('select count(*) from revlog'),\n")
-            (insert "         col.db.scalar('select count(*) from cards'),\n")
-            (insert "         col.db.scalar('select count(*) from notes')))\n")
-            (insert "rows = col.db.all('select ease, factor from revlog')\n")
-            (insert "print('reviews=%s' % rows)\n")
+            (insert report)
             (insert "col.close()\n"))
           (with-temp-buffer
             (let ((process-environment
@@ -381,6 +388,51 @@ the thing a user actually depends on."
             (emacs-anki-elisp-close)
             (should (string-match-p "revlog=2"
                                     (emacs-anki-elisp-sync-live-test--server-summary))))
+        (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-a-note-type-made-here-reaches-another-client ()
+  "A note type created and used here arrives on the server with its note.
+
+`note_type_ensure' writes the note type into the collection JSON with an
+unsent update number; this checks the other end of that: a second client
+downloads the server's collection and finds the note type with its fields,
+templates and css, and the note filed under it."
+  (emacs-anki-elisp-sync-live-test--with
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-nt" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (spec '((name . "Live Palace")
+                   (fields . ["Locus" "Item"])
+                   (templates . [((name . "Card 1") (qfmt . "{{Locus}}")
+                                  (afmt . "{{FrontSide}}<hr id=answer>{{Item}}"))])
+                   (css . ".live {}"))))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-note "nt-seed")))
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            (emacs-anki-elisp-dispatch
+             "note_create" `((deck . "Live") (noteTypeSpec . ,spec)
+                             (fields . (("Locus" . "live-door") ("Item" . "apple")))))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should (equal (alist-get 'status reply) "synced")))
+            (emacs-anki-elisp-close)
+            (let ((report (emacs-anki-elisp-sync-live-test--server-report
+                           (concat
+                            "m = col.models.by_name('Live Palace')\n"
+                            "print('MODEL', m and ([f['name'] for f in m['flds']],"
+                            " [t['name'] for t in m['tmpls']], m['css']))\n"
+                            "print('NOTE', col.db.list(\"select n.mid = ? from notes n"
+                            " where n.sfld = 'live-door'\", m['id'] if m else 0))\n"))))
+              (should (string-search "MODEL (['Locus', 'Item'], ['Card 1'], '.live {}')"
+                                     report))
+              (should (string-search "NOTE [1]" report))))
         (delete-directory dir t)))))
 
 (defconst emacs-anki-elisp-sync-live-test--png-hex
