@@ -289,3 +289,30 @@ entity NativeNoteType re-applies-a-repeated-spec-instead-of-answering-a-stale-ca
 #   always re-consults the stored row, so a repeated spec genuinely
 #   re-applies.  This reads as more correct than the bridge's quirk, not
 #   something worth reproducing.
+#
+# MINOR-5 mutants R10 ("raw-field trim ascii"), R11 ("raw-tmpl trim
+# ascii") and R13 ("name trim ascii") judged SURVIVED by the round-3
+# reviewer's own mutation run -- each widens one of the Python-`.strip()'
+# call sites (`--raw-field-name', `--raw-templates', `--fix-notetype-name')
+# back to a narrower whitespace set (Rust's, or plain ASCII).  All three
+# are killed now by the tests this remediation added, not by the existing
+# `field-name-trims-unicode-whitespace' (see the N03 note above for why
+# that one specifically cannot, even post-fix -- a different call site's
+# redundant second trim, not these three):
+#
+# - R13: `a-unit-separator-padded-name-is-trimmed-and-reuses' (MINOR-1) --
+#   `--fix-notetype-name''s own first trim.
+# - R10: `a-unit-separator-padded-field-name-matches-raw' (MINOR-1) --
+#   `--raw-field-name', now reached through MAJOR-A's raw-name comparison
+#   in the update path, where it was previously unobservable (see N03).
+# - R11: `a-unit-separator-padded-template-name-matches-raw' (MINOR-5) --
+#   `--raw-templates', the same way, through the update path's template
+#   matching.
+#
+# All three tests use U+001F specifically, not plain NBSP padding: NBSP is
+# Unicode `White_Space=Yes' and so already trimmed by the narrower Rust set
+# these mutants fall back to, and would not distinguish the correct
+# Python-whitespace trim from the mutant.  U+001F is whitespace under
+# Python's `str.isspace' but not under Rust's `char::is_whitespace' (see
+# MINOR-1 above), so it kills the mutant only when the fix is actually in
+# place.

@@ -580,6 +580,28 @@ rather than refusing it as a schema change."
                            (alist-get 'flds (emacs-anki-elisp-notetype-test--model db "NT USF")))
                    '("Front" "Back")))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-unit-separator-padded-template-name-matches-raw ()
+  "MINOR-1/MINOR-5 (review round 3), the raw-template half of the same
+Python-vs-Rust whitespace gap: an update spec template name padded with
+U+001F must raw-trim to the same name an existing template already has, so
+the update path (MAJOR-A's raw-name comparison, via `--raw-templates')
+recognizes it as the same card and updates its text, rather than refusing
+it as a schema change.  Kills mutant R11 (`--raw-templates''s own trim
+widened back to Rust's narrower Unicode-whitespace set, or to plain ASCII)."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "NT UST") (fields . ["Front" "Back"])
+          (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{Back}}"))])))
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db `((name . "NT UST") (fields . ["Front" "Back"])
+                        (templates . [((name . ,(concat (string ?\x1f) "Card 1"))
+                                       (qfmt . "<i>{{Front}}</i>") (afmt . "{{Back}}"))]))))
+          (model (emacs-anki-elisp-notetype-test--model db "NT UST")))
+      (should (plist-get answer :updated))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (alist-get 'name (car (alist-get 'tmpls model))) "Card 1"))
+      (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "<i>{{Front}}</i>")))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-colon-variant-field-is-not-collapsed ()
   "Measured against the bridge: its own exact-duplicate check runs on the raw,
 only-`.strip()'d field name, before Anki's `NoteField::fix_name' ever strips
