@@ -1328,6 +1328,89 @@ building would."
 
 ;;; end-to-end-against-a-real-bridge
 
+(defun emacs-anki-connect-test--git-common-dir (root)
+  "Return `git -C ROOT rev-parse --git-common-dir', absolute, or nil.
+
+For a worktree, this is the *main* checkout's `.git' directory -- the
+one git itself already knows how to find, rather than a path hardcoded
+to one machine's home directory -- because the main checkout is where
+`refs/anki-linux' actually lives; a worktree does not carry its own
+copy (untracked, and wasteful to duplicate per worktree)."
+  (let ((default-directory root))
+    (when (executable-find "git")
+      (with-temp-buffer
+        (when (zerop (ignore-errors
+                       (call-process "git" nil t nil "rev-parse"
+                                     "--path-format=absolute"
+                                     "--git-common-dir")))
+          (string-trim (buffer-string)))))))
+
+(defun emacs-anki-connect-test--anki-root-candidates ()
+  "Return the directories to look for `refs/anki-linux' under.
+
+`emacs-anki-connect-test--project-root' (wherever this file was loaded
+from) is checked first, which is all that is needed when running from
+the main checkout.  A git worktree's own root is checked next through
+its `.git' file, and the main checkout's root -- found via git's own
+`--git-common-dir', not a hardcoded path -- last."
+  (delete-dups
+   (delq nil
+         (list emacs-anki-connect-test--project-root
+               (let ((common (emacs-anki-connect-test--git-common-dir
+                              emacs-anki-connect-test--project-root)))
+                 (when common
+                   (file-name-as-directory (expand-file-name ".." common))))))))
+
+(defconst emacs-anki-connect-test--anki-root
+  (seq-find (lambda (root)
+              (file-executable-p
+               (expand-file-name "refs/anki-linux/python/bin/python3" root)))
+            (emacs-anki-connect-test--anki-root-candidates))
+  "The repository root under which `refs/anki-linux' actually exists, or nil.
+
+Computed once at load time; see `emacs-anki-connect-test--anki-root-
+candidates'.  Every end-to-end test below skips when this is nil.")
+
+(defmacro emacs-anki-connect-test--with-real-bridge (bindings &rest body)
+  "Run BODY with a real bridge subprocess serving a fresh collection.
+
+BINDINGS additionally binds `port' (the shim's) and `deadline' (30s from
+now, generous for a bridge subprocess starting Python and importing
+`anki') for BODY to use, on top of what a real
+`emacs-anki-connect-start' + `emacs-anki-start' pair need.  Skips with
+`ert-skip' when `emacs-anki-connect-test--anki-root' found no bundled
+Anki install -- a worktree does not have its own copy; run from the
+main checkout to exercise these."
+  (declare (indent 1) (debug t))
+  `(let* ((anki-root (and emacs-anki-connect-test--anki-root
+                          (expand-file-name "refs/anki-linux"
+                                            emacs-anki-connect-test--anki-root))))
+     (unless (and anki-root (require 'emacs-anki nil t))
+       (ert-skip "bundled Anki install under refs/anki-linux not found"))
+     (let* ((python (expand-file-name "python/bin/python3" anki-root))
+            (packages (expand-file-name "app_packages" anki-root))
+            (bridge-script (expand-file-name "scripts/emacs_anki_bridge.py"
+                                             emacs-anki-connect-test--project-root))
+            (tmpdir (make-temp-file "emacs-anki-connect-e2e-" t))
+            (collection-path (expand-file-name "collection.anki2" tmpdir))
+            (process-environment
+             (cons (concat "PYTHONPATH=" packages) process-environment))
+            (emacs-anki-python-command python)
+            (emacs-anki-bridge-script bridge-script)
+            (emacs-anki-collection-path collection-path)
+            (emacs-anki-backend 'anki-native)
+            (emacs-anki-connect-port t)
+            (deadline (+ (float-time) 30.0))
+            ,@bindings)
+       (unwind-protect
+           (progn
+             (emacs-anki-connect-start)
+             (let ((port (cdr (emacs-anki-connect-address))))
+               ,@body))
+         (emacs-anki-connect-stop)
+         (when (fboundp 'emacs-anki-stop) (emacs-anki-stop))
+         (delete-directory tmpdir t)))))
+
 (ert-deftest emacs-anki-connect-test-end-to-end-add-note-through-a-real-bridge ()
   "The HTTP shim, a real Python bridge process, and a real collection.
 
@@ -1338,64 +1421,111 @@ the actual bridge subprocess, a real Anki collection, and back -- produces
 a note that is really there afterward (review finding M5). `addNote' is
 answered, and the id it answers is then read back through `notesInfo' on
 the same running endpoint, so this is not merely trusting whatever
-`addNote' claims.
+`addNote' claims."
+  (emacs-anki-connect-test--with-real-bridge ()
+    (let* ((note-id
+            (let ((reply
+                   (emacs-anki-connect-test--post
+                    port
+                    (json-serialize
+                     '((action . "addNote") (version . 6)
+                       (params
+                        . ((note . ((deckName . "Default")
+                                    (modelName . "Basic")
+                                    (fields
+                                     . ((Front . "e2e front")
+                                        (Back . "e2e back")))))))))
+                    deadline)))
+              (should (integerp (alist-get 'result reply)))
+              (should (eq (alist-get 'error reply) :null))
+              (alist-get 'result reply))))
+      (let* ((info-reply
+              (emacs-anki-connect-test--post
+               port
+               (json-serialize
+                `((action . "notesInfo") (version . 6)
+                  (params . ((notes . [,note-id])))))
+               deadline))
+             (row (aref (alist-get 'result info-reply) 0)))
+        (should (equal (alist-get 'noteId row) note-id))
+        (should (equal (alist-get 'modelName row) "Basic"))))))
 
-Skipped unless this machine has the bundled Anki install the repository
-ships under `refs/anki-linux' -- a worktree does not have it; run from
-the main checkout to exercise this test."
-  (let* ((anki-root "/home/gglee/emacs-anki/refs/anki-linux")
-         (python (expand-file-name "python/bin/python3" anki-root))
-         (packages (expand-file-name "app_packages" anki-root))
-         (bridge-script (expand-file-name "scripts/emacs_anki_bridge.py"
-                                          emacs-anki-connect-test--project-root)))
-    (unless (and (file-executable-p python)
-                (file-directory-p packages)
-                (file-exists-p bridge-script)
-                (require 'emacs-anki nil t))
-      (ert-skip "bundled Anki install under refs/anki-linux not found"))
-    (let* ((tmpdir (make-temp-file "emacs-anki-connect-e2e-" t))
-           (collection-path (expand-file-name "collection.anki2" tmpdir))
-           (process-environment
-            (cons (concat "PYTHONPATH=" packages) process-environment))
-           (emacs-anki-python-command python)
-           (emacs-anki-bridge-script bridge-script)
-           (emacs-anki-collection-path collection-path)
-           (emacs-anki-backend 'anki-native)
-           (emacs-anki-connect-port t)
-           (deadline (+ (float-time) 30.0)))
-      (unwind-protect
-          (progn
-            (emacs-anki-connect-start)
-            (let* ((port (cdr (emacs-anki-connect-address)))
-                   (note-id
-                    (let ((reply
-                           (emacs-anki-connect-test--post
-                            port
-                            (json-serialize
-                             '((action . "addNote") (version . 6)
-                               (params
-                                . ((note . ((deckName . "Default")
-                                            (modelName . "Basic")
-                                            (fields
-                                             . ((Front . "e2e front")
-                                                (Back . "e2e back")))))))))
-                            deadline)))
-                      (should (integerp (alist-get 'result reply)))
-                      (should (eq (alist-get 'error reply) :null))
-                      (alist-get 'result reply))))
-              (let* ((info-reply
-                      (emacs-anki-connect-test--post
-                       port
-                       (json-serialize
-                        `((action . "notesInfo") (version . 6)
-                          (params . ((notes . [,note-id])))))
-                       deadline))
-                     (row (aref (alist-get 'result info-reply) 0)))
-                (should (equal (alist-get 'noteId row) note-id))
-                (should (equal (alist-get 'modelName row) "Basic")))))
-        (emacs-anki-connect-stop)
-        (when (fboundp 'emacs-anki-stop) (emacs-anki-stop))
-        (delete-directory tmpdir t)))))
+(ert-deftest emacs-anki-connect-test-end-to-end-version-two-answers-bare-through-a-real-bridge ()
+  "A `version:2' request -- what Yomitan actually sends -- gets a bare
+reply through the whole real chain, not the `{result,error}' envelope.
+
+MINOR-6: covered against a faked `emacs-anki--rpc' already
+(`emacs-anki-connect-test-bare-reply-for-version-two'); this is the same
+claim through a real bridge subprocess and a real collection, since
+`deckNames' is one of the first two calls Yomitan's own client makes
+(`isConnected', immediately followed by `getVersion' / `getDeckNames',
+both `version:2', per `ext/js/comm/anki-connect.js')."
+  (emacs-anki-connect-test--with-real-bridge ()
+    (let ((reply (emacs-anki-connect-test--post
+                  port "{\"action\":\"deckNames\",\"version\":2}" deadline)))
+      ;; A bare reply is a JSON array directly, not an object with its
+      ;; own `result'/`error' members -- `alist-get' on it answers nil
+      ;; either way, so the shape itself, not a member read off it, is
+      ;; what this asserts.
+      (should (vectorp reply))
+      (should (member "Default" (append reply nil))))))
+
+(ert-deftest emacs-anki-connect-test-end-to-end-multi-through-a-real-bridge ()
+  "`multi' through the whole real chain: one reply per action, in order.
+
+Mirrors Yomitan's own `findNoteIds', which sends several `findNotes'
+queries through one `multi' call (`ext/js/comm/anki-connect.js's
+`_invokeMulti')."
+  (emacs-anki-connect-test--with-real-bridge ()
+    (let ((reply (emacs-anki-connect-test--post
+                  port
+                  (json-serialize
+                   '((action . "multi") (version . 6)
+                     (params
+                      . ((actions
+                          . [((action . "deckNames") (version . 6))
+                             ((action . "findNotes") (version . 6)
+                              (params . ((query . "deck:Nonexistent"))))])))))
+                  deadline)))
+      (let ((results (alist-get 'result reply)))
+        (should (member "Default" (append (alist-get 'result (aref results 0)) nil)))
+        (should (equal (alist-get 'result (aref results 1)) []))))))
+
+(ert-deftest emacs-anki-connect-test-end-to-end-deck-scoped-duplicate-through-a-real-bridge ()
+  "A deck-scoped duplicate check, through the whole real chain, refuses a
+second `addNote' with the same first field in the same deck.
+
+This is the exact path MAJOR-3 (round two review) and C2 (round one)
+both crashed on: `duplicateScope:\"deck\"' reaches
+`anki.utils.field_checksum' -> `strip_html_media', which reads
+`anki.lang.current_i18n' -- never initialized outside the Anki desktop
+app, and previously initialized to the *process locale* rather than a
+fixed language, either of which broke this exact call. A fake
+`emacs-anki--rpc' cannot exercise the real `anki.utils.field_checksum'
+this depends on; only the real bridge subprocess can."
+  (emacs-anki-connect-test--with-real-bridge ()
+    (let* ((note (lambda (front)
+                   `((deckName . "Default") (modelName . "Basic")
+                     (fields . ((Front . ,front) (Back . "b")))
+                     (options . ((duplicateScope . "deck"))))))
+           (first-reply
+            (emacs-anki-connect-test--post
+             port
+             (json-serialize
+              `((action . "addNote") (version . 6)
+                (params . ((note . ,(funcall note "deck-scoped-dup-e2e"))))))
+             deadline))
+           (second-reply
+            (emacs-anki-connect-test--post
+             port
+             (json-serialize
+              `((action . "addNote") (version . 6)
+                (params . ((note . ,(funcall note "deck-scoped-dup-e2e"))))))
+             deadline)))
+      (should (integerp (alist-get 'result first-reply)))
+      (should (eq (alist-get 'error first-reply) :null))
+      (should (eq (alist-get 'result second-reply) :null))
+      (should (string-search "duplicate" (alist-get 'error second-reply))))))
 
 (provide 'emacs-anki-connect-test)
 ;;; emacs-anki-connect-test.el ends here

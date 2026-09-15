@@ -231,6 +231,44 @@ answer -- which is what the endpoint did before, extensions included."
         (should (equal (nth 0 reply) 200))
         (should (string-search "Default" (nth 2 reply)))))))
 
+(ert-deftest emacs-anki-connect-security-test-multi-checks-each-sub-actions-own-key ()
+  "A `multi' sub-action's own `key' is checked, not the outer request's.
+
+MINOR-6: a mutation making every sub-action answer as if no key were
+configured, regardless of what it actually named, survived every other
+test here -- `multi's own docstring already claims each sub-action's
+`key' (not the outer request's) is what its own key check consults,
+but nothing exercised a sub-action naming the wrong one.  With a key
+configured, the outer `multi' request itself must still carry it (the
+outer request is checked once, before `multi' ever runs -- see
+`emacs-anki-connect--answer'), but a sub-action naming none, or the
+wrong one, must be refused for that slot alone, not silently admitted."
+  (let ((emacs-anki-connect-api-key "s3cret"))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--post
+                    port (concat "{\"action\":\"multi\",\"version\":6,\"key\":\"s3cret\","
+                                 "\"params\":{\"actions\":["
+                                 "{\"action\":\"deckNames\",\"version\":6},"
+                                 "{\"action\":\"deckNames\",\"version\":6,\"key\":\"s3cret\"}"
+                                 "]}}"))))
+        (should (equal (nth 0 reply) 200))
+        (let* ((body (json-parse-string (nth 2 reply) :array-type 'array
+                                        :object-type 'alist :null-object nil
+                                        :false-object nil))
+               (result (alist-get 'result body))
+               (first (aref result 0))
+               (second (aref result 1)))
+          ;; The first sub-action named no key: refused, its own error --
+          ;; each sub-reply is itself enveloped, since it named version 6.
+          (should (null (alist-get 'result first)))
+          (should (string-search "api key" (downcase (alist-get 'error first))))
+          ;; The second named the real key: served.
+          (should (equal (alist-get 'result second) ["Default"]))
+          (should (null (alist-get 'error second))))
+        (should (equal (length (seq-filter (lambda (w) (equal (car w) "deck_tree_flat"))
+                                           writes))
+                       1))))))
+
 ;;; an-empty-key-counts-as-none
 
 (ert-deftest emacs-anki-connect-security-test-an-empty-key-does-not-require-itself ()
@@ -302,6 +340,21 @@ Python quirk of `\"\" != None' also being true."
   (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cre"))
   (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cretx"))
   (should-not (emacs-anki-connect--constant-time-string-equal-p "" "x")))
+
+(ert-deftest emacs-anki-connect-security-test-constant-time-compare-length-term-alone-catches-a-common-prefix ()
+  "The length XOR itself, not just the byte loop, must reject a mismatch.
+
+MINOR-6: a mutation dropping `(logxor alen blen)' -- starting `diff' at
+a plain `0' instead -- survived every other test here.  A shorter
+string that is an exact prefix of the longer one, differing only past
+its own length, is the one case where the byte loop alone cannot tell
+them apart: for every index past the shorter string's end, this
+function reads 0 for its side, and 0 also happens to be what
+`aref'-ing a NUL byte at that same index on the longer side would
+read, if that byte is exactly one embedded NUL -- 0 XOR 0 leaves `diff'
+untouched, so only the length term rejects it."
+  (should-not (emacs-anki-connect--constant-time-string-equal-p
+              "secret" (concat "secret" "\0"))))
 
 ;;; limits-concurrent-connections
 
@@ -547,9 +600,16 @@ idle timer here, so the connection survives."
                       (process-send-string proc (substring document offset end))
                       (setq offset end))
                     ;; Paced past `emacs-anki-connect-idle-seconds' in total
-                    ;; (16 pieces x 0.15s > 1.0s), so only a timer that
-                    ;; extends on each piece's arrival keeps this alive.
-                    (accept-process-output nil 0.15)))
+                    ;; (16 pieces x >=0.15s real elapsed > 1.0s), so only a
+                    ;; timer that extends on each piece's arrival keeps this
+                    ;; alive.  `accept-process-output' alone does not
+                    ;; guarantee it waits its full SECONDS argument -- it
+                    ;; returns as soon as any process event is handled, not
+                    ;; only this one's -- so the wait is re-run until that
+                    ;; much real time has actually passed.
+                    (let ((until (+ (float-time) 0.15)))
+                      (while (< (float-time) until)
+                        (accept-process-output nil 0.02)))))
                 (while (and (not closed)
                             (not (string-match "\r\n\r\n" reply))
                             (< (float-time) deadline))

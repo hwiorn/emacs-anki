@@ -532,6 +532,11 @@ class BridgeBrowserCardTests(unittest.TestCase):
         self.assertTrue(result["marked"])
         self.assertTrue(result["leech"])
         self.assertIn("typedAnswerRequired", result)
+        # MINOR-6: a mutation removing this field from browser_card's
+        # return dict survived every other test in this class -- cardsInfo
+        # (emacs-anki-connect.el) reads it under the same key, and nothing
+        # else here asserted it was ever there.
+        self.assertEqual(result["queue"], 2)
 
     def test_queued_summary_includes_note_type_name(self):
         class _FakeQueuedEntry:
