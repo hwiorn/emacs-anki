@@ -174,7 +174,7 @@ the alternative is a guess, and a guess here invents cards."
                                  (or (alist-get 'ord b) 0))))))
 
 (defun emacs-anki-elisp-note--field-text (name value)
-  "Return VALUE as the text field NAME stores, or refuse naming NAME.
+  "Return VALUE as the text given for field NAME, or refuse naming NAME.
 
 A number is written as its digits, because the Python bridge writes
 `str(value)' and the four reading backends send a buffer position.  The two
@@ -182,20 +182,24 @@ backends have to store the same thing for the same call.
 
 Anything else is refused rather than coerced.  The bridge would write
 `str([1, 2])' into the note, and a field holding that is worse than an edit
-that failed, because nothing reports it afterwards.
+that failed, because nothing reports it afterwards."
+  (cond ((stringp value) value)
+        ((numberp value) (number-to-string value))
+        (t (user-error "Field %s takes text, not %S" name value))))
 
-The field separator is refused for the reason a tag cannot hold one: writing
-it gives the note more fields than its notetype has, and Anki's own check
-repairs that by merging the extras with `; ' -- so the text is not merely
-misfiled, it is rewritten."
-  (let ((text (cond ((stringp value) value)
-                    ((numberp value) (number-to-string value))
-                    (t (user-error "Field %s takes text, not %S" name value)))))
-    (when (string-search (string 31) text)
-      (user-error "Field %s cannot hold the field separator" name))
-    ;; Composed, as Anki composes every field before storing or deriving
-    ;; from it: measured, `가' written as two jamo is stored as one syllable.
-    (ucs-normalize-NFC-string text)))
+(defconst emacs-anki-elisp-note--field-strip "[\0-\10\13-\37\177]"
+  "The characters Anki removes from every field it saves.
+
+rslib's `invalid_char_for_field': an ASCII control character that is
+neither a newline nor a tab.  Measured against Anki 26.08.1 with CR, VT,
+U+0001, U+001F and U+007F.  The field separator is among them, so a value
+cannot split itself into two fields.")
+
+(defun emacs-anki-elisp-note--clean-field (text)
+  "Return TEXT as Anki stores a field: control characters gone, then NFC.
+Measured: `가' written as two jamo is stored as one syllable."
+  (ucs-normalize-NFC-string
+   (replace-regexp-in-string emacs-anki-elisp-note--field-strip "" text t t)))
 
 (defun emacs-anki-elisp-note--apply-fields (names current changes)
   "Return CURRENT with CHANGES applied, matching by the field NAMES.
@@ -505,33 +509,35 @@ Anki's database check repairs that, and an edit will not guess which to drop"
                          (emacs-anki-elisp-note--tags-string
                           (plist-get options :tags)
                           (emacs-anki-elisp-note--known-tags db))
-                       (nth 2 row)))
-               (sort-text (emacs-anki-elisp-note-sort-text model fields)))
+                       (nth 2 row))))
           (if (and (equal fields (emacs-anki-elisp-note--apply-fields names current nil))
                    (equal tags (nth 2 row)))
               ;; Nothing differs, so nothing is written: Anki leaves `mod'
               ;; and `usn' alone, and stamping them would queue an upload
               ;; that changes nothing -- which the reading backends, sending
               ;; the same position again and again, would do constantly.
+              ;; Anki compares the text as given, before cleaning it.
               (list :fields (length fields) :cards-created 0)
-          (emacs-anki-elisp-db-transaction
-           db
-           (lambda ()
-             (sqlite-execute
-              handle
-              "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
+            (let ((fields (mapcar #'emacs-anki-elisp-note--clean-field fields)))
+              (emacs-anki-elisp-db-transaction
+               db
+               (lambda ()
+		 (sqlite-execute
+		  handle
+		  "update notes set flds = ?, tags = ?, sfld = ?, csum = ?, mod = ?, \
 usn = ? where id = ?"
-              (list (string-join fields (string 31)) tags sort-text
-                    (emacs-anki-elisp-note-checksum
-                     (emacs-anki-elisp-note-checksum-text fields))
-                    now emacs-anki-elisp-note--unsent note-id))
-             (when (plist-member options :tags)
-               (emacs-anki-elisp-note--register-tags db tags))
-             (let ((made (length (emacs-anki-elisp-note--generate
-                                  db note-id model fields now
-                                  (alist-get 'did model)))))
-               (emacs-anki-elisp-db-touch db)
-               (list :fields (length fields) :cards-created made))))))))))
+		  (list (string-join fields (string 31)) tags
+			(emacs-anki-elisp-note-sort-text model fields)
+			(emacs-anki-elisp-note-checksum
+			 (emacs-anki-elisp-note-checksum-text fields))
+			now emacs-anki-elisp-note--unsent note-id))
+		 (when (plist-member options :tags)
+		   (emacs-anki-elisp-note--register-tags db tags))
+		 (let ((made (length (emacs-anki-elisp-note--generate
+                                      db note-id model fields now
+                                      (alist-get 'did model)))))
+		   (emacs-anki-elisp-db-touch db)
+		   (list :fields (length fields) :cards-created made)))))))))))
 
 
 ;;; Creating
@@ -642,7 +648,8 @@ trip at a time."
                        #'string<)))
     (when unknown
       (user-error "Unknown fields for note type: %s" (string-join unknown ", "))))
-  (emacs-anki-elisp-note--apply-fields names nil given))
+  (mapcar #'emacs-anki-elisp-note--clean-field
+          (emacs-anki-elisp-note--apply-fields names nil given)))
 
 (defun emacs-anki-elisp-note--duplicate-p (db note-id model fields)
   "Return non-nil when another note of MODEL in DB has NOTE-ID's first field.

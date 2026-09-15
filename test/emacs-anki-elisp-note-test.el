@@ -501,19 +501,19 @@ silently, marked unsent, and uploaded on the next sync."
     (should (equal (emacs-anki-elisp-note-test--fields db)
                    '("front" "back" "")))))
 
-(ert-deftest emacs-anki-elisp-note-test-a-field-separator-in-a-value-is-refused ()
-  "A field value holding the separator is refused, the way a tag with a space is.
+(ert-deftest emacs-anki-elisp-note-test-control-characters-leave-a-field ()
+  "Every ASCII control character but newline and tab is removed from a field.
 
-Writing it would give the note more fields than its notetype has, and Anki's
-own check repairs that by merging the extras with `; \\=' -- so the text is not
-merely misfiled, it is rewritten."
+Measured against Anki 26.08.1: a Front of `a', U+001F, `b', CRLF, U+0001,
+U+007F, `c', tab, `d', U+000B is stored as `ab', newline, `c', tab, `d'.  The
+field separator is removed like the rest rather than refused -- written, it
+would give the note more fields than its notetype has."
   (emacs-anki-elisp-note-test--with db
-    (let ((err (should-error (emacs-anki-elisp-note-update
-                              db 200 :fields (list (cons "Front"
-                                                         (concat "a" (string 31) "b")))))))
-      (should (string-match-p "Front" (error-message-string err))))
+    (emacs-anki-elisp-note-update
+     db 200 :fields (list (cons "Front" (concat "a" (string 31) "b" (string 13 10 1 127)
+                                                "c" (string 9) "d" (string 11)))))
     (should (equal (emacs-anki-elisp-note-test--fields db)
-                   '("front" "back" "")))))
+                   (list (concat "ab" (string 10) "c" (string 9) "d") "back" "")))))
 
 (ert-deftest emacs-anki-elisp-note-test-a-note-wider-than-its-notetype-is-refused ()
   "A note holding more fields than its notetype declares is refused, not trimmed.
@@ -1053,24 +1053,44 @@ Korean text that passed through macOS arrives decomposed."
                              (plist-get made :note-id)))
                        composed))))))
 
-(ert-deftest emacs-anki-elisp-note-test-an-edit-keeps-other-fields-carriage-returns ()
-  "Editing one field leaves another field's carriage returns as they were.
+(ert-deftest emacs-anki-elisp-note-test-an-edit-cleans-every-field ()
+  "Editing one field removes the control characters from all of them.
 
-The edit reads the note's fields back before writing them, and
-`sqlite-select' turned a stored CRLF into LF on the way -- so changing Back
-rewrote Front and marked the damage for upload."
+Measured against Anki 26.08.1: a stored Front of `line', CRLF, `next', CR
+becomes `line', LF, `next' when only Back is changed, because Anki cleans
+every field it saves.  Reading the stored field is still done in bytes: an
+edit that changes nothing has to see the carriage return to leave it."
   (emacs-anki-elisp-note-test--with db
-    (let ((front (concat "line" (string 13 10) "next" (string 13))))
-      (sqlite-execute (emacs-anki-elisp-db-handle db)
-                      "update notes set flds = ? where id = 200"
-                      (list (concat front (string 31) "back" (string 31) "")))
+    (let ((handle (emacs-anki-elisp-db-handle db)))
+      (sqlite-execute handle "update notes set flds = ? where id = 200"
+                      (list (concat "line" (string 13 10) "next" (string 13)
+                                    (string 31) "back" (string 31))))
+      (emacs-anki-elisp-note-update db 200 :fields '(("Back" . "back")))
+      (should (equal (caar (sqlite-select handle "select instr(cast(flds as blob), \
+x'0d') from notes where id = 200"))
+                     5))
       (emacs-anki-elisp-note-update db 200 :fields '(("Back" . "changed")))
-      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
-                                          "select hex(flds) from notes where id = 200"))
+      (should (equal (caar (sqlite-select handle "select hex(flds) from notes where id = 200"))
                      (upcase (mapconcat (lambda (byte) (format "%02x" byte))
                                         (encode-coding-string
-                                         (concat front (string 31) "changed" (string 31))
+                                         (concat "line" (string 10) "next" (string 31)
+                                                 "changed" (string 31))
                                          'utf-8-unix)
+                                        "")))))))
+
+(ert-deftest emacs-anki-elisp-note-test-creating-cleans-every-field ()
+  "A new note's fields lose their control characters too."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create
+                 db :deck-id 2 :now 1000
+                 :fields `((Front . ,(concat "new" (string 13 10) "line" (string 1 127)))
+                           (Back . ,(concat "b" (string 31)))))))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select hex(flds) from notes where id = ?"
+                                          (list (plist-get made :note-id))))
+                     (upcase (mapconcat (lambda (byte) (format "%02x" byte))
+                                        (concat "new" (string 10) "line" (string 31) "b"
+                                                (string 31))
                                         "")))))))
 
 (ert-deftest emacs-anki-elisp-note-test-a-tag-lends-its-spelling-within-one-call ()

@@ -37,6 +37,8 @@ entity NativeNote refuses-a-field-the-notetype-lacks: an edit names a field the 
 #
 # entity NativeNote refuses-a-tag-it-cannot-store: a tag contains a space → it is refused, because tags are stored space separated and one with a space in it is two tags nobody asked for
 
+entity NativeNote cleans-every-field-it-saves: a note is created or an edit writes → every field, named or not, loses its ASCII control characters other than newline and tab (the field separator included, rather than refused) and is then composed to NFC, as Anki's normalize_field does; an edit whose given text equals what is stored writes nothing, so the cleaning never runs on its own
+
 entity NativeNote leaves-nothing-half-written: an edit fails partway → the note's fields, its tags and its cards are all as they were before it began
 
 # --- validated 2026-09-14 ----------------------------------------------------
@@ -102,8 +104,10 @@ entity NativeNote leaves-nothing-half-written: an edit fails partway → the not
 # ✓ fields are composed to NFC               note-test fields-are-composed-to-nfc
 # ✓ tags within one call                     note-test a-tag-lends-its-spelling-within-one-call
 # ✓ an edit that changes nothing writes nothing  note-test an-edit-that-changes-nothing-writes-nothing
-# ✓ text read back byte for byte             note-test an-edit-keeps-other-fields-carriage-returns;
-#   sync-collect-test carriage-returns-go-out-as-stored
+# ✓ control characters leave every field     note-test control-characters-leave-a-field,
+#   an-edit-cleans-every-field, creating-cleans-every-field (3 mutations caught)
+# ✓ text read back byte for byte             note-test an-edit-cleans-every-field (the no-op
+#   keeps a stored CR); sync-collect-test carriage-returns-go-out-as-stored
 #
 # Known gaps: full Unicode case folding for tags (`ß' against `ss'); a deck
 # whose options insert new cards in random order (Anki seeds its own RNG);
