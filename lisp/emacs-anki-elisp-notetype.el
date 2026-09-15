@@ -61,19 +61,26 @@ exactly as if `type' had been absent."
 
 (defun emacs-anki-elisp-notetype--fix-notetype-name (value)
   "Return VALUE as the bridge and Anki fix a note type's own name; refuse if
-left empty.
+left empty either way.
 
 The bridge builds `note_type_name = str(...).strip()' before it ever looks
 the note type up or creates one -- so a name that is only whitespace is
-refused right there, and a padded name finds an unpadded match by
-`models.by_name' rather than creating a second, padded note type.  Only
-once that survives does `prepare_for_update' in notetype/mod.rs run: it
-strips only `\"' from a note type's own name -- fields and templates have
-their own, stricter rules -- then NFCs it via `normalize_names'."
+refused right there, with the same message an absent name gets, and a
+padded name finds an unpadded match by `models.by_name' rather than
+creating a second, padded note type.  Only once that survives does
+`prepare_for_update' in notetype/mod.rs run: it strips only `\"' from a
+note type's own name -- fields and templates have their own, stricter
+rules -- then NFCs it via `normalize_names'.  A name that is nothing but
+quotes survives the first check (it is not whitespace) but is left empty
+by the second, and Anki refuses that too, separately -- measured as
+\"Empty notetype name\", distinct from the bridge's own earlier message."
   (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or value "")))))
     (when (string-empty-p stripped)
       (user-error "note type spec requires non-empty 'name'"))
-    (ucs-normalize-NFC-string (string-replace "\"" "" stripped))))
+    (let ((fixed (ucs-normalize-NFC-string (string-replace "\"" "" stripped))))
+      (when (string-empty-p fixed)
+        (user-error "Note type name %S leaves no name once fixed" value))
+      fixed)))
 
 (defun emacs-anki-elisp-notetype--fix-field-name (raw)
   "Return RAW cleaned the way Anki cleans a field name, or nil to drop it.

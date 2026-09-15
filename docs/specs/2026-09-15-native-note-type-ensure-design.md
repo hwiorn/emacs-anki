@@ -97,7 +97,13 @@ is only whitespace refuses right there (the same message an absent name
 gets), and a name padded with leading or trailing whitespace finds and
 updates the unpadded note type instead of creating a second, padded one.
 `--fix-notetype-name` does that trim first now, and only then applies
-Anki's own quote-stripping and NFC.
+Anki's own quote-stripping and NFC -- and still refuses if quote-stripping
+alone leaves nothing, a separate check from the whitespace one, since a
+name that is nothing but quotes (`""`) survives the whitespace check (it
+is not blank) but is left empty by the quote-stripping.  Anki refuses that
+case too, "Empty notetype name" -- a regression this fix introduced and a
+re-run of the round-2 reviewer's own scenarios against the bridge caught,
+fixed by keeping both checks rather than only the earlier one.
 
 **A field name that only collides after Anki's own fixup still reaches
 Anki, twice.** The bridge's exact-duplicate check is a Python `set` of raw
@@ -131,28 +137,41 @@ a distinct `"Card 1+"` card (MINOR-1, review round 2).
 `--fix-template-name`/`--unique-templates` ever run.
 
 **Two documented divergences, not fixed.** Both were re-measured against
-the bridge in review round 2 and are being kept as-is rather than chased,
-because closing them costs more than the mismatch they leave:
+the bridge in review round 2, and again in round 3 with the reviewer's own
+extra scenarios, and are being kept as-is rather than chased, because
+closing them costs more than the mismatch they leave:
 
 - *Full Unicode case folding* (MINOR-2). `models.by_name` and Anki's own
   `ensure_names_unique` compare names through Anki's UniCase table, which
   folds e.g. `ß` and `ss` together -- so the bridge finds an existing
   `Straße` note type from a spec named `STRASSE`.
-  `emacs-anki-elisp-db-find-named` (shared with deck lookups) folds with
-  plain `downcase`, a per-character fold, so it does not.  Porting a full
-  Unicode case-fold table into Emacs Lisp, for one rarely-hit corner of one
-  shared lookup, is not worth the surface it would add.
+  `emacs-anki-elisp-db-find-named` (shared with deck lookups) and
+  `--unique` (fields and templates) both fold with plain `downcase`/
+  `member-ignore-case`, a per-character fold, so neither does.  This
+  surfaces past the note type's own name too: a spec with fields `Straße`
+  and `STRASSE` and a template naming `{{STRASSE}}`, run against the
+  bridge, is refused -- Anki's own fold merges the two field names and
+  `+`-suffixes the second, so the template's literal reference no longer
+  matches anything.  This backend keeps both fields as given and the
+  template resolves.  Porting a full Unicode case-fold table into Emacs
+  Lisp, for these few corners, is not worth the surface it would add.
 - *Quoted, NFD-normalized names* (MINOR-3). The bridge's own name handling
   is only `.strip()` -- unlike this backend's `--fix-notetype-name`, it
-  neither NFCs the name nor strips quotes.  A spec named `` Café "X" ``,
-  called twice, still does not duplicate on either side: each backend's
-  *own* by-name lookup uses its *own* transform of the name consistently,
-  so the second call always finds what the first call stored.  What
-  differs is the stored spelling and the answer's `name` -- the bridge
-  keeps the quotes and the padding's inner NFD, this backend does not.
-  Matching the bridge here would mean *removing* this backend's NFC and
-  quote-stripping, which is a deliberate improvement over the bridge (see
-  `--fix-notetype-name`'s own docstring), not a bug.
+  neither NFCs the name nor strips quotes.  The round-2 note here
+  originally claimed both backends avoid a duplicate on a repeated,
+  padded, quoted call -- untrue, and never actually measured against a
+  call with no padding.  Measured again in round 3, directly: the bridge
+  duplicates on *any* repeated call whose name needed quote-stripping or
+  NFD-normalization, padded or not -- a plain `NT "Q"` called twice, or a
+  plain NFD `Café` called twice, both get a second, `+`-suffixed note type
+  on the bridge side, because its second call's by-name lookup does not
+  find what its first call just wrote.  This backend's lookup is
+  consistent with its own write (NFC and quote-stripped, both times), so
+  it reuses instead.  Matching the bridge here would mean *removing* this
+  backend's NFC and quote-stripping, which is a deliberate improvement
+  over the bridge (see `--fix-notetype-name`'s own docstring), not a bug
+  -- and would also have to reproduce the bridge's own inconsistency to
+  match it, which is not a goal.
 
 ## Out of scope
 

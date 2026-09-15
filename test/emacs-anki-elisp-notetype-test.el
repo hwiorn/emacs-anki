@@ -393,6 +393,20 @@ Anki and earns the `+'."
         (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
                        '("Front" "Back")))))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-quote-only-name-is-refused ()
+  "Measured against the bridge: a name that is nothing but quote characters
+(`\"\"') survives the bridge's own `.strip()' presence check (it is not
+whitespace), but Anki itself refuses it -- \"Empty notetype name\" -- once
+`prepare_for_update' strips the quotes and finds nothing left.  A fix that
+only checked emptiness before quote-stripping (the bridge-parity check for
+a whitespace-only name) would let this one through and silently create a
+note type with an empty name."
+  (emacs-anki-elisp-notetype-test--with db
+    (should-error (emacs-anki-elisp-notetype-ensure
+                   db '((name . "\"\"") (fields . ["Front" "Back"])))
+                  :type 'user-error)
+    (should-not (emacs-anki-elisp-notetype-test--model db ""))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-whitespace-only-name-is-refused ()
   "Measured against the bridge: `note_type_name = str(...).strip()' happens
 before the bridge ever checks for a note type, so a name that is nothing
@@ -511,19 +525,44 @@ this test locks the accepted divergence in rather than leaving it silent."
     (should (emacs-anki-elisp-notetype-test--model db "Straße"))
     (should (emacs-anki-elisp-notetype-test--model db "STRASSE"))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-field-name-full-case-folding-is-the-same-documented-divergence ()
+  "MINOR-2 (review round 2), same root cause as the note-type-name case
+above, reached through a different function: `--unique' also folds with
+`member-ignore-case' (per-character), not Anki's full Unicode fold.
+Measured against the bridge's own `note_type_ensure' with fields `Straße'
+and `STRASSE' and a template referencing `{{STRASSE}}': the bridge sends
+both raw field names to Anki, whose own `ensure_names_unique' *does* fold
+them together and suffixes the second to `STRASSE+' -- so the template's
+literal `{{STRASSE}}' reference no longer matches any field, and the whole
+call is refused (\"Field 'STRASSE' not found\").  This backend's `--unique'
+does not fold them together, so both fields keep their own spelling and
+the template resolves -- accepted here rather than fixed, not created."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . "NT SZ") (fields . ["Straße" "STRASSE"])
+                        (templates . [((name . "C") (qfmt . "{{Straße}}") (afmt . "{{STRASSE}}"))])))))
+      (should (plist-get answer :created))
+      (should (equal (plist-get answer :field-count) 2)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-quoted-name-reuses-where-the-bridge-duplicates ()
   "MINOR-3 (review round 2). Measured against the bridge's own
-`note_type_ensure' called twice with the identical spec named ` Café \"X\" ':
-the bridge's own name handling is only `.strip()' -- it neither NFCs nor
-strips the quotes -- so its second call, looked up by that same raw
-string, finds the note type its first call made and updates it in place;
-no duplicate there.  This backend's `--fix-notetype-name' additionally
-NFCs and strips quotes (an intentional value-add over the bridge, not a
-parity bug), so the same two calls here both resolve to the stored name
-`Café X' and also reuse -- the two backends reach the same *lack* of a
-duplicate by different, both-defensible name transforms.  What does not
-match is the `answer''s `:name' and the stored name itself: the bridge's
-keeps the quotes (`Café \"X\"'), this backend's does not (`Café X')."
+`note_type_ensure' called twice with the *identical* spec named
+` Café \"X\" ': the bridge's second call does not find the note type its
+first call just made -- it creates a second one (`\"created\": true' again),
+which Anki's own uniquify then suffixes to `Café \"X\"+'.  Measured the same
+way for a plain-quoted name with no padding at all (`NT \"Q\"' called twice)
+and a plain NFD name with no quotes (`Café' called twice, second call only
+changing css): both duplicate on the bridge side too, so this is not about
+padding -- any name that needed quote-stripping or NFD-normalization
+duplicates on a repeat call there, which reads as an inconsistency between
+what `models.by_name' matches and what actually got persisted, not
+something to chase.  This backend's `--fix-notetype-name' NFCs and strips
+quotes once, consistently, at both write and lookup time (an intentional
+value-add over the bridge, not a parity bug), so the same repeated call
+here correctly reuses instead of duplicating.  What does not match is the
+`answer''s `:name' and the stored name itself: the bridge's keeps the
+quotes (`Café \"X\"', then `Café \"X\"+'), this backend's does not
+(`Café X', reused, never suffixed)."
   (emacs-anki-elisp-notetype-test--with db
     (let ((first (emacs-anki-elisp-notetype-ensure
                   db '((name . " Café \"X\" ") (fields . ["Front" "Back"]))))
