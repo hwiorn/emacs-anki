@@ -1505,9 +1505,16 @@ class Bridge:
         }
 
     def note_types_list(self) -> list[str]:
-        """Every note type name, for AnkiConnect's `modelNames`."""
+        """Every note type name, for AnkiConnect's `modelNames`.
+
+        `col.models.all_names()` is deprecated in favour of
+        `all_names_and_ids()` (the bundled anki package prints "all_names
+        is deprecated: please use 'all_names_and_ids'" on every call), so
+        this uses that and keeps only the name, matching
+        `col.decks.all_names_and_ids` already used elsewhere in this file.
+        """
         col = self._col_obj()
-        return list(col.models.all_names())
+        return [row.name for row in col.models.all_names_and_ids()]
 
     def note_type_fields(self, args: dict[str, Any]) -> list[str]:
         """Field names of one note type, in order, for `modelFieldNames`."""

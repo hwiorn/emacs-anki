@@ -1716,9 +1716,18 @@ class BridgeNotesDeleteTests(unittest.TestCase):
 
 class BridgeNoteTypesListTests(unittest.TestCase):
     def test_note_types_list_returns_all_names(self):
+        # col.models.all_names() is deprecated in the bundled anki package
+        # ("please use 'all_names_and_ids'") -- this fake has no all_names
+        # at all, so the test fails loudly if the implementation still
+        # reaches for it instead of all_names_and_ids().
+        class _FakeNameId:
+            def __init__(self, name, note_type_id):
+                self.name = name
+                self.id = note_type_id
+
         class _FakeModels:
-            def all_names(self):
-                return ["Basic", "Cloze"]
+            def all_names_and_ids(self):
+                return [_FakeNameId("Basic", 1), _FakeNameId("Cloze", 2)]
 
         class _FakeCol:
             def __init__(self):
