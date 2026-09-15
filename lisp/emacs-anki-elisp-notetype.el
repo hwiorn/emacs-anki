@@ -424,5 +424,15 @@ time separately, so the caller runs it inside one transaction."
             :template-count (length (alist-get 'tmpls final))
             :id (alist-get 'id final)))))
 
+(defun emacs-anki-elisp-notetype-name (raw)
+  "Return RAW as `emacs-anki-elisp-notetype-ensure' would name that note type.
+
+A pure function of RAW alone -- the same fixing `--parse-spec' applies to a
+spec's own `name'/`noteType'/`notetype' before `ensure' ever looks the note
+type up -- so a caller who has not called `ensure' yet can still predict the
+name it will answer.  Signals the same refusal an empty or quote-only RAW
+gets from `ensure' itself."
+  (emacs-anki-elisp-notetype--fix-notetype-name raw))
+
 (provide 'emacs-anki-elisp-notetype)
 ;;; emacs-anki-elisp-notetype.el ends here

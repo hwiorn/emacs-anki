@@ -9,6 +9,8 @@ entity NativeNoteType refuses-a-schema-change: the spec names a field or templat
 entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → the answer carries name, created, updated, fieldCount and templateCount
 entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
+entity NativeNote reads-the-note-type-spec-from-any-of-the-bridges-keys: note_create's spec arrives under spec, noteTypeSpec, notetypeSpec or note_type_spec, and the spec itself names its note type under name, noteType or notetype, with no explicit top-level noteType/notetype/model → the note type the spec names is created or found and the note is made in it, not whatever note type happened to be current
+entity NativeNote falls-back-to-the-notetype-ensure-just-ran-not-the-specs-raw-name: note_create resolves an implicit notetype name from its spec, with no explicit top-level name → it uses the fixed name note_type_ensure would answer for that spec (quote-stripped, NFC'd, trimmed), not the spec's own, unfixed name
 entity NativeNote keeps-the-spec-s-css-on-implicit-creation: note_create's spec creates a note type that did not exist → its css is the spec's, even though note_create asks note_type_ensure for updateCss:false the way the bridge does -- unlike the bridge, whose updateCss gate also withholds css from a note type nothing else has touched yet, which this backend treats as a bridge quirk rather than a rule
 entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only in case from an existing note type → that note type is used, as models.by_name finds it, and no second one is added
 # Documented divergence (MINOR-2, review round 2, not fixed -- see the
@@ -198,3 +200,20 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   one (`--parse-spec''s new `:raw-fields' and each template's
 #   `:raw-name') and judging "missing" -- and which existing template a
 #   write updates -- by the raw name, matching the bridge's own basis.
+# ✓ reads-the-note-type-spec-from-any-of-the-bridges-keys,
+#   falls-back-to-the-notetype-ensure-just-ran-not-the-specs-raw-name
+#   study-api-test note-create-reads-the-notetype-key-from-the-spec,
+#   note-create-reads-the-spec-key-directly; MAJOR-B.
+#   `emacs-anki-elisp--note-create' only read `noteTypeSpec'/`notetypeSpec',
+#   missing the bridge's own `spec' and `note_type_spec' keys, and its
+#   implicit-name fallback pulled the spec's *raw* `name'/`noteType' key
+#   straight off the spec instead of the name `note_type_ensure' actually
+#   stores -- missing the spec's `notetype' key entirely.  Measured against
+#   the bridge's own `note_create': it reads the spec via
+#   `_note_type_spec_from_args' (`spec' first, then the other three keys),
+#   and its implicit-name fallback is `ensured.get("name")', the fixed name
+#   its own `note_type_ensure' call just answered, not the spec's raw
+#   spelling.  Fixed by reading all four spec keys and resolving the
+#   fallback name through the new `emacs-anki-elisp-notetype-name' (a pure
+#   wrapper on `--fix-notetype-name'), which predicts that fixed name
+#   without waiting on `ensure''s own return value.
