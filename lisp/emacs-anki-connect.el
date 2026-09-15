@@ -414,15 +414,24 @@ Not every field AnkiConnect's own `cardsInfo' answers is here -- `fields',
 for are left out -- but `cardId', `note', `queue', and `flags' are, which is
 what Yomitan's own normalizer (`ext/anki-connect.js's
 `_normalizeCardInfoArray') reads: the first two are required, or the card is
-dropped as unrecognised; the other two are read with a default when absent."
+dropped as unrecognised; the other two are read with a default when absent.
+
+`cards' must be nil or a real JSON array (`vectorp'), and every element of
+it must be an integer -- mirrors `multi's own `actions' check exactly
+(MINOR-4, round 4 review): the previous container check, `(and (listp
+cards) (not (stringp cards)))', also accepted a JSON object, since an
+alist is `listp' and not `stringp' the same as a real array is, and let
+`(append cards nil)' hand a bare cons cell to `browser_card' as if it
+were a card id.  A non-integer element (a nested array, an object,
+`null') is refused here, in this module's own wording, rather than
+reaching the backend to fail with whatever it happens to raise for it."
   (let ((cards (alist-get 'cards params)))
-    ;; `cards' decodes to a vector for a JSON array, or nil for one that
-    ;; is empty or absent; a string is neither -- `listp' answers nil for
-    ;; it too, but named explicitly since that is the actual malformed
-    ;; input under test (`(append "12" nil)' would otherwise iterate the
-    ;; string's character codes as card ids).
-    (unless (or (null cards) (vectorp cards) (and (listp cards) (not (stringp cards))))
+    (unless (or (null cards) (vectorp cards))
       (user-error "cardsInfo needs an array of card ids"))
+    (setq cards (append cards nil))
+    (dolist (card-id cards)
+      (unless (integerp card-id)
+        (user-error "cardsInfo needs an array of card ids, not %S" card-id)))
     (vconcat
      (mapcar (lambda (card-id)
                (condition-case err
@@ -439,7 +448,7 @@ dropped as unrecognised; the other two are read with a default when absent."
                   (if (emacs-anki-connect--card-not-found-error-p err)
                       nil
                     (signal (car err) (cdr err))))))
-             (append cards nil)))))
+             cards))))
 
 (defun emacs-anki-connect--multi (params)
   "Answer `multi' by running each of PARAMS' `actions' as its own request.

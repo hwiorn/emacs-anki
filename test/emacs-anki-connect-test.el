@@ -553,6 +553,51 @@ malformed request."
           (should (stringp (alist-get 'error reply)))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-a-json-object-for-cards ()
+  "A `cards' param that is a JSON object is refused, not treated as a list.
+
+MINOR-4, round 4 review: the previous check, `(and (listp cards) (not
+(stringp cards)))', also accepted a JSON object -- an alist, once
+decoded, which is `listp' and not `stringp' just like a real array is --
+the identical bug class `multi's `actions' and `addNotes's `notes' were
+already fixed for (MINOR-6, round 3 review).  `{\"a\":1}' used to survive
+this check and reach `(append cards nil)', which returns the alist's own
+cons cells unchanged, so `browser_card' was then asked about a cons cell
+instead of a card id.  Now only `nil' or a real JSON array (`vectorp')
+passes, matching `multi'/`addNotes's own checks exactly."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _) (push a asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"cardsInfo\",\"version\":6,\"params\":{\"cards\":{\"a\":1}}}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-a-non-integer-element ()
+  "An element of `cards' that is not an integer is refused before any RPC.
+
+MINOR-4, round 4 review (reviewer's own edge.py probe): a nested array
+(`[[1,2]]'), an object (`[{\"x\":1}]'), or `null' (`[null]') as an
+element used to reach `browser_card' as a malformed `cardId' and fail
+only with whatever error the bridge happened to raise for it -- this
+module's own wording is used instead, mirroring `multi's per-element
+`consp' check on its own `actions'."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _) (push a asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"cardsInfo\",\"version\":6,\"params\":{\"cards\":[101,null]}}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-multi-runs-each-action-and-shapes-its-reply ()
   "`multi' answers one reply per action, each shaped by its own `version'.
 
