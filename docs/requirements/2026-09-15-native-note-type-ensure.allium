@@ -32,7 +32,7 @@ entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only
 # uniquify then `+'-suffixes the duplicate.  This backend's lookup is
 # consistent with its own write, so it reuses instead.
 entity NativeNoteType refuses-a-whitespace-only-name: the spec's name is nothing but whitespace → refused the same as an absent name, before any note type is looked up or created
-entity NativeNoteType trims-a-padded-name-before-matching: the spec's name has leading or trailing whitespace around an otherwise-matching name → the existing note type is found and used, not a second one created with the padding intact
+entity NativeNoteType trims-a-padded-name-before-matching: the spec's name has leading or trailing whitespace around an otherwise-matching name → the existing note type is found and used, not a second one created with the padding intact; whitespace here is Python's `str.isspace' set (Rust's `char::is_whitespace' plus U+001C-001F), matching what the bridge's own `.strip()' removes -- not just the narrower Rust set this backend's other trimming uses
 entity NativeNoteType does-not-collapse-a-raw-distinct-field-before-anki-fixes-it: the spec's fields list has two names that are different strings but fix to the same name once Anki removes punctuation or normalizes them (a colon variant, or an NFD/NFC spelling) → both reach Anki's own fixup and uniquify, so the second earns a `+' instead of being silently dropped
 entity NativeNoteType a-repeated-raw-template-name-collapses-to-one: the spec's templates list repeats the exact same raw name twice → it is not two cards, it is one, and the later occurrence's qfmt/afmt overwrite the earlier one's when updates are on, or are ignored when updates are off
 entity NativeNoteType drops-an-exact-duplicate-field-name: the spec's fields list repeats a name byte-for-byte → the repeat is dropped, as the bridge's own field loop drops it before Anki ever sees it, and only fieldCount reflects the distinct names
@@ -217,3 +217,22 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   fallback name through the new `emacs-anki-elisp-notetype-name' (a pure
 #   wrapper on `--fix-notetype-name'), which predicts that fixed name
 #   without waiting on `ensure''s own return value.
+# ✓ trims-a-padded-name-before-matching (Python whitespace)  notetype-test
+#   a-unit-separator-padded-name-is-trimmed-and-reuses,
+#   a-unit-separator-padded-field-name-matches-raw; MINOR-1.  Every
+#   bridge-`.strip()'-emulating trim in this file (`--fix-notetype-name',
+#   `--fix-field-name', `--fix-template-name', `--raw-field-name',
+#   `--raw-templates') used `emacs-anki-elisp-template-trim', which strips
+#   Rust's `char::is_whitespace' set -- not Python's `str.isspace', what the
+#   bridge's own `str(...).strip()' actually strips, and a strictly wider
+#   set: it also treats the C0 control characters U+001C-001F as whitespace
+#   (they carry the Unicode bidirectional class `B', which `str.isspace'
+#   also honors).  Measured directly: `str(chr(0x1f)).isspace()' is true in
+#   Python, `char::is_whitespace' on the same code point is false in Rust.
+#   A name padded with U+001F was stored with the control character intact
+#   (`"\x1fNT US"'), creating a duplicate note type on a second call with
+#   the unpadded name instead of reusing it; the same gap at the raw-field
+#   level (post-MAJOR-A) would refuse an update as a schema change instead
+#   of recognizing the padded name as the same field.  Fixed by a new
+#   `emacs-anki-elisp-notetype--python-whitespace' (the Rust set plus
+#   U+001C-001F) and `--python-trim', used at all five call sites above.

@@ -41,6 +41,23 @@
 (defconst emacs-anki-elisp-notetype--unsent -1
   "The update number marking a row as changed here and not yet sent.")
 
+(defconst emacs-anki-elisp-notetype--python-whitespace
+  (concat emacs-anki-elisp-template-whitespace (string #x1C #x1D #x1E #x1F))
+  "The code points Python's `str.isspace' recognizes, which is what the
+bridge's own `str(...).strip()' strips -- `emacs-anki-elisp-template-whitespace'
+(Rust's Unicode `White_Space=Yes') plus the four C0 control characters
+File/Group/Record/Unit Separator (U+001C-U+001F), which are not
+`White_Space=Yes' but do have the Unicode bidirectional class `B', which is
+one of the classes Python's `str.isspace' also treats as whitespace.
+Measured: `str(chr(0x1f)).isspace()' is true in Python; `char::is_whitespace'
+on the same code point is false in Rust.")
+
+(defun emacs-anki-elisp-notetype--python-trim (string)
+  "Trim leading and trailing Python whitespace from STRING, as `str.strip'."
+  (string-trim string
+               (concat "[" emacs-anki-elisp-notetype--python-whitespace "]+")
+               (concat "[" emacs-anki-elisp-notetype--python-whitespace "]+")))
+
 (defun emacs-anki-elisp-notetype--random-id ()
   "Return a random signed 64-bit id, as Anki gives fields and templates."
   (- (random (expt 2 64)) (expt 2 63)))
@@ -73,8 +90,12 @@ note type's own name -- fields and templates have their own, stricter
 rules -- then NFCs it via `normalize_names'.  A name that is nothing but
 quotes survives the first check (it is not whitespace) but is left empty
 by the second, and Anki refuses that too, separately -- measured as
-\"Empty notetype name\", distinct from the bridge's own earlier message."
-  (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or value "")))))
+\"Empty notetype name\", distinct from the bridge's own earlier message.
+
+The first trim is Python's, not Anki's own: `str(...).strip()' runs in the
+bridge, before Anki -- or this backend's own quote-stripping and NFC --
+ever sees the name; see `emacs-anki-elisp-notetype--python-whitespace'."
+  (let ((stripped (emacs-anki-elisp-notetype--python-trim (format "%s" (or value "")))))
     (when (string-empty-p stripped)
       (user-error "note type spec requires non-empty 'name'"))
     (let ((fixed (ucs-normalize-NFC-string (string-replace "\"" "" stripped))))
@@ -89,8 +110,11 @@ Blank once trimmed, RAW is dropped before Anki ever sees it, as the bridge's
 own `.strip()' prefilter drops it from the `fields' list it hands Anki.
 Otherwise `NoteField::fix_name' in notetype/fields.rs strips `:', `{', `}'
 and `\"' anywhere, then trims and strips a leading run of `#', `/', `^' and
-whitespace; if nothing is left, the name is refused, not silently dropped."
-  (let ((given (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+whitespace; if nothing is left, the name is refused, not silently dropped.
+
+The first trim below is the bridge's own Python `.strip()' prefilter, not
+Anki's Rust-side one; see `emacs-anki-elisp-notetype--python-whitespace'."
+  (let ((given (emacs-anki-elisp-notetype--python-trim (format "%s" (or raw "")))))
     (unless (string-empty-p given)
       (let* ((nfc (ucs-normalize-NFC-string given))
              (no-bad-chars (replace-regexp-in-string "[:{}\"]" "" nfc))
@@ -108,8 +132,11 @@ Blank once trimmed, RAW is dropped before Anki ever sees it -- the bridge
 skips a template whose name strips to nothing.  Otherwise
 `CardTemplate::fix_name' in notetype/templates.rs strips only `\"'; a name
 that is nothing but quotes is refused (\"contains only quotes\"), not
-silently dropped."
-  (let ((given (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+silently dropped.
+
+The first trim below is the bridge's own Python `.strip()' prefilter, not
+Anki's Rust-side one; see `emacs-anki-elisp-notetype--python-whitespace'."
+  (let ((given (emacs-anki-elisp-notetype--python-trim (format "%s" (or raw "")))))
     (unless (string-empty-p given)
       (let* ((nfc (ucs-normalize-NFC-string given))
              (fixed (string-replace "\"" "" nfc)))
@@ -143,8 +170,11 @@ The bridge's exact-duplicate check (`field_name not in known_fields') runs
 on `str(raw_field or \"\").strip()' -- a Python `.strip()', with none of
 `NoteField::fix_name''s colon/brace/quote removal -- so two names that only
 collide after Anki's own fixup, such as `Front' and `Front:', are not the
-same raw string and both survive to be fixed and uniquified by Anki."
-  (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+same raw string and both survive to be fixed and uniquified by Anki.
+
+Trimmed with the bridge's own Python whitespace set, not Anki's Rust one;
+see `emacs-anki-elisp-notetype--python-whitespace'."
+  (let ((stripped (emacs-anki-elisp-notetype--python-trim (format "%s" (or raw "")))))
     (unless (string-empty-p stripped) stripped)))
 
 (defun emacs-anki-elisp-notetype--raw-templates (rows update-templates)
@@ -157,10 +187,14 @@ dict and, only when UPDATE-TEMPLATES is non-nil, overwrites the first row's
 `qfmt'/`afmt' in place (the same `elif update_templates:' branch an update
 to an existing note type's template takes).  With UPDATE-TEMPLATES nil the
 first occurrence's text survives untouched.  A row whose name strips to
-nothing is skipped, as the bridge's own `if not name: continue' skips it."
+nothing is skipped, as the bridge's own `if not name: continue' skips it.
+
+Trimmed with the bridge's own Python whitespace set, not Anki's Rust one;
+see `emacs-anki-elisp-notetype--python-whitespace'."
   (let ((table (make-hash-table :test 'equal)) (order nil))
     (dolist (row rows)
-      (let ((raw-name (emacs-anki-elisp-template-trim (format "%s" (or (alist-get 'name row) "")))))
+      (let ((raw-name (emacs-anki-elisp-notetype--python-trim
+                       (format "%s" (or (alist-get 'name row) "")))))
         (unless (string-empty-p raw-name)
           (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
                 (afmt (format "%s" (or (alist-get 'afmt row) "")))

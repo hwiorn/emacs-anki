@@ -489,6 +489,47 @@ quotes to strip -- so the padding is the only thing being measured here."
     (should (emacs-anki-elisp-notetype-test--model db "Café X"))
     (should-not (emacs-anki-elisp-notetype-test--model db " Café X "))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-unit-separator-padded-name-is-trimmed-and-reuses ()
+  "MINOR-1 (review round 3). Measured against the bridge's own
+`note_type_ensure': `note_type_name = str(...).strip()' is Python's own
+`str.strip()', whose whitespace set is Unicode `char::is_whitespace' *plus*
+the C0 control characters U+001C-U+001F (File/Group/Record/Unit
+Separator, which have the Unicode bidirectional class `B' Python's
+`str.isspace()' also treats as whitespace) -- not just the Rust
+`char::is_whitespace' set `emacs-anki-elisp-template-trim' strips.  A name
+padded with U+001F must trim to the same, unpadded name and reuse the
+existing note type, exactly as ordinary space padding already does; a fix
+that only widened the Rust-whitespace-based trim's own call sites would
+still leave this specific gap open."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT US") (fields . ["Front" "Back"])))
+    (let* ((padded (concat (string ?\x1f) "NT US"))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".us {}")))))
+      (should (equal (plist-get answer :name) "NT US"))
+      (should-not (plist-get answer :created))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))
+      (should (emacs-anki-elisp-notetype-test--model db "NT US"))
+      (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-unit-separator-padded-field-name-matches-raw ()
+  "MINOR-1 (review round 3), the same Python-vs-Rust whitespace gap reached
+through `--raw-field-name': an update spec field padded with U+001F must
+raw-trim to the same name an existing field already has, so the update
+path (MAJOR-A's raw-name comparison) recognizes it as the same field
+rather than refusing it as a schema change."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT USF") (fields . ["Front" "Back"])))
+    (should (plist-get
+             (emacs-anki-elisp-notetype-ensure
+              db `((name . "NT USF")
+                   (fields . [,(concat (string ?\x1f) "Front") "Back"])
+                   (css . ".usf {}")))
+             :updated))
+    (should (equal (mapcar (lambda (f) (alist-get 'name f))
+                           (alist-get 'flds (emacs-anki-elisp-notetype-test--model db "NT USF")))
+                   '("Front" "Back")))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-colon-variant-field-is-not-collapsed ()
   "Measured against the bridge: its own exact-duplicate check runs on the raw,
 only-`.strip()'d field name, before Anki's `NoteField::fix_name' ever strips
