@@ -601,23 +601,23 @@ trim and reuse the existing note type exactly as U+001F padding does."
       (should (emacs-anki-elisp-notetype-test--model db "NT FS"))
       (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
 
-(ert-deftest emacs-anki-elisp-notetype-test-a-record-separator-padded-name-is-trimmed-and-reuses ()
+(ert-deftest emacs-anki-elisp-notetype-test-a-group-separator-padded-name-is-trimmed-and-reuses ()
   "MINOR-6 (review round 4), mutation-survivor coverage. A mutant dropping
-U+001E alone from `emacs-anki-elisp-notetype--python-whitespace' (keeping
-U+001C, U+001D and U+001F) survived every existing test, because none
-padded with U+001E by itself.  Measured against the bridge:
-`str(chr(0x1e)).isspace()' is true in Python, so a name padded with the
-Record Separator alone must trim and reuse the existing note type exactly
+U+001D alone from `emacs-anki-elisp-notetype--python-whitespace' (keeping
+U+001C, U+001E and U+001F) survived every existing test, because none
+padded with U+001D by itself.  Measured against the bridge:
+`str(chr(0x1d)).isspace()' is true in Python, so a name padded with the
+Group Separator alone must trim and reuse the existing note type exactly
 as U+001F padding does."
   (emacs-anki-elisp-notetype-test--with db
-    (emacs-anki-elisp-notetype-ensure db '((name . "NT RS") (fields . ["Front" "Back"])))
-    (let* ((padded (concat (string ?\x1e) "NT RS"))
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT GS") (fields . ["Front" "Back"])))
+    (let* ((padded (concat (string ?\x1d) "NT GS"))
            (answer (emacs-anki-elisp-notetype-ensure
-                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".rs {}")))))
-      (should (equal (plist-get answer :name) "NT RS"))
+                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".gs {}")))))
+      (should (equal (plist-get answer :name) "NT GS"))
       (should-not (plist-get answer :created))
       (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))
-      (should (emacs-anki-elisp-notetype-test--model db "NT RS"))
+      (should (emacs-anki-elisp-notetype-test--model db "NT GS"))
       (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
 
 (ert-deftest emacs-anki-elisp-notetype-test-a-unit-separator-padded-field-name-matches-raw ()
