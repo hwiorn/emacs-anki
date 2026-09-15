@@ -740,6 +740,18 @@ duplicate first field without refusing it."
       (cardsCreated . ,(plist-get made :cards-created))
       (duplicate . ,(plist-get made :duplicate)))))
 
+(defun emacs-anki-elisp--json-bool (args key default)
+  "Read KEY from ARGS as a boolean, treating JSON `false' as false.
+
+`json-parse-string' gives back `:false-object's value for a JSON `false' --
+nil when a caller asks for `:false-object nil', but `:false' by default, and
+some callers use `:json-false' by convention -- and both of the latter are
+non-nil keyword symbols, so testing an alist value for truthiness directly
+reads a JSON `false' as true.  Returns DEFAULT when KEY is absent from ARGS."
+  (if (assq key args)
+      (not (memq (alist-get key args) '(nil :false :json-false)))
+    default))
+
 (defun emacs-anki-elisp--note-type-ensure (args)
   "Answer `note_type_ensure' for ARGS the way the bridge answers it.
 
@@ -756,10 +768,8 @@ The spec comes under `spec' or `noteTypeSpec'; `updateTemplates' and
                    (lambda ()
                      (emacs-anki-elisp-notetype-ensure
                       db spec
-                      :update-templates (if (assq 'updateTemplates args)
-                                            (alist-get 'updateTemplates args) t)
-                      :update-css (if (assq 'updateCss args)
-                                      (alist-get 'updateCss args) t))))))
+                      :update-templates (emacs-anki-elisp--json-bool args 'updateTemplates t)
+                      :update-css (emacs-anki-elisp--json-bool args 'updateCss t))))))
       `((name . ,(plist-get result :name))
         (created . ,(plist-get result :created))
         (updated . ,(plist-get result :updated))

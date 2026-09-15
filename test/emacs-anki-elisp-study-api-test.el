@@ -337,6 +337,28 @@ in lower case, symbol field keys and a list of tags."
                    '((name . "Memory Palace") (created . nil) (updated . nil)
                      (fieldCount . 2) (templateCount . 1))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-honors-json-false ()
+  "`updateTemplates'/`updateCss' as `:json-false' -- what `json-parse-string'
+gives back for a JSON `false' when a caller does not ask for `:false-object
+nil' -- reads as false, not as a non-nil (so truthy) keyword symbol."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+    (let* ((changed (append emacs-anki-elisp-study-api-test--palace-spec nil))
+           (changed (cons (car changed)
+                         (cons (cons 'css ".json-false {}")
+                               (cdr changed)))))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{Concept}}")
+      (emacs-anki-elisp-dispatch
+       "note_type_ensure"
+       (list (cons 'spec changed) (cons 'updateTemplates :json-false)
+             (cons 'updateCss :json-false)))
+      (let ((model (cdr (seq-find
+                        (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{LocusName}}"))
+        (should-not (equal (alist-get 'css model) ".json-false {}"))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-create-makes-the-type-it-asks-for ()
   "A `noteTypeSpec' for a note type the collection lacks creates it, then the note."
   (emacs-anki-elisp-study-api-test--with
