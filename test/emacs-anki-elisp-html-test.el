@@ -106,5 +106,31 @@ not, which is the one thing this must not do."
   "An empty field strips to an empty string rather than erroring."
   (should (equal (emacs-anki-elisp-html-to-sort-text "") "")))
 
+(ert-deftest emacs-anki-elisp-html-test-a-media-tag-without-a-file-strips-quickly ()
+  "Attribute-heavy media tags with no file are stripped in linear time.
+
+The first port of Anki's media expression backtracked exponentially here --
+fifteen attributes took half a second and twenty never finished -- because a quote
+could be read either as an ordinary character or as the start of a quoted
+value.  Rust's engine is linear, so Anki never noticed, but a field like this
+hung an edit or a sync."
+  (let* ((tag (concat "<img" (mapconcat (lambda (i) (format " a%d=\"v\"" i))
+                                        (number-sequence 1 16) "")
+                      ">"))
+         ;; Sized so the old expression still finishes, in seconds, rather
+         ;; than hanging the suite if it ever comes back.
+         (quotes (concat "<img " (apply #'concat (make-list 25 "\"ab ")) ">"))
+         (start (float-time)))
+    (should (equal (emacs-anki-elisp-html-to-sort-text tag) ""))
+    (should (equal (emacs-anki-elisp-html-to-sort-text quotes) ""))
+    (should (equal (emacs-anki-elisp-html-to-sort-text (make-string 20000 ?<))
+                   (make-string 20000 ?<)))
+    (should (< (- (float-time) start) 0.5))))
+
+(ert-deftest emacs-anki-elisp-html-test-a-quoted-angle-bracket-still-finds-the-file ()
+  "A `>' inside a quoted attribute before the file does not end the search."
+  (should (equal (emacs-anki-elisp-html-to-sort-text "<img alt=\"a>b\" src=\"c.png\">x")
+                 " c.png x")))
+
 (provide 'emacs-anki-elisp-html-test)
 ;;; emacs-anki-elisp-html-test.el ends here
