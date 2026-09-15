@@ -73,7 +73,13 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   (collapsed and filtered-sibling pins). Kept on purpose, in the allium: a note
   with fewer fields than its notetype is padded (bridge raises); a re-removed
   id's grave is reset to unsent (Anki keeps the old usn). Full gate forced:
-  1026 tests, 0 unexpected, 0 skipped. Awaiting round five.
+  1026 tests, 0 unexpected, 0 skipped. Round five (2026-09-15) REQUEST
+  CHANGES: MAJOR-1 media scan still cubic (10KB 22s), MAJOR-2 ensure case-only
+  rename/curModel (with NATIVE-NOTE-TYPE-ENSURE), minors. Fixed: `cf94048`
+  media tags by reachability sweep (40,012 fuzzed fields equal to Anki,
+  40KB malformed shapes under 0.5s, (?x) class, case folding), `446845b`
+  padding pin and deck-parent difference recorded. MAJOR-2 in the
+  note_type_ensure fix branch. Awaiting round six.
 
 ## Slice: Absorbing four addon capabilities (2026-09-14)
 
@@ -258,7 +264,11 @@ back to the parent so "built but unreachable" could be checked in one place.
   merged, overwrite confirmed before OCR, pipeline wiring untested. Fixed in
   `5c5ba8a` (merged `98117d6`): OCR text to `:ocr-text`, labels escaped, JPEG
   SOF size, distance-bounded merge, overlap union, OCR before confirm; 27
-  mutations caught. Awaiting re-review.
+  mutations caught. Round three REQUEST CHANGES (BMP size read as its
+  resolution, unguarded nil size in export, psm-12 merge never fired, padded
+  overlap joined table cells, JPEG fill bytes). Fixed in `2535b54`, `969ba5d`,
+  `cfa4936`, `d7a58a1`, `3d1e6e5`, `1a33a27`; real tesseract on round three's
+  wrapped-label and table fixtures. Awaiting round four.
   Local tesseract bbox masking implemented; **not done**
   until reviewed. `lisp/emacs-anki-io-ocr.el`: tsv parse, confidence/height/
   leader-line filters, page/block/par/line grouping, continuation-line
