@@ -14,11 +14,13 @@
 ;; It is a shim and not a reimplementation.  Every answer is fetched through
 ;; `emacs-anki--rpc\=', so whichever backend is configured is the one that
 ;; serves the request, and `emacs-anki-backend-supports-p\=' decides beforehand
-;; whether that backend serves it at all.  Four of AnkiConnect's forty-seven
-;; actions are implemented here, and an action outside those four -- or one
-;; inside them whose backend cannot serve it -- is refused by name.  Refusing
-;; is the point: a caller handed an empty list instead of a refusal concludes
-;; the collection is empty, and writes a duplicate of every note in it.
+;; whether that backend serves it at all.  A fraction of AnkiConnect's forty-
+;; seven actions is implemented here -- see `emacs-anki-connect--actions' for
+;; the current list and count, which grows independently of this comment --
+;; and an action outside that list, or one inside it whose backend cannot
+;; serve it, is refused by name.  Refusing is the point: a caller handed an
+;; empty list instead of a refusal concludes the collection is empty, and
+;; writes a duplicate of every note in it.
 ;;
 ;; Security.  Loopback alone is not a boundary: a web page the user visits
 ;; runs on this machine too, and a browser will POST to 127.0.0.1 for it.  An
