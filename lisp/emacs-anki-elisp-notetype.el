@@ -203,6 +203,15 @@ type's later cards may reference fields with no `cloze:' filter."
     (bsize . 0) (did . :null) (id . ,(emacs-anki-elisp-notetype--random-id))
     (name . ,(plist-get template :name)) (ord . ,ord) (qfmt . ,(plist-get template :qfmt))))
 
+(defun emacs-anki-elisp-notetype--set-cur-model (db id)
+  "Make ID the collection's `curModel' in DB.
+Both creating a note type and writing a change to one make it current --
+measured against the bridge, whose `_models_commit_note_type' reaches
+`models.save' for either, and `models.save' moves `curModel'."
+  (let ((conf (copy-alist (emacs-anki-elisp-db--col-json db "conf" 'array))))
+    (setf (alist-get 'curModel conf) id)
+    (emacs-anki-elisp-db-set-col-json db "conf" conf)))
+
 (defun emacs-anki-elisp-notetype--create (db models parsed now)
   "Add PARSED as a new note type to MODELS in DB; return its row."
   (let* ((fields (plist-get parsed :fields))
@@ -233,9 +242,7 @@ type's later cards may reference fields with no `cloze:' filter."
       (emacs-anki-elisp-db-set-col-json
        db "models" (append models (list (cons (intern (number-to-string id)) row))))
       ;; Adding a note type makes it the current one, as Anki's does.
-      (let ((conf (copy-alist (emacs-anki-elisp-db--col-json db "conf" 'array))))
-        (setf (alist-get 'curModel conf) id)
-        (emacs-anki-elisp-db-set-col-json db "conf" conf))
+      (emacs-anki-elisp-notetype--set-cur-model db id)
       row)))
 
 (defun emacs-anki-elisp-notetype--update (db models entry parsed now update-templates update-css)
@@ -265,8 +272,9 @@ full sync, which the pure Emacs backend does not do -- make the change in Anki"
     ;; The bridge sets `model["name"] = note_type_name' whenever it differs
     ;; from the note type `by_name' matched -- unconditionally, the same as
     ;; a missing field would be, not gated by `update-templates'/`update-css'.
-    ;; Measured against Anki 26.08.1: the rename alone changes neither
-    ;; `col.scm' nor `curModel'.
+    ;; Measured by calling the bridge's own `note_type_ensure': the rename
+    ;; alone does not move `col.scm' -- but it does move `curModel', through
+    ;; `--set-cur-model' below, the same as any other written change does.
     (unless (equal (alist-get 'name row) name)
       (setf (alist-get 'name row) name)
       (setq changed t))
@@ -296,7 +304,11 @@ full sync, which the pure Emacs backend does not do -- make the change in Anki"
       (setf (alist-get 'usn row) emacs-anki-elisp-notetype--unsent)
       (emacs-anki-elisp-db-set-col-json
        db "models" (mapcar (lambda (e) (if (eq (car e) (car entry)) (cons (car e) row) e))
-                           models)))
+                           models))
+      ;; Writing a change makes this note type current too, whether the
+      ;; change is a rename, template text, css, or all three -- see
+      ;; `emacs-anki-elisp-notetype--set-cur-model'.
+      (emacs-anki-elisp-notetype--set-cur-model db (alist-get 'id row)))
     changed))
 
 (defun emacs-anki-elisp-notetype-ensure (db spec &rest options)
