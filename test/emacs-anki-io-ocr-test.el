@@ -987,6 +987,30 @@ Nothing is copied into the media folder and nothing is sent."
               (should (null sent)))
           (delete-directory media t))))))
 
+(ert-deftest emacs-anki-io-ocr-test-a-buffer-push-names-an-occlusion-it-refuses ()
+  "Pushing a whole buffer stops at an occlusion heading it cannot export.
+
+A heading that is not a note is passed over when a buffer is walked, and
+the size refusal of an occlusion was passed over with it: round four saw the
+buffer's other note sent and the occlusion left out without a word."
+  (let* ((dir (make-temp-file "emacs-anki-io-walk" t))
+         (image (expand-file-name "io.png" dir)))
+    (unwind-protect
+        (with-temp-buffer
+          (with-temp-file image (insert "not a real png"))
+          (org-mode)
+          (insert "* Basic note\n:PROPERTIES:\n:ANKI_NOTE_TYPE: Basic\n:END:\n"
+                  "** Front\nq\n** Back\na\n"
+                  "* IO\n:PROPERTIES:\n:ANKI_STYLE: image-occlusion\n"
+                  ":ANKI_IO_IMAGE: " image "\n:ANKI_IO_FORMAT: builtin\n:END:\n"
+                  "#+begin_io_masks\n(:id 1 :type rect :x 1 :y 1 :width 5 :height 5)\n"
+                  "#+end_io_masks\n")
+          (cl-letf (((symbol-function 'emacs-anki--org-ensure-context) #'ignore)
+                    ((symbol-function 'emacs-anki--media-dir) (lambda () nil)))
+            (let ((err (should-error (emacs-anki--org-collect-note-specs) :type 'user-error)))
+              (should (string-search "size" (error-message-string err))))))
+      (delete-directory dir t))))
+
 (ert-deftest emacs-anki-io-ocr-test-refuses-missing-tesseract ()
   (emacs-anki-io-ocr-test--with-heading
     (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () nil)))

@@ -7528,13 +7528,15 @@ A heading that cannot become a note is passed over when walking a buffer,
 except inside a palace: a palace is one walk, so leaving out a refused locus
 would create it with a place missing, and the refusal is signalled instead.
 A heading outside palace style that names the palace note type is signalled
-too, so the note it holds is not left out without a word."
+too, so the note it holds is not left out without a word, and so is an
+occlusion heading -- one naming its image -- that cannot be exported."
   (condition-case err
       (funcall collect)
     (error
      (if (or (emacs-anki-palace--org-within-palace-p)
              (equal (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) ""))
-                    emacs-anki-palace-note-type))
+                    emacs-anki-palace-note-type)
+             (org-entry-get (point) "ANKI_IO_IMAGE"))
          (signal (car err) (cdr err))
        nil))))
 
