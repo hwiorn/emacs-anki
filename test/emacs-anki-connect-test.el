@@ -20,12 +20,31 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
-(let ((root (file-name-directory (directory-file-name
-                                  (file-name-directory
-                                   (or load-file-name (buffer-file-name)))))))
+(defconst emacs-anki-connect-test--project-root
+  (file-name-directory (directory-file-name
+                        (file-name-directory
+                         (or load-file-name (buffer-file-name)))))
+  "The repository root this test file lives under, however it was loaded.
+
+Captured once at load time: `load-file-name' and `buffer-file-name' both
+reflect whatever is loading or visiting this file right now, which is not
+true from inside a test body run later.")
+(let ((root emacs-anki-connect-test--project-root))
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki-connect)
+
+;; Declared, not required, at the top level: `emacs-anki.el' is loaded (with
+;; `require') only inside the end-to-end test below, and only when the
+;; bundled Anki install it needs is actually present.  Without these, the
+;; byte-compiler would not know `emacs-anki-python-command' and the rest are
+;; another file's special variables, and would flag every `let' binding of
+;; them here as an unused lexical variable instead.
+(defvar emacs-anki-python-command)
+(defvar emacs-anki-bridge-script)
+(defvar emacs-anki-collection-path)
+(declare-function emacs-anki-start "emacs-anki" ())
+(declare-function emacs-anki-stop "emacs-anki" ())
 
 ;;; Talking to it
 
@@ -41,12 +60,19 @@ with the same code that wrote it cannot notice the two disagreeing."
     (when (string-match "^content-length:[ \t]*\\([0-9]+\\)" folded)
       (string-to-number (match-string 1 folded)))))
 
-(defun emacs-anki-connect-test--post (port document)
+(defun emacs-anki-connect-test--post (port document &optional deadline)
   "POST DOCUMENT to the shim on PORT and return the reply object.
 
 DOCUMENT is JSON text.  It is sent as UTF-8 bytes with the byte count in
 Content-Length, as a real client sends it, so a shim that counted characters
-would be caught by any request carrying a character outside ASCII."
+would be caught by any request carrying a character outside ASCII.
+
+DEADLINE, when given, is an absolute `float-time' to give up by, for a
+caller whose backend can legitimately take longer than
+`emacs-anki-connect-test--deadline' -- a real bridge subprocess starting
+Python and importing `anki', rather than a fake `emacs-anki--rpc' answering
+at once.  It defaults to `emacs-anki-connect-test--deadline' seconds from
+now, as before."
   (let* ((reply "")
          (body (encode-coding-string document 'utf-8 t))
          (proc (make-network-process
@@ -54,7 +80,7 @@ would be caught by any request carrying a character outside ASCII."
                 :host "127.0.0.1" :service port :family 'ipv4
                 :coding 'binary :noquery t
                 :filter (lambda (_proc chunk) (setq reply (concat reply chunk)))))
-         (deadline (+ (float-time) emacs-anki-connect-test--deadline))
+         (deadline (or deadline (+ (float-time) emacs-anki-connect-test--deadline)))
          (split nil) (declared nil))
     (unwind-protect
         (progn
@@ -871,6 +897,77 @@ the reply."
                    :coding 'binary :noquery t))))
       (when proc (delete-process proc))
       (should-not proc))))
+
+;;; end-to-end-against-a-real-bridge
+
+(ert-deftest emacs-anki-connect-test-end-to-end-add-note-through-a-real-bridge ()
+  "The HTTP shim, a real Python bridge process, and a real collection.
+
+Every other test in this file fakes `emacs-anki--rpc' entirely, which can
+prove this shim maps an AnkiConnect request onto the right RPC call and
+shape, but not that the whole chain -- HTTP request in, `emacs-anki--rpc',
+the actual bridge subprocess, a real Anki collection, and back -- produces
+a note that is really there afterward (review finding M5). `addNote' is
+answered, and the id it answers is then read back through `notesInfo' on
+the same running endpoint, so this is not merely trusting whatever
+`addNote' claims.
+
+Skipped unless this machine has the bundled Anki install the repository
+ships under `refs/anki-linux' -- a worktree does not have it; run from
+the main checkout to exercise this test."
+  (let* ((anki-root "/home/gglee/emacs-anki/refs/anki-linux")
+         (python (expand-file-name "python/bin/python3" anki-root))
+         (packages (expand-file-name "app_packages" anki-root))
+         (bridge-script (expand-file-name "scripts/emacs_anki_bridge.py"
+                                          emacs-anki-connect-test--project-root)))
+    (unless (and (file-executable-p python)
+                (file-directory-p packages)
+                (file-exists-p bridge-script)
+                (require 'emacs-anki nil t))
+      (ert-skip "bundled Anki install under refs/anki-linux not found"))
+    (let* ((tmpdir (make-temp-file "emacs-anki-connect-e2e-" t))
+           (collection-path (expand-file-name "collection.anki2" tmpdir))
+           (process-environment
+            (cons (concat "PYTHONPATH=" packages) process-environment))
+           (emacs-anki-python-command python)
+           (emacs-anki-bridge-script bridge-script)
+           (emacs-anki-collection-path collection-path)
+           (emacs-anki-backend 'anki-native)
+           (emacs-anki-connect-port t)
+           (deadline (+ (float-time) 30.0)))
+      (unwind-protect
+          (progn
+            (emacs-anki-connect-start)
+            (let* ((port (cdr (emacs-anki-connect-address)))
+                   (note-id
+                    (let ((reply
+                           (emacs-anki-connect-test--post
+                            port
+                            (json-serialize
+                             '((action . "addNote") (version . 6)
+                               (params
+                                . ((note . ((deckName . "Default")
+                                            (modelName . "Basic")
+                                            (fields
+                                             . ((Front . "e2e front")
+                                                (Back . "e2e back")))))))))
+                            deadline)))
+                      (should (integerp (alist-get 'result reply)))
+                      (should (eq (alist-get 'error reply) :null))
+                      (alist-get 'result reply))))
+              (let* ((info-reply
+                      (emacs-anki-connect-test--post
+                       port
+                       (json-serialize
+                        `((action . "notesInfo") (version . 6)
+                          (params . ((notes . [,note-id])))))
+                       deadline))
+                     (row (aref (alist-get 'result info-reply) 0)))
+                (should (equal (alist-get 'noteId row) note-id))
+                (should (equal (alist-get 'modelName row) "Basic")))))
+        (emacs-anki-connect-stop)
+        (when (fboundp 'emacs-anki-stop) (emacs-anki-stop))
+        (delete-directory tmpdir t)))))
 
 (provide 'emacs-anki-connect-test)
 ;;; emacs-anki-connect-test.el ends here
