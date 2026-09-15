@@ -65,11 +65,12 @@
   :group 'emacs-anki)
 
 (defconst emacs-anki-connect-api-version 6
-  "The AnkiConnect API level this shim answers `version' with.
+  "The AnkiConnect API level the `version' action answers with.
 
-Six is the level current clients send and the one whose reply carries both
-`result' and `error'.  Levels four and below drop the `error' field, so a
-refusal cannot be expressed in them, and this shim does not speak them.")
+Six is the newest level AnkiConnect itself speaks.  It says nothing about
+what shape a *reply* takes: that is decided per request, from the version
+the request itself carries -- see `emacs-anki-connect--envelope-p' -- the
+way AnkiConnect's own `format_success_reply' does.  Yomitan sends two.")
 
 (defcustom emacs-anki-connect-host "127.0.0.1"
   "IPv4 address the endpoint listens on.
@@ -486,12 +487,29 @@ error it raised on the way down."
          action (format "the active backend does not serve %s" api)))
       (funcall (nth 2 entry) params))))
 
+(defun emacs-anki-connect--envelope-p (request)
+  "Return non-nil when REQUEST's `version' calls for the wrapped reply shape.
+
+AnkiConnect's own `format_success_reply' (plugin/web.py) bases this on the
+request's `version' member, defaulting to four when the request carries
+none: four and below answer the bare result, and only a higher version gets
+`{result, error}'.  Yomitan sends two, and its `_invoke' throws on any
+`error' member present in the reply -- even one holding `null' -- so a
+version-two request answered with the envelope reads to it as a refusal.
+
+A refusal's own shape never depends on this: `format_exception_reply'
+always answers the enveloped form, so only a success reply consults it."
+  (> (alist-get 'version request 4) 4))
+
 (defun emacs-anki-connect--answer (request)
   "Return the reply object for REQUEST, an AnkiConnect request object.
 
-Every failure becomes an `error' string in the reply rather than an escaping
-signal: a caller is owed an answer it can read, and a dropped connection
-looks to it like the endpoint is gone."
+Every failure becomes an `error' string in the enveloped `{result, error}'
+reply rather than an escaping signal: a caller is owed an answer it can
+read, and a dropped connection looks to it like the endpoint is gone.  A
+success is enveloped the same way only when REQUEST's `version' calls for
+it -- see `emacs-anki-connect--envelope-p' -- and is the bare result
+otherwise."
   (condition-case err
       (progn
         (when (and (emacs-anki-connect--key-configured-p)
@@ -499,9 +517,11 @@ looks to it like the endpoint is gone."
           ;; AnkiConnect's own wording, so a client that recognises it can
           ;; tell the user what to configure.
           (error "valid api key must be provided"))
-        `((result . ,(emacs-anki-connect--serve (alist-get 'action request)
-                                                (alist-get 'params request)))
-          (error . :null)))
+        (let ((result (emacs-anki-connect--serve (alist-get 'action request)
+                                                  (alist-get 'params request))))
+          (if (emacs-anki-connect--envelope-p request)
+              `((result . ,result) (error . :null))
+            result)))
     (emacs-anki-connect-unsupported
      `((result . :null) (error . ,(cadr err))))
     (error

@@ -118,6 +118,55 @@ assert what an unconfigured listener does with it."
           (should (eq (alist-get 'error reply) :null))
           (should (equal (mapcar #'car asked) '("deck_tree_flat"))))))))
 
+(ert-deftest emacs-anki-connect-test-bare-reply-for-version-two ()
+  "A request whose `version' is 2 gets the bare result, not the envelope.
+
+Yomitan sends `version:2' and treats any `error' member in the reply --
+even one holding `null' -- as a failure (see `ext/anki-connect.js's
+`_invoke'), so a reply that still wraps the result the way `version:6'
+does would look like a refusal to it."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (if (equal api "deck_tree_flat")
+                   '(((fullname . "Default")))
+                 (error "Unexpected API %s" api)))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"deckNames\",\"version\":2}")))
+        (should (equal reply ["Default"]))))))
+
+(ert-deftest emacs-anki-connect-test-bare-reply-when-version-omitted ()
+  "A request with no `version' member is treated as version four: bare."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) nil))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) (error "version must not reach a backend"))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"version\"}")))
+        (should (equal reply 6))))))
+
+(ert-deftest emacs-anki-connect-test-error-still-enveloped-for-version-two ()
+  "A refusal keeps the `{result, error}' shape even when `version' is 2.
+
+`format_exception_reply' never consults the version in real AnkiConnect --
+only a success reply's shape depends on it -- so this must still be an
+object with a `result' of `null' and an `error' string, not a bare string."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _) (push api asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"guiBrowse\",\"version\":2}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (string-search "guiBrowse" (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-find-notes-folds-cards-onto-notes ()
   "`findNotes' carries the query to the backend and answers note ids once."
   (let (queries)
