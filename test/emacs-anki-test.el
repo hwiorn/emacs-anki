@@ -4126,7 +4126,8 @@ that is the whole point of the command."
                    ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
                                       (fields . (("Front" . "Q") ("Back" . "From Anki"))))
                     )
-                   (_ (error "Unexpected API %s" api))))))
+                   (_ (error "Unexpected API %s" api)))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
       (emacs-anki-org-force-import-note-at-point))
     (should (string-search "From Anki" (buffer-string)))
     (should-not (string-search "Old local" (buffer-string)))))
@@ -4145,7 +4146,8 @@ protection against deleting unrelated nested content stays in force."
                    ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
                                       (fields . (("Front" . "Q") ("Back" . "From Anki"))))
                     )
-                   (_ (error "Unexpected API %s" api))))))
+                   (_ (error "Unexpected API %s" api)))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
       (should-error (emacs-anki-org-force-import-note-at-point) :type 'user-error))
     (should (string-search "Old" (buffer-string)))
     (should (string-search "Nested" (buffer-string)))))
@@ -7005,6 +7007,22 @@ discard it."
          (should (= 1 (plist-get result :failed))))
        (should (equal (emacs-anki-test--r6-card-for-back 7) "PHONE EDIT"))
        (should (string-search "ORG EDIT" (buffer-string)))))))
+
+(ert-deftest emacs-anki-org-force-import-note-at-point-asks-for-confirmation ()
+  "MINOR (round 6): `emacs-anki-org-force-import-note-at-point' is
+destructive -- it overwrites the org subtree at point with Anki's
+current fields, discarding whatever local text or edits it held -- but
+had no confirmation prompt at all.  A declined confirmation must leave
+the buffer untouched and never contact Anki."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nOld local\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "must not contact Anki when declined")))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+      (should-error (emacs-anki-org-force-import-note-at-point) :type 'user-error))
+    (should (string-search "Old local" (buffer-string)))))
 
 (provide 'emacs-anki-test)
 

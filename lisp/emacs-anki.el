@@ -6950,6 +6950,10 @@ case -- Anki's version should win instead -- use
   "Overwrite the org subtree at point with its current Anki field values,
 bypassing the local-edit refusal.
 
+Destructive: asks for confirmation (`yes-or-no-p') before contacting
+Anki or touching the buffer, since it discards whatever local text or
+edits the heading held (MINOR, round 6).
+
 Use this when `emacs-anki-org-accept-local-state' is the wrong call --
 the org text should not win, Anki's current fields should. Still refuses
 when the subtree holds a heading import would delete (see
@@ -6969,6 +6973,12 @@ buffer or query-based import commands instead."
         (user-error "Heading has no ANKI_NOTE_ID to import from Anki"))
       (unless (memq style '(field-headings heading-body))
         (user-error "Force-import only supports field-headings/heading-body styles; this heading's ANKI_STYLE is %s" style))
+      ;; Destructive: overwrites this heading's own text with Anki's
+      ;; current fields, discarding whatever local edits it held.
+      ;; Confirmed before any RPC call, so a decline never contacts
+      ;; Anki either (MINOR, round 6).
+      (unless (yes-or-no-p (format "Force-import note %s from Anki, overwriting the org subtree at point? " note-id))
+        (user-error "Force-import of note %s cancelled" note-id))
       (let* ((card-id (emacs-anki--org-import-card-id-for-note note-id))
              (_ (unless card-id (user-error "No Anki card found for note %s" note-id)))
              (card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
