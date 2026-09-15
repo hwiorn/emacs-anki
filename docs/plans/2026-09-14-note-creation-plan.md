@@ -248,11 +248,11 @@ collection's own usn is -- measured by forcing col.usn to 7 first."
 - Modify: `README.md`, `docs/architecture.md`, the allium's validation block,
   `handoff/SPEC-TASKS.md`
 
-- [ ] **Step 1:** Update the served-API count in **both** places. They drifted
+- [x] **Step 1:** Update the served-API count in **both** places. They drifted
       apart for two slices last time because only one was edited.
-- [ ] **Step 2:** Fill in the allium validation block, rule by rule, naming
+- [x] **Step 2:** Fill in the allium validation block, rule by rule, naming
       the test that witnesses each.
-- [ ] **Step 3: Commit** `docs: say that the backend can make notes now`.
+- [x] **Step 3: Commit** `docs: say that the backend can make notes now`.
 
 ---
 

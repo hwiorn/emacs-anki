@@ -67,3 +67,28 @@ entity NativeNote tells-the-collection-about-a-new-tag: a note is created or edi
 # --- what stays whole --------------------------------------------------------
 
 entity NativeNote leaves-nothing-half-made: a creation or a removal fails partway → the collection holds what it held before it began, with no note lacking its cards and no card lacking its note
+
+# --- validation (2026-09-15) -------------------------------------------------
+# Witnessing tests; `interop' is test/emacs-anki-elisp-interop-test.el
+# `anki-accepts-notes-made-and-removed-here', run with EMACS_ANKI_REQUIRE_INTEROP.
+#
+# ✓ takes-a-deck-by-id-or-by-name          note-test a-missing-deck-is-created-with-its-parents, a-deck-name-finds-the-deck-ignoring-case; interop DECKS
+# ✓ takes-a-notetype-by-name               note-test the-current-notetype-is-used-when-none-is-named; study-api-test note-create-takes-each-notetype-key
+# ✓ gives-a-new-note-an-identity-...       guid-test (100 numbers against Anki); note-test a-new-note-has-the-shape-anki-writes
+# ✓ marks-a-new-note-unsent                note-test a-new-note-has-the-shape-anki-writes, a-new-note-gets-its-cards
+# ✓ derives-a-new-note-s-sort-field-...    note-test a-new-note-has-the-shape-anki-writes; interop SFLD with sortf 1
+# ✓ gives-a-new-note-the-cards-it-asks-for note-test a-new-note-gets-its-cards; interop CARDS
+# ✓ gives-an-unreachable-note-a-card-anyway note-test a-note-earning-no-card-still-gets-one; interop CARDS (mutation caught)
+# ✓ keeps-a-note-s-cards-together-...      note-test a-notes-cards-share-one-position; interop DUES (mutation caught)
+# ✓ refuses-a-field-the-notetype-does-not-have note-test unknown-field-names-are-all-refused-at-once
+# ✓ leaves-unnamed-fields-empty            note-test fields-left-unnamed-are-empty
+# ✓ refuses-a-note-with-no-fields-at-all   note-test a-note-with-no-fields-is-refused
+# ✓ admits-a-duplicate-rather-than-refusing-it note-test a-duplicate-first-field-is-written
+# ✓ removes-a-note-with-its-cards          note-test removing-a-note-takes-its-cards-and-leaves-graves
+# ✓ records-a-removal-for-the-server       same, usn forced to 7; interop GRAVES (mutation caught)
+# ✓ treats-a-removal-that-changes-nothing-as-success note-test removing-what-is-not-there-is-success
+# ✓ reports-a-removal-as-the-count-asked-for study-api-test notes-delete-answers-the-count-asked
+# ✓ refuses-a-removal-naming-nothing       note-test a-removal-naming-nothing-is-refused
+# ✓ stores-tags-the-way-anki-would-have    note-test a-new-notes-tags-are-normalised; interop TAGS
+# ✓ tells-the-collection-about-a-new-tag   note-test a-new-notes-tags-are-normalised
+# ✓ leaves-nothing-half-made               note-test a-failure-inside-creation-leaves-nothing, a-refused-note-creates-no-deck

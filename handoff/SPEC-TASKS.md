@@ -87,7 +87,14 @@ back to the parent so "built but unreachable" could be checked in one place.
   reachability test names the five commands and the two study-path functions.
   **Not wired:** `emacs-anki-palace-note-type-spec` has no caller — there is
   no path to create a palace.
-- 🏗 **ABSORB-REVIEW** Three-lens review returned **REQUEST CHANGES** from all
+- 🏗 **ABSORB-REVIEW** Re-review (2026-09-15) of the remediation: first-round
+  findings resolved on real sockets, but REQUEST CHANGES on new ones — R1 a
+  request re-entered while waiting on the RPC creates the note twice; R2 the
+  idle timer drops a connection mid-request after the note is written; E1 a
+  card that comes back (undo, relearn) shows its uncovered answer on the front;
+  E2 `v` on the back disagrees with the screen; minors on docs, empty API key,
+  connection cap. Fixes in progress.
+  Original round: three-lens review returned **REQUEST CHANGES** from all
   three. RM reproduced a web page writing a note into the collection through
   the AnkiConnect endpoint. EM reproduced an answered cloze deletion outside
   the render window never being drawn, found the reveal rule implemented
@@ -118,7 +125,12 @@ back to the parent so "built but unreachable" could be checked in one place.
   minors fixed: a misplaced palace note type stops the buffer by name, an
   empty child ANKI_STYLE stays a locus, README names the note-type clash.
   29 tests, gate 878/0/0.
-- 🏗 **ORG-IMPORT-UPSERT-1** Pre-existing data loss found by the palace
+- 🏗 **ORG-IMPORT-UPSERT-1** Review of `112c7e0` (REQUEST CHANGES): the
+  adjacent-note case is fixed, but inserting a new note at the start of an
+  existing heading still drags that note's marker onto the new one, and
+  replacing a parent whose subtree holds another indexed note now sends that
+  child's marker to the next sibling. Fixes in progress.
+  Pre-existing data loss found by the palace
   re-review and reproduced: re-importing replaced a note, then the next note's
   card overwrote it, because deleting the old subtree first dragged the next
   note's index marker onto the replacement. Fixed by inserting before
@@ -126,7 +138,14 @@ back to the parent so "built but unreachable" could be checked in one place.
   pending.
   Known gaps: deleting a locus heading leaves its note; org markup sent as text;
   names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
-- ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.
+- ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
+  Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
+  19 actions; the basic add + duplicate badge + media flow is blocked by
+  `canAddNotes(WithErrorDetail)`, `notesInfo`, `storeMediaFile`,
+  `modelNames`, `modelFieldNames`.
+- ⏳ **CONNECT-YOMITAN-1** Serve those five (plus `addNotes`,
+  `updateNoteFields`, `findCards`) — needs bridge RPCs for notetype names and
+  fields and a note-info read, and base64 media writes.
 - ⏳ **IO-OCR-1** Local tesseract bbox masking (Auto Image Occlusion does this;
   built-in IO and IOE do not). Not started; precedes the LLM strategy.
 
@@ -147,5 +166,10 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   and recorded, including the two findings that shape the design: a note that
   earns no card is still given card 0, and `due` is a position taken from the
   collection once per note rather than once per card.
-- ⏳ **NOTE-CREATE-1-IMPLEMENT** Not started. Needs a plan under
-  `docs/plans/` before implementation.
+- 🏗 **NOTE-CREATE-1-IMPLEMENT** `note_create` and `notes_delete` served by the
+  pure Emacs backend (`d397bf2` guid, `5d3ba82` create/delete, `e6789c7`
+  handlers, `0645d63` interop). Deck by name created with its parents in the
+  row shape Anki 26.08.1 writes (measured and recorded); card 0 for a note
+  earning none; one position per note; graves at usn -1. Anki's check finds
+  nothing to repair; 5 unit and 4 interop mutations caught. Not yet:
+  `note_type_ensure`, `notes_create_batch`. Review pending.

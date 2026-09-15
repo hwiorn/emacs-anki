@@ -110,18 +110,20 @@ Changing the backend releases whatever the previous one held, and the bridge
 process starts only when the bridge is selected.
 
 The native backend keeps an Anki **schema 11** collection in Emacs's built-in
-SQLite. It serves 11 of the 47 API names the bridge dispatches -- `bridge_ping`,
-`browser_search`, `config_get`, `deck_tree_flat`, `note_update`,
-`stats_report`, `study_answer`, `study_next`, `sync_login`, `sync_start` and
-`sync_run` -- and refuses the rest by name; `emacs-anki-backend-supports-p`
+SQLite. It serves 13 of the 47 API names the bridge dispatches -- `bridge_ping`,
+`browser_search`, `config_get`, `deck_tree_flat`, `note_create`,
+`note_update`, `notes_delete`, `stats_report`, `study_answer`, `study_next`,
+`sync_login`, `sync_start` and `sync_run` -- and refuses the rest by name; `emacs-anki-backend-supports-p`
 answers about what works today, not what is planned, so the dashboard only
 offers what will succeed. It syncs that collection over the uncompressed
 multipart path (sync version 10), which needs neither zstd nor protobuf:
 `lisp/emacs-anki-elisp-sync.el` holds the transport, the protocol steps and
 the gate that keeps AnkiWeb unreachable until the probe script has been run
 against a real account. Download, incremental sync, upload and media all
-work, both ways. Creating and deleting notes do not, and are refused by name
-rather than approximated.
+work, both ways. Notes are created and removed as Anki creates and removes
+them (`lisp/emacs-anki-elisp-note.el`, judged by Anki's own check in
+`test/emacs-anki-elisp-interop-test.el`); creating a note type and batch
+creation are still refused by name.
 Rationale, evidence and phasing are in
 `docs/plans/2026-09-13-backend-split-plan.md`; the protocol and feasibility
 evidence is under `docs/research/`.

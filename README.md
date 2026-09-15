@@ -437,12 +437,18 @@ field derived the wrong way, a checksum that matches nothing, or a card that
 should exist and does not; a collection edited here gives it nothing to
 repair.
 
-It currently serves 11 of the 47 API names the bridge dispatches:
+It currently serves 13 of the 47 API names the bridge dispatches:
 `bridge_ping`, `config_get`, `deck_tree_flat`, `stats_report`,
-`browser_search`, `study_next`, `study_answer`, `note_update`, `sync_login`,
-`sync_start` and `sync_run`. Every other operation is refused by name rather
-than answered with something empty; creating and deleting notes still need
-the bridge.
+`browser_search`, `study_next`, `study_answer`, `note_create`, `note_update`,
+`notes_delete`, `sync_login`, `sync_start` and `sync_run`. Every other
+operation is refused by name rather than answered with something empty.
+
+Making a note writes what Anki writes: a card for every ordinal its content
+earns, sharing one new-card position, and card 0 for a note that earns none.
+A deck named but missing is created with its parents. A removal leaves a
+grave per row so the next sync tells the server. It cannot yet create a note
+type (`note_type_ensure`) or add notes in a batch (`notes_create_batch`), so
+Memory Palace creation and org push still need the bridge.
 
 Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
 `-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
