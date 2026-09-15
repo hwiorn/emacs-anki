@@ -5906,6 +5906,24 @@ parses as one heading titled `* literal', not two."
          (fields (emacs-anki--org-import-normalize-fields
                   (alist-get 'fields card nil nil #'equal)
                   media-target-dir))
+         (base-heading (emacs-anki--org-import-heading-candidate fields style))
+         ;; A `heading-body' Front spanning more than one physical line (a
+         ;; card whose Front contains `<br>') cannot become this note's own
+         ;; heading line -- an Org headline is always exactly one physical
+         ;; line -- so `emacs-anki--org-import-heading-line' would collapse
+         ;; the line break to a space, silently changing what a later raw
+         ;; push sends to Anki even though the user never edited anything
+         ;; (MAJOR-D, reviewer HB1/STUCK1).  `field-headings' has no such
+         ;; limit: a field's own body, not the note's heading, carries the
+         ;; text, and a body can span as many physical lines as it needs.
+         ;; A note whose Front would need collapsing is rendered in that
+         ;; style instead, with its own ANKI_STYLE set to match, so nothing
+         ;; about it needs collapsing again on a later re-import either.
+         (style (if (and (eq style 'heading-body)
+                         base-heading
+                         (string-match-p "[\n\r]" base-heading))
+                    'field-headings
+                  style))
          (spec `((deck . ,(or deck emacs-anki-org-default-deck))
                   (fields . ,fields)
                   (style . ,(emacs-anki--org-style-name style))))
@@ -5921,7 +5939,6 @@ parses as one heading titled `* literal', not two."
           (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
           (level (max 1 (or heading-level 1)))
           (heading-prefix (make-string level ?*))
-          (base-heading (emacs-anki--org-import-heading-candidate fields style))
           (fallback-heading (format "Imported note %d" note-id))
           (style-extra-properties
            (pcase style

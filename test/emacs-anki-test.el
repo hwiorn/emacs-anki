@@ -4042,6 +4042,45 @@ protection against deleting unrelated nested content stays in force."
     (should (string-search "Old" (buffer-string)))
     (should (string-search "Nested" (buffer-string)))))
 
+(ert-deftest emacs-anki-org-import-render-note-heading-body-front-with-br-falls-back-to-field-headings ()
+  "MAJOR-D unit test: a heading-body Front spanning more than one
+physical line cannot be collapsed into the note's own heading line
+without changing what a later raw push sends back to Anki, so it is
+rendered in field-headings style instead."
+  (let* ((card '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                 (fields . (("Front" . "Line1<br>Line2") ("Back" . "A")))))
+         (text (emacs-anki--org-import-render-note card 'heading-body)))
+    ;; The note's own heading is still one physical line (an Org
+    ;; constraint no style can avoid) and is cosmetic only; what matters
+    ;; is that the Front *field*'s own body -- what a later push actually
+    ;; reads back -- keeps both lines.
+    (should (string-match-p ":ANKI_STYLE: field-headings" text))
+    (should (string-match-p (regexp-quote "** Front\nLine1\nLine2") text))))
+
+(ert-deftest emacs-anki-org-import-render-note-heading-body-single-line-front-is-unaffected ()
+  "Control for MAJOR-D: a single-line Front still renders as heading-body;
+the fallback triggers only when collapsing would actually change
+anything."
+  (let* ((card '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                 (fields . (("Front" . "Q") ("Back" . "A")))))
+         (text (emacs-anki--org-import-render-note card 'heading-body)))
+    (should (string-match-p "^\\* Q$" text))
+    (should (string-match-p ":ANKI_STYLE: heading-body" text))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-8-heading-body-front-br-is-not-collapsed-into-the-heading ()
+  "Scenario 8 (MAJOR-D, reviewer HB1): import a heading-body note whose
+Front spans two physical lines, then raw-push it -- the Anki field must
+still carry both lines, not a single space-joined one."
+  (emacs-anki-test--matrix-scenario
+   (puthash 1 '(("Front" . "Line1<br>Line2") ("Back" . "A")) emacs-anki-test--matrix-anki)
+   (emacs-anki-test--matrix-import '(1) 'heading-body)
+   (goto-char (point-min))
+   (should (string-match-p ":ANKI_STYLE: field-headings" (buffer-string)))
+   (let ((emacs-anki-org-export-note-fields-on-push nil))
+     (goto-char (point-min))
+     (let ((fields (alist-get 'fields (emacs-anki--org-subtree-note-spec))))
+       (should (equal (alist-get "Front" fields nil nil #'equal) "Line1\nLine2"))))))
+
 (ert-deftest emacs-anki-study-undo-marks-dirty ()
   (let ((emacs-anki--sync-dirty nil))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
