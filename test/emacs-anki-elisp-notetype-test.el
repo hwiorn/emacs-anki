@@ -689,6 +689,21 @@ kind, the same as `modelType' would."
       (should (plist-get answer :created))
       (should (equal (alist-get 'type model) 1)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-an-empty-name-falls-through-to-notetype ()
+  "MINOR-2 (review round 3). The bridge builds `note_type_name =
+str(spec.get(\"name\") or spec.get(\"noteType\") or spec.get(\"notetype\") or
+\"\").strip()' -- Python's `or', under which an explicit empty string `\"\"'
+is falsy exactly like an absent key, so a spec with `name: \"\"' still
+resolves through `noteType'.  `--parse-spec' used plain Lisp `or', which
+treats `\"\"' as a truthy, non-nil value, so it never looked past it to
+`noteType' and refused the whole call as if the name were genuinely
+empty."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . "") (noteType . "NT FB") (fields . ["Front" "Back"])))))
+      (should (equal (plist-get answer :name) "NT FB"))
+      (should (plist-get answer :created)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-json-false-symbol-is-falsy-in-py-or ()
   "MINOR-5/N05. `--truthy-p' treats both `:false' and `:json-false' as the
 falsy JSON `false' -- some callers in this codebase parse JSON with

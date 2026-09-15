@@ -8,6 +8,7 @@ entity NativeNoteType leaves-a-matching-note-type-alone: the existing note type 
 entity NativeNoteType refuses-a-schema-change: the spec names a field or template the existing note type lacks → refused naming them and saying a full sync would be needed, and nothing is written; "lacks" is judged the way the bridge judges it, by the spec's raw, only-stripped name against the existing note type's stored name, not by the spec's own Anki-fixed name, so a raw name that only fixes to match an existing field or template (a colon variant such as `Front:', or a quoted template name such as `"Card 1"') is still a missing one and still refused, not silently matched and left unwritten or overwritten
 entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → the answer carries name, created, updated, fieldCount and templateCount
 entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
+entity NativeNoteType an-explicit-empty-name-falls-back-like-an-absent-one: the spec's name key is present but an empty string, and noteType or notetype names the note type instead → the fallback key is used, exactly as if name were absent, the way Python's or treats "" as falsy
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
 entity NativeNote reads-the-note-type-spec-from-any-of-the-bridges-keys: note_create's spec arrives under spec, noteTypeSpec, notetypeSpec or note_type_spec, and the spec itself names its note type under name, noteType or notetype, with no explicit top-level noteType/notetype/model → the note type the spec names is created or found and the note is made in it, not whatever note type happened to be current
 entity NativeNote falls-back-to-the-notetype-ensure-just-ran-not-the-specs-raw-name: note_create resolves an implicit notetype name from its spec, with no explicit top-level name → it uses the fixed name note_type_ensure would answer for that spec (quote-stripped, NFC'd, trimmed), not the spec's own, unfixed name
@@ -236,3 +237,14 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   of recognizing the padded name as the same field.  Fixed by a new
 #   `emacs-anki-elisp-notetype--python-whitespace' (the Rust set plus
 #   U+001C-001F) and `--python-trim', used at all five call sites above.
+# ✓ an-explicit-empty-name-falls-back-like-an-absent-one  notetype-test
+#   an-empty-name-falls-through-to-notetype; MINOR-2.  `--parse-spec'
+#   resolved the note type's own name with plain Lisp `or', which treats
+#   `""' as a truthy, non-nil value and so never looks past it to
+#   `noteType'/`notetype' -- but the bridge builds
+#   `note_type_name = str(spec.get("name") or spec.get("noteType") or ...)',
+#   Python `or', under which an explicit `name: ""' is exactly as falsy as
+#   an absent key.  A spec with `name: ""' and a `noteType' fallback was
+#   refused here as if the name were genuinely missing, instead of using
+#   the fallback.  Fixed by resolving the name through the existing
+#   `--py-or' (already used for `type'), not plain `or'.

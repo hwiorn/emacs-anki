@@ -218,8 +218,9 @@ writes; `:raw-fields' (a list of (RAW . FIXED) conses) and each template
 plist's `:raw-name' carry the raw, only-`.strip()'d names the bridge itself
 compares an update against -- see `emacs-anki-elisp-notetype--update'."
   (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
-                (or (alist-get 'name spec) (alist-get 'noteType spec)
-                    (alist-get 'notetype spec))))
+                (emacs-anki-elisp-notetype--py-or
+                 (alist-get 'name spec) (alist-get 'noteType spec)
+                 (alist-get 'notetype spec))))
          (raw-fields (seq-uniq
                       (delq nil (mapcar #'emacs-anki-elisp-notetype--raw-field-name
                                         (append (alist-get 'fields spec) nil)))
