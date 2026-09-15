@@ -1,0 +1,15 @@
+# Enhanced Cloze, inside one card
+
+entity EnhancedCloze hides-everything-on-the-front: an overlapping-cloze card is shown with Enhanced Cloze on → every deletion in view is hidden on the front, including the preceding context, so no deletion answers another before it is recalled
+
+entity EnhancedCloze uncovers-the-next-one: the reader asks for the next deletion → the first still-hidden deletion in reading order, other than the card's own, is shown and the rest stay hidden
+
+entity EnhancedCloze uncovers-the-answer: the reader asks for the card's own deletion → it is shown without turning the card or grading it
+
+entity EnhancedCloze stays-inside-the-window: the reader keeps asking for the next deletion → only deletions already on screen are uncovered, and when none remain the reader is told
+
+entity EnhancedCloze forgets-on-a-new-card: the card being shown is replaced by any means → the next card starts with nothing uncovered
+
+entity EnhancedCloze leaves-the-default-alone: Enhanced Cloze is off → the front shows the overlapping context as before, and the cross-card record still keeps answered deletions visible
+
+entity EnhancedCloze refuses-other-cards: the reader asks to uncover on a card that is not an overlapping cloze → refused, naming why, rather than doing nothing
