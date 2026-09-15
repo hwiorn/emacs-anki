@@ -100,10 +100,15 @@ back to the parent so "built but unreachable" could be checked in one place.
   non-loopback without a key, size limit, idle timeout, write reports
   (`ff5fdd2`); the cloze window defect and the duplicate reveal rule
   (`ab5d8a8`); lookup counting cards as notes; README and this ledger.
-- ⏳ **ABSORB-OPEN** Needs a decision, not a fix: whether Memory Palace gets a
-  creation path and pure-Emacs support; whether Enhanced Cloze gets the
-  in-card key-by-key reveal the research describes; which further AnkiConnect
-  actions Yomitan actually needs.
+- ✅ **ABSORB-CLOZE-IN-CARD** User chose to add the in-card reveal and keep the
+  cross-card record. `v`/`V` uncover inside one card; option
+  `emacs-anki-study-enhanced-cloze` hides every deletion on the front
+  (`2ec5526` contract, `9f7d4d8` implementation; 9 tests, 4 mutations caught).
+- ⏳ **ABSORB-PALACE-CREATE** User chose the creation path first: org `palace`
+  style and note type provisioning, then pure-Emacs support after note_create.
+- ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.
+- ⏳ **IO-OCR-1** Local tesseract bbox masking (Auto Image Occlusion does this;
+  built-in IO and IOE do not). Not started; precedes the LLM strategy.
 
 **Concurrency hazard, recorded because it cost real work:** four agents
 committing in one worktree reverted each other twice — each built its commit
