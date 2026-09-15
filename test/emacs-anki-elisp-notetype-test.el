@@ -172,6 +172,57 @@ only: a second card with no `cloze:' filter is accepted."
       (should (plist-get answer :created))
       (should (equal (plist-get answer :template-count) 2)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-field-names-are-fixed-like-anki ()
+  "`NoteField::fix_name' strips `:', `{', `}', `\"' anywhere, and a leading
+run of `#', `/', `^' and whitespace -- so a field spelled to look like a
+template directive still becomes an ordinary field a template can reference."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "Fixed Fields") (fields . ["a:b" "#x" "{y}" "#Front"])
+                         (templates . [((name . "Card 1") (qfmt . "{{Front}}")
+                                        (afmt . "{{ab}} {{x}} {{y}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "Fixed Fields")))
+      (should (plist-get answer :created))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     '("ab" "x" "y" "Front"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-field-name-that-fixes-to-empty-is-refused ()
+  "A field named only `#', `/', `^' or whitespace fixes to nothing and is
+refused by name, as Anki refuses it -- it is not silently dropped."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((err (should-error (emacs-anki-elisp-notetype-ensure
+                              db '((name . "Bad Field") (fields . ["Front" "###"])))
+                             :type 'user-error)))
+      (should (string-search "###" (error-message-string err))))
+    (should-not (emacs-anki-elisp-notetype-test--model db "Bad Field"))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-template-names-are-fixed-and-deduped ()
+  "`CardTemplate::fix_name' only strips `\"'; template names are then made
+unique ignoring case, the same way field names are, so `Card' and `card'
+cannot coexist and a duplicate name earns a `+'."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "Dup Templates") (fields . ["Front" "Back"])
+                         (templates . [((name . "Card") (qfmt . "{{Front}}") (afmt . "{{Back}}"))
+                                       ((name . "card") (qfmt . "{{Back}}") (afmt . "{{Front}}"))])))
+                   )
+           (model (emacs-anki-elisp-notetype-test--model db "Dup Templates")))
+      (should (equal (plist-get answer :template-count) 2))
+      (should (equal (mapcar (lambda (tm) (alist-get 'name tm)) (alist-get 'tmpls model))
+                     '("Card" "card+"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-quote-only-template-name-is-refused ()
+  "A template name that is only quote characters fixes to empty and is
+refused -- Anki's `CardTemplate::fix_name' errors \"contains only quotes\"
+rather than the name (and the template) silently vanishing."
+  (emacs-anki-elisp-notetype-test--with db
+    (should-error (emacs-anki-elisp-notetype-ensure
+                   db '((name . "Quote Only")
+                        (fields . ["Front" "Back"])
+                        (templates . [((name . "\"\"") (qfmt . "{{Front}}") (afmt . "{{Back}}"))])))
+                  :type 'user-error)
+    (should-not (emacs-anki-elisp-notetype-test--model db "Quote Only"))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-validates-the-spec-as-the-bridge-does ()
   (emacs-anki-elisp-notetype-test--with db
     (should-error (emacs-anki-elisp-notetype-ensure db '((fields . ["A"]))) :type 'user-error)

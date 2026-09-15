@@ -29,7 +29,7 @@
 (defconst emacs-anki-elisp-template--alt-directive "{{=<% %>=}}"
   "The directive that switches a template to `<%' and `%>' delimiters.")
 
-(defconst emacs-anki-elisp-template--whitespace
+(defconst emacs-anki-elisp-template-whitespace
   (string #x9 #xA #xB #xC #xD #x20 #x85 #xA0 #x1680
           #x2000 #x2001 #x2002 #x2003 #x2004 #x2005 #x2006 #x2007
           #x2008 #x2009 #x200A #x2028 #x2029 #x202F #x205F #x3000)
@@ -38,15 +38,15 @@ White_Space=Yes), which is what `str::trim' and `str::trim_start' strip in
 template.rs's `classify_handle' and `tokens' -- not just ASCII space, tab,
 newline and CR.")
 
-(defun emacs-anki-elisp-template--trim (string)
+(defun emacs-anki-elisp-template-trim (string)
   "Trim leading and trailing Unicode whitespace from STRING, as Rust's `trim'."
   (string-trim string
-               (concat "[" emacs-anki-elisp-template--whitespace "]+")
-               (concat "[" emacs-anki-elisp-template--whitespace "]+")))
+               (concat "[" emacs-anki-elisp-template-whitespace "]+")
+               (concat "[" emacs-anki-elisp-template-whitespace "]+")))
 
-(defun emacs-anki-elisp-template--trim-start (string)
+(defun emacs-anki-elisp-template-trim-start (string)
   "Trim leading Unicode whitespace from STRING, as Rust's `trim_start'."
-  (string-trim-left string (concat "[" emacs-anki-elisp-template--whitespace "]+")))
+  (string-trim-left string (concat "[" emacs-anki-elisp-template-whitespace "]+")))
 
 (defconst emacs-anki-elisp-template--special-fields
   '("FrontSide" "Card" "CardFlag" "Deck" "Subdeck" "Tags" "Type" "CardID")
@@ -56,17 +56,17 @@ newline and CR.")
 
 (defun emacs-anki-elisp-template--classify (inner)
   "Return the token for the text INNER between a pair of delimiters."
-  (let ((start (emacs-anki-elisp-template--trim
+  (let ((start (emacs-anki-elisp-template-trim
                 (replace-regexp-in-string "\\`{+" "" inner))))
     (cond
      ;; rslib compares the byte length.
      ((< (string-bytes start) 2) (list 'replacement-token start))
      ((string-prefix-p "#" start)
-      (list 'open (emacs-anki-elisp-template--trim-start (substring start 1))))
+      (list 'open (emacs-anki-elisp-template-trim-start (substring start 1))))
      ((string-prefix-p "/" start)
-      (list 'close (emacs-anki-elisp-template--trim-start (substring start 1))))
+      (list 'close (emacs-anki-elisp-template-trim-start (substring start 1))))
      ((string-prefix-p "^" start)
-      (list 'open-negated (emacs-anki-elisp-template--trim-start (substring start 1))))
+      (list 'open-negated (emacs-anki-elisp-template-trim-start (substring start 1))))
      (t (list 'replacement-token start)))))
 
 (defun emacs-anki-elisp-template--tokens (template)
@@ -74,7 +74,7 @@ newline and CR.")
 
 The earliest delimited handlebar or complete comment wins; a start delimiter
 with no end after it is text, and so is everything once none remains."
-  (let* ((trimmed (emacs-anki-elisp-template--trim-start template))
+  (let* ((trimmed (emacs-anki-elisp-template-trim-start template))
          (alt (string-prefix-p emacs-anki-elisp-template--alt-directive trimmed))
          (text (if alt
                    (substring trimmed (length emacs-anki-elisp-template--alt-directive))

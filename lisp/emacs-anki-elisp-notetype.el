@@ -45,10 +45,65 @@
   "Return a random signed 64-bit id, as Anki gives fields and templates."
   (- (random (expt 2 64)) (expt 2 63)))
 
-(defun emacs-anki-elisp-notetype--name (value)
-  "Return VALUE as a name Anki stores: composed, trimmed, no double quote."
-  (string-trim (string-replace "\"" ""
-                               (ucs-normalize-NFC-string (format "%s" (or value ""))))))
+(defun emacs-anki-elisp-notetype--truthy-p (value)
+  "Return non-nil when VALUE is truthy the way Python's `or' judges it.
+
+The bridge builds `type' as `spec.get(\"type\") or spec.get(\"modelType\") or
+spec.get(\"model_type\") or \"\"' -- Python treats `None', `False', `0', `0.0'
+and `\"\"' as falsy, so an explicit `type: 0' falls through to `modelType'
+exactly as if `type' had been absent."
+  (not (or (null value) (memq value '(:false :json-false))
+           (equal value 0) (equal value 0.0) (equal value ""))))
+
+(defun emacs-anki-elisp-notetype--py-or (&rest values)
+  "Return the first of VALUES that is truthy under Python's rules, or nil."
+  (seq-find #'emacs-anki-elisp-notetype--truthy-p values))
+
+(defun emacs-anki-elisp-notetype--fix-notetype-name (value)
+  "Return VALUE as Anki fixes a note type's own name; refuse if left empty.
+
+`prepare_for_update' in notetype/mod.rs strips only `\"' from a note type's
+own name -- fields and templates have their own, stricter rules -- then NFCs
+it via `normalize_names'."
+  (let ((name (ucs-normalize-NFC-string (string-replace "\"" "" (format "%s" (or value ""))))))
+    (when (string-empty-p name)
+      (user-error "note type spec requires non-empty 'name'"))
+    name))
+
+(defun emacs-anki-elisp-notetype--fix-field-name (raw)
+  "Return RAW cleaned the way Anki cleans a field name, or nil to drop it.
+
+Blank once trimmed, RAW is dropped before Anki ever sees it, as the bridge's
+own `.strip()' prefilter drops it from the `fields' list it hands Anki.
+Otherwise `NoteField::fix_name' in notetype/fields.rs strips `:', `{', `}'
+and `\"' anywhere, then trims and strips a leading run of `#', `/', `^' and
+whitespace; if nothing is left, the name is refused, not silently dropped."
+  (let ((given (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+    (unless (string-empty-p given)
+      (let* ((nfc (ucs-normalize-NFC-string given))
+             (no-bad-chars (replace-regexp-in-string "[:{}\"]" "" nfc))
+             (fixed (string-trim-left
+                     (emacs-anki-elisp-template-trim no-bad-chars)
+                     (concat "[#/^" emacs-anki-elisp-template-whitespace "]+"))))
+        (if (string-empty-p fixed)
+            (user-error "Note type field name %S leaves no name once fixed" given)
+          fixed)))))
+
+(defun emacs-anki-elisp-notetype--fix-template-name (raw)
+  "Return RAW cleaned the way Anki cleans a template name, or nil to drop it.
+
+Blank once trimmed, RAW is dropped before Anki ever sees it -- the bridge
+skips a template whose name strips to nothing.  Otherwise
+`CardTemplate::fix_name' in notetype/templates.rs strips only `\"'; a name
+that is nothing but quotes is refused (\"contains only quotes\"), not
+silently dropped."
+  (let ((given (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+    (unless (string-empty-p given)
+      (let* ((nfc (ucs-normalize-NFC-string given))
+             (fixed (string-replace "\"" "" nfc)))
+        (if (string-empty-p fixed)
+            (user-error "Note type template name %S contains only quotes" given)
+          fixed)))))
 
 (defun emacs-anki-elisp-notetype--unique (names)
   "Return NAMES with a `+' appended until none repeats ignoring case."
@@ -59,37 +114,48 @@
       (push name seen)
       (push name result))))
 
+(defun emacs-anki-elisp-notetype--unique-templates (templates)
+  "Return TEMPLATES, a list of plists, with :name deduped ignoring case.
+
+`ensure_names_unique' in notetype/mod.rs runs the same `+'-until-unique rule
+over template names as it does over field names, in its own namespace."
+  (cl-mapcar (lambda (template name) (plist-put (copy-sequence template) :name name))
+             templates
+             (emacs-anki-elisp-notetype--unique
+              (mapcar (lambda (template) (plist-get template :name)) templates))))
+
 (defun emacs-anki-elisp-notetype--parse-spec (spec)
   "Return SPEC read the way the bridge reads it, as a plist, or refuse."
-  (let* ((name (emacs-anki-elisp-notetype--name
+  (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
                 (or (alist-get 'name spec) (alist-get 'noteType spec)
                     (alist-get 'notetype spec))))
-         (fields (seq-remove #'string-empty-p
-                             (mapcar #'emacs-anki-elisp-notetype--name
-                                     (append (alist-get 'fields spec) nil))))
-         (type-raw (downcase (string-trim (format "%s" (or (alist-get 'type spec)
-                                                           (alist-get 'modelType spec)
-                                                           "")))))
+         (fields (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name
+                                   (append (alist-get 'fields spec) nil))))
+         (type-raw (downcase
+                    (emacs-anki-elisp-template-trim
+                     (format "%s" (or (emacs-anki-elisp-notetype--py-or
+                                       (alist-get 'type spec) (alist-get 'modelType spec)
+                                       (alist-get 'model_type spec))
+                                      "")))))
          (templates (delq nil
                           (mapcar (lambda (row)
-                                    (let ((tname (emacs-anki-elisp-notetype--name
+                                    (let ((tname (emacs-anki-elisp-notetype--fix-template-name
                                                   (alist-get 'name row))))
-                                      (unless (string-empty-p tname)
+                                      (when tname
                                         (list :name tname
                                               :qfmt (format "%s" (or (alist-get 'qfmt row) ""))
                                               :afmt (format "%s" (or (alist-get 'afmt row) ""))))))
                                   (append (alist-get 'templates spec) nil)))))
-    (when (string-empty-p name)
-      (user-error "note type spec requires non-empty 'name'"))
     (unless fields
       (user-error "note type spec requires non-empty 'fields' list"))
     (list :name name
           :fields (emacs-anki-elisp-notetype--unique fields)
           :type (and (not (string-empty-p type-raw))
                      (if (member type-raw '("cloze" "1" "model_cloze")) 1 0))
-          :templates (or templates
-                         (list (list :name "Card 1" :qfmt "{{Front}}"
-                                     :afmt "{{FrontSide}}<hr id=answer>{{Back}}")))
+          :templates (emacs-anki-elisp-notetype--unique-templates
+                      (or templates
+                          (list (list :name "Card 1" :qfmt "{{Front}}"
+                                      :afmt "{{FrontSide}}<hr id=answer>{{Back}}"))))
           :css (format "%s" (or (alist-get 'css spec) "")))))
 
 (defun emacs-anki-elisp-notetype--check (name field-names templates cloze)
