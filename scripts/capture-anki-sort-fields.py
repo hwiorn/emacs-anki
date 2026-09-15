@@ -161,6 +161,39 @@ CASES = [
     "<style\n>z</style>w",
     "<p\nclass=a>t</p>",
     "café",
+    # Added after the fifth note-editing review: the file value of an unquoted
+    # src may start with a space, because Anki's expression is in (?x) mode and
+    # `[^ >]` there is `[^>]`; where the plain and quoted readings of a tag
+    # differ; comment and style blocks whose closing text sits inside the
+    # opening; and tags with no `>` at all.
+    "<img SRC= src=</script>",
+    "<img src= x.png>",
+    "<img src= >",
+    "<img alt=\"x src=a.png\" src=b.png>",
+    "<img alt='x src=a.png' src=b.png>",
+    "<img alt=\"a>b\" data=d.png>",
+    "<img alt=\"a>b src=c.png\" src=d.png>",
+    "<img alt=\"a\" b=\"c>d\" src='e.png' x>",
+    "<img alt=\"unclosed src=a.png>",
+    "<img alt=\"unclosed>b src=c.png>",
+    "<img src=\"q.png\" alt=\"x>\">y",
+    "<img src='q.png>",
+    "<img src=\"q.png>",
+    "<!-->x-->y",
+    "<!--->x",
+    "<style x=\"</style>\">t</style>u",
+    "<script a=\"</script>\">t</script>u",
+    "<img src=x",
+    "<img src=x <img src=y>",
+    "<img <img src=z.png>",
+    "<audio src=a.mp3><video src=v.mp4>",
+    # A tag start inside or after a quoted reading that failed from an earlier
+    # start: the later start is read on its own.
+    "<img \"a>b\" x> <img \"c>d\" src=e.png>",
+    "<img \"<img \"a>b\" src=c.png>",
+    "<img 'q' \"<img \"a>b\" src=c.png>",
+    "<img \"a>b\" x> t <img 'c>d' data=f.png>",
+    "<img \"a> <img src=q.png> b\" x>",
 ]
 
 

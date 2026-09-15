@@ -127,6 +127,44 @@ hung an edit or a sync."
                    (make-string 20000 ?<)))
     (should (< (- (float-time) start) 0.5))))
 
+(ert-deftest emacs-anki-elisp-html-test-long-malformed-fields-strip-quickly ()
+  "Forty kilobytes of each malformed shape strip in well under a second.
+
+The fifth review timed `<img src=x' repeated a thousand times at 22 seconds
+and four thousand times past a minute: from every tag start the file search
+ran to the end of the field and rescanned it for every `src='.  Anki takes
+under a millisecond.  Each shape here is sized so time growing with the
+square of the length shows as seconds."
+  (dolist (shape `(,(apply #'concat (make-list 4000 "<img src=x"))
+                   ,(apply #'concat (make-list 8000 "<img "))
+                   ,(concat (apply #'concat (make-list 6000 "<img x")) ">")
+                   ,(concat (apply #'concat (make-list 4000 "<img src=x")) ">")
+                   ,(concat (apply #'concat (make-list 3000 "<img \"a>b\" ")) ">")
+                   ,(concat (apply #'concat (make-list 4000 "<img 'a' ")) ">")
+                   ,(concat (apply #'concat (make-list 5000 "<style>x")) ">")
+                   ,(concat (apply #'concat (make-list 8000 "<!--x")) ">")))
+    (let ((start (float-time)))
+      (emacs-anki-elisp-html-to-sort-text shape)
+      (should (equal (list (substring shape 0 12) (< (- (float-time) start) 0.5))
+                     (list (substring shape 0 12) t))))))
+
+(ert-deftest emacs-anki-elisp-html-test-media-tags-match-ignoring-case-anywhere ()
+  "An upper-case media tag is found whatever the caller's `case-fold-search'.
+
+The fifth review found the matcher binding it outside a temporary buffer:
+with a buffer-local nil in the calling buffer and nil as the default, the
+temporary buffer saw nil, `<IMG SRC=...>' was stripped as a plain tag, and
+the sort field and checksum no longer matched Anki's."
+  (let ((default (default-value 'case-fold-search)))
+    (unwind-protect
+        (progn
+          (setq-default case-fold-search nil)
+          (with-temp-buffer
+            (setq-local case-fold-search nil)
+            (should (equal (emacs-anki-elisp-html-to-sort-text "<IMG SRC=\"a.jpg\">x")
+                           " a.jpg x"))))
+      (setq-default case-fold-search default))))
+
 (ert-deftest emacs-anki-elisp-html-test-a-quoted-angle-bracket-still-finds-the-file ()
   "A `>' inside a quoted attribute before the file does not end the search."
   (should (equal (emacs-anki-elisp-html-to-sort-text "<img alt=\"a>b\" src=\"c.png\">x")

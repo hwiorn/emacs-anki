@@ -102,6 +102,10 @@ entity NativeNote leaves-nothing-half-written: an edit fails partway → the not
 #   siblings-in-several-decks-send-it-to-the-last-deck, any-new-sibling-lends-its-position,
 #   two-cards-made-in-one-edit-share-a-position (7 mutations caught)
 # ✓ derives the sort field and checksum      html-parity-test every-field-strips-as-anki-did
+#   Round five: media tags read by reachability rather than backtracking (40KB
+#   malformed shapes each under 0.5s; 193 recorded fields; the reviewer's 40,012
+#   fuzzed fields all equal to Anki's strip_html), `(?x)' class, case folding
+#   independent of the caller's buffer
 #   (167 fields: all-or-nothing entities, the 252 HTML 4 names, no surrogates, NBSP)
 # ✓ fields are composed to NFC               note-test fields-are-composed-to-nfc
 # ✓ tags within one call                     note-test a-tag-lends-its-spelling-within-one-call

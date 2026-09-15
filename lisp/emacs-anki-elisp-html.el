@@ -26,31 +26,8 @@
   "<\\b\\(?:img\\|audio\\|video\\|object\\|source\\)\\b"
   "Where a media tag can begin.")
 
-(defconst emacs-anki-elisp-html--media-file
-  (concat "\\b\\(?:src\\|data\\)\\b="
-          "\\(?:\"\\([^\"]+?\\)\"[^>]*>"
-          "\\|'\\([^']+?\\)'[^>]*>"
-          "\\|\\([^ >]+?\\)\\(?: [^>]*>\\|>\\)\\)")
-  "The file attribute ending a media tag, in Anki's three quotings.")
-
-(defconst emacs-anki-elisp-html--media-plain
-  (concat emacs-anki-elisp-html--media-start "[^>]+?" emacs-anki-elisp-html--media-file)
-  "Anki's HTML_MEDIA_TAGS when no quoted value holds a `>' before the file.")
-
-(defconst emacs-anki-elisp-html--media-quoted
-  (concat emacs-anki-elisp-html--media-start
-          "\\(?:[^>\"']\\|\"[^\"]*\"\\|'[^']*'\\)+?"
-          emacs-anki-elisp-html--media-file)
-  "Anki's HTML_MEDIA_TAGS where a quoted value may hold a `>'.
-
-Anki's own expression lets a quote be either an ordinary character or the
-start of a quoted value.  Rust matches that in linear time; Emacs's matcher
-backtracks exponentially on it, and a tag with many attributes and no file
-hung an edit or a sync.  Two unambiguous expressions give the same answer:
-Rust's lazy, leftmost-first search reaches every match that reads quotes as
-ordinary characters before any that reads them as quoted values, so the
-plain form is tried first and this one only when it finds nothing.  They
-differ from Anki only on an unbalanced quote followed by a `>'.")
+(defconst emacs-anki-elisp-html--media-attribute "\\b\\(?:src\\|data\\)\\b="
+  "The attribute whose value a media tag's filename is.")
 
 (defconst emacs-anki-elisp-html--empty
   "\\`\\(?:[\t\n\v\f\r ]\\|</?\\(?:br\\|div\\) ?/?>\\)*\\'"
@@ -201,31 +178,49 @@ removed, then entities are decoded.  Whitespace is left as it is."
        (emacs-anki-elisp-html--strip-markup
         (emacs-anki-elisp-html--media-to-filenames (or field "")))))))
 
+(defun emacs-anki-elisp-html--next (cache text regexp from)
+  "Return the next match of REGEXP in TEXT at or after FROM, as (START . END).
+
+CACHE is a one-element vector remembering the last search as
+\(FROM START END): a later query at or after that FROM and not past START has
+the same answer, so a scan that asks from ever later positions searches the
+text once in all rather than once per question.  Nil when there is none."
+  (let ((last (aref cache 0)))
+    (if (and last (<= (nth 0 last) from)
+             (or (null (nth 1 last)) (<= from (nth 1 last))))
+        (and (nth 1 last) (cons (nth 1 last) (nth 2 last)))
+      (let ((start (string-match regexp text from)))
+        (aset cache 0 (list from start (and start (match-end 0))))
+        (and start (cons start (match-end 0)))))))
+
 (defun emacs-anki-elisp-html--strip-markup (text)
   "Return TEXT without comments, style and script blocks, and tags.
 
 The same as removing every match of Anki's HTML expression,
 `(?si)(<!--.*?-->)|(<style.*?>.*?</style>)|(<script.*?>.*?</script>)|(<.*?>)',
-but scanned rather than matched: from each `<'
-the alternatives are tried in Anki's order -- comment, style block, script
-block, tag -- and once no `>' is left, no later `<' can start any of them.
-Matching the expression directly rescanned the rest of the field from every
-`<', which took seconds on a field of them."
+but scanned rather than matched: from each `<' the alternatives are tried in
+Anki's order -- comment, style block, script block, tag -- and once no `>' is
+left, no later `<' can start any of them.  The next `>', `-->' and closing
+tag are each looked up through a cache, so a field full of openings that never
+close is still read once rather than once per opening."
   (let ((case-fold-search t)
+        (gt (vector nil)) (comment (vector nil))
+        (style (vector nil)) (script (vector nil))
         (parts nil)
         (pos 0)
         (done nil))
     (while (and (not done) (string-search "<" text pos))
       (let* ((at (string-search "<" text pos))
-             (close (string-search ">" text at))
+             (close (car (emacs-anki-elisp-html--next gt text ">" at)))
              (end
               (cond
                ((null close) nil)
                ((and (string-prefix-p "<!--" (substring text at (min (length text) (+ at 4))))
-                     (string-search "-->" text (+ at 4)))
-                (+ (string-search "-->" text (+ at 4)) 3))
-               ((emacs-anki-elisp-html--block-end text at "style"))
-               ((emacs-anki-elisp-html--block-end text at "script"))
+                     (cdr (emacs-anki-elisp-html--next comment text "-->" (+ at 4)))))
+               ((and (string-prefix-p "<style" (substring text at (min (length text) (+ at 6))) t)
+                     (cdr (emacs-anki-elisp-html--next style text "</style>" (1+ close)))))
+               ((and (string-prefix-p "<script" (substring text at (min (length text) (+ at 7))) t)
+                     (cdr (emacs-anki-elisp-html--next script text "</script>" (1+ close)))))
                (t (1+ close)))))
         (if (null end)
             (setq done t)
@@ -233,37 +228,116 @@ Matching the expression directly rescanned the rest of the field from every
           (setq pos end))))
     (apply #'concat (nreverse (cons (substring text pos) parts)))))
 
-(defun emacs-anki-elisp-html--block-end (text at name)
-  "Return where the NAME block opening at AT in TEXT ends, or nil.
-Anki's `<NAME.*?>.*?</NAME>': the opening runs to the first `>', and the
-block to the first closing tag after it."
-  (let ((case-fold-search t))
-    (when (eq (string-match (concat "<" name) text at) at)
-      (let* ((open-end (string-search ">" text at))
-             (closing (and open-end
-                           (string-match (concat "</" name ">") text (1+ open-end)))))
-        (and closing (match-end 0))))))
+(defun emacs-anki-elisp-html--media-value (text at)
+  "Return (END . FILENAME) for the media file value starting at AT in TEXT.
+
+Anki's three quotings, tried in its order: a double-quoted and a
+single-quoted name, each needing a `>' somewhere after its closing quote,
+then an unquoted one.  The unquoted name runs to the first space or `>',
+and may start with a space: Anki's expression is in `(?x)' mode, where the
+space in `[^ >]' is ignored, so the class is really `[^>]' -- measured,
+`<img src= x.png>' stores `  x.png '.  Nil when none of them matches."
+  (let* ((len (length text))
+         (char (and (< at len) (aref text at))))
+    (or (and (memq char '(?\" ?'))
+             (let ((closing (string-search (string char) text (1+ at))))
+               (and closing (> closing (1+ at))
+                    (let ((gt (string-search ">" text closing)))
+                      (and gt (cons (1+ gt) (substring text (1+ at) closing)))))))
+        (and char (/= char ?>)
+             (let ((stop (string-match "[ >]" text (1+ at))))
+               (and stop
+                    (let ((gt (if (eq (aref text stop) ?>)
+                                  stop
+                                (string-search ">" text stop))))
+                      (and gt (cons (1+ gt) (substring text at stop))))))))))
+
+(defun emacs-anki-elisp-html--media-match (text name-end attribute)
+  "Return (END FILENAME RUNS) for the media tag whose name ends at NAME-END.
+
+FILENAME is nil when no reading of the tag gives a file, and RUNS are then,
+in order, the stretches as (START . END) its prefix can reach.  ATTRIBUTE is the
+search cache for `src=' and `data='.
+
+Anki's prefix `(?:[^>]|\"[^\"]+?\"|'[^']+?')+?' reaches, from any position it
+reaches, everything up to the next `>' character by character; and past it
+only from a quote whose closing quote comes after that `>', to just after
+the closing quote.  Its laziness tries the nearest ending first, so the
+file comes from the first `src=' or `data=' in the reachable stretches, in
+order, that has a value -- which is what sweeping them in order finds."
+  (let ((len (length text))
+        (pending (list name-end))
+        (covered name-end)
+        (runs nil)
+        (found nil))
+    (while (and pending (not found))
+      (let ((x (car pending)))
+        (setq pending (cdr pending))
+        (unless (< x covered)
+          (let* ((gt (string-search ">" text x))
+                 (end (or gt len))
+                 (q x))
+            (push (cons x end) runs)
+            (while (and q (setq q (string-match "[\"']" text q)) (< q end))
+              (let ((closing (string-search (string (aref text q)) text (1+ q))))
+                (when (and closing (> closing (1+ q)) (>= (1+ closing) end))
+                  (setq pending (sort (cons (1+ closing) pending) #'<))))
+              (setq q (1+ q)))
+            (let ((from (max x (1+ name-end))))
+              (while (and (not found) (< from end))
+                (let ((candidate (emacs-anki-elisp-html--next
+                                  attribute text emacs-anki-elisp-html--media-attribute from)))
+                  (if (and candidate (< (car candidate) end))
+                      (setq found (emacs-anki-elisp-html--media-value text (cdr candidate))
+                            from (1+ (car candidate)))
+                    (setq from end)))))
+            (setq covered (if gt (1+ gt) len))))))
+    (if found
+        (list (car found) (cdr found) nil)
+      (list nil nil (nreverse runs)))))
 
 (defun emacs-anki-elisp-html--media-to-filenames (text)
   "Return TEXT with every media tag replaced by its filename between spaces.
+
+Anki's HTML_MEDIA_TAGS, in `(?xsi)' mode:
+
+  <\\b(?:img|audio|video|object|source)\\b
+  (?:[^>]|\"[^\"]+?\"|'[^']+?')+?
+  \\b(?:src|data)\\b=
+  (?:\"([^\"]+?)\"[^>]*>|'([^']+?)'[^>]*>|([^ >]+?)(?:\\x20[^>]*>|>))
+
+Rust finds its leftmost match in linear time; Emacs's matcher backtracks on
+it, exponentially at first and cubically after, so it is read here directly,
+one tag start after another -- see `emacs-anki-elisp-html--media-match'.  A
+start that lies in a stretch an earlier start reached and failed from can
+reach nothing that start did not, so it is passed over, which keeps a field
+of openings that never give a file to one reading.
+
 Must run with `case-fold-search' t and the word syntax Rust uses."
-  (let ((syntax (syntax-table)))
-    (with-temp-buffer
-      (set-syntax-table syntax)
-      (insert text)
-      (goto-char (point-min))
-      (while (re-search-forward emacs-anki-elisp-html--media-start nil t)
-        (let ((start (match-beginning 0)))
-          (goto-char start)
-          (if (or (looking-at emacs-anki-elisp-html--media-plain)
-                  (looking-at emacs-anki-elisp-html--media-quoted))
-              (replace-match (concat " " (or (match-string 1) "")
-                                     (or (match-string 2) "")
-                                     (or (match-string 3) "")
-                                     " ")
-                             t t)
-            (goto-char (1+ start)))))
-      (buffer-string))))
+  (let ((attribute (vector nil))
+        (parts nil) (copied 0) (pos 0)
+        (failed nil))
+    (while (string-match emacs-anki-elisp-html--media-start text pos)
+      (let* ((start (match-beginning 0))
+             (name-end (match-end 0))
+             (match (progn
+                      ;; The stretches are in order and starts only move on.
+                      (while (and failed (<= (cdar failed) start))
+                        (setq failed (cdr failed)))
+                      (and (string-search ">" text name-end)
+                           (not (and failed (<= (caar failed) start)))
+                           (emacs-anki-elisp-html--media-match text name-end attribute)))))
+        (cond
+         ((nth 1 match)
+          (push (substring text copied start) parts)
+          (push (concat " " (nth 1 match) " ") parts)
+          (setq copied (nth 0 match)
+                pos (nth 0 match)
+                failed nil))
+         (t
+          (when match (setq failed (nth 2 match)))
+          (setq pos (1+ start))))))
+    (apply #'concat (nreverse (cons (substring text copied) parts)))))
 
 (defun emacs-anki-elisp-html-blank-p (field)
   "Return non-nil when FIELD is what Anki counts as empty.

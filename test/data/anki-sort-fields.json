@@ -833,5 +833,135 @@
   "field": "café",
   "sfld": "café",
   "csum": 4096017706
+ },
+ {
+  "field": "<img SRC= src=</script>",
+  "sfld": "  src=</script ",
+  "csum": 3099451400
+ },
+ {
+  "field": "<img src= x.png>",
+  "sfld": "  x.png ",
+  "csum": 1960159030
+ },
+ {
+  "field": "<img src= >",
+  "sfld": "   ",
+  "csum": 143634852
+ },
+ {
+  "field": "<img alt=\"x src=a.png\" src=b.png>",
+  "sfld": " a.png\" ",
+  "csum": 3590135652
+ },
+ {
+  "field": "<img alt='x src=a.png' src=b.png>",
+  "sfld": " a.png' ",
+  "csum": 1238464967
+ },
+ {
+  "field": "<img alt=\"a>b\" data=d.png>",
+  "sfld": " d.png ",
+  "csum": 1020358907
+ },
+ {
+  "field": "<img alt=\"a>b src=c.png\" src=d.png>",
+  "sfld": " d.png ",
+  "csum": 1020358907
+ },
+ {
+  "field": "<img alt=\"a\" b=\"c>d\" src='e.png' x>",
+  "sfld": " e.png ",
+  "csum": 1418676017
+ },
+ {
+  "field": "<img alt=\"unclosed src=a.png>",
+  "sfld": " a.png ",
+  "csum": 3341441178
+ },
+ {
+  "field": "<img alt=\"unclosed>b src=c.png>",
+  "sfld": "b src=c.png>",
+  "csum": 2987793695
+ },
+ {
+  "field": "<img src=\"q.png\" alt=\"x>\">y",
+  "sfld": " q.png \">y",
+  "csum": 2746181508
+ },
+ {
+  "field": "<img src='q.png>",
+  "sfld": " 'q.png ",
+  "csum": 323272851
+ },
+ {
+  "field": "<img src=\"q.png>",
+  "sfld": " \"q.png ",
+  "csum": 712045984
+ },
+ {
+  "field": "<!-->x-->y",
+  "sfld": "y",
+  "csum": 2513112061
+ },
+ {
+  "field": "<!--->x",
+  "sfld": "x",
+  "csum": 301378958
+ },
+ {
+  "field": "<style x=\"</style>\">t</style>u",
+  "sfld": "u",
+  "csum": 1374066834
+ },
+ {
+  "field": "<script a=\"</script>\">t</script>u",
+  "sfld": "u",
+  "csum": 1374066834
+ },
+ {
+  "field": "<img src=x",
+  "sfld": "<img src=x",
+  "csum": 2443170043
+ },
+ {
+  "field": "<img src=x <img src=y>",
+  "sfld": " x ",
+  "csum": 3929139380
+ },
+ {
+  "field": "<img <img src=z.png>",
+  "sfld": " z.png ",
+  "csum": 2165924668
+ },
+ {
+  "field": "<audio src=a.mp3><video src=v.mp4>",
+  "sfld": " a.mp3  v.mp4 ",
+  "csum": 2898686602
+ },
+ {
+  "field": "<img \"a>b\" x> <img \"c>d\" src=e.png>",
+  "sfld": "b\" x>  e.png ",
+  "csum": 2113901494
+ },
+ {
+  "field": "<img \"<img \"a>b\" src=c.png>",
+  "sfld": " c.png ",
+  "csum": 1443773589
+ },
+ {
+  "field": "<img 'q' \"<img \"a>b\" src=c.png>",
+  "sfld": " c.png ",
+  "csum": 1443773589
+ },
+ {
+  "field": "<img \"a>b\" x> t <img 'c>d' data=f.png>",
+  "sfld": "b\" x> t  f.png ",
+  "csum": 3135947907
+ },
+ {
+  "field": "<img \"a> <img src=q.png> b\" x>",
+  "sfld": "  q.png  b\" x>",
+  "csum": 1303498648
  }
 ]
