@@ -375,27 +375,41 @@ Outside org the command refuses and says so, rather than opening an editor
 that cannot draw.
 
 **Auto-masking from OCR.** `M-x emacs-anki-io-ocr-fill-masks`, run at an
-Image Occlusion heading, reads `ANKI_IO_IMAGE`, runs local `tesseract` on it,
-and fills the heading's `#+begin_io_masks` block with the result — one mask
-per detected label, `:label` carrying the recognized text. It needs no
-graphical frame and sends nothing anywhere: the image never leaves this
-machine. If the block already holds masks you are asked before they are
-replaced.
+Image Occlusion heading, reads `ANKI_IO_IMAGE`, runs local `tesseract` on it
+*first*, and only then decides whether to write: if OCR finds nothing, the
+existing `#+begin_io_masks` block (if any) is left exactly as it was and
+nothing is written. If OCR does find masks and the block already holds one
+or more, you are asked before they are replaced, told how many OCR found.
+Each mask's recognized text goes into `:ocr-text`, not `:label` — `:label`
+is rendered as visible text on top of the mask in IOE's exported image, so
+putting OCR's own recognized text there would print the answer directly
+onto the occlusion meant to hide it; `:ocr-text` stays in the org source for
+a reviewer to read without opening the image, and is never drawn. It needs
+no graphical frame and sends nothing anywhere: the image never leaves this
+machine.
 
 ```elisp
-(setq emacs-anki-io-ocr-lang "eng")           ; must be installed: tesseract --list-langs
-(setq emacs-anki-io-ocr-min-confidence 60)    ; tesseract's own 0-100 scale
-(setq emacs-anki-io-ocr-margin 4)             ; pixels of padding per side
-(setq emacs-anki-io-ocr-psm 12)               ; page segmentation mode
+(setq emacs-anki-io-ocr-lang "eng")               ; must be installed: tesseract --list-langs
+(setq emacs-anki-io-ocr-min-confidence 60)        ; tesseract's own 0-100 scale
+(setq emacs-anki-io-ocr-margin 4)                 ; pixels of padding per side
+(setq emacs-anki-io-ocr-psm 12)                   ; page segmentation mode; needs osd.traineddata
+(setq emacs-anki-io-ocr-merge-max-gap-ratio 1.5)  ; how far below (x line height) a wrapped label's continuation may sit
 ```
 
 The command refuses by name, before OCR runs, if `tesseract` or the
 configured language is missing (`tesseract --list-langs` lists what is
-installed). Limits: only the language packs you install are recognized —
-this project ships none; rotated or vertical text is not detected, since
+installed), if `ANKI_IO_IMAGE` is not a recognized image file extension, or
+if an existing `#+begin_io_masks` block exists but cannot be read as masks
+(a distinct refusal from there being no block at all). `emacs-anki-io-ocr-psm`
+defaults to `12`, "sparse text with OSD" — this needs `osd.traineddata`
+installed alongside your language pack, or tesseract itself fails at run
+time. Limits: only the language packs you install are recognized — this
+project ships none; rotated or vertical text is not detected, since
 tesseract's box output is axis-aligned only; a leader line or ruled line
 that tesseract misreads as a word is filtered by having no letter or digit
-in it, which also drops a genuinely symbol-only label if one exists.
+in it, which also drops a genuinely symbol-only label if one exists; the
+underlying `call-process` is synchronous, so a large image blocks Emacs for
+a couple of seconds rather than running in the background.
 
 Proposing masks with an LLM's judgment on top of OCR's boxes, so a mask can
 cover something OCR alone would miss, is designed
