@@ -123,11 +123,20 @@ an address outside loopback."
   :type '(choice (const :tag "No key" nil) string)
   :group 'emacs-anki-connect)
 
-(defcustom emacs-anki-connect-max-request-bytes (* 1024 1024)
+(defcustom emacs-anki-connect-max-request-bytes (* 32 1024 1024)
   "Largest request, headers and body together, the endpoint will accept.
 
 Anything larger is refused with 413 and the connection closed.  Without a
-limit a client can make the editor hold whatever it sends."
+limit a client can make the editor hold whatever it sends.
+
+32 MiB rather than a tighter bound: `storeMediaFile' carries its payload
+as base64, a third again as large as the bytes it encodes, and a
+dictionary extension's screenshot or short audio clip attachment can
+already be a few megabytes of PNG or audio before that overhead.  A
+one-MiB default (this option's original value) refused an ordinary
+screenshot with 413 before the request was even read far enough to know
+which action it was.  This is still a bound, not none: raise it further
+only for a caller that needs to attach something larger still."
   :type 'integer
   :group 'emacs-anki-connect)
 

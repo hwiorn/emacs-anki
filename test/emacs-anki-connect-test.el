@@ -464,6 +464,36 @@ that decides."
           (should (equal (alist-get 'data args) "aGVsbG8="))
           (should (equal (alist-get 'encoding args) "base64")))))))
 
+(ert-deftest emacs-anki-connect-test-default-request-limit-fits-a-screenshot ()
+  "The default request-size limit is raised well past a base64 screenshot.
+
+A screenshot Yomitan attaches through `storeMediaFile' arrives as base64,
+which is a third again as large as the PNG bytes it encodes; the old 1 MiB
+default refused an ordinary one with 413 before this endpoint ever saw the
+action name.  32 MiB is generous headroom above what a screenshot or a
+short audio clip needs, while still being a bound rather than none."
+  (should (>= (default-value 'emacs-anki-connect-max-request-bytes)
+              (* 32 1024 1024))))
+
+(ert-deftest emacs-anki-connect-test-store-media-file-accepts-a-multi-megabyte-screenshot ()
+  "A base64 payload past the old 1 MiB cap is no longer refused with 413."
+  (let* ((raw (make-string (* 2 1024 1024) ?a))
+         (encoded (base64-encode-string raw t))
+         args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (setq args a) '((filename . "shot.png")))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            `((action . "storeMediaFile") (version . 6)
+                              (params . ((filename . "shot.png")
+                                         (data . ,encoded))))))))
+          (should (equal (alist-get 'result reply) "shot.png"))
+          (should (equal (alist-get 'data args) encoded)))))))
+
 (ert-deftest emacs-anki-connect-test-store-media-file-refuses-path-traversal-unasked ()
   "A `../'-escaping filename is refused before the backend is ever asked."
   (let (asked)

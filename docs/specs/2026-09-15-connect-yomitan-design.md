@@ -150,14 +150,17 @@ plan's "known gaps" rather than silently matched.
 ## Security
 
 No change to `emacs-anki-connect--origin-allowed-p`,
-`emacs-anki-connect--key-configured-p`, the size/idle/connection limits, or
-where they are checked (`emacs-anki-connect--maybe-answer`, before any
-action's params are even parsed). Every new action reaches
+`emacs-anki-connect--key-configured-p`, the idle/connection limits, or
+where any of the limits are checked (`emacs-anki-connect--maybe-answer`,
+before any action's params are even parsed). Every new action reaches
 `emacs-anki-connect--serve` through the same `emacs-anki-connect--answer`
 → `--answer-body` → `--maybe-answer` path the four existing ones do, so it
 is gated by all of the above the same way, and by
 `emacs-anki-connect-max-request-bytes` in particular for `storeMediaFile`,
-whose base64 payload is the largest body any action here sends.
+whose base64 payload is the largest body any action here sends -- large
+enough, at an ordinary screenshot's size, that the option's original 1 MiB
+default refused one with 413; it was raised to 32 MiB for that reason (see
+review finding M3).
 `storeMediaFile`'s filename is rejected on path separators (`os.path
 .basename(name) != name`, already how `media_write_batch` and
 `media_export` guard filenames) and on an embedded NUL, before it reaches
