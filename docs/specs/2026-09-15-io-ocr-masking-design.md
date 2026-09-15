@@ -135,14 +135,15 @@ and nothing to invert.
 ## Image size
 
 `emacs-anki-io--image-dimensions` (in `emacs-anki-image-occlusion.el`,
-shared with the builtin/IOE exporters) reads a PNG's own IHDR chunk and,
-for a JPEG, its own SOF0/SOF2 marker directly — not a decoder's or
-`file`'s text summary. `file -b` on a JPEG typically prints a JFIF/EXIF
-density (e.g. "density 1x1") ahead of the real dimensions; reading it with
-a naive "first `NxN` in the text" regex reads the density as the size.
-Reading the SOF marker's own width/height bytes cannot be confused by that
-metadata. When nothing can determine the size, the function returns nil
-rather than a guessed fallback — a wrong guess (this function used to
+shared with the builtin/IOE exporters) asks a frame that can show images,
+and otherwise reads the file's own header, recognised by its signature
+rather than its name: PNG IHDR, JPEG SOF (fill bytes skipped), GIF, BMP
+(top-down included) and the three WebP forms. No program's text summary is
+consulted: `file -b` prints a JPEG's density before its size and a BMP's
+resolution (`3780 x 3780 px/m`) after it, so any "first" or "last `NxN`"
+rule reads the wrong pair for one of them — round three reproduced the
+"last" rule shrinking BMP masks about twelvefold. A zero size, a frame cut
+off, or a format without a reader gives nil rather than a guessed fallback — a wrong guess (this function used to
 return 800x600 unconditionally as a last resort) would silently clamp
 every OCR mask on the image to a size that has nothing to do with the real
 one; `emacs-anki-io-ocr--tsv-to-masks` does not clamp the margin step at

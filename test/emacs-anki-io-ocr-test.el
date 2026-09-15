@@ -412,10 +412,7 @@ reports the JFIF density (\"1x1\") as an NxN-shaped substring in its
 output, well before the real \"800x600\", so a naive first-match regex
 reads the density as the size and clamps every OCR mask on the image down
 to nothing while still reporting success.  `shell-command-to-string' is
-stubbed out here so this isolates the direct SOF-marker reader: a real
-`file' on this fixture would also produce the right answer once the
-fallback below takes the *last* NxN match instead of the first, and that
-alone must not be what makes this test pass."
+stubbed out so the size can only come from the marker."
   (let ((path (make-temp-file "emacs-anki-io-ocr-test-jpeg" nil ".jpg")))
     (unwind-protect
         (progn
@@ -437,6 +434,109 @@ other half of the C2 finding."
           (with-temp-file path (insert "not an image, just bytes"))
           (should (null (emacs-anki-io--image-dimensions path))))
       (delete-file path))))
+
+(defun emacs-anki-io-ocr-test--le (n bytes)
+  "Return N as BYTES little-endian bytes, two's complement when negative."
+  (let ((n (if (< n 0) (+ n (ash 1 (* 8 bytes))) n)))
+    (cl-loop for i below bytes collect (logand (ash n (* -8 i)) #xff))))
+
+(defun emacs-anki-io-ocr-test--dimensions-of (bytes extension)
+  "Return what `emacs-anki-io--image-dimensions' reads from BYTES.
+The file is named with EXTENSION.  Any shell command fails the test: the
+answer has to come from the file's own header, because `file -b' reports a
+BMP's resolution after its size and a JPEG's density before it."
+  (let ((path (make-temp-file "emacs-anki-io-dims" nil extension)))
+    (unwind-protect
+        (progn
+          (with-temp-file path
+            (set-buffer-multibyte nil)
+            (insert bytes))
+          (cl-letf (((symbol-function 'shell-command-to-string)
+                     (lambda (&rest args) (error "Shell called: %S" args))))
+            (emacs-anki-io--image-dimensions path)))
+      (delete-file path))))
+
+(defun emacs-anki-io-ocr-test--bmp-bytes (width height)
+  "Return a BMP file header and BITMAPINFOHEADER for WIDTH by HEIGHT."
+  (apply #'unibyte-string
+         (append (list ?B ?M) (emacs-anki-io-ocr-test--le 70 4) '(0 0 0 0)
+                 (emacs-anki-io-ocr-test--le 54 4) (emacs-anki-io-ocr-test--le 40 4)
+                 (emacs-anki-io-ocr-test--le width 4) (emacs-anki-io-ocr-test--le height 4)
+                 '(1 0 24 0) (make-list 24 0)
+                 ;; `file' prints this as `resolution 3780 x 3780 px/m'.
+                 )))
+
+(ert-deftest emacs-anki-io-ocr-test-bmp-dimensions-come-from-its-header ()
+  "A BMP's size is read from its header, bottom-up or top-down.
+`file -b' prints `321 x 123 x 24, ..., resolution 3780 x 3780 px/m', and
+taking its last NxN pair made every mask on a BMP about a twelfth of its
+size."
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (emacs-anki-io-ocr-test--bmp-bytes 321 123) ".bmp")
+                 '(321 . 123)))
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (emacs-anki-io-ocr-test--bmp-bytes 321 -123) ".bmp")
+                 '(321 . 123))))
+
+(ert-deftest emacs-anki-io-ocr-test-gif-and-webp-dimensions-come-from-their-headers ()
+  "GIF and the three WebP forms are read from their headers too."
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (apply #'unibyte-string
+                         (append (string-to-list "GIF89a")
+                                 (emacs-anki-io-ocr-test--le 640 2)
+                                 (emacs-anki-io-ocr-test--le 480 2) '(0 0 0)))
+                  ".gif")
+                 '(640 . 480)))
+  ;; VP8X: 24-bit width-1 and height-1.
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (apply #'unibyte-string
+                         (append (string-to-list "RIFF") '(30 0 0 0) (string-to-list "WEBPVP8X")
+                                 '(10 0 0 0) '(0 0 0 0)
+                                 (emacs-anki-io-ocr-test--le 1999 3)
+                                 (emacs-anki-io-ocr-test--le 899 3)))
+                  ".webp")
+                 '(2000 . 900)))
+  ;; VP8L: signature 0x2f, then 14-bit width-1 and height-1.
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (apply #'unibyte-string
+                         (append (string-to-list "RIFF") '(30 0 0 0) (string-to-list "WEBPVP8L")
+                                 '(10 0 0 0) '(#x2f)
+                                 (emacs-anki-io-ocr-test--le
+                                  (logior (1- 300) (ash (1- 200) 14)) 4)
+                                 (make-list 8 0)))
+                  ".webp")
+                 '(300 . 200)))
+  ;; VP8: frame tag, start code 9d 01 2a, then 14-bit width and height.
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (apply #'unibyte-string
+                         (append (string-to-list "RIFF") '(30 0 0 0) (string-to-list "WEBPVP8 ")
+                                 '(10 0 0 0) '(0 0 0) '(#x9d #x01 #x2a)
+                                 (emacs-anki-io-ocr-test--le 320 2)
+                                 (emacs-anki-io-ocr-test--le 240 2)))
+                  ".webp")
+                 '(320 . 240))))
+
+(ert-deftest emacs-anki-io-ocr-test-jpeg-fill-bytes-and-bad-frames ()
+  "Fill bytes before a marker are skipped; a zero or missing frame size is nil.
+
+T.81 B.1.1.2 lets any marker be preceded by 0xFF fill bytes.  Reading the
+second 0xFF as the marker took the segment length from the marker byte and
+lost the frame, and the size then came from `file''s density 1x1."
+  (let ((jpeg (emacs-anki-io-ocr-test--fake-jpeg-bytes 800 600)))
+    (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                    (concat (substring jpeg 0 20) (unibyte-string #xff #xff) (substring jpeg 20))
+                    ".jpg")
+                   '(800 . 600)))
+    (should (null (emacs-anki-io-ocr-test--dimensions-of
+                   (emacs-anki-io-ocr-test--fake-jpeg-bytes 2000 0) ".jpg")))
+    (should (null (emacs-anki-io-ocr-test--dimensions-of
+                   (concat (substring jpeg 0 20) (unibyte-string #xff #xd9)) ".jpg")))))
+
+(ert-deftest emacs-anki-io-ocr-test-a-format-no-header-reader-knows-is-nil ()
+  "An image this file cannot read the header of has no size, whatever its
+name; no shell summary is consulted."
+  (should (null (emacs-anki-io-ocr-test--dimensions-of "<svg width='10'/>" ".svg")))
+  (should (null (emacs-anki-io-ocr-test--dimensions-of "garbage" ".png"))))
 
 (ert-deftest emacs-anki-io-ocr-test-drops-zero-area-masks-and-warns ()
   "A wrong (or unknown, then guessed) image size clamps every box down to

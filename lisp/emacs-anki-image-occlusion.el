@@ -57,6 +57,9 @@ frame-start (SOF) marker is found."
               (cl-incf pos)
             (let ((marker (aref bytes (1+ pos))))
               (cond
+               ;; A fill byte: T.81 B.1.1.2 lets 0xFF repeat before a marker.
+               ((eq marker #xff)
+                (cl-incf pos))
                ;; Markers with no length field of their own.
                ((or (memq marker '(#xd8 #xd9 #x01))
                     (and (>= marker #xd0) (<= marker #xd7)))
@@ -67,88 +70,86 @@ frame-start (SOF) marker is found."
                 (let ((seg-len (+ (ash (aref bytes (+ pos 2)) 8) (aref bytes (+ pos 3)))))
                   (if (and (>= marker #xc0) (<= marker #xcf)
                            (not (memq marker '(#xc4 #xc8 #xcc))))
-                      (if (>= len (+ pos 9))
-                          (setq result
-                                (cons (+ (ash (aref bytes (+ pos 7)) 8) (aref bytes (+ pos 8)))
-                                      (+ (ash (aref bytes (+ pos 5)) 8) (aref bytes (+ pos 6)))))
-                        (setq pos len))
+                      (let ((width (and (>= len (+ pos 9))
+                                        (+ (ash (aref bytes (+ pos 7)) 8) (aref bytes (+ pos 8)))))
+                            (height (and (>= len (+ pos 9))
+                                         (+ (ash (aref bytes (+ pos 5)) 8) (aref bytes (+ pos 6))))))
+                        ;; A frame of zero size (height 0 defers it to a DNL
+                        ;; marker) or one cut off gives no size to scale by.
+                        (if (and width (> width 0) (> height 0))
+                            (setq result (cons width height))
+                          (setq pos len)))
                     (setq pos (+ pos 2 seg-len)))))))))
         result))))
 
-(defun emacs-anki-io--jpeg-dimensions (path)
-  "Return (WIDTH . HEIGHT) for the JPEG at PATH, or nil when it cannot be
-read as one."
-  (ignore-errors
-    (emacs-anki-io--jpeg-dimensions-from-bytes
-     (with-temp-buffer
-       (set-buffer-multibyte nil)
-       (insert-file-contents-literally path)
-       (buffer-string)))))
+(defun emacs-anki-io--uint (bytes offset count &optional big-endian)
+  "Return the COUNT-byte unsigned integer at OFFSET in BYTES, or nil."
+  (when (<= (+ offset count) (length bytes))
+    (let ((n 0))
+      (dotimes (i count n)
+        (setq n (logior n (ash (aref bytes (+ offset i))
+                               (* 8 (if big-endian (- count i 1) i)))))))))
+
+(defun emacs-anki-io--header-dimensions (bytes)
+  "Return (WIDTH . HEIGHT) read from the header of the image in BYTES, or nil.
+
+The format is recognised by its signature, not by the file's name: PNG, JPEG,
+GIF, BMP and WebP -- the formats an occlusion image may be.  Each size is the
+one its format defines; nothing is taken from a program's text summary,
+because those print other number pairs beside the size (`file -b' gives a
+JPEG's density before it and a BMP's resolution after it)."
+  (let ((size
+         (cond
+          ((string-prefix-p "\211PNG\r\n\032\n" bytes)
+           (let ((w (emacs-anki-io--uint bytes 16 4 t))
+                 (h (emacs-anki-io--uint bytes 20 4 t)))
+             (and w h (cons w h))))
+          ((string-prefix-p "\377\330" bytes)
+           (emacs-anki-io--jpeg-dimensions-from-bytes bytes))
+          ((string-prefix-p "GIF8" bytes)
+           (let ((w (emacs-anki-io--uint bytes 6 2))
+                 (h (emacs-anki-io--uint bytes 8 2)))
+             (and w h (cons w h))))
+          ((string-prefix-p "BM" bytes)
+           (let ((w (emacs-anki-io--uint bytes 18 4))
+                 (h (emacs-anki-io--uint bytes 22 4)))
+             ;; A negative height marks a top-down bitmap.
+             (and w h (cons w (abs (if (>= h #x80000000) (- h #x100000000) h))))))
+          ((and (string-prefix-p "RIFF" bytes) (>= (length bytes) 30)
+                (equal (substring bytes 8 12) "WEBP"))
+           (pcase (substring bytes 12 16)
+             ("VP8X" (cons (1+ (emacs-anki-io--uint bytes 24 3))
+                           (1+ (emacs-anki-io--uint bytes 27 3))))
+             ("VP8L" (let ((bits (emacs-anki-io--uint bytes 21 4)))
+                       (and (eq (aref bytes 20) #x2f) bits
+                            (cons (1+ (logand bits #x3fff))
+                                  (1+ (logand (ash bits -14) #x3fff))))))
+             ("VP8 " (and (equal (substring bytes 23 26) "\235\001\052")
+                          (cons (logand (emacs-anki-io--uint bytes 26 2) #x3fff)
+                                (logand (emacs-anki-io--uint bytes 28 2) #x3fff)))))))))
+    (and size (> (car size) 0) (> (cdr size) 0) size)))
 
 ;;; Image Dimensions
 
 (defun emacs-anki-io--image-dimensions (path)
-  "Get image dimensions (width . height) from file at PATH, or nil when no
-reader can determine it.
-Works in headless mode by reading file headers or using external tools.
-Never guesses a fixed size when every reader fails -- a caller that clamps
-or scales coordinates against a guessed size (this function used to return
-800x600 as a last resort) would silently clamp against the wrong image
-instead of visibly having no size to work with."
+  "Return the (WIDTH . HEIGHT) of the image at PATH, or nil when unknown.
+A frame that can show images measures it; otherwise the file's own header
+is read, see `emacs-anki-io--header-dimensions'.  Never guesses: a caller
+scaling or clamping against a guessed size places every mask wrongly
+without a sign that anything failed."
   (or
-   ;; Try Emacs image-size first.  In a GUI frame this decodes the image;
-   ;; in a batch/terminal Emacs with no display it reliably returns nil
-   ;; rather than erroring, so `ignore-errors' here is a backstop, not the
-   ;; normal path in that case.
+   ;; In a batch or terminal Emacs `image-size' returns nil or signals;
+   ;; either way the header is read instead.
    (ignore-errors
      (let ((size (image-size (create-image path nil nil) t)))
        (when (and size (> (car size) 0) (> (cdr size) 0))
          size)))
-   ;; Try reading PNG header (bytes 16-23 of IHDR chunk)
-   (when (string-match-p "\\.png\\'" (downcase path))
-     (ignore-errors
-       (with-temp-buffer
-         (set-buffer-multibyte nil)
-         (insert-file-contents-literally path nil 0 32)
-         (when (>= (buffer-size) 24)
-           (let ((w (+ (ash (char-after 17) 24)
-                       (ash (char-after 18) 16)
-                       (ash (char-after 19) 8)
-                       (char-after 20)))
-                 (h (+ (ash (char-after 21) 24)
-                       (ash (char-after 22) 16)
-                       (ash (char-after 23) 8)
-                       (char-after 24))))
-             (when (and (> w 0) (> h 0) (< w 100000) (< h 100000))
-               (cons w h)))))))
-   ;; Try reading a JPEG's own SOF marker directly -- see
-   ;; `emacs-anki-io--jpeg-dimensions-from-bytes' for why this exists
-   ;; instead of relying on the `file' fallback below for JPEGs.
-   (when (string-match-p "\\.jpe?g\\'" (downcase path))
-     (emacs-anki-io--jpeg-dimensions path))
-   ;; Try `file` command as fallback, for formats not handled above.  Takes
-   ;; the *last* NxN-shaped match in the output rather than the first: a
-   ;; decoder's text summary often lists a density or aspect-ratio pair
-   ;; ahead of the real dimensions (e.g. ImageMagick-less environments'
-   ;; `file' on a JPEG prints "density 1x1, ..., precision 8, 800x600, ...").
    (ignore-errors
-     (let ((output (shell-command-to-string
-                    (format "file -b %s" (shell-quote-argument path))))
-           (last-match nil))
-       (save-match-data
-         (let ((start 0))
-           (while (string-match "\\([0-9]+\\) *x *\\([0-9]+\\)" output start)
-             (setq last-match (cons (string-to-number (match-string 1 output))
-                                     (string-to-number (match-string 2 output))))
-             (setq start (match-end 0)))))
-       last-match))
-   ;; Try `identify` (ImageMagick)
-   (ignore-errors
-     (let ((output (shell-command-to-string
-                    (format "identify -format '%%wx%%h' %s" (shell-quote-argument path)))))
-       (when (string-match "\\([0-9]+\\)x\\([0-9]+\\)" output)
-         (cons (string-to-number (match-string 1 output))
-               (string-to-number (match-string 2 output))))))))
+     (emacs-anki-io--header-dimensions
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally path)
+        (buffer-string))))))
 
 ;;; UUID Generation
 
