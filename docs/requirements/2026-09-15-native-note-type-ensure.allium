@@ -9,6 +9,9 @@ entity NativeNoteType refuses-a-schema-change: the spec names a field or templat
 entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → the answer carries name, created, updated, fieldCount and templateCount
 entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
 entity NativeNoteType an-explicit-empty-name-falls-back-like-an-absent-one: the spec's name key is present but an empty string, and noteType or notetype names the note type instead → the fallback key is used, exactly as if name were absent, the way Python's or treats "" as falsy
+entity NativeNoteType refuses-a-fields-value-that-is-not-a-list: the spec's fields key is a JSON string rather than an array → refused with the same "requires non-empty 'fields' list" message an absent or empty fields list gets, not silently exploded into one field per character
+entity NativeNoteType drops-a-falsy-fields-item-like-python-or: the spec's fields list has an item that is 0, false or null → it contributes nothing, the same as an absent or empty-string item, not a field literally named for that value
+entity NativeNoteType skips-a-templates-row-that-is-not-an-object: the spec's templates list has a row that is not itself an object (a bare string, say) → that row is skipped, the rest of the spec still creates or updates the note type, and nothing crashes
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
 entity NativeNote reads-the-note-type-spec-from-any-of-the-bridges-keys: note_create's spec arrives under spec, noteTypeSpec, notetypeSpec or note_type_spec, and the spec itself names its note type under name, noteType or notetype, with no explicit top-level noteType/notetype/model → the note type the spec names is created or found and the note is made in it, not whatever note type happened to be current
 entity NativeNote falls-back-to-the-notetype-ensure-just-ran-not-the-specs-raw-name: note_create resolves an implicit notetype name from its spec, with no explicit top-level name → it uses the fixed name note_type_ensure would answer for that spec (quote-stripped, NFC'd, trimmed), not the spec's own, unfixed name
@@ -248,3 +251,26 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   refused here as if the name were genuinely missing, instead of using
 #   the fallback.  Fixed by resolving the name through the existing
 #   `--py-or' (already used for `type'), not plain `or'.
+# ✓ refuses-a-fields-value-that-is-not-a-list,
+#   drops-a-falsy-fields-item-like-python-or,
+#   skips-a-templates-row-that-is-not-an-object  notetype-test
+#   a-fields-value-that-is-a-string-is-refused,
+#   a-falsy-field-item-is-dropped-like-python-or,
+#   a-non-alist-template-row-is-skipped-not-a-crash; MINOR-3.  Three input
+#   shapes `--parse-spec'/`--raw-templates' trusted without checking, all
+#   measured against the bridge's own `note_type_ensure' directly: (1) a
+#   `fields' value that is a JSON string, not a list -- the bridge refuses
+#   (`isinstance(raw_fields, list)'), this backend's `append', which also
+#   accepts a string as a sequence, silently exploded it into one field per
+#   character code (`"ab"' became fields `97'/`98'); (2) a fields-list item
+#   that is falsy under Python `or' (`0', `false', `null') -- the bridge's
+#   `str(raw_field or "").strip()' drops it, this backend's plain Lisp `or'
+#   (only `nil' is falsy there) kept `0' as a field literally named `0';
+#   (3) a `templates' row that is not an object at all -- the bridge's own
+#   `isinstance(row, dict)' guard skips it with `continue', this backend's
+#   `alist-get' on a non-list row signalled `wrong-type-argument', crashing
+#   the whole call instead of skipping the one bad row.  Fixed by checking
+#   `fields' is a vector or list before treating it as one, reading each
+#   raw field item through the existing `--truthy-p', and skipping a
+#   templates row unless it is a cons (so `alist-get' is only ever called
+#   on something list-shaped).

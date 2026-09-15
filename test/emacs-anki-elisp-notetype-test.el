@@ -411,6 +411,56 @@ exception: two cards may share it even with an identical `qfmt'."
       (should (<= (- (expt 2 63)) (alist-get 'id field) (1- (expt 2 63))))
       (should (<= (- (expt 2 63)) (alist-get 'id template) (1- (expt 2 63)))))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-fields-value-that-is-a-string-is-refused ()
+  "MINOR-3 (review round 3). Measured against the bridge's own
+`note_type_ensure': `raw_fields = spec.get(\"fields\")' is refused with
+\"note type spec requires non-empty 'fields' list\" unless it `isinstance(...,
+list)' -- a JSON *string* value, such as `\"Front\"' instead of `[\"Front\"]',
+is not a list and is refused with that same message.  `append', which
+`--parse-spec' used to normalize a vector or list of fields into a list,
+also accepts a string as a sequence and silently explodes it into a list of
+character codes -- `\"ab\"' became two fields literally named `97' and `98',
+not refused."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((err (should-error (emacs-anki-elisp-notetype-ensure
+                              db '((name . "NT F8") (fields . "Front")))
+                             :type 'user-error)))
+      (should (string-search "non-empty" (error-message-string err)))
+      (should (string-search "fields" (error-message-string err))))
+    (should-not (emacs-anki-elisp-notetype-test--model db "NT F8"))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-falsy-field-item-is-dropped-like-python-or ()
+  "MINOR-3 (review round 3). The bridge's field loop builds each field name
+with `field_name = str(raw_field or \"\").strip()' -- Python `or', under
+which `0' is falsy, so a fields list item of `0' contributes nothing, the
+same as `None' or `\"\"' already do, rather than becoming a field literally
+named `0'."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "NT F6") (fields . [0 nil "" "Front" "Back"]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT F6")))
+      (should (equal (plist-get answer :field-count) 2))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     '("Front" "Back"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-non-alist-template-row-is-skipped-not-a-crash ()
+  "MINOR-3 (review round 3). Measured against the bridge's own
+`note_type_ensure': a `templates' row that is not a JSON object (a bare
+string, say) fails its own `isinstance(row, dict)' guard and is skipped
+with `continue', not refused -- the rest of the spec still creates the note
+type.  `--raw-templates' called `alist-get' directly on every row, which
+signals `wrong-type-argument' for anything that is not a list at all,
+crashing instead of skipping."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "NT T9") (fields . ["Front" "Back"])
+                         (templates . ["junk" ((name . "Card 1") (qfmt . "{{Front}}")
+                                               (afmt . "{{Back}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT T9")))
+      (should (plist-get answer :created))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (alist-get 'name (car (alist-get 'tmpls model))) "Card 1")))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-validates-the-spec-as-the-bridge-does ()
   (emacs-anki-elisp-notetype-test--with db
     (should-error (emacs-anki-elisp-notetype-ensure db '((fields . ["A"]))) :type 'user-error)

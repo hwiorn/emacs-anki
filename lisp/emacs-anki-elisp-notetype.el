@@ -173,8 +173,12 @@ collide after Anki's own fixup, such as `Front' and `Front:', are not the
 same raw string and both survive to be fixed and uniquified by Anki.
 
 Trimmed with the bridge's own Python whitespace set, not Anki's Rust one;
-see `emacs-anki-elisp-notetype--python-whitespace'."
-  (let ((stripped (emacs-anki-elisp-notetype--python-trim (format "%s" (or raw "")))))
+see `emacs-anki-elisp-notetype--python-whitespace'.  RAW itself is read the
+way Python `or' reads it -- `0', `0.0', `:false'/`:json-false' and `nil'
+all give \"\", the same as an absent item, rather than becoming a field
+literally named `0'; see `emacs-anki-elisp-notetype--truthy-p'."
+  (let ((stripped (emacs-anki-elisp-notetype--python-trim
+                   (format "%s" (if (emacs-anki-elisp-notetype--truthy-p raw) raw "")))))
     (unless (string-empty-p stripped) stripped)))
 
 (defun emacs-anki-elisp-notetype--raw-templates (rows update-templates)
@@ -188,24 +192,28 @@ dict and, only when UPDATE-TEMPLATES is non-nil, overwrites the first row's
 to an existing note type's template takes).  With UPDATE-TEMPLATES nil the
 first occurrence's text survives untouched.  A row whose name strips to
 nothing is skipped, as the bridge's own `if not name: continue' skips it.
+A row that is not an object at all (a bare string, say) is skipped too, the
+way the bridge's own `if not isinstance(row, dict): continue' skips it --
+not a crash, which `alist-get' on anything but a proper alist would be.
 
 Trimmed with the bridge's own Python whitespace set, not Anki's Rust one;
 see `emacs-anki-elisp-notetype--python-whitespace'."
   (let ((table (make-hash-table :test 'equal)) (order nil))
     (dolist (row rows)
-      (let ((raw-name (emacs-anki-elisp-notetype--python-trim
-                       (format "%s" (or (alist-get 'name row) "")))))
-        (unless (string-empty-p raw-name)
-          (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
-                (afmt (format "%s" (or (alist-get 'afmt row) "")))
-                (existing (gethash raw-name table)))
-            (if existing
-                (when update-templates
-                  (setcar (cdr existing) qfmt)
-                  (setcar (cddr existing) afmt))
-              (let ((entry (list raw-name qfmt afmt)))
-                (puthash raw-name entry table)
-                (push entry order)))))))
+      (when (consp row)
+        (let ((raw-name (emacs-anki-elisp-notetype--python-trim
+                         (format "%s" (or (alist-get 'name row) "")))))
+          (unless (string-empty-p raw-name)
+            (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
+                  (afmt (format "%s" (or (alist-get 'afmt row) "")))
+                  (existing (gethash raw-name table)))
+              (if existing
+                  (when update-templates
+                    (setcar (cdr existing) qfmt)
+                    (setcar (cddr existing) afmt))
+                (let ((entry (list raw-name qfmt afmt)))
+                  (puthash raw-name entry table)
+                  (push entry order))))))))
     (nreverse order)))
 
 (defun emacs-anki-elisp-notetype--parse-spec (spec update-templates)
@@ -221,9 +229,17 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
                 (emacs-anki-elisp-notetype--py-or
                  (alist-get 'name spec) (alist-get 'noteType spec)
                  (alist-get 'notetype spec))))
+         ;; The bridge refuses unless `isinstance(raw_fields, list)' -- a
+         ;; JSON string such as `"Front"' is not a list there, and must not
+         ;; be one here either: `append' also accepts a string as a
+         ;; sequence and silently explodes it into a list of character
+         ;; codes.  Neither a vector nor a proper list is a string, so
+         ;; checking both covers whichever shape a JSON array parses to.
+         (fields-value (alist-get 'fields spec))
          (raw-fields (seq-uniq
                       (delq nil (mapcar #'emacs-anki-elisp-notetype--raw-field-name
-                                        (append (alist-get 'fields spec) nil)))
+                                        (and (or (vectorp fields-value) (listp fields-value))
+                                             (append fields-value nil))))
                       #'equal))
          ;; The bridge's field loop keeps a Python `set' of raw names
          ;; already added and skips a byte-for-byte repeat before it ever
