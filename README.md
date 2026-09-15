@@ -395,13 +395,34 @@ default) bounds how many actions one `multi` request may name, since Emacs
 is single-threaded and would otherwise block on running an unbounded number
 of them; a `multi` naming another `multi` among its own actions is refused
 outright, since that cap otherwise checks each nesting level independently
-and never sees the true total. Every connection's action runs one at a
+and never sees the true total. `emacs-anki-connect-cards-info-max-ids` (200
+default) separately bounds one `cardsInfo` call's own `cards` array, since
+each id named is one backend RPC that renders both sides' HTML; and
+`emacs-anki-connect-multi-max-elements` (2000 default) bounds the total
+cost `multi`'s own actions would use if they ran (a `cardsInfo`/`addNotes`
+action costs its own array's length, everything else costs 1) — neither
+the action-count cap nor the per-`cardsInfo`-call cap alone stops many
+actions each just under its own limit from adding up to tens of thousands
+of backend calls in one request. Every connection's action runs one at a
 time, across the whole endpoint — a second connection's request completing
 while an earlier one is still being answered is queued rather than run
 immediately, up to `emacs-anki-connect-max-queued-requests` (64 default,
 503 past it) — so two callers racing an identical `addNote` or `addNotes`
-cannot both see no duplicate yet and both write one. It is never started
-automatically — `M-x emacs-anki-connect-stop` stops it.
+cannot both see no duplicate yet and both write one. A connection that
+hangs up while its request is still waiting its turn in that queue has its
+entry dropped immediately, rather than held until the drain reaches and
+skips it. It is never started automatically — `M-x emacs-anki-connect-stop`
+stops it.
+
+The Python bridge process (`scripts/emacs_anki_bridge.py`) guarantees that
+the only thing it ever writes to the stream `emacs-anki-start` reads as its
+JSON-lines reply protocol is its own serialized reply, one line per
+request — even when the process that spawns it merges the bridge's stderr
+into the same stream (as happens today, since that `make-process` call
+carries no `:stderr`): the bridge detects that at startup and severs its
+own stderr from it, so a value that reaches an exception message verbatim
+(an unknown `modelName`, say) can never forge a reply to a different,
+concurrently in-flight request by embedding what looks like one.
 
 The bridge's own collection language is always English, independent of the
 host process's locale (`LANG`/`LC_ALL`), since every RPC and every caller of
