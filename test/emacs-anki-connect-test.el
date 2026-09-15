@@ -1131,6 +1131,131 @@ in `scripts/emacs_anki_bridge.py', unchanged here on purpose."
         (should (equal (alist-get 'result reply) 6))
         (should (eq (alist-get 'error reply) :null))))))
 
+;;; Round 3 mutation-testing survivors (MINOR-5)
+
+(ert-deftest emacs-anki-connect-test-reset-idle-timer-closes-synchronously-past-the-cap ()
+  "Once the absolute cap has already elapsed, `emacs-anki-connect--reset-
+idle-timer' closes PROC synchronously, inside the call itself, rather than
+merely scheduling a same-moment timer to do so later.
+
+Round 3 review, mutation testing: replacing the `(if (<= remaining 0)
+(emacs-anki-connect--close proc) ...)' branch with `(if nil ...)' survived
+every existing test, because nothing had pinned that this closes PROC
+*before this function returns* rather than via whatever the `else' branch
+would schedule instead (a `run-at-time' for a non-positive delay is not
+observably the same thing within a single call)."
+  (emacs-anki-connect-test--with-shim
+    (let ((client (make-network-process
+                   :name "emacs-anki-connect-test-sync-cap-client"
+                   :host "127.0.0.1" :service port :family 'ipv4
+                   :coding 'binary :noquery t)))
+      (unwind-protect
+          (progn
+            (process-send-string client "POST / HTTP/1.1\r\n")
+            (let ((deadline (+ (float-time) 3.0)))
+              (while (and (null emacs-anki-connect--connections)
+                          (< (float-time) deadline))
+                (accept-process-output nil 0.05)))
+            (let ((srv (car emacs-anki-connect--connections)))
+              (should srv)
+              (process-put srv 'emacs-anki-connect-started (- (float-time) 100000))
+              (emacs-anki-connect--reset-idle-timer srv)
+              (should-not (process-live-p srv))))
+        (when (process-live-p client) (delete-process client))))))
+
+(ert-deftest emacs-anki-connect-test-idle-timer-delay-is-clamped-by-the-remaining-cap ()
+  "The idle timer's own delay is bounded by how much of the absolute cap is
+left, not by the (far longer) idle window alone.
+
+Round 3 review, mutation testing: removing the `(min emacs-anki-connect-
+idle-seconds remaining)' clamp -- scheduling `emacs-anki-connect-idle-
+seconds' unconditionally instead -- survived every existing test, because
+none of them left a connection quiet (no further bytes ever arriving)
+with the cap's remaining time smaller than the idle window: a connection
+that keeps sending recomputes `remaining' fresh on every byte regardless
+of this clamp, so only a connection that goes quiet right after registers
+the difference."
+  (let ((emacs-anki-connect-idle-seconds 3.0)
+        (emacs-anki-connect-max-header-seconds 0.4))
+    (emacs-anki-connect-test--with-shim
+      (let ((client (make-network-process
+                     :name "emacs-anki-connect-test-clamp-client"
+                     :host "127.0.0.1" :service port :family 'ipv4
+                     :coding 'binary :noquery t))
+            (started (float-time)))
+        (unwind-protect
+            (progn
+              ;; One byte, then silence: the only timer left governing this
+              ;; connection's eventual close is the one scheduled right
+              ;; here, at accept -- nothing further ever resets it.
+              (process-send-string client "P")
+              ;; Wait for the connection to actually register first: an
+              ;; immediately-empty `emacs-anki-connect--connections' below
+              ;; would otherwise pass vacuously, having never observed a
+              ;; live connection at all, rather than having watched one
+              ;; close.
+              (let ((deadline (+ (float-time) 2.0)))
+                (while (and (null emacs-anki-connect--connections)
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should emacs-anki-connect--connections)
+              (let ((deadline (+ (float-time) 1.5)))
+                (while (and emacs-anki-connect--connections
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should-not emacs-anki-connect--connections)
+              ;; Well under the 3.0s idle window, close to the 0.4s cap.
+              (should (< (- (float-time) started) 1.2)))
+          (when (process-live-p client) (delete-process client)))))))
+
+(ert-deftest emacs-anki-connect-test-find-header-end-resumes-from-the-cached-position ()
+  "`emacs-anki-connect--find-header-end' resumes searching from where an
+earlier call left off, rather than rescanning the whole buffer every time.
+
+Round 3 review, mutation testing: replacing the resume position
+(`(- (or (process-get proc \\='emacs-anki-connect-search-from) (point-min))
+3)') with a plain `(point-min)' answers the identical eventual result for
+every existing test -- both find the same terminator, just after doing
+different amounts of work -- so nothing there catches it. Pinned directly
+here instead of by timing: a terminator placed *before* the cached resume
+point is not found, because a genuinely resumed scan starts past it; a
+mutant that always rescanned from the buffer's start would find it
+anyway."
+  (let ((buffer (generate-new-buffer " *emacs-anki-connect-test-header-buf*"))
+        (proc (start-process "emacs-anki-connect-test-dummy" nil "true")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (set-buffer-multibyte nil)
+            (insert "\r\n\r\n" (make-string 40 ?x)))
+          ;; As if an earlier call had already scanned all the way to the
+          ;; end of the buffer and found nothing there yet (the terminator
+          ;; had not arrived when that call ran).
+          (process-put proc 'emacs-anki-connect-search-from
+                       (with-current-buffer buffer (point-max)))
+          (should-not (emacs-anki-connect--find-header-end proc buffer)))
+      (when (process-live-p proc) (delete-process proc))
+      (kill-buffer buffer))))
+
+(ert-deftest emacs-anki-connect-test-normalize-note-fields-drops-unmatched-field-names ()
+  "A field name with no case-insensitive match on the note type's real field
+names is dropped entirely, not kept under its own original spelling.
+
+Round 3 review, mutation testing: replacing `(when match (cons match (cdr
+field)))' with `(cons (or match (car field)) (cdr field))' -- keeping an
+unmatched field instead of dropping it -- survived every existing test,
+because none of them asserted on the *absence* of an unmatched name from
+the result, only on a matched one's presence. Mirrors AnkiConnect's own
+`createNote' field loop, which does the identical silent drop."
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (should (equal api "note_type_fields"))
+               ["Front" "Back"])))
+    (let ((result (emacs-anki-connect--normalize-note-fields
+                   "Basic" '(("Front" . "f") ("Nonexistent" . "n")))))
+      (should (equal result '(("Front" . "f"))))
+      (should-not (assoc "Nonexistent" result)))))
+
 ;;; answers-once-under-reentrant-input
 
 (defconst emacs-anki-connect-test--add-note-document
