@@ -85,10 +85,9 @@ frame-start (SOF) marker is found."
 (defun emacs-anki-io--uint (bytes offset count &optional big-endian)
   "Return the COUNT-byte unsigned integer at OFFSET in BYTES, or nil."
   (when (<= (+ offset count) (length bytes))
-    (let ((n 0))
-      (dotimes (i count n)
-        (setq n (logior n (ash (aref bytes (+ offset i))
-                               (* 8 (if big-endian (- count i 1) i)))))))))
+    (cl-loop for i below count
+             sum (ash (aref bytes (+ offset i))
+                      (* 8 (if big-endian (- count i 1) i))))))
 
 (defun emacs-anki-io--header-dimensions (bytes)
   "Return (WIDTH . HEIGHT) read from the header of the image in BYTES, or nil.
@@ -567,8 +566,7 @@ Coordinates are normalized to 0.0-1.0 relative to IMG-WIDTH/IMG-HEIGHT."
     (mapconcat
      (lambda (mask)
        (cl-incf ordinal)
-       (let* ((type (plist-get mask :type))
-              (bounds (emacs-anki-io--mask-bounding-box mask))
+       (let* ((bounds (emacs-anki-io--mask-bounding-box mask))
               (left (if bounds (/ (float (nth 0 bounds)) w) 0))
               (top (if bounds (/ (float (nth 1 bounds)) h) 0))
               (mw (if bounds (/ (float (- (nth 2 bounds) (nth 0 bounds))) w) 0))
@@ -681,7 +679,7 @@ oa mode: question=target only, answer=none."
        (= idx target-idx)))
     (_ t)))
 
-(defun emacs-anki-io--mask-fill-for (mode idx target-idx is-back)
+(defun emacs-anki-io--mask-fill-for (_mode idx target-idx is-back)
   "Return fill color for mask IDX.
 Target mask on question side = red, everything else = yellow."
   (if (and (not is-back) (= idx target-idx))
