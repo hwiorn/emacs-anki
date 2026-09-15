@@ -193,6 +193,37 @@ object with a `result' of `null' and an `error' string, not a bare string."
           (should (string-search "guiBrowse" (alist-get 'error reply)))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-non-integer-version-refused-before-running-the-action ()
+  "A `version' that is not an integer is refused before any action runs.
+
+MINOR-1: `emacs-anki-connect--envelope-p's `(> version 4)' comparison
+signals `wrong-type-argument' for a non-number `version', but that check
+only ran after `emacs-anki-connect--serve' had already run the action --
+a write already took effect by the time the malformed request was
+reported as invalid.  AnkiConnect's own request schema types `version'
+as an integer and validates the whole request before its handler (which
+performs the write) ever runs."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _)
+                 (push api asked)
+                 (pcase api
+                   ("notes_can_add" (list '((canAdd . t) (error . nil))))
+                   ("note_create" '((noteId . 1) (deckId . 1)))
+                   (_ nil)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (concat "{\"action\":\"addNote\",\"version\":\"6\","
+                                   "\"params\":{\"note\":"
+                                   "{\"deckName\":\"Default\",\"modelName\":\"Basic\","
+                                   "\"fields\":{\"Front\":\"x\",\"Back\":\"y\"}}}}"))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (string-search "version" (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-find-notes-folds-cards-onto-notes ()
   "`findNotes' carries the query to the backend and answers note ids once."
   (let (queries)

@@ -651,6 +651,23 @@ A refusal's own shape never depends on this: `format_exception_reply'
 always answers the enveloped form, so only a success reply consults it."
   (> (alist-get 'version request 4) 4))
 
+(defun emacs-anki-connect--invalid-version-p (request)
+  "Return non-nil when REQUEST names a `version' that is not an integer.
+
+AnkiConnect's own request schema (plugin/web.py's `request_schema')
+types `version' as `integer' when present -- not required, so a request
+naming none is fine -- and `jsonschema.validate' refuses the whole
+request before its own handler, which performs the write, ever runs
+when that type does not match.  Checked here for the same reason and at
+the same point, before `emacs-anki-connect--serve' runs anything: the
+`(> (alist-get \\='version request 4) 4)' comparison inside
+`emacs-anki-connect--envelope-p' would otherwise signal
+`wrong-type-argument' for a non-number `version' too, but only after the
+action already ran, so a malformed request could still write to the
+collection and be reported as invalid only afterward."
+  (let ((version (alist-get 'version request)))
+    (and (not (null version)) (not (integerp version)))))
+
 (defun emacs-anki-connect--key-mismatch-p (request)
   "Return non-nil when REQUEST's `key' does not satisfy what is configured.
 
@@ -689,6 +706,8 @@ it -- see `emacs-anki-connect--envelope-p' -- and is the bare result
 otherwise."
   (condition-case err
       (progn
+        (when (emacs-anki-connect--invalid-version-p request)
+          (error "version must be an integer"))
         (when (emacs-anki-connect--key-mismatch-p request)
           ;; AnkiConnect's own wording, so a client that recognises it can
           ;; tell the user what to configure.
