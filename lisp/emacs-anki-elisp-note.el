@@ -3,7 +3,9 @@
 
 ;;; Commentary:
 ;; Contract: docs/requirements/2026-09-14-note-editing.allium
+;;           docs/requirements/2026-09-14-note-creation.allium
 ;; Spec:     docs/research/2026-09-14-editing-a-note.md
+;;           docs/research/2026-09-14-creating-and-deleting-notes.md
 ;;
 ;; What a note stores besides its fields: the text it is sorted and
 ;; de-duplicated by, and the cards its contents call for.  Both are derived,
@@ -15,6 +17,7 @@
 
 (require 'cl-lib)
 (require 'emacs-anki-elisp-db)
+(require 'emacs-anki-elisp-guid)
 (require 'emacs-anki-elisp-html)
 (require 'seq)
 (require 'ucs-normalize)
@@ -337,6 +340,19 @@ stay together in the new queue instead of scattering through it."
     (emacs-anki-elisp-db-set-col-json db "conf" updated)
     position))
 
+(defun emacs-anki-elisp-note--insert-card (db note-id deck ordinal now position)
+  "Write a new card of note NOTE-ID at ORDINAL in DECK of DB, and return its id.
+
+A new card as Anki writes one, measured: nothing scheduled, unsent, placed at
+new-card POSITION, and `data' the string `{}' rather than empty."
+  (let ((id (emacs-anki-elisp-db-free-id db "cards" (* 1000 now))))
+    (sqlite-execute
+     (emacs-anki-elisp-db-handle db)
+     "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (?,?,?,?,?,?,0,0,?,0,0,0,0,0,0,0,0,'{}')"
+     (list id note-id deck ordinal now emacs-anki-elisp-note--unsent position))
+    id))
+
 (defun emacs-anki-elisp-note--generate (db note-id model fields now)
   "Create the cards note NOTE-ID in DB should have and does not.
 
@@ -376,12 +392,7 @@ from cards where nid = ? order by ord" (list note-id)))
                 (if (and sibling (eql (nth 3 sibling) 0))
                     (if filtered (nth 5 sibling) (nth 2 sibling))
                   (emacs-anki-elisp-note--next-position db))))
-        (sqlite-execute
-         handle
-         "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
-reps,lapses,left,odue,odid,flags,data) values (?,?,?,?,?,?,0,0,?,0,0,0,0,0,0,0,0,'{}')"
-         (list (emacs-anki-elisp-db-free-id db "cards" (* 1000 now))
-               note-id deck ordinal now emacs-anki-elisp-note--unsent position))
+        (emacs-anki-elisp-note--insert-card db note-id deck ordinal now position)
         (setq made (1+ made))))))
 
 (defun emacs-anki-elisp-note-update (db note-id &rest options)
@@ -442,6 +453,229 @@ usn = ? where id = ?"
                           db note-id model fields now)))
                (emacs-anki-elisp-db-touch db)
                (list :fields (length fields) :cards-created made)))))))))
+
+
+;;; Creating
+
+(defun emacs-anki-elisp-note--notetype (db name)
+  "Return the notetype of DB called NAME, or the current one when NAME is nil.
+
+The current one is the notetype `conf.curModel' names, as the bridge's
+`models.current()' uses.  A name that matches nothing is refused by name
+rather than replaced by the current notetype: the caller's fields were
+written for the type it asked for."
+  (let ((models (mapcar #'cdr (emacs-anki-elisp-db-models db))))
+    (if (and name (not (string-empty-p (string-trim (format "%s" name)))))
+        (or (seq-find (lambda (model)
+                        (equal (alist-get 'name model) (string-trim (format "%s" name))))
+                      models)
+            (user-error "No note type called %s in this collection" name))
+      (or (emacs-anki-elisp-db-model
+           db (alist-get 'curModel (emacs-anki-elisp-db-config db)))
+          (car models)
+          (user-error "This collection has no note types")))))
+
+(defun emacs-anki-elisp-note--deck-name (name known)
+  "Return deck NAME spelled as Anki stores it, given KNOWN deck names.
+
+Measured against Anki 26.08.1: composed to NFC, control characters removed,
+each `::' step trimmed, an empty step filled with `blank', and as much of the
+path as an existing deck already spells keeping that spelling --
+` Spaced :: Out ' is `Spaced::Out', `a::::b' is `a::blank::b' and
+`parent::New' beside `Parent' is `Parent::New'.  The same path rule tags
+follow, so it is the same function."
+  (let* ((cleaned (replace-regexp-in-string
+                   emacs-anki-elisp-note--tag-strip ""
+                   (ucs-normalize-NFC-string (format "%s" name))))
+         (steps (mapcar #'string-trim (split-string cleaned "::"))))
+    (emacs-anki-elisp-note--canonical-tag
+     (emacs-anki-elisp-note--tag-blanks (string-join steps "::"))
+     known)))
+
+(defun emacs-anki-elisp-note--deck-row (id name now)
+  "Return a new normal deck ID called NAME, in the shape schema 11 stores.
+Every key and value was read back from a deck Anki 26.08.1 created."
+  `((browserCollapsed . t) (collapsed . t) (conf . 1) (desc . "")
+    (desiredRetention . :null) (dyn . 0) (extendNew . 0) (extendRev . 0)
+    (id . ,id) (lrnToday . [0 0]) (mod . ,now) (name . ,name)
+    (newLimit . :null) (newLimitToday . :null) (newToday . [0 0])
+    (revToday . [0 0]) (reviewLimit . :null) (reviewLimitToday . :null)
+    (timeToday . [0 0]) (usn . ,emacs-anki-elisp-note--unsent)))
+
+(defun emacs-anki-elisp-note--deck-by-name (db name now)
+  "Return the id of DB's deck called NAME, creating it and its parents.
+
+Measured: a name that does not exist is created, and so is every missing
+ancestor, parent first; lookup ignores case.  Creating a deck the caller did
+not obviously ask for is what the other backend does, and the two have to
+answer one call the same way."
+  (let* ((decks (emacs-anki-elisp-db--col-json db "decks" 'array))
+         (known (mapcar (lambda (entry) (alist-get 'name (cdr entry))) decks))
+         (full (emacs-anki-elisp-note--deck-name name known))
+         (steps (split-string full "::"))
+         (found nil)
+         (changed nil))
+    (when (string-empty-p (string-trim (format "%s" name)))
+      (user-error "note_create needs a deck id or a deck name"))
+    (dotimes (depth (length steps))
+      (let* ((path (string-join (seq-take steps (1+ depth)) "::"))
+             ;; `full' already carries every existing ancestor's spelling, so
+             ;; matching ignoring case here would only restate that.
+             (entry (seq-find (lambda (entry)
+                                (equal (alist-get 'name (cdr entry)) path))
+                              decks)))
+        (if entry
+            (setq found (alist-get 'id (cdr entry)))
+          (let ((id (* 1000 now)))
+            (while (assq (intern (number-to-string id)) decks)
+              (setq id (1+ id)))
+            (setq decks (append decks
+                                (list (cons (intern (number-to-string id))
+                                            (emacs-anki-elisp-note--deck-row
+                                             id path now))))
+                  found id
+                  changed t)))))
+    (when changed
+      (emacs-anki-elisp-db-set-col-json db "decks" decks))
+    found))
+
+(defun emacs-anki-elisp-note--deck (db deck-id deck-name now)
+  "Return the deck a new note goes in: DECK-ID if given, else DECK-NAME."
+  (cond
+   (deck-id
+    (unless (and (integerp deck-id) (> deck-id 0))
+      (user-error "Deck id must be a positive integer, not %S" deck-id))
+    (unless (emacs-anki-elisp-db-deck db deck-id)
+      (user-error "No deck %s in this collection" deck-id))
+    deck-id)
+   (deck-name (emacs-anki-elisp-note--deck-by-name db deck-name now))
+   (t (user-error "note_create needs a deck id or a deck name"))))
+
+(defun emacs-anki-elisp-note--build-fields (names given)
+  "Return the fields of a new note with NAMES, filled from GIVEN.
+
+Every unknown name is refused in one message, sorted, which is what the
+bridge does: failing on the first would make a caller fix them one round
+trip at a time."
+  (let ((unknown (sort (seq-remove (lambda (name) (member name names))
+                                   (mapcar (lambda (entry) (format "%s" (car entry)))
+                                           given))
+                       #'string<)))
+    (when unknown
+      (user-error "Unknown fields for note type: %s" (string-join unknown ", "))))
+  (emacs-anki-elisp-note--apply-fields names nil given))
+
+(defun emacs-anki-elisp-note--duplicate-p (db note-id model fields)
+  "Return non-nil when another note of MODEL in DB has NOTE-ID's first field.
+
+Anki compares the stripped first field among notes of one type, and reports
+the match without refusing the note."
+  (let ((text (emacs-anki-elisp-note-checksum-text fields)))
+    (seq-some (lambda (row)
+                (equal (emacs-anki-elisp-note-checksum-text
+                        (split-string (car row) (string 31)))
+                       text))
+              (sqlite-select (emacs-anki-elisp-db-handle db)
+                             "select flds from notes where mid = ? and csum = ? \
+and id != ?"
+                             (list (alist-get 'id model)
+                                   (emacs-anki-elisp-note-checksum text)
+                                   note-id)))))
+
+(defun emacs-anki-elisp-note-create (db &rest options)
+  "Add a note to DB.  Return what was made, as a plist.
+
+OPTIONS: `:deck-id' or `:deck' (a name, created when missing), `:notetype'
+(a name; nil uses the current one), `:fields' (an alist of field name to
+text, not empty), `:tags' and `:now', the second it happened.
+
+Answers `:note-id', `:deck-id', `:notetype', `:card-ids', `:cards-created'
+and `:duplicate'.  Everything is one transaction, deck creation included, so a
+refused or failed note leaves no deck, position or tag behind."
+  (let* ((handle (emacs-anki-elisp-db-handle db))
+         (now (or (plist-get options :now) (floor (float-time))))
+         (given (plist-get options :fields)))
+    (unless (and (consp given) given)
+      (user-error "note_create needs at least one field"))
+    (let* ((model (emacs-anki-elisp-note--notetype db (plist-get options :notetype)))
+           (names (emacs-anki-elisp-note--field-names model))
+           (fields (emacs-anki-elisp-note--build-fields names given)))
+      (emacs-anki-elisp-db-transaction
+       db
+       (lambda ()
+         (let* ((deck (emacs-anki-elisp-note--deck
+                       db (plist-get options :deck-id) (plist-get options :deck) now))
+                (tags (emacs-anki-elisp-note--tags-string
+                       (plist-get options :tags)
+                       (emacs-anki-elisp-note--known-tags db)))
+                (note-id (emacs-anki-elisp-db-free-id db "notes" (* 1000 now)))
+                ;; Adding is not editing: a note whose content earns no card
+                ;; is still given card 0, because a note with no cards can be
+                ;; reached from nowhere.  Editing leaves such a note alone.
+                (ordinals (or (emacs-anki-elisp-note-wanted-ordinals model fields)
+                              '(0)))
+                (position (emacs-anki-elisp-note--next-position db)))
+           (sqlite-execute
+            handle
+            "insert into notes (id,guid,mid,mod,usn,tags,flds,sfld,csum,flags,data) \
+values (?,?,?,?,?,?,?,?,?,0,'')"
+            (list note-id (emacs-anki-elisp-guid-new) (alist-get 'id model) now
+                  emacs-anki-elisp-note--unsent tags
+                  (string-join fields (string 31))
+                  (emacs-anki-elisp-note-sort-text model fields)
+                  (emacs-anki-elisp-note-checksum
+                   (emacs-anki-elisp-note-checksum-text fields))))
+           (emacs-anki-elisp-note--register-tags db tags)
+           (let ((card-ids (mapcar (lambda (ordinal)
+                                     (emacs-anki-elisp-note--insert-card
+                                      db note-id deck ordinal now position))
+                                   ordinals)))
+             (emacs-anki-elisp-db-touch db)
+             (list :note-id note-id
+                   :deck-id deck
+                   :notetype (alist-get 'name model)
+                   :card-ids card-ids
+                   :cards-created (length card-ids)
+                   :duplicate (and (emacs-anki-elisp-note--duplicate-p
+                                    db note-id model fields)
+                                   t)))))))))
+
+;;; Removing
+
+(defun emacs-anki-elisp-notes-delete (db note-ids)
+  "Remove the notes NOTE-IDS from DB with their cards; return how many were asked.
+
+Each removed row leaves a grave -- type 0 for a card, 1 for the note -- at the
+unsent update number whatever the collection's own is, so the next sync tells
+the server instead of the rows coming back.  An id that is not there, or one
+already removed, is a no-op rather than an error.  The count is the number
+asked for, as the bridge reports it, so it acknowledges the request rather
+than measuring it."
+  (let ((ids (append note-ids nil))
+        (handle (emacs-anki-elisp-db-handle db)))
+    (unless ids
+      (user-error "notes_delete needs at least one note id"))
+    (dolist (id ids)
+      (unless (integerp id)
+        (user-error "Note ids are integers, not %S" id)))
+    (emacs-anki-elisp-db-transaction
+     db
+     (lambda ()
+       (let ((removed nil))
+         (dolist (id ids)
+           (when (sqlite-select handle "select 1 from notes where id = ?" (list id))
+             (dolist (card (sqlite-select handle "select id from cards where nid = ?"
+                                          (list id)))
+               (sqlite-execute handle "insert into graves (usn, oid, type) values (?, ?, 0)"
+                               (list emacs-anki-elisp-note--unsent (car card))))
+             (sqlite-execute handle "delete from cards where nid = ?" (list id))
+             (sqlite-execute handle "delete from notes where id = ?" (list id))
+             (sqlite-execute handle "insert into graves (usn, oid, type) values (?, ?, 1)"
+                             (list emacs-anki-elisp-note--unsent id))
+             (setq removed t)))
+         (when removed
+           (emacs-anki-elisp-db-touch db))
+         (length ids))))))
 
 
 (provide 'emacs-anki-elisp-note)

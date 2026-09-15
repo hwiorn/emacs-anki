@@ -733,5 +733,273 @@ agree with, so this rule had nothing watching it."
                                         "select tags from notes where id = 200"))
                    " 1 _z A b "))))
 
+;;; Creating
+
+(defconst emacs-anki-elisp-note-test--creation-models
+  (concat "{\"7\":{\"id\":7,\"name\":\"Basic\",\"type\":0,\"sortf\":0,"
+          "\"flds\":[{\"name\":\"Front\",\"ord\":0},{\"name\":\"Back\",\"ord\":1},"
+          "{\"name\":\"Add Reverse\",\"ord\":2}],"
+          "\"req\":[[0,\"any\",[0]],[1,\"all\",[1,2]]]},"
+          "\"8\":{\"id\":8,\"name\":\"Cloze\",\"type\":1,\"sortf\":0,"
+          "\"flds\":[{\"name\":\"Text\",\"ord\":0},{\"name\":\"Back Extra\",\"ord\":1}]},"
+          "\"9\":{\"id\":9,\"name\":\"Only\",\"type\":0,\"sortf\":0,"
+          "\"flds\":[{\"name\":\"Only\",\"ord\":0}],\"req\":[[0,\"all\",[0]]]}}")
+  "Basic with a conditional reverse, Cloze, and a type whose one card needs
+its one field -- the shape that lets a note earn no card at all.")
+
+(defmacro emacs-anki-elisp-note-test--creating (db &rest body)
+  "Bind DB to a collection holding note 200 and the creation notetypes.
+`nextPos' is 5 and the current notetype is Basic."
+  (declare (indent 1))
+  `(emacs-anki-elisp-note-test--with ,db
+     (sqlite-execute (emacs-anki-elisp-db-handle ,db)
+                     "update col set models = ?, conf = ?"
+                     (list emacs-anki-elisp-note-test--creation-models
+                           "{\"curDeck\":2,\"curModel\":7,\"nextPos\":5}"))
+     ,@body))
+
+(defun emacs-anki-elisp-note-test--row (db sql &rest args)
+  "Return the first row SQL selects from DB with ARGS."
+  (car (sqlite-select (emacs-anki-elisp-db-handle db) sql args)))
+
+(defun emacs-anki-elisp-note-test--count (db table)
+  "Return how many rows TABLE in DB holds."
+  (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                       (format "select count(*) from %s" table))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-new-note-has-the-shape-anki-writes ()
+  "id from the millisecond, mod the second, usn unsent, flags 0, data empty,
+fields joined by the separator, sort text and checksum by the edit rules."
+  (emacs-anki-elisp-note-test--creating db
+    (let* ((made (emacs-anki-elisp-note-create
+                  db :deck-id 2 :notetype "Basic" :now 1000
+                  :fields '(("Front" . "<b>hello</b>") ("Back" . "world"))))
+           (row (emacs-anki-elisp-note-test--row
+                 db "select id, guid, mid, mod, usn, tags, flds, sfld, csum, \
+flags, data from notes where id = ?" (plist-get made :note-id))))
+      (should (>= (nth 0 row) 1000000))
+      (should (<= 1 (length (nth 1 row)) 10))
+      (should (equal (nthcdr 2 row)
+                     (list 7 1000 -1 ""
+                           (concat "<b>hello</b>" (string 31) "world" (string 31))
+                           "hello" (emacs-anki-elisp-note-checksum "hello")
+                           0 ""))))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-new-note-gets-its-cards ()
+  "Every ordinal its content earns, in the deck it was added to, as new cards."
+  (emacs-anki-elisp-note-test--creating db
+    (let* ((made (emacs-anki-elisp-note-create
+                  db :deck-id 3 :now 1000
+                  :fields '(("Front" . "f") ("Back" . "b") ("Add Reverse" . "y"))))
+           (cards (sqlite-select (emacs-anki-elisp-db-handle db)
+                                 "select ord, did, mod, usn, type, queue, ivl, factor, \
+reps, lapses, left, odue, odid, flags, data from cards where nid = ? order by ord"
+                                 (list (plist-get made :note-id)))))
+      (should (equal (mapcar #'car cards) '(0 1)))
+      (dolist (card cards)
+        (should (equal (cdr card) '(3 1000 -1 0 0 0 0 0 0 0 0 0 0 "{}"))))
+      (should (= (plist-get made :cards-created) 2))
+      (should (= (length (plist-get made :card-ids)) 2)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-notes-cards-share-one-position ()
+  "Two cards, one `due', and `nextPos' advanced by one -- not by two."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create
+                 db :deck-id 2 :notetype "Cloze" :now 1000
+                 :fields '(("Text" . "{{c1::a}} {{c2::b}}")))))
+      (should (equal (mapcar #'car (sqlite-select
+                                    (emacs-anki-elisp-db-handle db)
+                                    "select due from cards where nid = ?"
+                                    (list (plist-get made :note-id))))
+                     '(5 5)))
+      (should (= (alist-get 'nextPos (emacs-anki-elisp-db-config db)) 6)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-note-earning-no-card-still-gets-one ()
+  "Measured: a note satisfying no template got card 0.  A note with no cards
+can be reached from nowhere."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create
+                 db :deck-id 2 :notetype "Only" :now 1000
+                 :fields '(("Only" . "")))))
+      (should (equal (mapcar #'car (sqlite-select
+                                    (emacs-anki-elisp-db-handle db)
+                                    "select ord from cards where nid = ?"
+                                    (list (plist-get made :note-id))))
+                     '(0))))))
+
+(ert-deftest emacs-anki-elisp-note-test-unknown-field-names-are-all-refused-at-once ()
+  "Every unknown name in one message, sorted, and nothing written."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((err (should-error (emacs-anki-elisp-note-create
+                              db :deck-id 2 :now 1000
+                              :fields '(("zeta" . "1") ("Front" . "f") ("alpha" . "2")))
+                             :type 'user-error)))
+      (should (equal (error-message-string err)
+                     "Unknown fields for note type: alpha, zeta"))
+      (should (= (emacs-anki-elisp-note-test--count db "notes") 1))
+      (should (= (emacs-anki-elisp-note-test--count db "cards") 1)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-note-with-no-fields-is-refused ()
+  (emacs-anki-elisp-note-test--creating db
+    (should-error (emacs-anki-elisp-note-create db :deck-id 2 :fields nil)
+                  :type 'user-error)
+    (should (= (emacs-anki-elisp-note-test--count db "notes") 1))))
+
+(ert-deftest emacs-anki-elisp-note-test-fields-left-unnamed-are-empty ()
+  "The note is built from the notetype, and symbol keys are accepted."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                              :fields '((Back . 42)))))
+      (should (equal (car (emacs-anki-elisp-note-test--row
+                           db "select flds from notes where id = ?"
+                           (plist-get made :note-id)))
+                     (concat "" (string 31) "42" (string 31) ""))))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-duplicate-first-field-is-written ()
+  "Anki admits it and reports it.  Refusing would reject notes Anki takes."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((first (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                               :fields '(("Front" . "same"))))
+          (second (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                                :fields '(("Front" . "<i>same</i>")))))
+      (should-not (plist-get first :duplicate))
+      (should (plist-get second :duplicate))
+      (should (= (emacs-anki-elisp-note-test--count db "notes") 3))
+      (should-not (= (plist-get first :note-id) (plist-get second :note-id))))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-new-notes-tags-are-normalised ()
+  "The rule editing uses, and the new tag reaches the collection's list."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                              :fields '(("Front" . "f"))
+                                              :tags ["zebra" "Apple" "apple" "a b"])))
+      (should (equal (car (emacs-anki-elisp-note-test--row
+                           db "select tags from notes where id = ?"
+                           (plist-get made :note-id)))
+                     " a Apple b zebra "))
+      (should (equal (alist-get 'zebra (emacs-anki-elisp-db--col-json db "tags"))
+                     -1)))))
+
+(ert-deftest emacs-anki-elisp-note-test-the-current-notetype-is-used-when-none-is-named ()
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create db :deck-id 2 :now 1000
+                                              :fields '(("Front" . "f")))))
+      (should (equal (plist-get made :notetype) "Basic")))))
+
+(ert-deftest emacs-anki-elisp-note-test-an-unknown-notetype-or-deck-is-refused ()
+  (emacs-anki-elisp-note-test--creating db
+    (let ((err (should-error (emacs-anki-elisp-note-create
+                              db :deck-id 2 :notetype "Nope" :fields '(("Front" . "f")))
+                             :type 'user-error)))
+      (should (string-search "Nope" (error-message-string err))))
+    (let ((err (should-error (emacs-anki-elisp-note-create
+                              db :deck-id 99 :fields '(("Front" . "f")))
+                             :type 'user-error)))
+      (should (string-search "99" (error-message-string err))))
+    (should-error (emacs-anki-elisp-note-create db :deck-id 0 :fields '(("Front" . "f")))
+                  :type 'user-error)
+    (should-error (emacs-anki-elisp-note-create db :fields '(("Front" . "f")))
+                  :type 'user-error)
+    (should (= (emacs-anki-elisp-note-test--count db "notes") 1))))
+
+;;; A deck named rather than numbered
+
+(ert-deftest emacs-anki-elisp-note-test-a-deck-name-finds-the-deck-ignoring-case ()
+  "Measured: `parent::child' and ` Parent :: Child ' both find `Parent::Child'."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create db :deck " jp :: core " :now 1000
+                                              :fields '(("Front" . "f")))))
+      (should (= (plist-get made :deck-id) 2))
+      (should (= (length (emacs-anki-elisp-db-decks db)) 7)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-missing-deck-is-created-with-its-parents ()
+  "Measured: `Parent::Child' created `Parent' too, each row unsent, in the
+shape schema 11 stores; an existing ancestor keeps its spelling."
+  (emacs-anki-elisp-note-test--creating db
+    (let* ((made (emacs-anki-elisp-note-create db :deck "banana:: New ::::Leaf" :now 1000
+                                               :fields '(("Front" . "f"))))
+           (decks (emacs-anki-elisp-db-decks db))
+           (names (mapcar (lambda (d) (alist-get 'name (cdr d))) decks))
+           (leaf (emacs-anki-elisp-db-deck db (plist-get made :deck-id))))
+      (should (member "Banana::New" names))
+      (should (member "Banana::New::blank" names))
+      (should (equal (alist-get 'name leaf) "Banana::New::blank::Leaf"))
+      (should (= (length decks) 10))
+      (should (equal (alist-get 'usn leaf) -1))
+      (should (equal (alist-get 'mod leaf) 1000))
+      (should (equal (alist-get 'conf leaf) 1))
+      (should (equal (alist-get 'dyn leaf) 0))
+      (should (equal (alist-get 'newToday leaf) '(0 0)))
+      (should (eq (alist-get 'reviewLimit leaf) :null))
+      (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                      "select did from cards where nid = ?"
+                                      (list (plist-get made :note-id))))
+                 (plist-get made :deck-id))))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-refused-note-creates-no-deck ()
+  "The deck a refused note named is not left behind."
+  (emacs-anki-elisp-note-test--creating db
+    (should-error (emacs-anki-elisp-note-create db :deck "Fresh" :now 1000
+                                                :fields '(("Nope" . "f")))
+                  :type 'user-error)
+    (should (= (length (emacs-anki-elisp-db-decks db)) 7))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-failure-inside-creation-leaves-nothing ()
+  "A failure after the note row is written leaves no note, card, deck or position."
+  (emacs-anki-elisp-note-test--creating db
+    (cl-letf (((symbol-function 'emacs-anki-elisp-note--insert-card)
+               (lambda (&rest _) (error "Injected"))))
+      (should-error (emacs-anki-elisp-note-create db :deck "Fresh" :now 1000
+                                                  :fields '(("Front" . "f")))))
+    (should (= (emacs-anki-elisp-note-test--count db "notes") 1))
+    (should (= (emacs-anki-elisp-note-test--count db "cards") 1))
+    (should (= (length (emacs-anki-elisp-db-decks db)) 7))
+    (should (= (alist-get 'nextPos (emacs-anki-elisp-db-config db)) 5))))
+
+;;; Removing
+
+(ert-deftest emacs-anki-elisp-note-test-removing-a-note-takes-its-cards-and-leaves-graves ()
+  "type 1 for the note, type 0 for every card, all at usn -1 whatever the
+collection's own usn is."
+  (emacs-anki-elisp-note-test--creating db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set usn = 7")
+    (should (= (emacs-anki-elisp-notes-delete db '(200)) 1))
+    (should (= (emacs-anki-elisp-note-test--count db "notes") 0))
+    (should (= (emacs-anki-elisp-note-test--count db "cards") 0))
+    (should (equal (sqlite-select (emacs-anki-elisp-db-handle db)
+                                  "select oid, type, usn from graves order by type")
+                   '((100 0 -1) (200 1 -1))))))
+
+(ert-deftest emacs-anki-elisp-note-test-removing-what-is-not-there-is-success ()
+  "A missing id and a repeat are both no-ops, and the count is what was asked."
+  (emacs-anki-elisp-note-test--creating db
+    (should (= (emacs-anki-elisp-notes-delete db '(200 999)) 2))
+    (should (= (emacs-anki-elisp-notes-delete db [200]) 1))
+    (should (= (emacs-anki-elisp-note-test--count db "graves") 2))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-removal-leaves-the-deck-alone ()
+  (emacs-anki-elisp-note-test--creating db
+    (let ((before (emacs-anki-elisp-note-test--row db "select decks from col")))
+      (emacs-anki-elisp-notes-delete db '(200))
+      (should (equal (emacs-anki-elisp-note-test--row db "select decks from col")
+                     before)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-removal-naming-nothing-is-refused ()
+  (emacs-anki-elisp-note-test--creating db
+    (should-error (emacs-anki-elisp-notes-delete db nil) :type 'user-error)
+    (should-error (emacs-anki-elisp-notes-delete db '("200")) :type 'user-error)
+    (should (= (emacs-anki-elisp-note-test--count db "notes") 1))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-created-note-can-be-removed ()
+  "What creation writes, removal takes away again, with a grave per row."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create
+                 db :deck-id 2 :notetype "Cloze" :now 1000
+                 :fields '(("Text" . "{{c1::a}} {{c2::b}}")))))
+      (emacs-anki-elisp-notes-delete db (list (plist-get made :note-id)))
+      (should (= (emacs-anki-elisp-note-test--count db "notes") 1))
+      (should (= (emacs-anki-elisp-note-test--count db "cards") 1))
+      (should (= (emacs-anki-elisp-note-test--count db "graves") 3)))))
+
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here

@@ -106,7 +106,7 @@ nine characters and why checking its length would reject a valid one."
 - Modify: `lisp/emacs-anki-elisp-note.el`
 - Test: `test/emacs-anki-elisp-note-test.el`
 
-- [ ] **Step 1: Write the failing tests** — one per measured fact, so a
+- [x] **Step 1: Write the failing tests** — one per measured fact, so a
       failure names which fact broke:
 
 ```elisp
@@ -145,19 +145,19 @@ Failing on the first would make a caller fix them one round trip at a time."
   ...)
 ```
 
-- [ ] **Step 2: Run — must fail** with "void-function
+- [x] **Step 2: Run — must fail** with "void-function
       emacs-anki-elisp-note-create".
 
-- [ ] **Step 3: Implement** `emacs-anki-elisp-note-create`, reusing
+- [x] **Step 3: Implement** `emacs-anki-elisp-note-create`, reusing
       `--field-names`, `--apply-fields`, `note-sort-text`,
       `note-checksum-text`, `--tags-string`, `--register-tags`,
       `--next-position` and `db-free-id`. The one thing it may not reuse is
       `--generate`: adding forces ordinal 0 when the wanted set is empty, and
       that difference is stated rather than left to emerge.
 
-- [ ] **Step 4: Run — must pass.**
+- [x] **Step 4: Run — must pass.**
 
-- [ ] **Step 5: Commit** `feat(note): make a note the way Anki makes one`.
+- [x] **Step 5: Commit** `feat(note): make a note the way Anki makes one`.
 
 ---
 
@@ -167,7 +167,7 @@ Failing on the first would make a caller fix them one round trip at a time."
 - Modify: `lisp/emacs-anki-elisp-note.el`
 - Test: `test/emacs-anki-elisp-note-test.el`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```elisp
 (ert-deftest emacs-anki-elisp-note-test-removing-a-note-takes-its-cards ()
@@ -187,10 +187,10 @@ collection's own usn is -- measured by forcing col.usn to 7 first."
   ...)
 ```
 
-- [ ] **Step 2: Run — must fail.**
-- [ ] **Step 3: Implement** `emacs-anki-elisp-notes-delete`, one transaction.
-- [ ] **Step 4: Run — must pass.**
-- [ ] **Step 5: Commit** `feat(note): remove a note, and tell the server`.
+- [x] **Step 2: Run — must fail.**
+- [x] **Step 3: Implement** `emacs-anki-elisp-notes-delete`, one transaction.
+- [x] **Step 4: Run — must pass.**
+- [x] **Step 5: Commit** `feat(note): remove a note, and tell the server`.
 
 ---
 
