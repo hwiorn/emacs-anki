@@ -547,6 +547,63 @@ that decides."
         (should (equal (alist-get 'result (aref reply 1)) 6))
         (should (eq (alist-get 'error (aref reply 1)) :null))))))
 
+(ert-deftest emacs-anki-connect-test-multi-rejects-a-non-array-actions ()
+  "A `multi' whose `actions' is not an array is refused, running nothing.
+
+MINOR-3: `(append (alist-get 'actions params) nil)' on a string value
+would iterate its character codes as if each were an action object,
+the same class of bug `cardsInfo's `cards' param had."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) (error "no RPC should run"))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"multi\",\"version\":6,\"params\":{\"actions\":\"oops\"}}")))
+        (should (eq (alist-get 'result reply) :null))
+        (should (stringp (alist-get 'error reply)))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-past-its-action-limit ()
+  "A `multi' naming more actions than the configured limit runs nothing.
+
+MINOR-3: unbounded, a single request could name an arbitrary number of
+actions -- Emacs is single-threaded, so running them all blocks
+whatever else it is doing for as long as that takes."
+  (let ((emacs-anki-connect-multi-max-actions 2))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "no RPC should run"))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "multi") (version . 6)
+                              (params
+                               . ((actions
+                                   . [((action . "version"))
+                                      ((action . "version"))
+                                      ((action . "version"))]))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply))))))))
+
+(ert-deftest emacs-anki-connect-test-multi-admits-exactly-its-action-limit ()
+  "A `multi' naming exactly the limit's worth of actions still runs."
+  (let ((emacs-anki-connect-multi-max-actions 2))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "no RPC should run"))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "multi") (version . 6)
+                              (params
+                               . ((actions
+                                   . [((action . "version"))
+                                      ((action . "version"))]))))))))
+          (should (equal (alist-get 'result reply) [6 6]))
+          (should (eq (alist-get 'error reply) :null)))))))
+
 (ert-deftest emacs-anki-connect-test-find-cards-does-not-fold-onto-notes ()
   "`findCards' answers card ids, not the notes they belong to."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)

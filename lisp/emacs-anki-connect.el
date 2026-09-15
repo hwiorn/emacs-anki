@@ -160,6 +160,20 @@ than accepted and left to wait."
   :type 'integer
   :group 'emacs-anki-connect)
 
+(defcustom emacs-anki-connect-multi-max-actions 1000
+  "Most actions a single `multi' request may name.
+
+AnkiConnect itself does not bound this, but Emacs is single-threaded: a
+`multi' naming an unbounded number of actions blocks whatever else Emacs
+is doing for as long as running every one of them takes, and each is a
+full request in its own right (including, potentially, another `multi').
+1000 is generous headroom above what a dictionary popup's own batched
+lookups (Yomitan's real caller of `multi') ever names in one call, while
+still being a bound rather than none.  A request naming more is refused
+before any of them run."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
 (define-error 'emacs-anki-connect-unsupported
   "This emacs-anki endpoint does not serve that AnkiConnect action")
 
@@ -353,9 +367,21 @@ each element of `actions' is answered exactly the way a top-level request
 would be: its own `key' (not the outer request's) is what its own key check
 consults, and its own `version' (not the outer request's) decides whether
 its reply is enveloped -- see `emacs-anki-connect--answer' and
-`emacs-anki-connect--envelope-p'."
-  (vconcat (mapcar #'emacs-anki-connect--answer
-                   (append (alist-get 'actions params) nil))))
+`emacs-anki-connect--envelope-p'.
+
+`actions' must be an array (or absent, meaning none): a string value
+would otherwise be iterated by `append' as its own character codes, the
+same class of bug `cardsInfo's `cards' param had.  More than
+`emacs-anki-connect-multi-max-actions' of them is refused outright,
+before any run -- see that option's docstring for why."
+  (let ((actions (alist-get 'actions params)))
+    (unless (or (null actions) (vectorp actions) (and (listp actions) (not (stringp actions))))
+      (user-error "multi needs an array of actions"))
+    (setq actions (append actions nil))
+    (when (> (length actions) emacs-anki-connect-multi-max-actions)
+      (user-error "multi named %d actions, past the %d limit"
+                  (length actions) emacs-anki-connect-multi-max-actions))
+    (vconcat (mapcar #'emacs-anki-connect--answer actions))))
 
 (defun emacs-anki-connect--find-cards (params)
   "Answer `findCards' with the card ids matching the query in PARAMS.
