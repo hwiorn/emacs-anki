@@ -309,5 +309,14 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   handlers, `0645d63` interop). Deck by name created with its parents in the
   row shape Anki 26.08.1 writes (measured and recorded); card 0 for a note
   earning none; one position per note; graves at usn -1. Anki's check finds
-  nothing to repair; 5 unit and 4 interop mutations caught. Not yet:
-  `note_type_ensure`, `notes_create_batch`. Review pending.
+  nothing to repair; 5 unit and 4 interop mutations caught. Batches followed
+  in `d0c38d8`. Review pending (folded into NOTE-EDIT-1 round five).
+- 🏗 **NATIVE-NOTE-TYPE-ENSURE** `note_type_ensure` served by the pure Emacs
+  backend, and `noteTypeSpec` on `note_create`: `7b68e07` template parser and
+  `req` (35 recorded cases), `826ef63`/`04b4cc7` create and text/css update
+  without a schema change, `5ccccf5` handler, `7b0ac10` interop (Anki reads
+  the note types, repairs nothing, regenerates no card; scm unchanged; 2
+  mutations), `553162d` live sync (another client downloads the note type).
+  The live test found `c7da4ad`: applyChanges could not send JSON null, so a
+  note type made here -- or a changed deck Anki wrote -- failed to sync.
+  Served count 16. Gate: 1029 tests, 0 unexpected, 0 skipped. Review pending.

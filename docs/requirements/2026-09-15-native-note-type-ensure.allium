@@ -9,3 +9,25 @@ entity NativeNoteType refuses-a-schema-change: the spec names a field or templat
 entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → the answer carries name, created, updated, fieldCount and templateCount
 entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
+entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only in case from an existing note type → that note type is used, as models.by_name finds it, and no second one is added
+
+# --- validated 2026-09-15 ----------------------------------------------------
+#
+# With EMACS_ANKI_REQUIRE_INTEROP and EMACS_ANKI_REQUIRE_LIVE_SYNC set.
+#
+# ✓ creates-a-missing-note-type             notetype-test creates-a-missing-note-type-as-anki-writes;
+#   interop anki-accepts-note-types-made-here (scm unchanged);
+#   sync-live a-note-type-made-here-reaches-another-client
+# ✓ computes-card-requirements-as-anki-does template-test requirements-are-anki-s (35 recorded);
+#   interop anki-accepts-note-types-made-here (Anki regenerates cards, adds none)
+# ✓ updates-template-text-and-css           notetype-test updates-template-text-and-css; interop (css)
+# ✓ leaves-a-matching-note-type-alone       notetype-test a-matching-note-type-is-left-alone
+# ✓ refuses-a-schema-change                 notetype-test refuses-a-schema-change
+# ✓ answers-as-the-bridge-does              study-api-test note-type-ensure-answers-as-the-bridge-does
+# ✓ validates-the-spec-as-the-bridge-does   notetype-test validates-the-spec-as-the-bridge-does,
+#   refuses-templates-anki-refuses; template-test refuses-what-anki-refuses
+# ✓ creates-the-note-type-a-note-asks-for   study-api-test a-refused-note-leaves-no-note-type; interop
+# ✓ matches-a-name-ignoring-case            notetype-test a-name-matches-ignoring-case
+#
+# Found on the way: applyChanges serialized collection JSON null as nil, so
+# syncing a note type made here (did null) failed -- fixed in c7da4ad.

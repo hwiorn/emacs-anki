@@ -486,19 +486,22 @@ field derived the wrong way, a checksum that matches nothing, or a card that
 should exist and does not; a collection edited here gives it nothing to
 repair.
 
-It currently serves 15 of the 47 API names the bridge dispatches:
+It currently serves 16 of the 47 API names the bridge dispatches:
 `bridge_ping`, `config_get`, `deck_tree_flat`, `stats_report`,
 `browser_search`, `study_next`, `study_answer`, `note_create`, `note_update`,
-`notes_create_batch`, `notes_update_batch`, `notes_delete`, `sync_login`,
-`sync_start` and `sync_run`. Every other
+`notes_create_batch`, `notes_update_batch`, `notes_delete`,
+`note_type_ensure`, `sync_login`, `sync_start` and `sync_run`. Every other
 operation is refused by name rather than answered with something empty.
 
 Making a note writes what Anki writes: a card for every ordinal its content
 earns, sharing one new-card position, and card 0 for a note that earns none.
 A deck named but missing is created with its parents. A removal leaves a
-grave per row so the next sync tells the server. It cannot yet create a note
-type (`note_type_ensure`), so Memory Palace creation and org push of styles
-that provision their own note type still need the bridge.
+grave per row so the next sync tells the server. A note type named by a spec
+(`note_type_ensure`, or `noteTypeSpec` on `note_create`) is created with the
+`req` Anki would compute from its templates, and an existing one has its
+template text and css updated; a change that would need a full sync --
+adding or removing a field, template or cloze kind -- is refused, so Memory
+Palace creation and org push work without the bridge.
 
 Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
 `-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
