@@ -179,6 +179,22 @@ than accepted and left to wait."
   :type 'integer
   :group 'emacs-anki-connect)
 
+(defcustom emacs-anki-connect-max-queued-requests 64
+  "Most completed requests `emacs-anki-connect--enqueue-or-serve' will queue
+while another is being answered.
+
+Every request's action runs one at a time, across every connection -- see
+`emacs-anki-connect--serving' -- so a request that finishes arriving while
+another is still being answered waits here instead of running immediately.
+At most `emacs-anki-connect-max-connections' requests can ever be queued at
+once in practice, since each holds one connection and a connection is
+answered at most once; 64 is headroom above that default (32) rather than a
+tight fit to it, so raising the connection limit does not also require
+raising this.  A request past the limit is refused with 503 at once, rather
+than accepted and left to wait indefinitely behind an already-full queue."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
 (defcustom emacs-anki-connect-multi-max-actions 1000
   "Most actions a single `multi' request may name.
 
@@ -868,6 +884,82 @@ otherwise."
 (defvar emacs-anki-connect--connections nil
   "Accepted connections still open, so stopping can close every one.")
 
+(defvar emacs-anki-connect--serving nil
+  "Non-nil while one connection's request is being answered.
+
+`emacs-anki--rpc' pumps Emacs's own process I/O (`accept-process-output')
+while it waits on the backend, and that pump runs every process's filter,
+not only the one it was called for -- so a second connection's request
+completing while the first is still being answered used to be answered
+right then too, interleaved with the first rather than after it: two
+identical `addNote' calls each ran their own `notes_can_add' check before
+either's `note_create' had landed, so both saw no duplicate yet and both
+wrote one (MAJOR-A, round 3 review).  Every request's action now runs one
+at a time, across every connection, by consulting this flag in
+`emacs-anki-connect--enqueue-or-serve' before ever calling
+`emacs-anki-connect--answer-body' -- see that function and
+`emacs-anki-connect--drain-queue'.")
+
+(defvar emacs-anki-connect--queue nil
+  "FIFO of (PROC BODY ORIGIN) triples waiting their turn to be answered.
+
+Appended to at the tail, so `pop' -- from the head -- drains them in the
+order their requests finished arriving.  See
+`emacs-anki-connect--serving'.")
+
+(defun emacs-anki-connect--serve-one (proc body origin)
+  "Answer PROC's BODY, from ORIGIN, closing PROC if answering does not.
+
+The same completion contract `emacs-anki-connect--maybe-answer' always
+had: a non-local exit out of answering -- `C-g' while the backend is
+called, a throw -- must not leave PROC open and forgotten, holding a slot
+under the connection cap for good.  A PROC that died while queued (the
+client hung up, or its idle window ran out before its turn came) is
+simply skipped, rather than sent an answer nothing is listening for."
+  (when (process-live-p proc)
+    (let ((answered nil))
+      (unwind-protect
+          (progn
+            (emacs-anki-connect--respond
+             proc "200 OK" (emacs-anki-connect--answer-body body) origin)
+            (setq answered t))
+        (unless answered (emacs-anki-connect--close proc))))))
+
+(defun emacs-anki-connect--drain-queue ()
+  "Serve every request in `emacs-anki-connect--queue', in arrival order.
+
+Marks `emacs-anki-connect--serving' for the duration, and always clears it
+again -- even if serving one throws, or a non-local exit unwinds through
+this -- so a stuck flag can never wedge the endpoint into queuing every
+request forever.  A request that finishes arriving *while* this is
+draining (through the very `accept-process-output' pump a slow backend
+call makes, the reentrancy MAJOR-A is about) reaches
+`emacs-anki-connect--enqueue-or-serve' too, and -- since this flag is
+already set -- is appended to the same queue instead of answered inline,
+so the `while' below picks it up in its turn rather than this function
+ever being entered a second time."
+  (setq emacs-anki-connect--serving t)
+  (unwind-protect
+      (while emacs-anki-connect--queue
+        (apply #'emacs-anki-connect--serve-one (pop emacs-anki-connect--queue)))
+    (setq emacs-anki-connect--serving nil)))
+
+(defun emacs-anki-connect--enqueue-or-serve (proc body origin)
+  "Answer PROC's BODY, from ORIGIN, now, or queue it if busy.
+
+Refused with 503 at once, rather than queued, once
+`emacs-anki-connect-max-queued-requests' are already waiting -- see that
+option's docstring for why an unbounded queue is not the alternative."
+  (if emacs-anki-connect--serving
+      (if (>= (length emacs-anki-connect--queue)
+              emacs-anki-connect-max-queued-requests)
+          (emacs-anki-connect--refuse-request
+           proc "503 Service Unavailable" "too many requests already queued")
+        (setq emacs-anki-connect--queue
+              (nconc emacs-anki-connect--queue (list (list proc body origin)))))
+    (setq emacs-anki-connect--queue (list (list proc body origin)))
+    (emacs-anki-connect--drain-queue)))
+
 (defun emacs-anki-connect--header (head name)
   "Return the value of header NAME in HEAD, or nil when it is absent.
 NAME is matched without regard to case, as HTTP requires."
@@ -1112,21 +1204,12 @@ never read to the end and nothing it asks for ever runs."
                         (buffer-substring-no-properties
                          header-end (+ header-end declared)))))
             (emacs-anki-connect--forget-buffer proc)
-            ;; With the timer gone and the buffer forgotten, nothing else
-            ;; would ever close this connection: a non-local exit out of
-            ;; the answer -- `C-g' while the backend is called, a throw --
-            ;; has to close it here, or it holds a slot under the
-            ;; connection cap for good.
-            (let ((answered nil))
-              (unwind-protect
-                  (progn
-                    (emacs-anki-connect--respond
-                     proc "200 OK"
-                     (emacs-anki-connect--answer-body body)
-                     origin)
-                    (setq answered t))
-                (unless answered
-                  (emacs-anki-connect--close proc))))))))))))
+            ;; Answered now, or queued behind whatever is already being
+            ;; answered -- see `emacs-anki-connect--enqueue-or-serve' and
+            ;; `emacs-anki-connect--serving' (MAJOR-A).  Either way, the
+            ;; eventual answer-or-close-on-non-local-exit contract is
+            ;; `emacs-anki-connect--serve-one's, not this call's own.
+            (emacs-anki-connect--enqueue-or-serve proc body origin)))))))))
 
 (defun emacs-anki-connect--filter (proc chunk)
   "Collect CHUNK from PROC and answer once a whole request has arrived.
@@ -1257,6 +1340,12 @@ while nothing is running does nothing, so it is safe to use to clean up."
   (mapc #'emacs-anki-connect--close
         (copy-sequence emacs-anki-connect--connections))
   (setq emacs-anki-connect--connections nil)
+  ;; A queued request's PROC is one of the connections just closed above,
+  ;; so `emacs-anki-connect--serve-one' would skip it on its turn anyway;
+  ;; dropped here too so a later restart never inherits a stale queue or a
+  ;; `--serving' flag stuck on `t' by, say, an earlier test's own bug.
+  (setq emacs-anki-connect--queue nil)
+  (setq emacs-anki-connect--serving nil)
   (when (process-live-p emacs-anki-connect--server)
     (delete-process emacs-anki-connect--server))
   (setq emacs-anki-connect--server nil))

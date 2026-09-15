@@ -1185,6 +1185,80 @@ one does, or this reentrancy never has a chance to happen."
                 (should (= calls 1)))
             (delete-process proc)))))))
 
+(ert-deftest emacs-anki-connect-test-two-connections-racing-addnote-create-only-one-note ()
+  "Two real sockets racing an identical `addNote' create at most one note.
+
+MAJOR-A, round 3 review: `emacs-anki--rpc' waits on the bridge by pumping
+Emacs's process I/O (`accept-process-output'), and that pump runs every
+process's filter, including a second connection's -- so a second,
+identical `addNote' completing its own HTTP request while the first is
+still inside its own `notes_can_add' wait used to be answered right then,
+racing the first: both duplicate checks ran before either's `note_create'
+had landed, both saw no duplicate yet, and both created a note. Fixed by
+serializing every connection's action behind a single busy flag in
+`emacs-anki-connect--enqueue-or-serve': a completed request that arrives
+while another is still being answered is queued instead of dispatched, so
+the second connection's `notes_can_add' now runs only after the first
+connection's `note_create' has already happened, and answers a real
+refusal.
+
+The fake `notes_can_add' below decides `canAdd' from the collection state
+at the moment it is *called* (mirroring a real backend evaluating the
+check synchronously against whatever has been written so far) and only
+then pumps I/O to simulate the wait for the bridge's reply -- which is
+exactly the window the race used to open."
+  (let ((created nil) (creates 0) (checks 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional _args &rest _)
+                 (cond
+                  ((equal api "notes_can_add")
+                   (setq checks (1+ checks))
+                   (let ((can (not created))
+                         (deadline (+ (float-time) 0.2)))
+                     (while (< (float-time) deadline)
+                       (accept-process-output nil 0.02))
+                     (list (if can '((canAdd . t) (error . nil))
+                             '((canAdd . nil) (error . "cannot create note: duplicate"))))))
+                  ((equal api "note_type_fields") ["Front" "Back"])
+                  (t
+                   (when (equal api "note_create")
+                     (setq creates (1+ creates) created t))
+                   '((noteId . 1) (deckId . 1)))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((body (encode-coding-string
+                     emacs-anki-connect-test--add-note-document 'utf-8 t))
+               (head (concat "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                            (format "Content-Length: %d\r\n" (length body))
+                            "\r\n"))
+               (reply-a "") (reply-b "")
+               (proc-a (make-network-process
+                        :name "emacs-anki-connect-test-race-client-a"
+                        :host "127.0.0.1" :service port :family 'ipv4
+                        :coding 'binary :noquery t
+                        :filter (lambda (_p chunk) (setq reply-a (concat reply-a chunk)))))
+               (proc-b (make-network-process
+                        :name "emacs-anki-connect-test-race-client-b"
+                        :host "127.0.0.1" :service port :family 'ipv4
+                        :coding 'binary :noquery t
+                        :filter (lambda (_p chunk) (setq reply-b (concat reply-b chunk)))))
+               (deadline (+ (float-time) 5.0)))
+          (unwind-protect
+              (progn
+                (process-send-string proc-a (concat head body))
+                (process-send-string proc-b (concat head body))
+                (while (and (< (float-time) deadline)
+                            (or (not (string-match "\r\n\r\n" reply-a))
+                                (not (string-match "\r\n\r\n" reply-b))))
+                  (accept-process-output nil 0.05))
+                (should (string-match "\r\n\r\n" reply-a))
+                (should (string-match "\r\n\r\n" reply-b))
+                (should (= checks 2))
+                (should (= creates 1)))
+            (when (process-live-p proc-a) (delete-process proc-a))
+            (when (process-live-p proc-b) (delete-process proc-b))))))))
+
 (ert-deftest emacs-anki-connect-test-an-interrupted-answer-closes-its-connection ()
   "A non-local exit while answering -- `C-g' during the backend call -- closes
 the connection rather than leaving it open, answering and timerless.
