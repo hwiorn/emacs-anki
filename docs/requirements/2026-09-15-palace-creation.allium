@@ -1,0 +1,18 @@
+# palace creation from org requirements
+# Design: docs/specs/2026-09-15-palace-creation-design.md
+
+rule palace-heading: heading's own property drawer has ANKI_STYLE palace
+rule locus-heading: heading is a direct child of a palace-heading
+
+entity PalaceOrg loci-are-notes: buffer pushed → one note per locus-heading, and none for the palace-heading
+entity PalaceOrg order-is-walk: locus-heading pushed → LocusIndex is its 1-based position among the palace's child headings
+entity PalaceOrg names-from-headings: locus-heading pushed → LocusName is its title, PalaceName the palace title, Setting the palace body
+entity PalaceOrg note-type-provisioned: locus-heading pushed → the note carries the palace note-type spec so the note type exists before the note is added
+entity PalaceOrg unbound-locus-keeps-binding: locus body empty → Concept is not sent, so an item bound in the palace buffer survives a later push
+entity PalaceOrg absent-symbol-keeps-binding: locus has no ANKI_SYMBOL → Symbol is not sent
+entity PalaceOrg plain-text-fields: locus-heading pushed → fields are sent as plain text, so palace-open's PalaceName search finds them
+entity PalaceOrg refuses-palace-as-note: palace-heading pushed on its own → refused, naming it as the palace rather than a locus
+entity PalaceOrg refuses-empty-palace: palace-heading has no child headings → refused by palace name
+entity PalaceOrg refuses-unopenable-name: palace name contains a double quote → refused, because palace-open could never find it
+entity PalaceOrg refuses-duplicate-locus: two locus-headings of one palace share a title → refused, naming the title
+entity PalaceOrg refuses-nested-locus: locus-heading has child headings → refused, naming the locus
