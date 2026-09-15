@@ -593,22 +593,39 @@ written for the type it asked for."
                                               (downcase (alist-get 'name b))))))
             (user-error "This collection has no note types"))))))
 
+(defconst emacs-anki-elisp-note--deck-step-edge
+  "[\t-\r :\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
+  "What Anki trims from each end of a deck name's step.
+Rust's `char::is_whitespace', which is Unicode's White_Space, and the colon.")
+
+(defconst emacs-anki-elisp-note--bridge-strip
+  "\\`[\t-\r\u001c- \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*\\'"
+  "Matches a deck name the bridge's `str.strip()' leaves empty.
+Python's whitespace, which adds U+001C to U+001F to Unicode's.")
+
 (defun emacs-anki-elisp-note--deck-name (name known)
   "Return deck NAME spelled as Anki stores it, given KNOWN deck names.
 
-Measured against Anki 26.08.1: composed to NFC, control characters removed,
-each `::' step trimmed, an empty step filled with `blank', and as much of the
-path as an existing deck already spells keeping that spelling --
-` Spaced :: Out ' is `Spaced::Out', `a::::b' is `a::blank::b' and
-`parent::New' beside `Parent' is `Parent::New'.  The same path rule tags
+rslib's normalized_deck_name_component, applied to each `::' step: composed
+to NFC, every ASCII control character removed, then Unicode whitespace and
+colons trimmed from both ends, and a step left empty called `blank'.
+Measured against Anki 26.08.1: ` a :: b: ' is `a::b', `a:::b' is `a::b' and
+`a::' followed by a no-break space and `::b' is `a::blank::b'.  As much of
+the path as an existing deck already spells keeps that spelling --
+`parent::New' beside `Parent' is `Parent::New' -- which is the rule tags
 follow, so it is the same function."
-  (let* ((cleaned (replace-regexp-in-string
-                   emacs-anki-elisp-note--tag-strip ""
-                   (ucs-normalize-NFC-string (format "%s" name))))
-         (steps (mapcar #'string-trim (split-string cleaned "::"))))
-    (emacs-anki-elisp-note--canonical-tag
-     (emacs-anki-elisp-note--tag-blanks (string-join steps "::"))
-     known)))
+  (emacs-anki-elisp-note--canonical-tag
+   (mapconcat (lambda (step)
+                (let ((clean (string-trim
+                              (replace-regexp-in-string
+                               emacs-anki-elisp-note--tag-strip ""
+                               (ucs-normalize-NFC-string step))
+                              emacs-anki-elisp-note--deck-step-edge
+                              emacs-anki-elisp-note--deck-step-edge)))
+                  (if (string-empty-p clean) "blank" clean)))
+              (split-string (format "%s" name) "::")
+              "::")
+   known))
 
 (defun emacs-anki-elisp-note--deck-row (id name now)
   "Return a new normal deck ID called NAME, in the shape schema 11 stores.
@@ -620,28 +637,48 @@ Every key and value was read back from a deck Anki 26.08.1 created."
     (revToday . [0 0]) (reviewLimit . :null) (reviewLimitToday . :null)
     (timeToday . [0 0]) (usn . ,emacs-anki-elisp-note--unsent)))
 
+(defconst emacs-anki-elisp-note--deck-new-steps-limit 11
+  "The most steps of a deck path that can be created at once.
+rslib's first_existing_parent gives up after walking this many missing
+ancestors; measured, the limit counts only the steps that do not exist yet.")
+
 (defun emacs-anki-elisp-note--deck-by-name (db name now)
   "Return the id of DB's deck called NAME, creating it and its parents.
 
 Measured: a name that does not exist is created, and so is every missing
 ancestor, parent first; lookup ignores case.  Creating a deck the caller did
 not obviously ask for is what the other backend does, and the two have to
-answer one call the same way."
+answer one call the same way.
+
+A new deck is refused, as Anki refuses it, when its nearest existing
+ancestor is a filtered deck, or when more than
+`emacs-anki-elisp-note--deck-new-steps-limit' of its steps are new."
+  (when (string-match-p emacs-anki-elisp-note--bridge-strip (format "%s" name))
+    (user-error "note_create needs a deck id or a deck name"))
   (let* ((decks (emacs-anki-elisp-db--col-json db "decks" 'array))
          (known (mapcar (lambda (entry) (alist-get 'name (cdr entry))) decks))
-         (full (emacs-anki-elisp-note--deck-name name known))
-         (steps (split-string full "::"))
+         (steps (split-string (emacs-anki-elisp-note--deck-name name known) "::"))
+         (row-at (lambda (depth)
+                   ;; The name already carries every existing ancestor's
+                   ;; spelling, so matching ignoring case would only restate it.
+                   (let ((path (string-join (seq-take steps depth) "::")))
+                     (seq-find (lambda (entry) (equal (alist-get 'name (cdr entry)) path))
+                               decks))))
          (found nil)
          (changed nil))
-    (when (string-empty-p (string-trim (format "%s" name)))
-      (user-error "note_create needs a deck id or a deck name"))
-    (dotimes (depth (length steps))
-      (let* ((path (string-join (seq-take steps (1+ depth)) "::"))
-             ;; `full' already carries every existing ancestor's spelling, so
-             ;; matching ignoring case here would only restate that.
-             (entry (seq-find (lambda (entry)
-                                (equal (alist-get 'name (cdr entry)) path))
-                              decks)))
+    (unless (funcall row-at (length steps))
+      (let ((depth (1- (length steps))))
+        (while (and (> depth 0) (not (funcall row-at depth)))
+          (setq depth (1- depth)))
+        (when (> (- (length steps) depth) emacs-anki-elisp-note--deck-new-steps-limit)
+          (user-error "Deck %s is nested too deeply to create"
+                      (string-join steps "::")))
+        (when (and (> depth 0)
+                   (not (memql (alist-get 'dyn (cdr (funcall row-at depth))) '(nil 0))))
+          (user-error "Filtered deck %s cannot have child decks"
+                      (string-join (seq-take steps depth) "::")))))
+    (dotimes (index (length steps))
+      (let ((entry (funcall row-at (1+ index))))
         (if entry
             (setq found (alist-get 'id (cdr entry)))
           (let ((id (* 1000 now)))
@@ -650,7 +687,8 @@ answer one call the same way."
             (setq decks (append decks
                                 (list (cons (intern (number-to-string id))
                                             (emacs-anki-elisp-note--deck-row
-                                             id path now))))
+                                             id (string-join (seq-take steps (1+ index)) "::")
+                                             now))))
                   found id
                   changed t)))))
     (when changed
@@ -663,8 +701,8 @@ answer one call the same way."
    (deck-id
     (unless (and (integerp deck-id) (> deck-id 0))
       (user-error "Deck id must be a positive integer, not %S" deck-id))
-    (unless (emacs-anki-elisp-db-deck db deck-id)
-      (user-error "No deck %s in this collection" deck-id))
+    ;; Not checked: the bridge passes the id through, and Anki files the
+    ;; cards in deck 1 while remembering the id asked for.
     deck-id)
    (deck-name (emacs-anki-elisp-note--deck-by-name db deck-name now))
    (t (user-error "note_create needs a deck id or a deck name"))))

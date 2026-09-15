@@ -889,16 +889,15 @@ can be reached from nowhere."
                                               :fields '(("Front" . "f")))))
       (should (equal (plist-get made :notetype) "Basic")))))
 
-(ert-deftest emacs-anki-elisp-note-test-an-unknown-notetype-or-deck-is-refused ()
+(ert-deftest emacs-anki-elisp-note-test-an-unknown-notetype-or-no-deck-is-refused ()
+  "An unknown notetype, a deck id that is not positive, and no deck are refused.
+A positive deck id the collection lacks is not: see
+`emacs-anki-elisp-note-test-a-deck-id-the-collection-lacks-lands-in-default'."
   (emacs-anki-elisp-note-test--creating db
     (let ((err (should-error (emacs-anki-elisp-note-create
                               db :deck-id 2 :notetype "Nope" :fields '(("Front" . "f")))
                              :type 'user-error)))
       (should (string-search "Nope" (error-message-string err))))
-    (let ((err (should-error (emacs-anki-elisp-note-create
-                              db :deck-id 99 :fields '(("Front" . "f")))
-                             :type 'user-error)))
-      (should (string-search "99" (error-message-string err))))
     (should-error (emacs-anki-elisp-note-create db :deck-id 0 :fields '(("Front" . "f")))
                   :type 'user-error)
     (should-error (emacs-anki-elisp-note-create db :fields '(("Front" . "f")))
@@ -938,6 +937,82 @@ shape schema 11 stores; an existing ancestor keeps its spelling."
                                       "select did from cards where nid = ?"
                                       (list (plist-get made :note-id))))
                  (plist-get made :deck-id))))))
+
+(defun emacs-anki-elisp-note-test--deck-created (name)
+  "Return the name of the deck a note created with deck NAME lands in, or the
+symbol `refused'."
+  (emacs-anki-elisp-note-test--creating db
+    (condition-case nil
+        (alist-get 'name (emacs-anki-elisp-db-deck
+                          db (plist-get (emacs-anki-elisp-note-create
+                                         db :deck name :now 1000
+                                         :fields '(("Front" . "f")))
+                                        :deck-id)))
+      (user-error 'refused))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-deck-name-is-normalized-as-anki-does ()
+  "Each step loses its control characters, then Unicode space and colons at
+its edges.
+
+Measured against Anki 26.08.1 through the bridge's by_name and
+add_normal_deck_with_name, on a collection without these decks."
+  (pcase-dolist (`(,given . ,stored)
+                 `((" a :: b: " . "a::b")
+                   ("a:::b" . "a::b")
+                   ("a:b:" . "a:b")
+                   ("::a" . "blank::a")
+                   (,(concat "a::" (string #xa0) "::b") . "a::blank::b")
+                   (,(concat (string #x3000) "c" (string #x2003)) . "c")
+                   (,(concat "x" (string #xa0)) . "x")
+                   (,(concat "a::" (string 1) "b") . "a::b")
+                   (,(concat "a" (string 31) "b") . "ab")
+                   (,(concat "e" (string #x301)) . ,(string #xe9))
+                   (,(string #xa0) . refused)))
+    (should (equal (cons given (emacs-anki-elisp-note-test--deck-created given))
+                   (cons given stored)))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-deck-too-deep-to-create-is-refused ()
+  "Anki walks at most eleven missing ancestors looking for an existing one.
+
+rslib's first_existing_parent, measured: twelve new steps are refused and
+eleven are created, and under the existing `Banana' eleven more are created
+where twelve are refused -- the limit counts the steps that do not exist."
+  (let ((path (lambda (top n) (string-join (cons top (mapcar (lambda (i) (format "d%d" i))
+                                                             (number-sequence 1 (1- n))))
+                                           "::"))))
+    (should (eq (emacs-anki-elisp-note-test--deck-created (funcall path "new" 12)) 'refused))
+    (should (equal (emacs-anki-elisp-note-test--deck-created (funcall path "new" 11))
+                   (funcall path "new" 11)))
+    (should (equal (emacs-anki-elisp-note-test--deck-created (funcall path "Banana" 12))
+                   (funcall path "Banana" 12)))
+    (should (eq (emacs-anki-elisp-note-test--deck-created (funcall path "Banana" 13))
+                'refused))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-filtered-deck-takes-no-child ()
+  "Measured: `Filt::child' raises FilteredDeckError, and nothing is written."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((decks (emacs-anki-elisp-db--col-json db "decks" 'array)))
+      (setf (alist-get 'dyn (alist-get '\6 decks)) 1)
+      (emacs-anki-elisp-db-set-col-json db "decks" decks))
+    (should-error (emacs-anki-elisp-note-create db :deck "Banana::Child::Leaf" :now 1000
+                                                :fields '(("Front" . "f")))
+                  :type 'user-error)
+    (should (= (length (emacs-anki-elisp-db-decks db)) 7))
+    (should (= (emacs-anki-elisp-note-test--count db "notes") 1))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-deck-id-the-collection-lacks-lands-in-default ()
+  "The bridge passes a deck id through unchecked, and Anki puts the cards in
+deck 1 -- measured against Anki 26.08.1 -- while the answer and the
+notetype's last deck keep the id asked for."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create db :deck-id 4242 :now 1000
+                                              :fields '(("Front" . "f")))))
+      (should (= (plist-get made :deck-id) 4242))
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select did from cards where nid = ?"
+                                          (list (plist-get made :note-id))))
+                     1))
+      (should (equal (alist-get '_nt_7_lastDeck (emacs-anki-elisp-db-config db)) 4242)))))
 
 (ert-deftest emacs-anki-elisp-note-test-a-refused-note-creates-no-deck ()
   "The deck a refused note named is not left behind."
