@@ -31,6 +31,11 @@ try:
 except Exception:
     field_checksum = None
 
+try:
+    import anki.lang as _anki_lang
+except Exception:
+    _anki_lang = None
+
 
 def _json_response(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -317,10 +322,25 @@ class Bridge:
         )
         return (True, prompt, expected)
 
+    @staticmethod
+    def _ensure_lang_initialized() -> None:
+        """Initialize `anki.lang`'s i18n backend before a collection opens.
+
+        `anki.utils.field_checksum` calls `anki.utils.strip_html_media',
+        which reads `anki.lang.current_i18n'.  The Anki desktop app sets
+        that during its own startup; this standalone bridge never did, so
+        the first duplicate check needing a checksum (`duplicateScope`
+        `"deck"`, or `checkAllModels`) crashed with `AttributeError:
+        'NoneType' object has no attribute 'strip_html'`.
+        """
+        if _anki_lang is not None and _anki_lang.current_i18n is None:
+            _anki_lang.set_lang(_anki_lang.get_def_lang()[1])
+
     def _col_obj(self):
         if self._col is None:
             from anki.collection import Collection
 
+            self._ensure_lang_initialized()
             self._col = Collection(self.collection_path)
         return self._col
 

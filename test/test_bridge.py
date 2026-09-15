@@ -2122,6 +2122,78 @@ class BridgeNotesCanAddTests(unittest.TestCase):
         self.assertIn("empty", result[0]["error"])
 
 
+class BridgeRealCollectionDuplicateCheckInteropTests(unittest.TestCase):
+    """Exercises `_note_duplicate_or_empty` against a real Anki collection.
+
+    Every duplicate-check test above monkeypatches
+    `emacs_anki_bridge_module.field_checksum` with a fake crc32, so none of
+    them can catch the real `anki.utils.field_checksum` ->
+    `anki.utils.strip_html_media` chain crashing because
+    `anki.lang.current_i18n` is never initialized outside the Anki desktop
+    app (C2).  Skipped unless the bundled Anki package this project ships
+    in `refs/` is importable -- run with
+    `PYTHONPATH=refs/anki-linux/app_packages:.` and its bundled `python3`
+    (see the bridge unittest command in README.md) to exercise it.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from anki.collection import Collection
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.Collection = Collection
+
+    def _bridge_with_real_collection(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        bridge = Bridge.__new__(Bridge)
+        bridge.collection_path = os.path.join(tmpdir.name, "collection.anki2")
+        bridge._col = None
+        self.addCleanup(bridge.close)
+        return bridge
+
+    @staticmethod
+    def _new_note(col, front):
+        note = col.new_note(col.models.by_name("Basic"))
+        note["Front"] = front
+        return note
+
+    def test_deck_scoped_check_does_not_crash_on_uninitialized_i18n(self):
+        bridge = self._bridge_with_real_collection()
+        col = bridge._col_obj()
+        deck = col.decks.by_name("Default")
+        note = self._new_note(col, "hello")
+        state = bridge._note_duplicate_or_empty(
+            col, note, deck, {"duplicateScope": "deck"}
+        )
+        self.assertEqual(state, 0)
+
+    def test_check_all_models_does_not_crash_on_uninitialized_i18n(self):
+        bridge = self._bridge_with_real_collection()
+        col = bridge._col_obj()
+        deck = col.decks.by_name("Default")
+        note = self._new_note(col, "hello")
+        state = bridge._note_duplicate_or_empty(
+            col, note, deck, {"duplicateScopeOptions": {"checkAllModels": True}}
+        )
+        self.assertEqual(state, 0)
+
+    def test_deck_scoped_check_finds_a_real_duplicate(self):
+        bridge = self._bridge_with_real_collection()
+        col = bridge._col_obj()
+        deck = col.decks.by_name("Default")
+
+        first = self._new_note(col, "hello")
+        col.add_note(first, deck["id"])
+
+        second = self._new_note(col, "hello")
+        state = bridge._note_duplicate_or_empty(
+            col, second, deck, {"duplicateScope": "deck"}
+        )
+        self.assertEqual(state, 2)
+
+
 class BridgeMediaWriteFileTests(unittest.TestCase):
     def _bridge_with_media(self):
         written = {}
