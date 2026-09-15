@@ -2371,6 +2371,39 @@ imported a second time as new (MAJOR-3; r4-c1.el C1a/C1b/C1c/C1d)."
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 1")))
     (should (string-search "A1 v2" (buffer-string)))))
 
+(ert-deftest emacs-anki-org-import-relocating-multiple-notes-in-one-batch-scans-once ()
+  "MINOR-3: relocating several stale-indexed notes in the same import
+batch must build the id->marker relocation index once, not once per
+relocated note -- an O(N x M) rescan for M relocations in an N-heading
+buffer."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:END:\n** Front\nQ1\n** Back\nA1\n"
+            "* Two\n:PROPERTIES:\n:ANKI_NOTE_ID: 2\n:END:\n** Front\nQ2\n** Back\nA2\n")
+    (org-mode)
+    (let* ((index (emacs-anki--org-import-build-note-index (current-buffer)))
+           (real-build (symbol-function 'emacs-anki--org-import-build-note-index))
+           (calls 0))
+      ;; Move both notes (cut both, paste both back in reverse order) so
+      ;; INDEX's markers for both are stale.
+      (goto-char (point-min))
+      (org-cut-subtree)
+      (goto-char (point-min))
+      (org-cut-subtree)
+      (goto-char (point-max))
+      (org-paste-subtree 1)
+      (goto-char (point-max))
+      (org-paste-subtree 1)
+      (cl-letf (((symbol-function 'emacs-anki--org-import-build-note-index)
+                 (lambda (&rest args)
+                   (setq calls (1+ calls))
+                   (apply real-build args))))
+        (emacs-anki-test--org-import-run '(10 20) (point-max)
+                                          '((10 1 "Q1" "A1 v2") (20 2 "Q2" "A2 v2"))
+                                          index))
+      (should (= calls 1))
+      (should (string-search "A1 v2" (buffer-string)))
+      (should (string-search "A2 v2" (buffer-string))))))
+
 (ert-deftest emacs-anki-org-sync-example-block-note-gets-its-id-recorded ()
   "Syncing a note whose body is a `#+begin_example' block records its
 ANKI_NOTE_ID after create, instead of leaving it unwritten because the

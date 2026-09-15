@@ -6151,33 +6151,6 @@ heading a stale marker lands on."
                        (org-entry-get (point) "ANKI_NOTE_ID"))
                       note-id)))))))
 
-(defun emacs-anki--org-import-find-note-owner (note-id buffer)
-  "Scan BUFFER for the heading that owns NOTE-ID, or nil if none does.
-
-Called when the index's marker for NOTE-ID no longer does (see
-`emacs-anki--org-import-existing-heading-owns-note-p'): the user can move
-a tracked note's subtree -- cut and paste it elsewhere, demote it under
-another note, drag it past a chunk boundary -- between two chunks of the
-same import run, without deleting it.  The stale marker then reads as
-\"this note is gone\", and importing NOTE-ID's card as new duplicated a
-note that had only moved (MAJOR-3).  A fresh, widened scan finds it
-again wherever it now sits; only when it genuinely is not in the buffer
-any more does the caller fall through to importing it as new."
-  (let (found)
-    (with-current-buffer buffer
-      (save-excursion
-        (save-restriction
-          (widen)
-          (org-map-entries
-           (lambda ()
-             (unless found
-               (when (equal (emacs-anki--org-entry-note-id
-                             (org-entry-get (point) "ANKI_NOTE_ID"))
-                            note-id)
-                 (setq found (point-marker)))))
-           nil nil))))
-    found))
-
 (defun emacs-anki--org-replace-subtree-at-marker (marker text)
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
@@ -6319,7 +6292,15 @@ a trailing count.  Returns nil for an empty REASONS."
          (existing-index (or (plist-get job :existing-note-index) (make-hash-table :test 'eql)))
          (failed (or (plist-get job :failed) 0))
          (palaces (or (plist-get job :palaces) 0))
-         (failure-reasons (plist-get job :failure-reasons)))
+         (failure-reasons (plist-get job :failure-reasons))
+         ;; Built at most once per batch, on first need, and reused for
+         ;; every relocation this batch triggers: a fresh
+         ;; `emacs-anki--org-import-find-note-owner' scan per note made a
+         ;; batch with M relocated notes cost O(N x M) instead of O(N) for
+         ;; an N-heading buffer (MINOR-3).  Real markers, not raw
+         ;; positions, so it stays valid as earlier cards in this same
+         ;; batch insert or replace text.
+         (relocation-index nil))
     (if (or (null job) (null pending) (not (markerp marker)) (null (marker-buffer marker)))
         (emacs-anki--org-import-finish)
       (dotimes (_ batch)
@@ -6365,8 +6346,11 @@ a trailing count.  Returns nil for an empty REASONS."
                           (if (and candidate
                                    (not (emacs-anki--org-import-existing-heading-owns-note-p
                                          candidate note-id)))
-                              (let ((relocated (emacs-anki--org-import-find-note-owner
-                                                note-id (marker-buffer marker))))
+                              (let* ((_ (unless relocation-index
+                                          (setq relocation-index
+                                                (emacs-anki--org-import-build-note-index
+                                                 (marker-buffer marker)))))
+                                     (relocated (gethash note-id relocation-index)))
                                 (if relocated
                                     (progn (puthash note-id relocated existing-index) relocated)
                                   (progn (remhash note-id existing-index) nil)))
