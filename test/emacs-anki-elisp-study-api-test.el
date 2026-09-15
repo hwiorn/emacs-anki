@@ -394,6 +394,76 @@ nil' -- reads as false, not as a non-nil (so truthy) keyword symbol."
       (should (equal (alist-get 'noteType answer) "Memory Palace"))
       (should (= (alist-get 'cardsCreated answer) 1)))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-reads-the-notetype-key-from-the-spec ()
+  "MAJOR-B (review round 3). Measured against the bridge's own `note_create':
+when no top-level `noteType'/`notetype'/`model' names a notetype, it falls
+back to `ensured.get(\"name\")' -- the *fixed* name `note_type_ensure' just
+answered for the spec -- and the spec's own name comes from
+`spec.get(\"name\") or spec.get(\"noteType\") or spec.get(\"notetype\")', so a
+spec carrying only the `notetype' key still resolves.  A fix that only read
+`name'/`noteType' out of the spec (or that used the spec's *raw* name
+instead of what `note_type_ensure' actually stored) would leave the note in
+whatever note type happened to be current instead."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec '((name . "NT A") (fields . ["Front" "Back"])))))
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec '((name . "NT B") (fields . ["Front" "Back"])))))
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default")
+                         (cons 'noteTypeSpec '((notetype . "NT A") (fields . ["Front" "Back"])
+                                               (templates . [((name . "Card 1")
+                                                              (qfmt . "{{Front}}")
+                                                              (afmt . "{{Back}}"))])))
+                         '(fields . (("Front" . "x") ("Back" . "y")))))))
+      (should (equal (alist-get 'noteType answer) "NT A")))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-reads-the-spec-key-directly ()
+  "MAJOR-B (review round 3). Measured against the bridge's own `note_create':
+`_note_type_spec_from_args' reads the note type spec from `spec' first, and
+only falls back to `noteTypeSpec'/`notetypeSpec'/`note_type_spec' when
+`spec' is absent -- so a caller sending the spec under the plain `spec' key
+(as `note_type_ensure' itself accepts) still creates and uses that note
+type, rather than being ignored and falling back to whatever note type is
+current."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec '((name . "NT B") (fields . ["Front" "Back"])))))
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default")
+                         (cons 'spec '((name . "NT A") (fields . ["Front" "Back"])
+                                       (templates . [((name . "Card 1")
+                                                      (qfmt . "{{Front}}")
+                                                      (afmt . "{{Back}}"))])))
+                         '(fields . (("Front" . "x") ("Back" . "y")))))))
+      (should (equal (alist-get 'noteType answer) "NT A")))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-through-a-spec-moves-curmodel ()
+  "MINOR-6 (review round 3). `note_create's implicit note type is made
+through the very same `emacs-anki-elisp-notetype-ensure' that any other
+call goes through -- see `emacs-anki-elisp-note-create' in
+`emacs-anki-elisp-note.el' -- so creating or updating it through
+`note_create' moves `curModel' exactly as a direct `note_type_ensure' call
+would, not left on whatever note type was current before."
+  (emacs-anki-elisp-study-api-test--with
+    (let* ((db (emacs-anki-elisp--db))
+           (basic-id (alist-get 'id (cdr (seq-find
+                                          (lambda (e) (equal (alist-get 'name (cdr e)) "Basic"))
+                                          (emacs-anki-elisp-db--col-json db "models"))))))
+      (emacs-anki-elisp-dispatch
+       "note_create"
+       (list '(deck . "Default")
+             (cons 'noteTypeSpec emacs-anki-elisp-study-api-test--palace-spec)
+             '(fields . (("LocusName" . "Door")))))
+      (should-not (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) basic-id))
+      (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db))
+                     (alist-get 'id (cdr (seq-find
+                                          (lambda (e) (equal (alist-get 'name (cdr e))
+                                                             "Memory Palace"))
+                                          (emacs-anki-elisp-db--col-json db "models")))))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-create-applies-spec-css-on-creation ()
   "`note_create' asks `note_type_ensure' for a brand-new note type with
 `updateTemplates'/`updateCss' both off -- the bridge's own note_create does,

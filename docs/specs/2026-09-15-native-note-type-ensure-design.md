@@ -65,14 +65,15 @@ found -- unconditionally, not gated by `updateTemplates`/`updateCss` -- and
 marks it updated.  Measured by calling the bridge's own `note_type_ensure`
 (not `models.update_dict`, which `_models_commit_note_type` never reaches --
 it tries `save` first and only falls back when that method is missing):
-renaming this way, or changing only the CSS, moves neither `col.scm` nor
-`curModel` when nothing about the note type actually changed, but *does*
-move `curModel` to the note type whenever something is written -- a rename,
-template text, CSS, or all three -- because `models.save` moves it on any
-write, not only on create.  So `note_type_ensure` renames the stored row to
-the spec's own spelling on a case-only match, the answer's `name` already
-matched that spelling, and `curModel` moves to it if it was not already
-current.
+renaming this way, changing the CSS, or changing template text never moves
+`col.scm` -- none of them is a schema change.  `curModel` follows a
+different rule: it stays exactly where it was only when a call changes
+nothing at all (an exact repeat), and moves to the note type on *any*
+write -- a rename, template text, CSS, or all three -- because `models.save`
+moves it on any write, not only on create.  So `note_type_ensure` renames
+the stored row to the spec's own spelling on a case-only match, the
+answer's `name` already matched that spelling, and `curModel` moves to it
+if it was not already current.
 
 **`note_create`'s implicit note type keeps the spec's css.** The bridge's
 `note_create` calls its own `note_type_ensure` with `updateTemplates` and
@@ -135,6 +136,19 @@ a distinct `"Card 1+"` card (MINOR-1, review round 2).
 `--raw-templates` now collapses rows by raw name -- gated by
 `update-templates`, threaded into `--parse-spec` -- before
 `--fix-template-name`/`--unique-templates` ever run.
+
+**A repeated spec re-applies; the bridge's session cache can answer stale.**
+(MINOR-4, review round 3.) The bridge memoizes `note_type_ensure` per
+session, keyed on the JSON of `(spec, updateTemplates, updateCss)`: calling
+it with `spec1`, then `spec2`, then `spec1` again finds the third call's
+key already in the cache from the first call and answers that cached
+result without doing any work -- so the note type's actual, stored state
+is left wherever the *second* call left it, not brought back to what the
+third call's own (repeated) spec asks for.  This backend implements no
+such cache and always re-consults the stored row, so a repeated spec
+genuinely re-applies and the stored state always matches the most recent
+call.  Kept as a deliberate improvement, not chased to match the bridge's
+own quirk.
 
 **Two documented divergences, not fixed.** Both were re-measured against
 the bridge in review round 2, and again in round 3 with the reviewer's own

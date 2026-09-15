@@ -5,10 +5,16 @@ entity NativeNoteType creates-a-missing-note-type: note_type_ensure names a note
 entity NativeNoteType computes-card-requirements-as-anki-does: a standard note type is created or its question templates change → its req is what Anki computes for those templates
 entity NativeNoteType updates-template-text-and-css: note_type_ensure names an existing note type with different template text or css, and updates are not turned off → the text is replaced, req recomputed and the note type marked unsent, without a schema change
 entity NativeNoteType leaves-a-matching-note-type-alone: the existing note type already matches → nothing is written and updated is false
-entity NativeNoteType refuses-a-schema-change: the spec names a field or template the existing note type lacks → refused naming them and saying a full sync would be needed, and nothing is written
+entity NativeNoteType refuses-a-schema-change: the spec names a field or template the existing note type lacks → refused naming them and saying a full sync would be needed, and nothing is written; "lacks" is judged the way the bridge judges it, by the spec's raw, only-stripped name against the existing note type's stored name, not by the spec's own Anki-fixed name, so a raw name that only fixes to match an existing field or template (a colon variant such as `Front:', or a quoted template name such as `"Card 1"') is still a missing one and still refused, not silently matched and left unwritten or overwritten
 entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → the answer carries name, created, updated, fieldCount and templateCount
 entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
+entity NativeNoteType an-explicit-empty-name-falls-back-like-an-absent-one: the spec's name key is present but an empty string, and noteType or notetype names the note type instead → the fallback key is used, exactly as if name were absent, the way Python's or treats "" as falsy
+entity NativeNoteType refuses-a-fields-value-that-is-not-a-list: the spec's fields key is a JSON string rather than an array → refused with the same "requires non-empty 'fields' list" message an absent or empty fields list gets, not silently exploded into one field per character
+entity NativeNoteType drops-a-falsy-fields-item-like-python-or: the spec's fields list has an item that is 0, false or null → it contributes nothing, the same as an absent or empty-string item, not a field literally named for that value
+entity NativeNoteType skips-a-templates-row-that-is-not-an-object: the spec's templates list has a row that is not itself an object (a bare string, say) → that row is skipped, the rest of the spec still creates or updates the note type, and nothing crashes
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
+entity NativeNote reads-the-note-type-spec-from-any-of-the-bridges-keys: note_create's spec arrives under spec, noteTypeSpec, notetypeSpec or note_type_spec, and the spec itself names its note type under name, noteType or notetype, with no explicit top-level noteType/notetype/model → the note type the spec names is created or found and the note is made in it, not whatever note type happened to be current
+entity NativeNote falls-back-to-the-notetype-ensure-just-ran-not-the-specs-raw-name: note_create resolves an implicit notetype name from its spec, with no explicit top-level name → it uses the fixed name note_type_ensure would answer for that spec (quote-stripped, NFC'd, trimmed), not the spec's own, unfixed name
 entity NativeNote keeps-the-spec-s-css-on-implicit-creation: note_create's spec creates a note type that did not exist → its css is the spec's, even though note_create asks note_type_ensure for updateCss:false the way the bridge does -- unlike the bridge, whose updateCss gate also withholds css from a note type nothing else has touched yet, which this backend treats as a bridge quirk rather than a rule
 entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only in case from an existing note type → that note type is used, as models.by_name finds it, and no second one is added
 # Documented divergence (MINOR-2, review round 2, not fixed -- see the
@@ -30,13 +36,14 @@ entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only
 # uniquify then `+'-suffixes the duplicate.  This backend's lookup is
 # consistent with its own write, so it reuses instead.
 entity NativeNoteType refuses-a-whitespace-only-name: the spec's name is nothing but whitespace → refused the same as an absent name, before any note type is looked up or created
-entity NativeNoteType trims-a-padded-name-before-matching: the spec's name has leading or trailing whitespace around an otherwise-matching name → the existing note type is found and used, not a second one created with the padding intact
+entity NativeNoteType trims-a-padded-name-before-matching: the spec's name has leading or trailing whitespace around an otherwise-matching name → the existing note type is found and used, not a second one created with the padding intact; whitespace here is Python's `str.isspace' set (Rust's `char::is_whitespace' plus U+001C-001F), matching what the bridge's own `.strip()' removes -- not just the narrower Rust set this backend's other trimming uses
 entity NativeNoteType does-not-collapse-a-raw-distinct-field-before-anki-fixes-it: the spec's fields list has two names that are different strings but fix to the same name once Anki removes punctuation or normalizes them (a colon variant, or an NFD/NFC spelling) → both reach Anki's own fixup and uniquify, so the second earns a `+' instead of being silently dropped
 entity NativeNoteType a-repeated-raw-template-name-collapses-to-one: the spec's templates list repeats the exact same raw name twice → it is not two cards, it is one, and the later occurrence's qfmt/afmt overwrite the earlier one's when updates are on, or are ignored when updates are off
 entity NativeNoteType drops-an-exact-duplicate-field-name: the spec's fields list repeats a name byte-for-byte → the repeat is dropped, as the bridge's own field loop drops it before Anki ever sees it, and only fieldCount reflects the distinct names
 entity NativeNoteType renames-on-a-case-only-match: the spec's name differs only in case from an existing note type → the stored note type's name becomes the spec's spelling, marked updated, unsent, curModel moved to it, without changing the schema
 entity NativeNoteType an-update-that-writes-something-moves-curmodel: note_type_ensure writes a change to a note type that is not the current one, with no schema change → curModel moves to it, the same as creating one does
 entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_ensure changes nothing → curModel is left exactly where it was
+entity NativeNoteType re-applies-a-repeated-spec-instead-of-answering-a-stale-cache: note_type_ensure is called again with a spec byte-identical to an earlier call, after a different call in between changed the same note type → the stored note type is genuinely brought up to that spec, not left as the different call's own state; a documented divergence from the bridge's own session-level cache, which answers the earlier call's stale, memoized result and does no work
 
 # --- validated 2026-09-15 ----------------------------------------------------
 #
@@ -179,3 +186,147 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   Unicode trimming through the pipeline (at the `--raw-field-name'
 #   stage) and is kept for that documentation value, but it does not, and
 #   cannot, kill this specific mutant anymore.
+
+# --- validated 2026-09-16 (review round 3, remediation) ----------------------
+#
+# ✓ refuses-a-schema-change (raw basis)  notetype-test
+#   refuses-a-schema-change-by-raw-field-name,
+#   refuses-a-schema-change-by-raw-template-name; MAJOR-A.  The update path
+#   compared the spec's *fixed* field/template names against the existing
+#   note type's stored names to decide what was "missing"; measured against
+#   the bridge's own note_type_ensure directly, its own comparison
+#   (`field_name not in known_fields', `template_by_name.get(template_name)')
+#   runs on the raw, only-`.strip()'d name.  A spec field `Front:' or
+#   template `"Card 1"' fixes to the same name as an existing `Front' field
+#   or `Card 1' template, so the fixed-name comparison wrongly matched it
+#   and let a schema-changing field go unadded, or silently overwrote the
+#   existing template's `qfmt' as if it were the same card.  Fixed by
+#   carrying each parsed field's and template's raw name alongside its fixed
+#   one (`--parse-spec''s new `:raw-fields' and each template's
+#   `:raw-name') and judging "missing" -- and which existing template a
+#   write updates -- by the raw name, matching the bridge's own basis.
+# ✓ reads-the-note-type-spec-from-any-of-the-bridges-keys,
+#   falls-back-to-the-notetype-ensure-just-ran-not-the-specs-raw-name
+#   study-api-test note-create-reads-the-notetype-key-from-the-spec,
+#   note-create-reads-the-spec-key-directly; MAJOR-B.
+#   `emacs-anki-elisp--note-create' only read `noteTypeSpec'/`notetypeSpec',
+#   missing the bridge's own `spec' and `note_type_spec' keys, and its
+#   implicit-name fallback pulled the spec's *raw* `name'/`noteType' key
+#   straight off the spec instead of the name `note_type_ensure' actually
+#   stores -- missing the spec's `notetype' key entirely.  Measured against
+#   the bridge's own `note_create': it reads the spec via
+#   `_note_type_spec_from_args' (`spec' first, then the other three keys),
+#   and its implicit-name fallback is `ensured.get("name")', the fixed name
+#   its own `note_type_ensure' call just answered, not the spec's raw
+#   spelling.  Fixed by reading all four spec keys and resolving the
+#   fallback name through the new `emacs-anki-elisp-notetype-name' (a pure
+#   wrapper on `--fix-notetype-name'), which predicts that fixed name
+#   without waiting on `ensure''s own return value.
+# ✓ trims-a-padded-name-before-matching (Python whitespace)  notetype-test
+#   a-unit-separator-padded-name-is-trimmed-and-reuses,
+#   a-unit-separator-padded-field-name-matches-raw; MINOR-1.  Every
+#   bridge-`.strip()'-emulating trim in this file (`--fix-notetype-name',
+#   `--fix-field-name', `--fix-template-name', `--raw-field-name',
+#   `--raw-templates') used `emacs-anki-elisp-template-trim', which strips
+#   Rust's `char::is_whitespace' set -- not Python's `str.isspace', what the
+#   bridge's own `str(...).strip()' actually strips, and a strictly wider
+#   set: it also treats the C0 control characters U+001C-001F as whitespace
+#   (they carry the Unicode bidirectional class `B', which `str.isspace'
+#   also honors).  Measured directly: `str(chr(0x1f)).isspace()' is true in
+#   Python, `char::is_whitespace' on the same code point is false in Rust.
+#   A name padded with U+001F was stored with the control character intact
+#   (`"\x1fNT US"'), creating a duplicate note type on a second call with
+#   the unpadded name instead of reusing it; the same gap at the raw-field
+#   level (post-MAJOR-A) would refuse an update as a schema change instead
+#   of recognizing the padded name as the same field.  Fixed by a new
+#   `emacs-anki-elisp-notetype--python-whitespace' (the Rust set plus
+#   U+001C-001F) and `--python-trim', used at all five call sites above.
+# ✓ an-explicit-empty-name-falls-back-like-an-absent-one  notetype-test
+#   an-empty-name-falls-through-to-notetype; MINOR-2.  `--parse-spec'
+#   resolved the note type's own name with plain Lisp `or', which treats
+#   `""' as a truthy, non-nil value and so never looks past it to
+#   `noteType'/`notetype' -- but the bridge builds
+#   `note_type_name = str(spec.get("name") or spec.get("noteType") or ...)',
+#   Python `or', under which an explicit `name: ""' is exactly as falsy as
+#   an absent key.  A spec with `name: ""' and a `noteType' fallback was
+#   refused here as if the name were genuinely missing, instead of using
+#   the fallback.  Fixed by resolving the name through the existing
+#   `--py-or' (already used for `type'), not plain `or'.
+# ✓ refuses-a-fields-value-that-is-not-a-list,
+#   drops-a-falsy-fields-item-like-python-or,
+#   skips-a-templates-row-that-is-not-an-object  notetype-test
+#   a-fields-value-that-is-a-string-is-refused,
+#   a-falsy-field-item-is-dropped-like-python-or,
+#   a-non-alist-template-row-is-skipped-not-a-crash; MINOR-3.  Three input
+#   shapes `--parse-spec'/`--raw-templates' trusted without checking, all
+#   measured against the bridge's own `note_type_ensure' directly: (1) a
+#   `fields' value that is a JSON string, not a list -- the bridge refuses
+#   (`isinstance(raw_fields, list)'), this backend's `append', which also
+#   accepts a string as a sequence, silently exploded it into one field per
+#   character code (`"ab"' became fields `97'/`98'); (2) a fields-list item
+#   that is falsy under Python `or' (`0', `false', `null') -- the bridge's
+#   `str(raw_field or "").strip()' drops it, this backend's plain Lisp `or'
+#   (only `nil' is falsy there) kept `0' as a field literally named `0';
+#   (3) a `templates' row that is not an object at all -- the bridge's own
+#   `isinstance(row, dict)' guard skips it with `continue', this backend's
+#   `alist-get' on a non-list row signalled `wrong-type-argument', crashing
+#   the whole call instead of skipping the one bad row.  Fixed by checking
+#   `fields' is a vector or list before treating it as one, reading each
+#   raw field item through the existing `--truthy-p', and skipping a
+#   templates row unless it is a cons (so `alist-get' is only ever called
+#   on something list-shaped).
+# ~ re-applies-a-repeated-spec-instead-of-answering-a-stale-cache
+#   notetype-test a-repeated-spec-re-applies-not-a-stale-cached-answer;
+#   MINOR-4, a pre-existing difference, not a bug -- kept as-is.  Measured
+#   against the bridge's own `note_type_ensure' called three times on one
+#   note type: spec1 (css `.one{}'), spec2 (css `.two{}'), spec1 again.
+#   The bridge memoizes a session-level cache keyed on the JSON of
+#   `(spec, updateTemplates, updateCss)'; the third call's key matches the
+#   first's, already cached, so the bridge answers that stale result
+#   without doing any work -- the note type's actual stored css stays
+#   `.two{}' (the second call's), not reverted to `.one{}' as the third
+#   call's own spec asks.  This backend implements no such cache and
+#   always re-consults the stored row, so a repeated spec genuinely
+#   re-applies.  This reads as more correct than the bridge's quirk, not
+#   something worth reproducing.
+#
+# MINOR-5 mutants R10 ("raw-field trim ascii"), R11 ("raw-tmpl trim
+# ascii") and R13 ("name trim ascii") judged SURVIVED by the round-3
+# reviewer's own mutation run -- each widens one of the Python-`.strip()'
+# call sites (`--raw-field-name', `--raw-templates', `--fix-notetype-name')
+# back to a narrower whitespace set (Rust's, or plain ASCII).  All three
+# are killed now by the tests this remediation added, not by the existing
+# `field-name-trims-unicode-whitespace' (see the N03 note above for why
+# that one specifically cannot, even post-fix -- a different call site's
+# redundant second trim, not these three):
+#
+# - R13: `a-unit-separator-padded-name-is-trimmed-and-reuses' (MINOR-1) --
+#   `--fix-notetype-name''s own first trim.
+# - R10: `a-unit-separator-padded-field-name-matches-raw' (MINOR-1) --
+#   `--raw-field-name', now reached through MAJOR-A's raw-name comparison
+#   in the update path, where it was previously unobservable (see N03).
+# - R11: `a-unit-separator-padded-template-name-matches-raw' (MINOR-5) --
+#   `--raw-templates', the same way, through the update path's template
+#   matching.
+#
+# All three tests use U+001F specifically, not plain NBSP padding: NBSP is
+# Unicode `White_Space=Yes' and so already trimmed by the narrower Rust set
+# these mutants fall back to, and would not distinguish the correct
+# Python-whitespace trim from the mutant.  U+001F is whitespace under
+# Python's `str.isspace' but not under Rust's `char::is_whitespace' (see
+# MINOR-1 above), so it kills the mutant only when the fix is actually in
+# place.
+#
+# ✓ renames-on-a-case-only-match (curModel actually moves)  notetype-test
+#   a-case-only-rename-moves-curmodel-off-a-different-current-type;
+#   study-api-test note-create-through-a-spec-moves-curmodel; MINOR-6, a
+#   coverage gap, not a bug -- both pass unchanged.  The existing
+#   `a-case-only-match-renames-the-stored-type' test only ever creates the
+#   one note type it then renames, so `curModel' already points at it
+#   before the rename and the assertion proves nothing about whether the
+#   rename actually moved it.  The new notetype-test creates a second note
+#   type first (making it current), then renames the first by a
+#   case-only match and checks `curModel' actually moves off the second
+#   and onto the first.  The new study-api-test checks the same through
+#   `note_create''s implicit note type, which goes through the identical
+#   `emacs-anki-elisp-notetype-ensure' path.
