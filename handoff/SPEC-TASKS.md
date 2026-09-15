@@ -917,4 +917,93 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   raw names, the trim swap); re-run with the mutation text updated to
   match the current source, all killed except N03, already documented as
   no longer observable through the public API (unrelated to this pass).
+  Review round 4 remediation (this pass; review job
+  ade196fb-26d2-459b-a8e4-8d1230ef5f62), TDD per finding, each measured
+  by calling the bridge's own `note_type_ensure'/`note_create' methods
+  directly: `ac797ba' MAJOR-1, `note_create''s implicit-notetype-name
+  fallback read a spec's `name'/`noteType'/`notetype' with plain Lisp
+  `or', refusing an explicit `name: ""'/`false'/`0' instead of falling
+  through -- the bridge's own `note_type_ensure' resolves it with Python
+  `or'; extracted the existing `--py-or'-based resolution (already
+  correct in `--parse-spec') into the public
+  `emacs-anki-elisp-notetype-name', now shared by both callers;
+  `dd42715' MINOR-1, `type-raw' trimmed with Rust's narrower whitespace
+  set instead of Python's, so `type: "cloze\x1f"' came out kind 0 instead
+  of 1 on create, and falsely tripped the schema-change refusal on update
+  to an already-cloze note type; `abd44f1' MINOR-2, a `templates' value
+  that is a JSON object crashed `alist-get' with `wrong-type-argument
+  listp' instead of being ignored like the bridge's own `isinstance(...,
+  list)' guard (fixed with a `vectorp' check, not `listp', which a JSON
+  object also satisfies), and a template row's `qfmt'/`afmt' read with
+  plain Lisp `or' turned a falsy `0'/`false' into the literal string
+  `"0"' instead of `""'; `e1997a7' MINOR-3, `note_type_ensure''s handler
+  was missing the bridge's own snake_case `note_type_spec' key, and
+  `note_create''s spec resolution crashed on a non-dict `spec' (`spec:
+  "x"') instead of the bridge's graceful `None'; extracted
+  `emacs-anki-elisp--note-type-spec-from-args', shared by both handlers,
+  matching the bridge's own `_note_type_spec_from_args' except for one
+  measured, unclosable gap -- `spec: {}' cannot be told apart from `spec'
+  absent or `null' under this codebase's own `:object-type
+  \='alist'/`:null-object nil' JSON convention, all three parsing to the
+  same nil; `ac93679' MINOR-7a, `emacs-anki-elisp--json-bool' read only
+  `nil'/`:false'/`:json-false' as falsy, so `updateTemplates: 0' applied
+  an update the bridge's own `bool(0)' would have skipped -- judged
+  trivially fixable and fixed rather than only documented; `f09db68'
+  MINOR-7, `note_create''s `noteType' argument trimmed with Emacs's
+  narrower default whitespace instead of the bridge's Python set, so a
+  name padded with U+001C-U+001F was refused instead of matched -- also
+  judged fixable (one call site) and fixed; `4adccc8'/`7b27a87' MINOR-6,
+  mutation-survivor coverage for the round-4 reviewer's own W1 (U+001C
+  dropped) and W3 (U+001D dropped, corrected in the second commit after
+  re-running the reviewer's own mutation against a misread target
+  character) -- B3 and B2 were already killed by this pass's own MAJOR-1
+  and MINOR-3 tests, confirmed by applying each mutation directly;
+  `446d5fb' MINOR-5, corrected handoff/SPEC-TASKS.md's round-3
+  classification of 5 diverging scenarios from "comparison-harness
+  fixture mismatch" to the documented CSS-on-implicit-creation divergence
+  (measured directly against the reviewer's own `realnc_*' scenarios,
+  real feature note-type specs: every one diverges on `css' alone);
+  `c8d2118' MINOR-4, corrected the allium's claim that the bridge's
+  `ensured.get("name")' fallback is "the fixed name" -- measured, it is
+  only Python-`.strip()'d, not NFCed or quote-stripped, which is exactly
+  why a quoted or NFD spec name succeeds here and fails on the bridge --
+  and recorded three further round-4-measured, not-fixed gaps in the
+  design doc: the `spec: {}' ambiguity above, a field *key* padded with
+  Python whitespace not trimmed before matching (`--build-fields' reaches
+  more call sites than the single-site `noteType' argument fix, deferred
+  as a larger change), and a non-string `name' (`true', an object)
+  storing differently on each side (nothing in this codebase sends one).
+  Gate: 1244 tests total across `test/*-test.el', 0 unexpected, 11
+  skipped, all `emacs-anki-elisp-sync-live-test' (needs live sync
+  credentials, pre-existing); byte-compile clean with warnings as errors
+  on all three touched files (the same five unrelated, pre-existing files
+  elsewhere in `lisp/' from round 3 still fail warnings-as-errors,
+  untouched by this branch).  All 149 of the round-4 reviewer's
+  `scenarios.json' entries, all 54 `edge.json' entries and all 4
+  `keys.json' entries re-run against the bridge and native directly (the
+  reviewer's read-only harness copied, with `lisp'/`test'/`scripts'
+  pointed at this worktree instead of its own frozen snapshot, so every
+  comparison reflects this branch's actual code): the 149-entry set's 44
+  diverging scenarios are byte-for-byte the same list as before this
+  pass (no regression, no new divergence); of the 54-entry edge set, 20
+  still diverge (down from 27) -- the fixed scenarios
+  (`e_nc_empty_name_fallback'/`e_nc_zero_name_fallback',
+  `e_nc_notetype_arg_x1f', `e_nc_spec_nondict_then_nts',
+  `e_templates_dict', `e_tmpl_qfmt_number',
+  `e_type_x1f_cloze'/`e_type_x1f_cloze_existing', `e_updtmpl_zero') are
+  gone from the list; the remainder are message-text-only refusals, the
+  three round-4-documented gaps above, the pre-existing schema-refusal
+  and case-fold/quote-NFD-name boundaries, and two (`e_nc_other_deck',
+  `e_nc_existing_other_deck_rename') confirmed non-deterministic: rerun
+  three times against this same, unchanged code, each flipped between
+  reporting a `conf' (last-used-deck-per-notetype bookkeeping) diff and
+  none, so it is comparison-harness ID-mapping noise, not a product
+  behavior difference, and not something this pass introduced or could
+  fix; all 4 `keys.json' entries now match exactly.  The round-4
+  reviewer's own `mut4.py' mutation set (adapted to run against this
+  worktree) re-run: A1, A2, W1, W2, W3, T1, T4, T5, S1, S2, S3, B1, B2,
+  B3, D1 all killed; A3, T2, T3 survived (pre-existing, unrelated to any
+  of this pass's findings, not chased); O1 and B4's exact target text no
+  longer matches after this pass's refactors (the same class of drift
+  round 3 saw from its own predecessor's mutants).
   Review pending.
