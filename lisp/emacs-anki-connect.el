@@ -406,16 +406,46 @@ its reply is enveloped -- see `emacs-anki-connect--answer' and
 
 `actions' must be an array (or absent, meaning none): a string value
 would otherwise be iterated by `append' as its own character codes, the
-same class of bug `cardsInfo's `cards' param had.  More than
-`emacs-anki-connect-multi-max-actions' of them is refused outright,
-before any run -- see that option's docstring for why."
+same class of bug `cardsInfo's `cards' param had.  A JSON object (an
+alist, once decoded) is not an array either, even though it is also
+`listp' and not `stringp' -- accepting it used to let `actions' be an
+object, whose elements are then cons cells rather than request objects,
+so mapping `emacs-anki-connect--answer' over them raised a Lisp-internal
+`wrong-type-argument' rather than this function's own wording (MINOR-6,
+round 3 review).  A real JSON array always decodes to a vector -- see
+`emacs-anki-connect--answer-body's `:array-type \\='array' -- so only a
+vector (or the array being absent) is accepted now.  Each element of it
+must itself be an object too, for the identical reason; a non-object
+element (a number, a string, `t') is refused the same way rather than
+reaching `emacs-anki-connect--answer' to fail there in Lisp's own words.
+
+More than `emacs-anki-connect-multi-max-actions' of them is refused
+outright, before any run -- see that option's docstring for why.  So is
+an element that is itself a `multi': `emacs-anki-connect-multi-max-actions'
+bounds only this request's own `actions', and a nested `multi' checks its
+own `actions' against the identical cap independently, so `multi' naming
+1000 actions each themselves a `multi' naming 1000 actions ran a million
+actions total while neither single check ever saw more than 1000
+(MAJOR-B, round 3 review; measured against the reviewer's own nested
+fanout probe, a 300x300 nesting of `deckNames' ran for 46.7 seconds).
+Refused outright rather than threading a shared, total-action budget
+through the recursive `emacs-anki-connect--answer' call below: Yomitan's
+own `_invokeMulti' (`ext/js/comm/anki-connect.js', the only real caller
+of `multi' this endpoint answers to) never nests one `multi' inside
+another, so no real caller is affected by closing this off entirely."
   (let ((actions (alist-get 'actions params)))
-    (unless (or (null actions) (vectorp actions) (and (listp actions) (not (stringp actions))))
+    (unless (or (null actions) (vectorp actions))
       (user-error "multi needs an array of actions"))
     (setq actions (append actions nil))
+    (dolist (action actions)
+      (unless (consp action)
+        (user-error "multi needs an array of action objects")))
     (when (> (length actions) emacs-anki-connect-multi-max-actions)
       (user-error "multi named %d actions, past the %d limit"
                   (length actions) emacs-anki-connect-multi-max-actions))
+    (dolist (action actions)
+      (when (equal (alist-get 'action action) "multi")
+        (user-error "multi does not allow a nested multi action")))
     (vconcat (mapcar #'emacs-anki-connect--answer actions))))
 
 (defun emacs-anki-connect--find-cards (params)

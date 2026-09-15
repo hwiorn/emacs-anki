@@ -1259,6 +1259,66 @@ exactly the window the race used to open."
             (when (process-live-p proc-a) (delete-process proc-a))
             (when (process-live-p proc-b) (delete-process proc-b))))))))
 
+(ert-deftest emacs-anki-connect-test-multi-rejects-a-nested-multi-action ()
+  "A `multi' whose own `actions' contains another `multi' is refused outright.
+
+MAJOR-B, round 3 review: `emacs-anki-connect-multi-max-actions' bounds
+only one `multi' request's own `actions' length, and each nested `multi'
+inside it checks its own `actions' against the same cap independently --
+so `multi' naming 1000 actions, each itself a `multi' naming 1000 actions,
+ran a million actions total while neither check ever saw more than 1000.
+Refused outright instead of threading a shared total-action budget through
+recursive `emacs-anki-connect--answer' calls: Yomitan's own `_invokeMulti'
+never nests one `multi' inside another, so no real caller is affected."
+  (let ((rpc-calls 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (setq rpc-calls (1+ rpc-calls)) [])))
+      (emacs-anki-connect-test--with-shim
+        (let* ((doc (json-serialize
+                    `((action . "multi") (version . 6)
+                      (params
+                       . ((actions
+                           . [((action . "multi")
+                               (params . ((actions . [((action . "deckNames"))]))))]))))))
+               (reply (emacs-anki-connect-test--post port doc)))
+          (should (stringp (alist-get 'error reply)))
+          (should (string-search "nest" (downcase (alist-get 'error reply))))
+          (should (= rpc-calls 0)))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-an-object-for-actions ()
+  "A JSON object for `actions' is refused in this function's own words.
+
+MINOR-6, round 3 review: `actions' being an alist (what a JSON object
+decodes to) is also `listp' and not `stringp', so the old check --
+`(and (listp actions) (not (stringp actions)))' -- accepted it as if it
+were an array.  Mapping `emacs-anki-connect--answer' over an alist's cons
+cells then raised Lisp's own `wrong-type-argument' text rather than this
+function's `user-error' wording.  A real JSON array always decodes to a
+vector (`emacs-anki-connect--answer-body's `:array-type \\='array'), so
+only a vector, or the key being absent, is accepted now."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc) (lambda (&rest _) (should nil))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"multi\",\"version\":6,\"params\":{\"actions\":{\"action\":\"version\"}}}")))
+        (should (equal (alist-get 'error reply) "multi needs an array of actions"))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-a-non-object-action-element ()
+  "An `actions' element that is not itself an object is refused by name.
+
+MINOR-6, round 3 review: a number, string, or other non-object element
+used to reach `emacs-anki-connect--answer' directly, which called
+`alist-get' on it and raised Lisp's own `wrong-type-argument' wording
+rather than a message naming what was actually wrong with the request."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc) (lambda (&rest _) (should nil))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"multi\",\"version\":6,\"params\":{\"actions\":[1,\"x\"]}}")))
+        (should (equal (alist-get 'error reply) "multi needs an array of action objects"))))))
+
 (ert-deftest emacs-anki-connect-test-an-interrupted-answer-closes-its-connection ()
   "A non-local exit while answering -- `C-g' during the backend call -- closes
 the connection rather than leaving it open, answering and timerless.
