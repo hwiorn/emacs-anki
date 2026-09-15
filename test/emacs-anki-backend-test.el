@@ -136,7 +136,10 @@ would make `emacs-anki-backend-supports-p' answer nil for an API that works."
            "study_next" "study_answer" "study_undo"
            "browser_search" "browser_card" "note_update"
            "sync_login" "sync_start" "sync_poll" "sync_run"
-           "plugins_list" "stats_report")))
+           "plugins_list" "stats_report"
+           ;; CONNECT-YOMITAN-1
+           "note_types_list" "note_type_fields" "notes_info"
+           "notes_can_add" "media_write_file")))
     (dolist (api bridge-dispatch)
       (should (member api declared)))))
 

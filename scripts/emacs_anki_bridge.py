@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import io
 import os
@@ -24,6 +25,11 @@ try:
     from google.protobuf.json_format import MessageToDict
 except Exception:
     MessageToDict = None
+
+try:
+    from anki.utils import field_checksum
+except Exception:
+    field_checksum = None
 
 
 def _json_response(payload: dict[str, Any]) -> None:
@@ -1477,6 +1483,22 @@ class Bridge:
             "templateCount": len(self._model_templates(model)),
         }
 
+    def note_types_list(self) -> list[str]:
+        """Every note type name, for AnkiConnect's `modelNames`."""
+        col = self._col_obj()
+        return list(col.models.all_names())
+
+    def note_type_fields(self, args: dict[str, Any]) -> list[str]:
+        """Field names of one note type, in order, for `modelFieldNames`."""
+        name = str(args.get("modelName") or args.get("name") or "").strip()
+        if not name:
+            raise ValueError("modelName is required")
+        col = self._col_obj()
+        model = col.models.by_name(name)
+        if not model:
+            raise ValueError(f"Note type not found: {name}")
+        return self._model_field_names(model)
+
     def note_create(self, args: dict[str, Any]) -> dict[str, Any]:
         col = self._col_obj()
         deck_id = self._deck_id(args)
@@ -1647,6 +1669,187 @@ class Bridge:
         col.update_note(note)
         return True
 
+    def notes_info(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        """Fields, tags, and cards for the requested note ids, for `notesInfo`.
+
+        A requested id that does not exist is skipped rather than raising:
+        Yomitan reads a missing entry the same way it reads one whose
+        `noteId` member is absent, and a partial answer is more useful to it
+        than none at all for the rest of the batch.
+        """
+        raw_ids = args.get("notes")
+        if not isinstance(raw_ids, list):
+            raise ValueError("notes must be a list of note ids")
+        col = self._col_obj()
+        rows: list[dict[str, Any]] = []
+        for raw_id in raw_ids:
+            try:
+                note_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            try:
+                note = col.get_note(note_id)
+            except Exception:
+                continue
+            model = note.note_type() if hasattr(note, "note_type") else None
+            model_name = str(model.get("name") or "") if isinstance(model, dict) else ""
+            keys = list(note.keys())
+            fields = {
+                field_name: {"value": note[field_name], "order": order}
+                for order, field_name in enumerate(keys)
+            }
+            try:
+                card_ids = [int(card.id) for card in note.cards()]
+            except Exception:
+                card_ids = []
+            rows.append(
+                {
+                    "noteId": note_id,
+                    "modelName": model_name,
+                    "tags": list(note.tags),
+                    "fields": fields,
+                    "cards": card_ids,
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _note_first_field_value(note: Any) -> str:
+        keys = list(note.keys())
+        return str(note[keys[0]]) if keys else ""
+
+    def _note_duplicate_or_empty(
+        self, col: Any, note: Any, deck: Any, options: dict[str, Any]
+    ) -> int:
+        """Return 0 (fine), 1 (empty), or 2 (duplicate).
+
+        Ported from `FooSoft/anki-connect@1f7fc80` `plugin/__init__.py`,
+        `isNoteDuplicateOrEmptyInScope` -- read directly for this port (see
+        docs/specs/2026-09-15-connect-yomitan-design.md). The default scope
+        (no `duplicateScope` of `"deck"`, no `checkAllModels`) delegates to
+        the note's own `dupeOrEmpty` the same way upstream does; every other
+        scope reproduces upstream's manual checksum query by hand, because
+        pylib exposes no higher-level call for a deck- or all-model-scoped
+        check.
+        """
+        scope_options = options.get("duplicateScopeOptions")
+        scope_options = scope_options if isinstance(scope_options, dict) else {}
+        duplicate_scope = options.get("duplicateScope")
+        check_all_models = bool(scope_options.get("checkAllModels"))
+        check_children = bool(scope_options.get("checkChildren"))
+        scope_deck_name = scope_options.get("deckName")
+
+        if duplicate_scope != "deck" and not check_all_models:
+            checker = (
+                getattr(note, "dupeOrEmpty", None)
+                or getattr(note, "duplicate_or_empty", None)
+                or getattr(note, "fields_check", None)
+            )
+            if callable(checker):
+                return int(checker() or 0)
+            return 0
+
+        value = self._note_first_field_value(note)
+        if not value.strip():
+            return 1
+        if field_checksum is None:
+            raise RuntimeError(
+                "anki.utils.field_checksum is not available in this environment"
+            )
+        csum = field_checksum(value)
+
+        dids: dict[int, bool] | None = None
+        if duplicate_scope == "deck":
+            did = int(deck["id"]) if isinstance(deck, dict) else int(deck)
+            if scope_deck_name is not None:
+                deck2 = col.decks.by_name(scope_deck_name)
+                if not deck2:
+                    # Named scope deck does not exist: cannot be a duplicate.
+                    return 0
+                did = int(deck2["id"])
+            dids = {did: True}
+            if check_children:
+                for _name, child_id in col.decks.children(did):
+                    dids[int(child_id)] = True
+
+        query = "select id from notes where csum=?"
+        query_args: list[Any] = [csum]
+        note_id = int(getattr(note, "id", 0) or 0)
+        if note_id:
+            query += " and id!=?"
+            query_args.append(note_id)
+        if not check_all_models:
+            query += " and mid=?"
+            query_args.append(getattr(note, "mid", None))
+
+        for existing_note_id in col.db.list(query, *query_args):
+            if dids is None:
+                return 2
+            for card_deck_id in col.db.list(
+                "select did from cards where nid=?", existing_note_id
+            ):
+                if int(card_deck_id) in dids:
+                    return 2
+        return 0
+
+    def _note_can_add_one(self, col: Any, note_args: Any) -> dict[str, Any]:
+        if not isinstance(note_args, dict):
+            return {"canAdd": False, "error": "note must be an object"}
+
+        model_name = str(note_args.get("modelName") or "").strip()
+        model = col.models.by_name(model_name) if model_name else None
+        if not isinstance(model, dict):
+            return {"canAdd": False, "error": f"model was not found: {model_name}"}
+
+        deck_name = str(note_args.get("deckName") or "").strip()
+        deck = col.decks.by_name(deck_name) if deck_name else None
+        if not isinstance(deck, dict):
+            return {"canAdd": False, "error": f"deck was not found: {deck_name}"}
+
+        note = col.new_note(model)
+        raw_fields = note_args.get("fields")
+        if isinstance(raw_fields, dict):
+            lower_map = {str(name).lower(): name for name in note.keys()}
+            for key, value in raw_fields.items():
+                target = lower_map.get(str(key).lower())
+                if target is not None:
+                    note[target] = "" if value is None else str(value)
+
+        options = note_args.get("options")
+        options = options if isinstance(options, dict) else {}
+
+        state = self._note_duplicate_or_empty(col, note, deck, options)
+        if state == 1:
+            return {"canAdd": False, "error": "cannot create note because it is empty"}
+        if state == 2:
+            if bool(options.get("allowDuplicate")):
+                return {"canAdd": True, "error": None}
+            return {
+                "canAdd": False,
+                "error": "cannot create note because it is a duplicate",
+            }
+        return {"canAdd": True, "error": None}
+
+    def notes_can_add(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        """`{canAdd, error}` per note, serving both `canAddNotes` and
+        `canAddNotesWithErrorDetail` from one duplicate-check implementation.
+
+        Never lets one malformed or erroring note abort the batch: AnkiConnect's
+        own `canAddNotes` catches every exception per note, and a caller
+        checking N notes before adding them needs an answer for all N.
+        """
+        notes = args.get("notes")
+        if not isinstance(notes, list) or not notes:
+            raise ValueError("notes must be a non-empty list")
+        col = self._col_obj()
+        results: list[dict[str, Any]] = []
+        for note_args in notes:
+            try:
+                results.append(self._note_can_add_one(col, note_args))
+            except Exception as exc:
+                results.append({"canAdd": False, "error": str(exc)})
+        return results
+
     def notes_delete(self, args: dict[str, Any]) -> dict[str, Any]:
         note_ids = args.get("noteIds", [])
         if not note_ids:
@@ -1727,6 +1930,40 @@ class Bridge:
             written += 1
 
         return {"written": written}
+
+    def media_write_file(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Write one media file, for AnkiConnect's `storeMediaFile`.
+
+        Separate from `media_write_batch` rather than an extra mode of it:
+        that RPC's contract (many files, always UTF-8 text, `{"written":
+        count}`) is what `lisp/emacs-anki-image-occlusion.el` already
+        depends on and must not change. `storeMediaFile` needs the actual
+        filename Anki wrote back (it renames on a content collision) and,
+        for Yomitan, base64-decoded bytes rather than text.
+        """
+        name = str(args.get("name", "")).strip()
+        if not name:
+            raise ValueError("name is required")
+        if os.path.basename(name) != name or "\x00" in name:
+            raise ValueError(f"filename must not include path separators: {name}")
+
+        data = args.get("data")
+        if data is None:
+            raise ValueError("data is required")
+        encoding = str(args.get("encoding") or "utf8").strip().lower()
+        if encoding in ("base64", "b64"):
+            try:
+                payload = base64.b64decode(str(data), validate=True)
+            except Exception as exc:
+                raise ValueError(f"data is not valid base64: {exc}") from exc
+        elif encoding in ("utf8", "utf-8"):
+            payload = str(data).encode("utf-8")
+        else:
+            raise ValueError(f"unsupported encoding: {encoding}")
+
+        col = self._col_obj()
+        written_name = col.media.write_data(name, payload)
+        return {"filename": str(written_name) if written_name else name}
 
     def plugins_list(self) -> dict[str, Any]:
         collection_dir = Path(self.collection_path).parent
@@ -2066,6 +2303,10 @@ class Bridge:
             return self.note_type_set_kind(args)
         if api == "note_type_ensure":
             return self.note_type_ensure(args)
+        if api == "note_types_list":
+            return self.note_types_list()
+        if api == "note_type_fields":
+            return self.note_type_fields(args)
         if api == "note_create":
             return self.note_create(args)
         if api == "notes_create_batch":
@@ -2074,6 +2315,10 @@ class Bridge:
             return self.notes_update_batch(args)
         if api == "note_update":
             return self.note_update(args)
+        if api == "notes_info":
+            return self.notes_info(args)
+        if api == "notes_can_add":
+            return self.notes_can_add(args)
         if api == "notes_delete":
             return self.notes_delete(args)
         if api == "media_import":
@@ -2082,6 +2327,8 @@ class Bridge:
             return self.media_export(args)
         if api == "media_write_batch":
             return self.media_write_batch(args)
+        if api == "media_write_file":
+            return self.media_write_file(args)
         if api == "note_tags_add":
             return self.note_tags_add(args)
         if api == "note_tags_remove":

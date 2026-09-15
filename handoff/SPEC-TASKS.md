@@ -156,9 +156,58 @@ back to the parent so "built but unreachable" could be checked in one place.
   19 actions; the basic add + duplicate badge + media flow is blocked by
   `canAddNotes(WithErrorDetail)`, `notesInfo`, `storeMediaFile`,
   `modelNames`, `modelFieldNames`.
-- ⏳ **CONNECT-YOMITAN-1** Serve those five (plus `addNotes`,
-  `updateNoteFields`, `findCards`) — needs bridge RPCs for notetype names and
-  fields and a note-info read, and base64 media writes.
+- 🏗 **CONNECT-YOMITAN-1** Those five plus `addNotes`, `updateNoteFields`,
+  `findCards` served; **not done** until reviewed. Design:
+  `docs/specs/2026-09-15-connect-yomitan-design.md` · Allium:
+  `docs/requirements/2026-09-15-connect-yomitan.allium` · Plan:
+  `docs/plans/2026-09-15-connect-yomitan-plan.md`. Bridge
+  (`scripts/emacs_anki_bridge.py`): five new RPCs —
+  `note_types_list`/`note_type_fields` (`col.models.all_names`/
+  `_model_field_names`), `notes_info` (skips a missing id rather than
+  erroring), `notes_can_add` (duplicate/empty check for both `canAddNotes`
+  and `canAddNotesWithErrorDetail`, ported from
+  `FooSoft/anki-connect@1f7fc80`'s `isNoteDuplicateOrEmptyInScope` — default
+  scope via `note.dupeOrEmpty()`, deck/`checkAllModels` scope via
+  `anki.utils.field_checksum` + `col.db.list`, verified against
+  `ankitects/anki` pylib source for the exact API), `media_write_file`
+  (base64-or-utf8 single-file write via a new RPC, `media_write_batch`
+  itself untouched). `lisp/emacs-anki-backend.el`: the five names added to
+  `emacs-anki-backend--api-names`; not given handlers in
+  `lisp/emacs-anki-elisp.el`, so the pure-Emacs backend refuses them
+  through the same path `plugins_list` already goes through.
+  `lisp/emacs-anki-connect.el`: nine new actions
+  (`modelNames`/`modelFieldNames`/`canAddNotes`/
+  `canAddNotesWithErrorDetail`/`notesInfo`/`storeMediaFile`/`addNotes`/
+  `updateNoteFields`/`findCards`), all gated by
+  `emacs-anki-backend-supports-p` the way `addNote` already was;
+  `addNote`'s note-argument construction factored into
+  `emacs-anki-connect--note-payload` and reused by `addNotes` without
+  changing `addNote`'s own behaviour or tests. Gate: 967/0/13 skipped
+  (same 13 pre-existing, unrelated: live-sync/interop needing a real
+  AnkiWeb/Anki install), up from a 955/0/13 baseline — no regressions.
+  Bridge suite: `python3 -m unittest test.test_bridge`, 106/109 (the same
+  3 pre-existing `ModuleNotFoundError: anki` failures this environment has
+  regardless of this task — no `anki` package or bundled Anki install was
+  available here to test `notes_can_add` or anything else against a real
+  collection; every new test uses the file's existing fake-collection
+  pattern). Byte-compile clean, warnings as errors, on both changed `.el`
+  files. Three mutations (duplicate-scope branch in `notes_can_add`,
+  field order in `note_type_fields`, path-separator guard in
+  `storeMediaFile`) each failed a test before being reverted.
+  Known gaps: `addNotes` does not itself reject a duplicate the way real
+  AnkiConnect's `addNote` does, because `notes_create_batch`/`note_create`'s
+  existing behaviour must not change (documented in the README and the
+  design doc); `canAddNotesWithErrorDetail`'s exact upstream implementation
+  could not be found in `FooSoft/anki-connect@1f7fc80` (only `canAddNotes`
+  and the singular `canAddNote` exist there) — its `{canAdd, error}` shape
+  was instead confirmed directly against Yomitan's own client
+  (`ext/js/comm/anki-connect.js`, `_normalizeCanAddNotesWithErrorDetailArray`),
+  which is what this endpoint actually has to satisfy; AnkiConnect's own
+  `createNote` also sets the ephemeral note's `did` before checking for a
+  duplicate, which `notes_can_add` does not reproduce (the duplicate check
+  itself does not appear to depend on it, and no add is ever performed by
+  this RPC) — recorded as a simplification, not verified against upstream
+  behaviour.
 - 🏗 **IO-OCR-1** Local tesseract bbox masking implemented; **not done**
   until reviewed. `lisp/emacs-anki-io-ocr.el`: tsv parse, confidence/height/
   leader-line filters, block/par/line grouping, continuation-line merge,

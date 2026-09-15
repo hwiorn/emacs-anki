@@ -315,8 +315,23 @@ restart. With Enhanced Cloze on, fronts start fully hidden regardless.
 `M-x emacs-anki-connect-start` answers AnkiConnect requests on
 `127.0.0.1:8765` from the active backend, so tools that speak AnkiConnect can
 use your collection without the Anki desktop app. It serves `version`,
-`deckNames`, `findNotes` and `addNote` (the last needs the Python bridge);
-anything else is refused by name.
+`deckNames`, `findNotes`, `findCards`, `addNote`, `addNotes`,
+`updateNoteFields`, `modelNames`, `modelFieldNames`, `notesInfo`,
+`canAddNotes`, `canAddNotesWithErrorDetail`, and `storeMediaFile` — enough
+for Yomitan's popup to add a card with its duplicate badge and its media,
+which is what the last nine of those were added for (see
+`docs/research/2026-09-15-yomitan-ankiconnect-actions.md` and
+`docs/specs/2026-09-15-connect-yomitan-design.md`). Every action but
+`version` needs the Python bridge. Anything else — `guiBrowse`,
+`guiEditNote`, `sync`, `apiReflect`, `multi`, and the rest of AnkiConnect's
+surface — is refused by name.
+
+`addNotes` does **not** itself reject a duplicate the way AnkiConnect's own
+`addNote` does; the underlying `notes_create_batch`/`note_create` RPCs keep
+their existing behaviour unchanged, so a caller that skips
+`canAddNotes`/`canAddNotesWithErrorDetail` before calling `addNotes` can add
+a duplicate here where real Anki would refuse it. Yomitan's own flow always
+checks first, so this does not affect the popup's normal path.
 
 It follows AnkiConnect's own access rules: requests without an `Origin`
 (local programs) are served; web pages are refused unless their origin is in
