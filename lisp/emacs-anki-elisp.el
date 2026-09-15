@@ -783,15 +783,22 @@ accepted divergence -- see `emacs-anki-elisp-notetype-name'.  Answers
       (duplicate . ,(plist-get made :duplicate)))))
 
 (defun emacs-anki-elisp--json-bool (args key default)
-  "Read KEY from ARGS as a boolean, treating JSON `false' as false.
+  "Read KEY from ARGS as a boolean, the way the bridge's own `bool(...)' does.
 
 `json-parse-string' gives back `:false-object's value for a JSON `false' --
 nil when a caller asks for `:false-object nil', but `:false' by default, and
 some callers use `:json-false' by convention -- and both of the latter are
 non-nil keyword symbols, so testing an alist value for truthiness directly
-reads a JSON `false' as true.  Returns DEFAULT when KEY is absent from ARGS."
+reads a JSON `false' as true.  The bridge reads `updateTemplates'/`updateCss'
+with `bool(args.get(k, True))', and Python's `bool' also treats `0'/`0.0'
+and `\"\"' as false, the same as `False' or an absent key -- an explicit
+`updateTemplates: 0' must skip the template update exactly as `false'
+would, not apply it as a truthy value would.  Returns DEFAULT when KEY is
+absent from ARGS."
   (if (assq key args)
-      (not (memq (alist-get key args) '(nil :false :json-false)))
+      (let ((value (alist-get key args)))
+        (not (or (memq value '(nil :false :json-false))
+                 (equal value 0) (equal value 0.0) (equal value ""))))
     default))
 
 (defun emacs-anki-elisp--note-type-ensure (args)

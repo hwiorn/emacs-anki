@@ -390,6 +390,27 @@ to date."
                         (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
         (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{Concept}}"))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-json-bool-reads-numeric-0-as-falsy-like-python ()
+  "MINOR-7 (review round 4). The bridge reads `updateTemplates'/`updateCss'
+with `bool(args.get(k, True))' -- Python `bool(0)' is false, the same as
+`bool(False)' -- but `emacs-anki-elisp--json-bool' only treated `nil',
+`:false' and `:json-false' as falsy, so `updateTemplates: 0' read as
+truthy and applied a template-text update the bridge would have skipped."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+    (let ((changed (copy-tree emacs-anki-elisp-study-api-test--palace-spec t)))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{Concept}}")
+      (let ((answer (emacs-anki-elisp-dispatch
+                     "note_type_ensure"
+                     (list (cons 'spec changed) '(updateTemplates . 0)))))
+        (should-not (alist-get 'updated answer)))
+      (let ((model (cdr (seq-find
+                        (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model)))
+                       (alist-get 'qfmt (aref (alist-get 'templates emacs-anki-elisp-study-api-test--palace-spec) 0))))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-honors-json-false ()
   "`updateTemplates'/`updateCss' as `:json-false' -- what `json-parse-string'
 gives back for a JSON `false' when a caller does not ask for `:false-object
