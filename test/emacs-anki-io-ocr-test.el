@@ -662,6 +662,40 @@ tesseract wrote to stderr."
              ,@body))
        (delete-directory dir t))))
 
+(ert-deftest emacs-anki-io-ocr-test-an-export-refuses-an-image-of-unknown-size ()
+  "Exporting occlusions needs the image's size, and refuses without it.
+
+Built-in masks are fractions of the image and IOE masks are drawn on a
+viewBox of its size.  With no size the built-in export divided by 1 and
+wrote pixel values as fractions, and the IOE export assumed 800x600 --
+either way a card with its masks in the wrong place, and nothing said so.
+Nothing is copied into the media folder and nothing is sent."
+  (dolist (format '("builtin" "ioe"))
+    (emacs-anki-io-ocr-test--with-heading
+      (let ((media (make-temp-file "emacs-anki-io-media" t))
+            (sent nil))
+        (unwind-protect
+            (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+                      ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+                      ((symbol-function 'emacs-anki-io-ocr--run)
+                       (lambda (&rest _)
+                         (emacs-anki-io-ocr-test--tsv
+                          (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 20 30 40 90.0 "Label"))))
+                      ((symbol-function 'emacs-anki--media-dir) (lambda () media))
+                      ((symbol-function 'emacs-anki--rpc) (lambda (&rest args) (push args sent))))
+              (emacs-anki-io-ocr-fill-masks)
+              (org-set-property "ANKI_IO_FORMAT" format)
+              (let ((err (should-error (emacs-anki-io--org-subtree-fields) :type 'user-error)))
+                (should (string-search "size" (error-message-string err))))
+              (let ((image (org-entry-get (point) "ANKI_IO_IMAGE"))
+                    (emacs-anki-io-default-format (intern format)))
+                (should-error (emacs-anki-io--create-cards-direct
+                               image '((:id 1 :type rect :x 1 :y 1 :width 5 :height 5)) "ao")
+                              :type 'user-error))
+              (should (null (directory-files media nil "\\`[^.]")))
+              (should (null sent)))
+          (delete-directory media t))))))
+
 (ert-deftest emacs-anki-io-ocr-test-refuses-missing-tesseract ()
   (emacs-anki-io-ocr-test--with-heading
     (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () nil)))

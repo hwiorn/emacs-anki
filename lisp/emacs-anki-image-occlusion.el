@@ -150,6 +150,16 @@ without a sign that anything failed."
         (insert-file-contents-literally path)
         (buffer-string))))))
 
+(defun emacs-anki-io--export-dimensions (path)
+  "Return the (WIDTH . HEIGHT) of the image at PATH, or refuse to export it.
+Built-in occlusions are fractions of the image and IOE masks are drawn on a
+viewBox of its size, so a card made without the size has its masks in the
+wrong place and nothing says so."
+  (or (emacs-anki-io--image-dimensions path)
+      (user-error "Cannot read the size of %s; occlusions are placed relative \
+to it, so no card was made (PNG, JPEG, GIF, BMP and WebP can be read)"
+                  (abbreviate-file-name path))))
+
 ;;; UUID Generation
 
 (defun emacs-anki-io--generate-uuid ()
@@ -989,95 +999,94 @@ Returns propertized string with image, or nil if rendering not possible."
            (block-text (emacs-anki-io--read-org-masks-block))
            (masks (and block-text (emacs-anki-io--parse-org-masks-block block-text))))
       (when (and image-path masks)
-        (pcase io-format
-          ('builtin
-           (let* ((img-name (file-name-nondirectory image-path))
-                  (media-dir (emacs-anki--media-dir))
-                  (sub-fields (emacs-anki-io--read-org-sub-fields)))
-             ;; Copy image to media
-             (when media-dir
-               (let ((dest (expand-file-name img-name media-dir)))
-                 (unless (file-exists-p dest)
-                   (copy-file (expand-file-name image-path) dest t))))
-             (let* ((img-dims (emacs-anki-io--image-dimensions (expand-file-name image-path)))
-                    (cloze-text (emacs-anki-io--generate-builtin-cloze
-                                 masks io-mode (car img-dims) (cdr img-dims)))
-                    (img-tag (format "<img src=\"%s\">" img-name)))
-               (list :fields (append (list (cons "Occlusion" cloze-text)
-                                           (cons "Image" img-tag))
-                                     ;; Include Header, Back Extra, etc. from sub-headings
-                                     (cl-remove-if (lambda (f) (member (car f) '("Occlusion" "Image")))
-                                                   sub-fields))))))
-          ('ioe
-           (let* ((uuid (emacs-anki-io--generate-uuid))
-                  (img-name (file-name-nondirectory image-path))
-                  (img-tag (format "<img src=\"%s\">" img-name))
-                  (img-size (emacs-anki-io--image-dimensions (expand-file-name image-path)))
-                  (width (or (and img-size (car img-size)) 800))
-                  (height (or (and img-size (cdr img-size)) 600))
-                  (svgs (emacs-anki-io--generate-mask-svgs masks io-mode uuid width height))
-                  (svg-files nil)
-                  (notes nil)
-                  (media-dir (emacs-anki--media-dir))
-                  (deck (or (org-entry-get (point) "ANKI_DECK" t) "Default"))
-                  (note-type-spec (emacs-anki-io-note-type-spec 'ioe))
-                  (sub-fields (emacs-anki-io--read-org-sub-fields)))
-             ;; Copy image to media
-             (when media-dir
-               (let ((dest (expand-file-name img-name media-dir)))
-                 (unless (file-exists-p dest)
-                   (copy-file (expand-file-name image-path) dest t))))
-             ;; Collect SVG files
-             (dolist (entry svgs)
-               (let ((idx (car entry)) (data (cdr entry)))
-                 (push `((name . ,(format "%s-%s-%d-Q.svg" uuid io-mode idx))
-                         (data . ,(plist-get data :question))) svg-files)
-                 (push `((name . ,(format "%s-%s-%d-A.svg" uuid io-mode idx))
-                         (data . ,(plist-get data :answer))) svg-files)))
-             (push `((name . ,(format "%s-%s-O.svg" uuid io-mode))
-                     (data . ,(plist-get (cdr (car svgs)) :original))) svg-files)
-             ;; Delete old notes if re-pushing
-             (let ((old-ids-raw (org-entry-get (point) "ANKI_IO_NOTE_IDS" nil)))
-               (when (and old-ids-raw (not (string-empty-p old-ids-raw)))
-                 (let ((old-ids (mapcar #'string-to-number
-                                        (split-string old-ids-raw "," t))))
-                   (when old-ids
-                     (ignore-errors
-                       (emacs-anki--rpc "notes_delete"
-                                        `((noteIds . ,(vconcat old-ids)))))))))
-             ;; Write SVGs to media
-             (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat (nreverse svg-files)))))
-             ;; Build notes — include sub-heading fields (Header, Footer, Remarks, etc.)
-             (let ((ioe-reserved '("ID (hidden)" "Image" "Question Mask" "Answer Mask" "Original Mask")))
+        (let ((img-dims (emacs-anki-io--export-dimensions (expand-file-name image-path))))
+          (pcase io-format
+            ('builtin
+             (let* ((img-name (file-name-nondirectory image-path))
+                    (media-dir (emacs-anki--media-dir))
+                    (sub-fields (emacs-anki-io--read-org-sub-fields)))
+               ;; Copy image to media
+               (when media-dir
+                 (let ((dest (expand-file-name img-name media-dir)))
+                   (unless (file-exists-p dest)
+                     (copy-file (expand-file-name image-path) dest t))))
+               (let* ((cloze-text (emacs-anki-io--generate-builtin-cloze
+                                   masks io-mode (car img-dims) (cdr img-dims)))
+                      (img-tag (format "<img src=\"%s\">" img-name)))
+                 (list :fields (append (list (cons "Occlusion" cloze-text)
+                                             (cons "Image" img-tag))
+                                       ;; Include Header, Back Extra, etc. from sub-headings
+                                       (cl-remove-if (lambda (f) (member (car f) '("Occlusion" "Image")))
+                                                     sub-fields))))))
+            ('ioe
+             (let* ((uuid (emacs-anki-io--generate-uuid))
+                    (img-name (file-name-nondirectory image-path))
+                    (img-tag (format "<img src=\"%s\">" img-name))
+                    (width (car img-dims))
+                    (height (cdr img-dims))
+                    (svgs (emacs-anki-io--generate-mask-svgs masks io-mode uuid width height))
+                    (svg-files nil)
+                    (notes nil)
+                    (media-dir (emacs-anki--media-dir))
+                    (deck (or (org-entry-get (point) "ANKI_DECK" t) "Default"))
+                    (note-type-spec (emacs-anki-io-note-type-spec 'ioe))
+                    (sub-fields (emacs-anki-io--read-org-sub-fields)))
+               ;; Copy image to media
+               (when media-dir
+                 (let ((dest (expand-file-name img-name media-dir)))
+                   (unless (file-exists-p dest)
+                     (copy-file (expand-file-name image-path) dest t))))
+               ;; Collect SVG files
                (dolist (entry svgs)
-                 (let ((idx (car entry)))
-                   (push `((deck . ,deck)
-                           (noteType . "Image Occlusion Enhanced")
-                           (fields . ,(append
-                                       (list (cons "ID (hidden)" (format "%s-%s-%d" uuid io-mode idx))
-                                             (cons "Image" img-tag)
-                                             (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
-                                             (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
-                                             (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode)))
-                                       (cl-remove-if (lambda (f) (member (car f) ioe-reserved))
-                                                     sub-fields)))
-                           (noteTypeSpec . ,note-type-spec))
-                         notes))))
-             ;; Create all notes
-             (let ((result (emacs-anki--rpc "notes_create_batch"
-                                            `((notes . ,(vconcat (nreverse notes)))))))
-               ;; Store note IDs — result is ((count . N) (results ...) ...)
-               (let* ((result-rows (alist-get 'results result))
-                      (note-ids (mapcar (lambda (r)
-                                          (alist-get 'noteId (alist-get 'result r)))
-                                        result-rows)))
-                 (when note-ids
-                   (org-entry-put (point) "ANKI_IO_NOTE_IDS"
-                                  (mapconcat (lambda (id) (format "%s" id)) note-ids ","))
-                   (org-entry-put (point) "ANKI_NOTE_ID"
-                                  (format "%s" (car note-ids))))))
-             ;; Return sentinel fields so pipeline doesn't error on nil
-             (list :fields (list (cons "_io_handled" "true"))))))))))
+                 (let ((idx (car entry)) (data (cdr entry)))
+                   (push `((name . ,(format "%s-%s-%d-Q.svg" uuid io-mode idx))
+                           (data . ,(plist-get data :question))) svg-files)
+                   (push `((name . ,(format "%s-%s-%d-A.svg" uuid io-mode idx))
+                           (data . ,(plist-get data :answer))) svg-files)))
+               (push `((name . ,(format "%s-%s-O.svg" uuid io-mode))
+                       (data . ,(plist-get (cdr (car svgs)) :original))) svg-files)
+               ;; Delete old notes if re-pushing
+               (let ((old-ids-raw (org-entry-get (point) "ANKI_IO_NOTE_IDS" nil)))
+                 (when (and old-ids-raw (not (string-empty-p old-ids-raw)))
+                   (let ((old-ids (mapcar #'string-to-number
+                                          (split-string old-ids-raw "," t))))
+                     (when old-ids
+                       (ignore-errors
+                         (emacs-anki--rpc "notes_delete"
+                                          `((noteIds . ,(vconcat old-ids)))))))))
+               ;; Write SVGs to media
+               (emacs-anki--rpc "media_write_batch" `((files . ,(vconcat (nreverse svg-files)))))
+               ;; Build notes — include sub-heading fields (Header, Footer, Remarks, etc.)
+               (let ((ioe-reserved '("ID (hidden)" "Image" "Question Mask" "Answer Mask" "Original Mask")))
+                 (dolist (entry svgs)
+                   (let ((idx (car entry)))
+                     (push `((deck . ,deck)
+                             (noteType . "Image Occlusion Enhanced")
+                             (fields . ,(append
+                                         (list (cons "ID (hidden)" (format "%s-%s-%d" uuid io-mode idx))
+                                               (cons "Image" img-tag)
+                                               (cons "Question Mask" (format "<img src=\"%s-%s-%d-Q.svg\">" uuid io-mode idx))
+                                               (cons "Answer Mask" (format "<img src=\"%s-%s-%d-A.svg\">" uuid io-mode idx))
+                                               (cons "Original Mask" (format "<img src=\"%s-%s-O.svg\">" uuid io-mode)))
+                                         (cl-remove-if (lambda (f) (member (car f) ioe-reserved))
+                                                       sub-fields)))
+                             (noteTypeSpec . ,note-type-spec))
+                           notes))))
+               ;; Create all notes
+               (let ((result (emacs-anki--rpc "notes_create_batch"
+                                              `((notes . ,(vconcat (nreverse notes)))))))
+                 ;; Store note IDs — result is ((count . N) (results ...) ...)
+                 (let* ((result-rows (alist-get 'results result))
+                        (note-ids (mapcar (lambda (r)
+                                            (alist-get 'noteId (alist-get 'result r)))
+                                          result-rows)))
+                   (when note-ids
+                     (org-entry-put (point) "ANKI_IO_NOTE_IDS"
+                                    (mapconcat (lambda (id) (format "%s" id)) note-ids ","))
+                     (org-entry-put (point) "ANKI_NOTE_ID"
+                                    (format "%s" (car note-ids))))))
+               ;; Return sentinel fields so pipeline doesn't error on nil
+               (list :fields (list (cons "_io_handled" "true")))))))))))
 
 ;;; Interactive Commands
 
@@ -1158,6 +1167,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
 (defun emacs-anki-io--create-cards-direct (image-path masks mode)
   "Create IO cards directly via bridge RPC."
   (let* ((format emacs-anki-io-default-format)
+         (img-dims (emacs-anki-io--export-dimensions image-path))
          (img-name (file-name-nondirectory image-path))
          (media-dir (emacs-anki--media-dir)))
     ;; Copy image to media
@@ -1167,8 +1177,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
           (copy-file image-path dest t))))
     (pcase format
       ('builtin
-       (let* ((img-dims (emacs-anki-io--image-dimensions image-path))
-              (cloze (emacs-anki-io--generate-builtin-cloze
+       (let* ((cloze (emacs-anki-io--generate-builtin-cloze
                       masks mode (car img-dims) (cdr img-dims)))
               (fields `(("Occlusion" . ,cloze)
                         ("Image" . ,(format "<img src=\"%s\">" img-name)))))
@@ -1185,9 +1194,8 @@ Opens the mask editor.  On finish, creates cards or org heading."
               (signal (car err) (cdr err)))))))
       ('ioe
        (let* ((uuid (emacs-anki-io--generate-uuid))
-              (img-size (emacs-anki-io--image-dimensions image-path))
-              (width (or (and img-size (car img-size)) 800))
-              (height (or (and img-size (cdr img-size)) 600))
+              (width (car img-dims))
+              (height (cdr img-dims))
               (svgs (emacs-anki-io--generate-mask-svgs masks mode uuid width height))
               (svg-files nil)
               (notes nil))
