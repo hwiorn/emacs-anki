@@ -918,7 +918,7 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   match the current source, all killed except N03, already documented as
   no longer observable through the public API (unrelated to this pass).
   Review round 4 remediation (this pass; review job
-  ade196fb-26d2-459b-a8e4-8d1230ef5f62), TDD per finding, each measured
+  ed237714-dc80-48ae-beaa-972f579419aa), TDD per finding, each measured
   by calling the bridge's own `note_type_ensure'/`note_create' methods
   directly: `ac797ba' MAJOR-1, `note_create''s implicit-notetype-name
   fallback read a spec's `name'/`noteType'/`notetype' with plain Lisp
