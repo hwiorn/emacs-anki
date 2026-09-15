@@ -478,4 +478,42 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   Gate: 1059 tests, 2 unexpected (`emacs-anki-io-ocr-test-real-tesseract-*`,
   pre-existing and unrelated -- no `tesseract` binary in this environment),
   0 skipped; interop (`EMACS_ANKI_REQUIRE_INTEROP=1`) 4/4 green; byte-compile
-  clean with warnings as errors. Review pending.
+  clean with warnings as errors.
+  Review round 3 (this pass), TDD per finding, each measured by calling the
+  bridge's own `note_type_ensure`/`note_create` methods directly (not
+  `update_dict`, which `_models_commit_note_type` never calls):
+  `5d5f510` MAJOR-1, `curModel` moves on any written update (rename,
+  template text or css alone), not only on create -- the round-2 note
+  claiming it "only moves on create" was measured against the wrong
+  bridge method; `21fe848` MAJOR-2, `--fix-notetype-name` trims whitespace
+  the bridge's own way before lookup (refuses whitespace-only, reuses a
+  padded match instead of duplicating), and `--parse-spec` dedupes fields
+  on their raw name before Anki's own fixup runs, not after, fixing a
+  `Front`/`Front:` and NFD/NFC collapse regression from `c93855b`;
+  `c9dd7db` MINOR-1, a spec's repeated raw template name collapses to one
+  card (gated by `updateTemplates`), not a distinct `+`-suffixed one;
+  `38c1014` MINOR-2/3 documented as measured, accepted divergences (full
+  Unicode case folding; the bridge's own quote/NFD name handling);
+  `d17daf0` mutation-survivor test coverage (N04/N17/N05/N11/M32/M27/M41/
+  M29), plus a pre-existing cross-test pollution bug found and fixed along
+  the way (a shared spec constant mutated in place by an earlier test);
+  `9ad3cef` M04/N15/N03 traced and recorded as equivalent mutants rather
+  than guessed at; `40b9bce` a regression the MAJOR-2 fix introduced
+  (a quote-only name silently became an empty stored name instead of
+  being refused) caught by re-running the round-2 reviewer's own untried
+  `scenarios.json` entries against the bridge, fixed, and two round-2
+  measurements this pass's own new scenarios showed were wrong corrected
+  (MINOR-3's "no duplicate either way" claim was only ever measured with
+  padding; MINOR-2 also reaches `--unique`'s field folding).
+  Gate: 1143 tests total across `test/*-test.el`, 0 unexpected, 0 skipped
+  outside `emacs-anki-elisp-sync-live-test` (needs live sync credentials);
+  interop (`EMACS_ANKI_REQUIRE_INTEROP=1`) green for notetype/template/
+  study-api/interop/note/db; byte-compile clean with warnings as errors.
+  All 81 of the round-2 reviewer's `scenarios.json` entries (53 previously
+  recorded in `cmp_all.txt`, 28 unrecorded) re-run against the bridge and
+  native directly; remaining diffs are the schema-change-refusal design
+  boundary (already documented, out of scope), a `note_create`-shaped
+  response probed by a `note_type_ensure`-shaped extractor in the
+  comparison harness itself (pre-existing, not a product behavior), the
+  already-tested note-type-rollback-on-refused-note strength, and the
+  MINOR-2/3 divergences above. Review pending.
