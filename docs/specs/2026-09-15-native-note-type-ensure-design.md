@@ -62,11 +62,17 @@ through the same function instead of refusing.
 ignoring case (`models.by_name`), and the bridge then sets
 `model["name"] = note_type_name` whenever it differs from the note type
 found -- unconditionally, not gated by `updateTemplates`/`updateCss` -- and
-marks it updated.  Measured directly (Anki 26.08.1, `models.update_dict`,
-schema 11): renaming this way, or changing only the CSS, moves neither
-`col.scm` nor `curModel`; `curModel` only ever gets set at creation.  So
-`note_type_ensure` renames the stored row to the spec's own spelling on a
-case-only match, and the answer's `name` already matched that spelling.
+marks it updated.  Measured by calling the bridge's own `note_type_ensure`
+(not `models.update_dict`, which `_models_commit_note_type` never reaches --
+it tries `save` first and only falls back when that method is missing):
+renaming this way, or changing only the CSS, moves neither `col.scm` nor
+`curModel` when nothing about the note type actually changed, but *does*
+move `curModel` to the note type whenever something is written -- a rename,
+template text, CSS, or all three -- because `models.save` moves it on any
+write, not only on create.  So `note_type_ensure` renames the stored row to
+the spec's own spelling on a case-only match, the answer's `name` already
+matched that spelling, and `curModel` moves to it if it was not already
+current.
 
 **`note_create`'s implicit note type keeps the spec's css.** The bridge's
 `note_create` calls its own `note_type_ensure` with `updateTemplates` and
@@ -83,6 +89,89 @@ applies the spec's css whenever it creates a note type, through
 `note_create` or `note_type_ensure` directly, regardless of `updateCss`.
 `updateCss`/`updateTemplates` only gate bringing an *existing* note type's
 text and css up to date, exactly as `notetype-ensure--update` already does.
+
+**The note type's own name is trimmed before it is looked up, not after.**
+The bridge builds `note_type_name = str(spec.get("name") or ...).strip()`
+before it ever calls `models.by_name` or creates anything, so a name that
+is only whitespace refuses right there (the same message an absent name
+gets), and a name padded with leading or trailing whitespace finds and
+updates the unpadded note type instead of creating a second, padded one.
+`--fix-notetype-name` does that trim first now, and only then applies
+Anki's own quote-stripping and NFC -- and still refuses if quote-stripping
+alone leaves nothing, a separate check from the whitespace one, since a
+name that is nothing but quotes (`""`) survives the whitespace check (it
+is not blank) but is left empty by the quote-stripping.  Anki refuses that
+case too, "Empty notetype name" -- a regression this fix introduced and a
+re-run of the round-2 reviewer's own scenarios against the bridge caught,
+fixed by keeping both checks rather than only the earlier one.
+
+**A field name that only collides after Anki's own fixup still reaches
+Anki, twice.** The bridge's exact-duplicate check is a Python `set` of raw
+names already added, tested with `field_name not in known_fields` --
+`field_name` there is only `.strip()`'d, with none of `NoteField::fix_name`'s
+colon/brace/quote removal or NFC.  So `Front` and `Front:` are different
+raw strings and both survive to Anki, which fixes both to `Front` and then
+`+`-suffixes the second; the same is true of an NFD and an NFC spelling of
+one name.  A regression in c93855b ran the exact-duplicate dedup on the
+*fixed* field name instead of the raw one, so `Front`/`Front:` and NFD/NFC
+pairs were wrongly collapsed to a single field.  `--parse-spec` now dedupes
+`raw-fields` -- each name trimmed the bridge's way, nothing else -- before
+`--fix-field-name` ever runs, and only `--unique` (case-insensitive,
+`+`-suffixing) runs on the fixed names afterward.
+
+**A repeated raw template name is one card, not two.** The bridge's
+`template_by_name` dict is keyed by the raw, only-`.strip()`'d template
+name; the *first* row with a given raw name creates it, and every later row
+with that same raw name is found in the dict and, only when
+`updateTemplates` is true, overwrites its `qfmt`/`afmt` in place -- the
+identical `elif update_templates:` branch an update to an *existing* note
+type's template takes.  This is one unified loop in the bridge for both
+brand-new and existing note types, so a spec with two templates both named
+`"Card 1"` produces exactly one card even when creating the note type for
+the first time, with the last occurrence's text (or the first, with
+`updateTemplates: false`).  The native backend used to run each row
+through `--fix-template-name` independently and `+`-suffix the second into
+a distinct `"Card 1+"` card (MINOR-1, review round 2).
+`--raw-templates` now collapses rows by raw name -- gated by
+`update-templates`, threaded into `--parse-spec` -- before
+`--fix-template-name`/`--unique-templates` ever run.
+
+**Two documented divergences, not fixed.** Both were re-measured against
+the bridge in review round 2, and again in round 3 with the reviewer's own
+extra scenarios, and are being kept as-is rather than chased, because
+closing them costs more than the mismatch they leave:
+
+- *Full Unicode case folding* (MINOR-2). `models.by_name` and Anki's own
+  `ensure_names_unique` compare names through Anki's UniCase table, which
+  folds e.g. `ß` and `ss` together -- so the bridge finds an existing
+  `Straße` note type from a spec named `STRASSE`.
+  `emacs-anki-elisp-db-find-named` (shared with deck lookups) and
+  `--unique` (fields and templates) both fold with plain `downcase`/
+  `member-ignore-case`, a per-character fold, so neither does.  This
+  surfaces past the note type's own name too: a spec with fields `Straße`
+  and `STRASSE` and a template naming `{{STRASSE}}`, run against the
+  bridge, is refused -- Anki's own fold merges the two field names and
+  `+`-suffixes the second, so the template's literal reference no longer
+  matches anything.  This backend keeps both fields as given and the
+  template resolves.  Porting a full Unicode case-fold table into Emacs
+  Lisp, for these few corners, is not worth the surface it would add.
+- *Quoted, NFD-normalized names* (MINOR-3). The bridge's own name handling
+  is only `.strip()` -- unlike this backend's `--fix-notetype-name`, it
+  neither NFCs the name nor strips quotes.  The round-2 note here
+  originally claimed both backends avoid a duplicate on a repeated,
+  padded, quoted call -- untrue, and never actually measured against a
+  call with no padding.  Measured again in round 3, directly: the bridge
+  duplicates on *any* repeated call whose name needed quote-stripping or
+  NFD-normalization, padded or not -- a plain `NT "Q"` called twice, or a
+  plain NFD `Café` called twice, both get a second, `+`-suffixed note type
+  on the bridge side, because its second call's by-name lookup does not
+  find what its first call just wrote.  This backend's lookup is
+  consistent with its own write (NFC and quote-stripped, both times), so
+  it reuses instead.  Matching the bridge here would mean *removing* this
+  backend's NFC and quote-stripping, which is a deliberate improvement
+  over the bridge (see `--fix-notetype-name`'s own docstring), not a bug
+  -- and would also have to reproduce the bridge's own inconsistency to
+  match it, which is not a goal.
 
 ## Out of scope
 

@@ -60,15 +60,27 @@ exactly as if `type' had been absent."
   (seq-find #'emacs-anki-elisp-notetype--truthy-p values))
 
 (defun emacs-anki-elisp-notetype--fix-notetype-name (value)
-  "Return VALUE as Anki fixes a note type's own name; refuse if left empty.
+  "Return VALUE as the bridge and Anki fix a note type's own name; refuse if
+left empty either way.
 
-`prepare_for_update' in notetype/mod.rs strips only `\"' from a note type's
-own name -- fields and templates have their own, stricter rules -- then NFCs
-it via `normalize_names'."
-  (let ((name (ucs-normalize-NFC-string (string-replace "\"" "" (format "%s" (or value ""))))))
-    (when (string-empty-p name)
+The bridge builds `note_type_name = str(...).strip()' before it ever looks
+the note type up or creates one -- so a name that is only whitespace is
+refused right there, with the same message an absent name gets, and a
+padded name finds an unpadded match by `models.by_name' rather than
+creating a second, padded note type.  Only once that survives does
+`prepare_for_update' in notetype/mod.rs run: it strips only `\"' from a
+note type's own name -- fields and templates have their own, stricter
+rules -- then NFCs it via `normalize_names'.  A name that is nothing but
+quotes survives the first check (it is not whitespace) but is left empty
+by the second, and Anki refuses that too, separately -- measured as
+\"Empty notetype name\", distinct from the bridge's own earlier message."
+  (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or value "")))))
+    (when (string-empty-p stripped)
       (user-error "note type spec requires non-empty 'name'"))
-    name))
+    (let ((fixed (ucs-normalize-NFC-string (string-replace "\"" "" stripped))))
+      (when (string-empty-p fixed)
+        (user-error "Note type name %S leaves no name once fixed" value))
+      fixed)))
 
 (defun emacs-anki-elisp-notetype--fix-field-name (raw)
   "Return RAW cleaned the way Anki cleans a field name, or nil to drop it.
@@ -124,13 +136,56 @@ over template names as it does over field names, in its own namespace."
              (emacs-anki-elisp-notetype--unique
               (mapcar (lambda (template) (plist-get template :name)) templates))))
 
-(defun emacs-anki-elisp-notetype--parse-spec (spec)
-  "Return SPEC read the way the bridge reads it, as a plist, or refuse."
+(defun emacs-anki-elisp-notetype--raw-field-name (raw)
+  "Return RAW as the bridge's own field loop sees it before Anki fixes it.
+
+The bridge's exact-duplicate check (`field_name not in known_fields') runs
+on `str(raw_field or \"\").strip()' -- a Python `.strip()', with none of
+`NoteField::fix_name''s colon/brace/quote removal -- so two names that only
+collide after Anki's own fixup, such as `Front' and `Front:', are not the
+same raw string and both survive to be fixed and uniquified by Anki."
+  (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+    (unless (string-empty-p stripped) stripped)))
+
+(defun emacs-anki-elisp-notetype--raw-templates (rows update-templates)
+  "Return ROWS collapsed by raw name, as the bridge's `template_by_name' does.
+
+Each row is an alist with `name', `qfmt' and `afmt'.  The bridge keys
+`template_by_name' by the raw, only-`.strip()'d template name; a second row
+with the same raw name is not appended as a new card -- it is found in that
+dict and, only when UPDATE-TEMPLATES is non-nil, overwrites the first row's
+`qfmt'/`afmt' in place (the same `elif update_templates:' branch an update
+to an existing note type's template takes).  With UPDATE-TEMPLATES nil the
+first occurrence's text survives untouched.  A row whose name strips to
+nothing is skipped, as the bridge's own `if not name: continue' skips it."
+  (let ((table (make-hash-table :test 'equal)) (order nil))
+    (dolist (row rows)
+      (let ((raw-name (emacs-anki-elisp-template-trim (format "%s" (or (alist-get 'name row) "")))))
+        (unless (string-empty-p raw-name)
+          (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
+                (afmt (format "%s" (or (alist-get 'afmt row) "")))
+                (existing (gethash raw-name table)))
+            (if existing
+                (when update-templates
+                  (setcar (cdr existing) qfmt)
+                  (setcar (cddr existing) afmt))
+              (let ((entry (list raw-name qfmt afmt)))
+                (puthash raw-name entry table)
+                (push entry order)))))))
+    (nreverse order)))
+
+(defun emacs-anki-elisp-notetype--parse-spec (spec update-templates)
+  "Return SPEC read the way the bridge reads it, as a plist, or refuse.
+UPDATE-TEMPLATES governs how a spec with two same-named templates collapses;
+see `emacs-anki-elisp-notetype--raw-templates'."
   (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
                 (or (alist-get 'name spec) (alist-get 'noteType spec)
                     (alist-get 'notetype spec))))
-         (fields (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name
-                                   (append (alist-get 'fields spec) nil))))
+         (raw-fields (seq-uniq
+                      (delq nil (mapcar #'emacs-anki-elisp-notetype--raw-field-name
+                                        (append (alist-get 'fields spec) nil)))
+                      #'equal))
+         (fields (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name raw-fields)))
          (type-raw (downcase
                     (emacs-anki-elisp-template-trim
                      (format "%s" (or (emacs-anki-elisp-notetype--py-or
@@ -138,23 +193,26 @@ over template names as it does over field names, in its own namespace."
                                        (alist-get 'model_type spec))
                                       "")))))
          (templates (delq nil
-                          (mapcar (lambda (row)
+                          (mapcar (lambda (raw)
                                     (let ((tname (emacs-anki-elisp-notetype--fix-template-name
-                                                  (alist-get 'name row))))
+                                                  (nth 0 raw))))
                                       (when tname
-                                        (list :name tname
-                                              :qfmt (format "%s" (or (alist-get 'qfmt row) ""))
-                                              :afmt (format "%s" (or (alist-get 'afmt row) ""))))))
-                                  (append (alist-get 'templates spec) nil)))))
+                                        (list :name tname :qfmt (nth 1 raw) :afmt (nth 2 raw)))))
+                                  (emacs-anki-elisp-notetype--raw-templates
+                                   (append (alist-get 'templates spec) nil) update-templates)))))
     (unless fields
       (user-error "note type spec requires non-empty 'fields' list"))
     (list :name name
-          ;; The bridge's field loop keeps a Python `set' of names already
-          ;; added and skips a byte-for-byte repeat before it ever reaches
-          ;; Anki -- so an exact duplicate is dropped, not `+'-suffixed;
-          ;; `--unique' still `+'-suffixes a same-fold-case, differently
-          ;; spelled repeat, the one Anki's own `ensure_names_unique' sees.
-          :fields (emacs-anki-elisp-notetype--unique (seq-uniq fields #'equal))
+          ;; The bridge's field loop keeps a Python `set' of raw names
+          ;; already added and skips a byte-for-byte repeat before it ever
+          ;; reaches Anki -- so an exact duplicate is dropped, not
+          ;; `+'-suffixed (the dedup above, on `raw-fields', before Anki's
+          ;; own fixup ran).  `--unique' here still `+'-suffixes a
+          ;; same-fold-case, differently spelled repeat -- including one
+          ;; that only collides after Anki's own fixup, such as `Front' and
+          ;; `Front:', or an NFD and NFC spelling of the same name -- the
+          ;; ones Anki's own `ensure_names_unique' sees.
+          :fields (emacs-anki-elisp-notetype--unique fields)
           :type (and (not (string-empty-p type-raw))
                      (if (member type-raw '("cloze" "1" "model_cloze")) 1 0))
           :templates (emacs-anki-elisp-notetype--unique-templates
@@ -203,6 +261,15 @@ type's later cards may reference fields with no `cloze:' filter."
     (bsize . 0) (did . :null) (id . ,(emacs-anki-elisp-notetype--random-id))
     (name . ,(plist-get template :name)) (ord . ,ord) (qfmt . ,(plist-get template :qfmt))))
 
+(defun emacs-anki-elisp-notetype--set-cur-model (db id)
+  "Make ID the collection's `curModel' in DB.
+Both creating a note type and writing a change to one make it current --
+measured against the bridge, whose `_models_commit_note_type' reaches
+`models.save' for either, and `models.save' moves `curModel'."
+  (let ((conf (copy-alist (emacs-anki-elisp-db--col-json db "conf" 'array))))
+    (setf (alist-get 'curModel conf) id)
+    (emacs-anki-elisp-db-set-col-json db "conf" conf)))
+
 (defun emacs-anki-elisp-notetype--create (db models parsed now)
   "Add PARSED as a new note type to MODELS in DB; return its row."
   (let* ((fields (plist-get parsed :fields))
@@ -233,9 +300,7 @@ type's later cards may reference fields with no `cloze:' filter."
       (emacs-anki-elisp-db-set-col-json
        db "models" (append models (list (cons (intern (number-to-string id)) row))))
       ;; Adding a note type makes it the current one, as Anki's does.
-      (let ((conf (copy-alist (emacs-anki-elisp-db--col-json db "conf" 'array))))
-        (setf (alist-get 'curModel conf) id)
-        (emacs-anki-elisp-db-set-col-json db "conf" conf))
+      (emacs-anki-elisp-notetype--set-cur-model db id)
       row)))
 
 (defun emacs-anki-elisp-notetype--update (db models entry parsed now update-templates update-css)
@@ -265,8 +330,9 @@ full sync, which the pure Emacs backend does not do -- make the change in Anki"
     ;; The bridge sets `model["name"] = note_type_name' whenever it differs
     ;; from the note type `by_name' matched -- unconditionally, the same as
     ;; a missing field would be, not gated by `update-templates'/`update-css'.
-    ;; Measured against Anki 26.08.1: the rename alone changes neither
-    ;; `col.scm' nor `curModel'.
+    ;; Measured by calling the bridge's own `note_type_ensure': the rename
+    ;; alone does not move `col.scm' -- but it does move `curModel', through
+    ;; `--set-cur-model' below, the same as any other written change does.
     (unless (equal (alist-get 'name row) name)
       (setf (alist-get 'name row) name)
       (setq changed t))
@@ -296,7 +362,11 @@ full sync, which the pure Emacs backend does not do -- make the change in Anki"
       (setf (alist-get 'usn row) emacs-anki-elisp-notetype--unsent)
       (emacs-anki-elisp-db-set-col-json
        db "models" (mapcar (lambda (e) (if (eq (car e) (car entry)) (cons (car e) row) e))
-                           models)))
+                           models))
+      ;; Writing a change makes this note type current too, whether the
+      ;; change is a rename, template text, css, or all three -- see
+      ;; `emacs-anki-elisp-notetype--set-cur-model'.
+      (emacs-anki-elisp-notetype--set-cur-model db (alist-get 'id row)))
     changed))
 
 (defun emacs-anki-elisp-notetype-ensure (db spec &rest options)
@@ -309,10 +379,10 @@ commentary.
 
 It writes the note type, the configuration and the collection's modification
 time separately, so the caller runs it inside one transaction."
-  (let* ((parsed (emacs-anki-elisp-notetype--parse-spec spec))
-         (now (or (plist-get options :now) (floor (float-time))))
-         (update-templates (if (plist-member options :update-templates)
+  (let* ((update-templates (if (plist-member options :update-templates)
                                (plist-get options :update-templates) t))
+         (parsed (emacs-anki-elisp-notetype--parse-spec spec update-templates))
+         (now (or (plist-get options :now) (floor (float-time))))
          (update-css (if (plist-member options :update-css)
                          (plist-get options :update-css) t))
          (models (emacs-anki-elisp-db--col-json db "models" 'array))

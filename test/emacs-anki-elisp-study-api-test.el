@@ -337,6 +337,26 @@ in lower case, symbol field keys and a list of tags."
                    '((name . "Memory Palace") (created . nil) (updated . nil)
                      (fieldCount . 2) (templateCount . 1))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-updates-templates-by-default ()
+  "MINOR-5/M29. `updateTemplates' defaults to true when the caller omits it
+entirely, matching the bridge's own `bool(args.get(\"updateTemplates\",
+True))' -- read via `emacs-anki-elisp--json-bool' with a `t' default.  A
+second `note_type_ensure' call naming different template text, with no
+`updateTemplates' key in ARGS at all, still brings the stored template up
+to date."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+    ;; A deep copy, vectors included: mutating a shallow copy's `templates'
+    ;; vector in place would mutate the shared constant other tests read.
+    (let ((changed (copy-tree emacs-anki-elisp-study-api-test--palace-spec t)))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{Concept}}")
+      (emacs-anki-elisp-dispatch "note_type_ensure" (list (cons 'spec changed)))
+      (let ((model (cdr (seq-find
+                        (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{Concept}}"))))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-honors-json-false ()
   "`updateTemplates'/`updateCss' as `:json-false' -- what `json-parse-string'
 gives back for a JSON `false' when a caller does not ask for `:false-object
@@ -344,7 +364,11 @@ nil' -- reads as false, not as a non-nil (so truthy) keyword symbol."
   (emacs-anki-elisp-study-api-test--with
     (emacs-anki-elisp-dispatch
      "note_type_ensure" (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
-    (let* ((changed (append emacs-anki-elisp-study-api-test--palace-spec nil))
+    ;; A deep copy, vectors included: `append' only shallow-copies the
+    ;; top-level alist cons cells, so the `templates' vector below would
+    ;; still be the same object the shared constant holds, and `setf'-ing
+    ;; into it would mutate that constant for every test that runs after.
+    (let* ((changed (copy-tree emacs-anki-elisp-study-api-test--palace-spec t))
            (changed (cons (car changed)
                          (cons (cons 'css ".json-false {}")
                                (cdr changed)))))
@@ -392,6 +416,38 @@ has touched looks like a bridge quirk, not a rule worth porting."
                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
       (should (equal (alist-get 'noteType answer) "Memory Palace"))
       (should (equal (alist-get 'css model) ".palace-custom {}")))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-does-not-touch-an-existing-note-types-text-or-css ()
+  "MINOR-5/M27,M41. `note_create' asks `note_type_ensure' with
+`updateTemplates'/`updateCss' both off, unconditionally -- read in
+`emacs-anki-elisp-note-create' and in the bridge's own `note_create' -- so
+a `noteTypeSpec' matching a note type that *already exists* with different
+template text or css must leave that text and css exactly as they were,
+even though the spec asked for something else.  This is the case the
+brand-new-note-type test above cannot cover, since a note type nothing
+else has touched yet has no prior text or css to protect."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure"
+     (list (cons 'spec (append emacs-anki-elisp-study-api-test--palace-spec
+                               '((css . ".palace-original {}"))))))
+    (let* ((changed-spec (append emacs-anki-elisp-study-api-test--palace-spec
+                                 '((css . ".palace-different {}"))))
+           (changed-spec (cons (car changed-spec)
+                               (cons (cons 'templates
+                                          [((name . "Card 1") (qfmt . "{{Concept}}")
+                                            (afmt . "{{LocusName}}"))])
+                                    (cdr changed-spec)))))
+      (emacs-anki-elisp-dispatch
+       "note_create"
+       (list '(deck . "Default") '(noteType . "Memory Palace")
+             (cons 'noteTypeSpec changed-spec)
+             '(fields . (("LocusName" . "Door")))))
+      (let ((model (cdr (seq-find
+                        (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+        (should (equal (alist-get 'css model) ".palace-original {}"))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{LocusName}}"))))))
 
 (ert-deftest emacs-anki-elisp-study-api-test-a-refused-note-leaves-no-note-type ()
   "The note type and the note are one transaction: a refused note leaves neither."

@@ -126,7 +126,12 @@ rather than the number 2.  ID may be a number, a string or that symbol."
 (defun emacs-anki-elisp-db-find-named (table name)
   "Return the (ID . ROW) of TABLE whose row is called NAME, ignoring case.
 Anki keeps note type and deck names in a table that compares them ignoring
-case, so `models.by_name' finds `Basic' from `basic'."
+case, so `models.by_name' finds `Basic' from `basic'.
+
+`downcase' folds per-character, not the full Unicode case fold Anki's own
+UniCase-based comparison uses -- so this does not find e.g. `Straße' from
+`STRASSE', a documented, accepted divergence rather than a bug to fix; see
+docs/requirements/2026-09-15-native-note-type-ensure.allium."
   (seq-find (lambda (entry)
               (string= (downcase (alist-get 'name (cdr entry))) (downcase name)))
             table))

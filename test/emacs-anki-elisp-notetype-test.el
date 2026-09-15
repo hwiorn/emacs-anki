@@ -109,14 +109,15 @@ case -- measured: `basic' and `BASIC' both find `Basic'."
 
 (ert-deftest emacs-anki-elisp-notetype-test-a-case-only-match-renames-the-stored-type ()
   "The bridge sets `model[\"name\"]' to the spec's own spelling whenever it
-differs from the matched note type's -- measured against Anki 26.08.1
-(models.update_dict): the stored name takes the spec's case, `usn' becomes
--1, and neither `col.scm' nor `curModel' moves for a name- or css-only
-change."
+differs from the matched note type's -- measured by calling the bridge's own
+`note_type_ensure' (not `update_dict', which the bridge never calls): the
+stored name takes the spec's case, `usn' becomes -1, `col.scm' does not move
+for a name-only change, and `curModel' moves to this note type, because the
+bridge's `_models_commit_note_type' reaches `models.save' for any written
+update, the same as it does for a template-text or css change."
   (emacs-anki-elisp-notetype-test--with db
     (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
-    (let* ((cur-model (alist-get 'curModel (emacs-anki-elisp-db-config db)))
-           (answer (emacs-anki-elisp-notetype-ensure
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
                     db (cons '(name . "memory PALACE")
                             (cdr emacs-anki-elisp-notetype-test--palace))
                     :now 2000)))
@@ -126,7 +127,41 @@ change."
         (should (equal (alist-get 'name model) "memory PALACE"))
         (should (equal (alist-get 'usn model) -1))
         (should (= (emacs-anki-elisp-notetype-test--scm db) 555))
-        (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) cur-model))))))
+        (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db))
+                       (alist-get 'id model)))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-an-update-that-writes-something-moves-curmodel ()
+  "Measured against the bridge (`note_type_ensure', which reaches
+`models.save' on any written change): updating a note type that is not the
+current one -- even by name or css alone, with no schema change -- moves
+`curModel' to it, the same way creating one does."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "NT A") (fields . ["Front" "Back"])) :now 1000)
+    (let* ((a-id (alist-get 'id (emacs-anki-elisp-notetype-test--model db "NT A"))))
+      (emacs-anki-elisp-notetype-ensure
+       db '((name . "NT B") (fields . ["Front" "Back"])) :now 1000)
+      ;; curModel now points at NT B, not NT A.
+      (should-not (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) a-id))
+      (emacs-anki-elisp-notetype-ensure
+       db '((name . "NT A") (fields . ["Front" "Back"]) (css . ".changed {}")) :now 2000)
+      (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) a-id)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-an-update-that-writes-nothing-leaves-curmodel ()
+  "Measured against the bridge: calling `note_type_ensure' again with a spec
+that changes nothing (`:updated' nil) never reaches `models.save', so
+`curModel' is left exactly where it was."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "NT A") (fields . ["Front" "Back"]) (css . ".x {}")) :now 1000)
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "NT B") (fields . ["Front" "Back"])) :now 1000)
+    (let ((cur-before (alist-get 'curModel (emacs-anki-elisp-db-config db))))
+      (should-not (plist-get
+                   (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT A") (fields . ["Front" "Back"]) (css . ".x {}")) :now 2000)
+                   :updated))
+      (should (equal (alist-get 'curModel (emacs-anki-elisp-db-config db)) cur-before)))))
 
 (ert-deftest emacs-anki-elisp-notetype-test-updates-template-text-and-css ()
   "Text and css change, req follows, the row is unsent, and the schema stays."
@@ -357,6 +392,276 @@ Anki and earns the `+'."
       (let ((model (emacs-anki-elisp-notetype-test--model db "Exact Dup")))
         (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
                        '("Front" "Back")))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-quote-only-name-is-refused ()
+  "Measured against the bridge: a name that is nothing but quote characters
+(`\"\"') survives the bridge's own `.strip()' presence check (it is not
+whitespace), but Anki itself refuses it -- \"Empty notetype name\" -- once
+`prepare_for_update' strips the quotes and finds nothing left.  A fix that
+only checked emptiness before quote-stripping (the bridge-parity check for
+a whitespace-only name) would let this one through and silently create a
+note type with an empty name."
+  (emacs-anki-elisp-notetype-test--with db
+    (should-error (emacs-anki-elisp-notetype-ensure
+                   db '((name . "\"\"") (fields . ["Front" "Back"])))
+                  :type 'user-error)
+    (should-not (emacs-anki-elisp-notetype-test--model db ""))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-whitespace-only-name-is-refused ()
+  "Measured against the bridge: `note_type_name = str(...).strip()' happens
+before the bridge ever checks for a note type, so a name that is nothing
+but whitespace refuses with the same message an absent name gets, rather
+than creating a note type named by its raw spaces."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((err (should-error (emacs-anki-elisp-notetype-ensure
+                              db '((name . "   ") (fields . ["Front" "Back"])))
+                             :type 'user-error)))
+      (should (string-search "non-empty" (error-message-string err))))
+    (should-not (emacs-anki-elisp-notetype-test--model db "   "))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-padded-name-is-trimmed-and-reuses ()
+  "Measured against the bridge: its own `.strip()' on the name happens before
+`models.by_name' is even called, so leading/trailing whitespace around an
+otherwise-matching name finds and updates the existing note type instead of
+creating a second one padded with spaces."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT WS") (fields . ["Front" "Back"])))
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . " NT WS ") (fields . ["Front" "Back"]) (css . ".ws {}")))))
+      (should-not (plist-get answer :created))
+      (should (equal (plist-get answer :name) "NT WS")))
+    (should-not (emacs-anki-elisp-notetype-test--model db " NT WS "))
+    (should (equal (alist-get 'css (emacs-anki-elisp-notetype-test--model db "NT WS")) ".ws {}"))
+    (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-padded-accented-name-is-trimmed ()
+  "The same `.strip()' parity, on a name that also needs NFC and has no
+quotes to strip -- so the padding is the only thing being measured here."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . " Café X ") (fields . ["Front" "Back"])))))
+      (should (equal (plist-get answer :name) "Café X")))
+    (should (emacs-anki-elisp-notetype-test--model db "Café X"))
+    (should-not (emacs-anki-elisp-notetype-test--model db " Café X "))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-colon-variant-field-is-not-collapsed ()
+  "Measured against the bridge: its own exact-duplicate check runs on the raw,
+only-`.strip()'d field name, before Anki's `NoteField::fix_name' ever strips
+`:'/`{'/`}'/`\"' -- so `Front' and `Front:' are *not* the same raw string,
+both reach Anki, and only there do they collide and earn the `+'.  A fix
+applied before the raw-level dedup would wrongly merge them into one."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT FC") (fields . ["Front" "Front:" "Back"]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT FC")))
+      (should (equal (plist-get answer :field-count) 3))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     '("Front" "Front+" "Back"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-nfd-and-nfc-field-names-are-not-collapsed ()
+  "The same raw-vs-fixed distinction as the colon-variant case, but for
+normalization: an NFD and an NFC spelling of the same field name are
+different raw strings, so both survive to Anki's own NFC-then-uniquify,
+which is what earns the second one its `+' rather than being dropped."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "NT NFD") (fields . ["Front" "Back" ,(string ?C ?a ?f ?e #x301)
+                                                       ,(string ?C ?a ?f #xE9)]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT NFD")))
+      (should (equal (plist-get answer :field-count) 4))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     (list "Front" "Back" (string ?C ?a ?f #xE9) (concat (string ?C ?a ?f #xE9) "+")))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-repeated-template-name-collapses-to-one ()
+  "Measured against the bridge: its `template_by_name' dict maps the raw,
+only-`.strip()'d template name to the row it creates or finds -- so a
+second template in the spec with the exact same raw name is not appended
+as a new card, it *updates* the first one's qfmt/afmt in place (the same
+branch an update to an existing note type's template takes).  With
+`updateTemplates' at its default (true), the second occurrence's text
+wins."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT TDup2") (fields . ["Front" "Back"])
+                         (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{Back}}"))
+                                       ((name . "Card 1") (qfmt . "{{Back}}") (afmt . "{{Front}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT TDup2"))
+           (tmpl (car (alist-get 'tmpls model))))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (mapcar (lambda (tm) (alist-get 'name tm)) (alist-get 'tmpls model)) '("Card 1")))
+      (should (equal (alist-get 'qfmt tmpl) "{{Back}}"))
+      (should (equal (alist-get 'afmt tmpl) "{{Front}}")))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-repeated-template-name-keeps-the-first-when-updates-are-off ()
+  "The same collapse, but with `:update-templates nil': the bridge's
+`elif update_templates:' branch is what applies a later occurrence's text
+to the row a same-named earlier occurrence already created, so with
+updates off the *first* occurrence's text survives instead."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT TDup3") (fields . ["Front" "Back"])
+                         (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{Back}}"))
+                                       ((name . "Card 1") (qfmt . "{{Back}}") (afmt . "{{Front}}"))]))
+                    :update-templates nil))
+           (model (emacs-anki-elisp-notetype-test--model db "NT TDup3"))
+           (tmpl (car (alist-get 'tmpls model))))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (alist-get 'qfmt tmpl) "{{Front}}"))
+      (should (equal (alist-get 'afmt tmpl) "{{Back}}")))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-full-unicode-case-folding-is-a-documented-divergence ()
+  "MINOR-2 (review round 2). Measured against the bridge's own
+`note_type_ensure': naming a spec `STRASSE' after a note type already
+called `Straße' exists finds and updates it -- `models.by_name' folds
+through Anki's own UniCase table, which maps `ß' and `ss' together.  This
+backend's `emacs-anki-elisp-db-find-named' folds with `downcase', a
+per-character fold that does not do that, so the two are found not to
+match and a second note type is created.  Implementing Anki's full
+Unicode case-fold table in Emacs Lisp is out of scope for this backend;
+this test locks the accepted divergence in rather than leaving it silent."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "Straße") (fields . ["Front" "Back"])))
+    (emacs-anki-elisp-notetype-ensure db '((name . "STRASSE") (fields . ["Front" "Back"])))
+    (should (emacs-anki-elisp-notetype-test--model db "Straße"))
+    (should (emacs-anki-elisp-notetype-test--model db "STRASSE"))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-field-name-full-case-folding-is-the-same-documented-divergence ()
+  "MINOR-2 (review round 2), same root cause as the note-type-name case
+above, reached through a different function: `--unique' also folds with
+`member-ignore-case' (per-character), not Anki's full Unicode fold.
+Measured against the bridge's own `note_type_ensure' with fields `Straße'
+and `STRASSE' and a template referencing `{{STRASSE}}': the bridge sends
+both raw field names to Anki, whose own `ensure_names_unique' *does* fold
+them together and suffixes the second to `STRASSE+' -- so the template's
+literal `{{STRASSE}}' reference no longer matches any field, and the whole
+call is refused (\"Field 'STRASSE' not found\").  This backend's `--unique'
+does not fold them together, so both fields keep their own spelling and
+the template resolves -- accepted here rather than fixed, not created."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . "NT SZ") (fields . ["Straße" "STRASSE"])
+                        (templates . [((name . "C") (qfmt . "{{Straße}}") (afmt . "{{STRASSE}}"))])))))
+      (should (plist-get answer :created))
+      (should (equal (plist-get answer :field-count) 2)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-quoted-name-reuses-where-the-bridge-duplicates ()
+  "MINOR-3 (review round 2). Measured against the bridge's own
+`note_type_ensure' called twice with the *identical* spec named
+` Café \"X\" ': the bridge's second call does not find the note type its
+first call just made -- it creates a second one (`\"created\": true' again),
+which Anki's own uniquify then suffixes to `Café \"X\"+'.  Measured the same
+way for a plain-quoted name with no padding at all (`NT \"Q\"' called twice)
+and a plain NFD name with no quotes (`Café' called twice, second call only
+changing css): both duplicate on the bridge side too, so this is not about
+padding -- any name that needed quote-stripping or NFD-normalization
+duplicates on a repeat call there, which reads as an inconsistency between
+what `models.by_name' matches and what actually got persisted, not
+something to chase.  This backend's `--fix-notetype-name' NFCs and strips
+quotes once, consistently, at both write and lookup time (an intentional
+value-add over the bridge, not a parity bug), so the same repeated call
+here correctly reuses instead of duplicating.  What does not match is the
+`answer''s `:name' and the stored name itself: the bridge's keeps the
+quotes (`Café \"X\"', then `Café \"X\"+'), this backend's does not
+(`Café X', reused, never suffixed)."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((first (emacs-anki-elisp-notetype-ensure
+                  db '((name . " Café \"X\" ") (fields . ["Front" "Back"]))))
+          (second (emacs-anki-elisp-notetype-ensure
+                   db '((name . " Café \"X\" ") (fields . ["Front" "Back"])))))
+      (should (plist-get first :created))
+      (should-not (plist-get second :created))
+      (should (equal (plist-get first :name) "Café X"))
+      (should (equal (plist-get second :name) "Café X"))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-an-explicit-type-0-is-falsy-like-python ()
+  "MINOR-5/N04. The bridge builds `type' with Python `or': `spec.get(\"type\")
+or spec.get(\"modelType\") or ...' -- Python treats `0' as falsy, so an
+explicit `type: 0' falls through to `modelType' exactly as if `type' were
+absent, rather than pinning the note type to \"not cloze\"."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N04") (type . 0) (modelType . "cloze")
+                         (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N04")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-model-type-key-is-read-like-modeltype ()
+  "MINOR-5/N17. The bridge's `type' is `spec.get(\"type\") or
+spec.get(\"modelType\") or spec.get(\"model_type\") or \"\"' -- a spec that
+only carries the snake_case `model_type' key still sets the note type's
+kind, the same as `modelType' would."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N17") (model_type . "cloze") (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N17")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-json-false-symbol-is-falsy-in-py-or ()
+  "MINOR-5/N05. `--truthy-p' treats both `:false' and `:json-false' as the
+falsy JSON `false' -- some callers in this codebase parse JSON with
+`:false-object :json-false' by convention, and a `type' read from one of
+those must fall through to `modelType' the same as Python's falsy `False'
+would, not be read as a truthy value that pins the note type to \"cloze\"."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N05") (type . :json-false) (modelType . "cloze")
+                         (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N05")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-field-name-trims-unicode-whitespace ()
+  "MINOR-5/N03. `--fix-field-name' trims with
+`emacs-anki-elisp-template-trim', the Unicode-whitespace-aware trim
+(rslib's `char::is_whitespace'), not just ASCII space/tab/newline -- an
+ideographic space (U+3000) around a field name is trimmed the same way."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "N03") (fields . [,(concat "　Front　") "Back"]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N03")))
+      (should (plist-get answer :created))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     '("Front" "Back"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-the-note-types-own-name-is-nfc-normalized ()
+  "MINOR-5/N11. `--fix-notetype-name' NFCs the name via
+`ucs-normalize-NFC-string', mirroring Anki's own `normalize_names' -- an
+NFD-decomposed spelling (`e' + combining acute) is stored as the single
+NFC `é' codepoint, matching a plain NFC name given to a later call."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((nfd-name (concat "Caf" (string ?e #x301)))
+           (nfc-name (concat "Caf" (string #xE9)))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,nfd-name) (fields . ["Front" "Back"])))))
+      (should (equal (plist-get answer :name) nfc-name))
+      (should (emacs-anki-elisp-notetype-test--model db nfc-name))
+      ;; A later call spelled in plain NFC finds the same note type.
+      (should-not (plist-get (emacs-anki-elisp-notetype-ensure
+                              db `((name . ,nfc-name) (fields . ["Front" "Back"])))
+                             :created)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-field-ids-are-drawn-fresh-not-constant ()
+  "MINOR-5/M32. Each field row's `id' comes from
+`--random-id', drawn fresh per field -- two fields in the same note type
+never share an id, the way a constant placeholder id would collide."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((model (emacs-anki-elisp-notetype-test--model
+                   (progn (emacs-anki-elisp-notetype-ensure
+                           db '((name . "M32") (fields . ["Front" "Back"])))
+                          db)
+                   "M32"))
+           (ids (mapcar (lambda (f) (alist-get 'id f)) (alist-get 'flds model))))
+      (should (= (length ids) 2))
+      (should (= (length (delete-dups (copy-sequence ids))) 2)))))
 
 (provide 'emacs-anki-elisp-notetype-test)
 ;;; emacs-anki-elisp-notetype-test.el ends here
