@@ -43,6 +43,7 @@
 (declare-function org-end-of-meta-data "org" (&optional epom))
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
 (declare-function org-entry-put "org" (pom property value))
+(declare-function org-entry-delete "org" (pom property))
 (declare-function org-attach-expand "org-attach" (file))
 (declare-function org-agenda-files "org-agenda" (&optional unrestricted archive))
 (declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
@@ -6812,8 +6813,22 @@ Stamps `emacs-anki--org-fingerprint-property' with the subtree's current
 raw-text fingerprint, without contacting Anki, so a later import no longer
 refuses this note as locally edited for a reason that is no longer true --
 the user has just confirmed the current org text is what they want kept.
-Anki's own fields are untouched here; run `emacs-anki-org-sync-subtree' or
-a buffer sync afterward if they also need to catch up.
+
+Also re-fetches the note's current Anki-side value (best-effort; an RPC
+failure here does not fail the command, since the fingerprint baseline
+above already resolves the refusal on its own) and stamps the hash it
+computes as `ANKI_IMPORT_HASH', and clears `ANKI_CONTENT_HASH' (C4,
+round 6): before this, only the fingerprint was re-stamped, so a later
+import -- no longer refused, since the fingerprint now matches -- still
+compared the note's STALE `ANKI_IMPORT_HASH' (from before the edit this
+command is accepting) against Anki's current fields, saw them as
+\"changed\", and pulled them in right over the local edit the user just
+told it to keep (reviewer r6-scen2.el, scenario R2).  Re-fetching and
+stamping the real current value instead makes that comparison agree, so
+the next import correctly skips.  Clearing `ANKI_CONTENT_HASH' makes the
+next *sync* recognize the accepted local text still needs pushing,
+instead of leaving Anki holding whatever sync last pushed before the
+edit.
 
 Use this to resolve a standoff
 `emacs-anki--org-import-existing-heading-locally-edited-p' raised for a
@@ -6826,11 +6841,18 @@ case -- Anki's version should win instead -- use
   (emacs-anki--org-ensure-context)
   (save-excursion
     (org-back-to-heading t)
-    (let ((note-id (org-entry-get (point) "ANKI_NOTE_ID")))
+    (let* ((note-id (org-entry-get (point) "ANKI_NOTE_ID"))
+           (note-id-num (emacs-anki--org-entry-note-id note-id)))
       (unless note-id
         (user-error "Heading has no ANKI_NOTE_ID; nothing to accept a baseline for"))
       (org-entry-put (point) emacs-anki--org-fingerprint-property
                       (emacs-anki--org-subtree-fingerprint))
+      (org-entry-delete (point) emacs-anki--org-content-hash-property)
+      (let* ((style (emacs-anki--org-style-from-entry))
+             (import-hash (and note-id-num
+                                (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
+        (when import-hash
+          (org-entry-put (point) emacs-anki--org-import-hash-property import-hash)))
       (message "Accepted current org text as the synced baseline for note %s" note-id))))
 
 (defun emacs-anki--org-import-card-id-for-note (note-id)

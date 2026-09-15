@@ -6813,6 +6813,47 @@ text."
          (should (string-search "private context" body))
          (should (string-search "typo-fixed" body)))))))
 
+(ert-deftest emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-the-next-import-skips ()
+  "C4 (reviewer r6-scen2.el, scenario R2): after `emacs-anki-org-accept-local-state',
+a later import must not overwrite the local edit it just accepted with
+Anki's differing field value.  Re-stamping only the fingerprint
+(pre-fix) cleared the *locally-edited* refusal, but left the stale
+`ANKI_IMPORT_HASH' from before the edit in place, so the very next
+import still saw \"changed\" relative to Anki's current fields and
+pulled them in over the text the user just told it to keep."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+       (emacs-anki-test--r6-import '(7))
+       (goto-char (point-min))
+       (re-search-forward "^A1$")
+       (replace-match "MY LOCAL EDIT")
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A2-from-phone")))
+       (should (= 1 (plist-get (emacs-anki-test--r6-import '(7)) :failed)))
+       (goto-char (point-min))
+       (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+       (emacs-anki-test--r6-import '(7))
+       (should (string-search "MY LOCAL EDIT" (buffer-string)))))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-invalidates-the-content-hash-so-sync-pushes ()
+  "C4 follow-on: `emacs-anki-org-accept-local-state' must also invalidate
+`ANKI_CONTENT_HASH' (push-space), so a sync run right after accepting a
+local edit recognizes it needs pushing instead of leaving Anki with the
+stale value sync last pushed before the edit."
+  (let ((emacs-anki-org-export-note-fields-on-push nil))
+    (emacs-anki-test--r6-scenario
+     (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+     (emacs-anki-test--r6-import '(7))
+     (emacs-anki-test--r6-sync)
+     (goto-char (point-min))
+     (re-search-forward "^A1$")
+     (replace-match "MY LOCAL EDIT")
+     (goto-char (point-min))
+     (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+     (emacs-anki-test--r6-sync)
+     (should (equal (emacs-anki-test--r6-card-for-back 7) "MY LOCAL EDIT")))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
