@@ -5722,8 +5722,10 @@ hiding it from a later local-edit check instead of leaving it detectable
       (setq text (replace-regexp-in-string (regexp-quote (car pair)) (cdr pair) text t t)))
     (string-trim-right text)))
 
-(defconst emacs-anki--org-import-leading-star-marker (string ?​)
-  "Zero-width space prefixed to a field line that begins with `*'.
+(defconst emacs-anki--org-import-leading-star-marker (string #xE000)
+  "Character prefixed to a field line that begins with `*' (or already
+begins with this same marker -- see the escape function below) so it is
+not read as a heading.
 
 Not Org's own comma-quoting convention (a literal `,' before the `*'):
 that collides with commas a user or Org itself already writes for
@@ -5732,11 +5734,19 @@ strips one level of leading comma, and a user documenting Org syntax
 inside a `#+begin_src org' block may write a literal `,*' of their own
 -- and a blanket unescape then could not tell an import-written comma
 from either of those apart from a user's, mangling both on push
-(CRITICAL-2).  A zero-width space is invisible once rendered, never
-written by Org's own machinery, and -- because it is not the character
-`,' -- can never collide with a user's own comma-escaped text, so
-stripping it back out on push only ever touches text this module wrote
-in the first place.")
+(CRITICAL-2).
+
+Not a zero-width space (round 4's choice) either: real Anki content can
+itself already begin with a zero-width space followed by `*'
+(copy-pasted web text, some IME compositions), and unescaping could not
+tell that apart from the marker it looks identical to, silently dropping
+it on push (MINOR-2 round 5, reviewer r5-zwsp.el).  This is a Private
+Use Area codepoint (U+E000) instead: the Unicode standard reserves that block
+specifically for application-private markers exactly like this one, so no
+keyboard, IME, or document format produces it in ordinary use -- the
+property this needed was rarity, not invisibility, which U+200B already
+had.  See docs/specs/2026-09-15-org-anki-sync-state-design.md's MINOR-2
+section for the full reasoning and its limits.")
 
 (defun emacs-anki--org-import-escape-leading-stars (text)
   "Escape a leading `*' on any line of TEXT so it is not read as a heading.
@@ -5754,25 +5764,46 @@ field back for a raw (org-text) push; `emacs-anki--org-normalize-fields'
 re-applies it, transiently, around an HTML-exporting push (CRITICAL-2:
 Org's own exporter reads an unescaped leading `*' as a real headline too,
 turning plain field text into a heading in the pushed HTML) and strips
-the marker back out of the exported HTML afterward."
+the marker back out of the exported HTML afterward.
+
+A line that already begins with the marker itself -- real Anki content
+happening to start with this Private Use Area character, or a line
+escaped by an earlier call -- is escaped by doubling the marker rather
+than left untouched, the same way a backslash-escaping scheme has to
+double a literal backslash.  This makes
+`emacs-anki--org-import-unescape-leading-stars' unconditionally safe to
+strip exactly one leading marker regardless of what follows it: a real
+leading marker in the user's own content round-trips losslessly, and a
+marker left dangling after the user deletes only the visible `*' that
+followed it is cleanly removed on the next push instead of leaking into
+the field (MINOR-2, bugs a and c)."
   (replace-regexp-in-string
-   "^\\*" (concat emacs-anki--org-import-leading-star-marker "*") (or text "")))
+   (concat "^\\(?:\\(" (regexp-quote emacs-anki--org-import-leading-star-marker) "\\)\\|\\(\\*\\)\\)")
+   (concat emacs-anki--org-import-leading-star-marker "\\1\\2")
+   (or text "")))
 
 (defun emacs-anki--org-import-unescape-leading-stars (text)
-  "Undo `emacs-anki--org-import-escape-leading-stars' on TEXT."
+  "Undo `emacs-anki--org-import-escape-leading-stars' on TEXT: strips
+exactly one leading marker from each line, whatever follows it."
   (replace-regexp-in-string
-   (concat "^" (regexp-quote emacs-anki--org-import-leading-star-marker) "\\*")
-   "*" (or text "")))
+   (concat "^" (regexp-quote emacs-anki--org-import-leading-star-marker))
+   "" (or text "")))
 
 (defun emacs-anki--org-import-strip-leading-star-marker (text)
-  "Remove any stray `emacs-anki--org-import-leading-star-marker' from TEXT.
+  "Remove a line-leading `emacs-anki--org-import-leading-star-marker' from
+TEXT, wherever such a line starts.  Same operation as
+`emacs-anki--org-import-unescape-leading-stars'; kept as a distinct name
+for the transient HTML-export cleanup call site.
 
 Used after HTML-exporting a transiently re-escaped field value (see
-`emacs-anki--org-import-escape-leading-stars'): the marker is invisible
-but survives export as an ordinary character, so it is stripped from the
-result rather than left to leak into the pushed HTML."
-  (replace-regexp-in-string
-   (regexp-quote emacs-anki--org-import-leading-star-marker) "" (or text "")))
+`emacs-anki--org-import-escape-leading-stars'): Org's HTML exporter puts a
+paragraph's text starting on the line right after the opening tag, so a
+marker that began an original org line is still at the start of a line in
+the exported HTML; anchoring the strip to a line start (rather than
+matching anywhere) leaves a genuine mid-line occurrence -- part of the
+user's own content, not something this module wrote -- untouched
+(MINOR-2, bug b)."
+  (emacs-anki--org-import-unescape-leading-stars text))
 
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)

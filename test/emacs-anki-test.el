@@ -4081,6 +4081,55 @@ still carry both lines, not a single space-joined one."
      (let ((fields (alist-get 'fields (emacs-anki--org-subtree-note-spec))))
        (should (equal (alist-get "Front" fields nil nil #'equal) "Line1\nLine2"))))))
 
+(ert-deftest emacs-anki-org-import-a-genuine-leading-marker-round-trips-losslessly-on-raw-push ()
+  "MINOR-2 bug (a): a field whose real Anki content already begins with
+`emacs-anki--org-import-leading-star-marker' followed by `*' (however
+unlikely with a Private Use Area character -- see the marker's
+docstring) must not be mistaken for import's own escape and dropped on
+push; it must round-trip byte for byte."
+  (let* ((marker emacs-anki--org-import-leading-star-marker)
+         (original (concat marker "* anki had this marker already"))
+         (card `((noteId . 1) (deck . "Default") (noteType . "Basic")
+                 (fields . (("Front" . "Q") ("Back" . ,original)))))
+         (text (emacs-anki--org-import-render-note card 'field-headings)))
+    (with-temp-buffer
+      (insert text)
+      (org-mode)
+      (goto-char (point-min))
+      (let ((emacs-anki-org-export-note-fields-on-push nil))
+        (let ((fields (alist-get 'fields (emacs-anki--org-subtree-note-spec))))
+          (should (equal (alist-get "Back" fields nil nil #'equal) original)))))))
+
+(ert-deftest emacs-anki-org-import-deleting-only-the-star-leaves-no-marker-on-push ()
+  "MINOR-2 bug (c): a user who deletes just the visible `*' after an
+escaped line (easy to miss -- the marker itself is invisible) must not
+have the orphaned marker leak into the field on the next push."
+  (with-temp-buffer
+    (insert (concat "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ\n** Back\n"
+                     emacs-anki--org-import-leading-star-marker "item\n"))
+    (org-mode)
+    (goto-char (point-min))
+    (let ((emacs-anki-org-export-note-fields-on-push nil))
+      (let ((fields (alist-get 'fields (emacs-anki--org-subtree-note-spec))))
+        (should (equal (alist-get "Back" fields nil nil #'equal) "item"))
+        (should-not (string-search emacs-anki--org-import-leading-star-marker
+                                    (alist-get "Back" fields nil nil #'equal)))))))
+
+(ert-deftest emacs-anki-org-import-html-push-does-not-strip-a-genuine-mid-line-marker ()
+  "MINOR-2 bug (b): the HTML-push cleanup strip must be anchored to a
+line start, not match anywhere -- a genuine mid-line
+`emacs-anki--org-import-leading-star-marker' occurrence in the user's own
+content must survive."
+  (with-temp-buffer
+    (insert (concat "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nQ\n** Back\nmid"
+                     emacs-anki--org-import-leading-star-marker "line\n"))
+    (org-mode)
+    (goto-char (point-min))
+    (let* ((emacs-anki-org-export-note-fields-on-push t)
+           (fields (alist-get 'fields (emacs-anki--org-subtree-note-spec)))
+           (back (alist-get "Back" fields nil nil #'equal)))
+      (should (string-search (concat "mid" emacs-anki--org-import-leading-star-marker "line") back)))))
+
 (ert-deftest emacs-anki-study-undo-marks-dirty ()
   (let ((emacs-anki--sync-dirty nil))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
