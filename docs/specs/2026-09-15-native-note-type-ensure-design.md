@@ -130,6 +130,30 @@ a distinct `"Card 1+"` card (MINOR-1, review round 2).
 `update-templates`, threaded into `--parse-spec` -- before
 `--fix-template-name`/`--unique-templates` ever run.
 
+**Two documented divergences, not fixed.** Both were re-measured against
+the bridge in review round 2 and are being kept as-is rather than chased,
+because closing them costs more than the mismatch they leave:
+
+- *Full Unicode case folding* (MINOR-2). `models.by_name` and Anki's own
+  `ensure_names_unique` compare names through Anki's UniCase table, which
+  folds e.g. `ß` and `ss` together -- so the bridge finds an existing
+  `Straße` note type from a spec named `STRASSE`.
+  `emacs-anki-elisp-db-find-named` (shared with deck lookups) folds with
+  plain `downcase`, a per-character fold, so it does not.  Porting a full
+  Unicode case-fold table into Emacs Lisp, for one rarely-hit corner of one
+  shared lookup, is not worth the surface it would add.
+- *Quoted, NFD-normalized names* (MINOR-3). The bridge's own name handling
+  is only `.strip()` -- unlike this backend's `--fix-notetype-name`, it
+  neither NFCs the name nor strips quotes.  A spec named `` Café "X" ``,
+  called twice, still does not duplicate on either side: each backend's
+  *own* by-name lookup uses its *own* transform of the name consistently,
+  so the second call always finds what the first call stored.  What
+  differs is the stored spelling and the answer's `name` -- the bridge
+  keeps the quotes and the padding's inner NFD, this backend does not.
+  Matching the bridge here would mean *removing* this backend's NFC and
+  quote-stripping, which is a deliberate improvement over the bridge (see
+  `--fix-notetype-name`'s own docstring), not a bug.
+
 ## Out of scope
 
 Adding, removing, renaming or reordering fields and templates of an

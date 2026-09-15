@@ -495,5 +495,45 @@ updates off the *first* occurrence's text survives instead."
       (should (equal (alist-get 'qfmt tmpl) "{{Front}}"))
       (should (equal (alist-get 'afmt tmpl) "{{Back}}")))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-full-unicode-case-folding-is-a-documented-divergence ()
+  "MINOR-2 (review round 2). Measured against the bridge's own
+`note_type_ensure': naming a spec `STRASSE' after a note type already
+called `Straße' exists finds and updates it -- `models.by_name' folds
+through Anki's own UniCase table, which maps `ß' and `ss' together.  This
+backend's `emacs-anki-elisp-db-find-named' folds with `downcase', a
+per-character fold that does not do that, so the two are found not to
+match and a second note type is created.  Implementing Anki's full
+Unicode case-fold table in Emacs Lisp is out of scope for this backend;
+this test locks the accepted divergence in rather than leaving it silent."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "Straße") (fields . ["Front" "Back"])))
+    (emacs-anki-elisp-notetype-ensure db '((name . "STRASSE") (fields . ["Front" "Back"])))
+    (should (emacs-anki-elisp-notetype-test--model db "Straße"))
+    (should (emacs-anki-elisp-notetype-test--model db "STRASSE"))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-quoted-name-reuses-where-the-bridge-duplicates ()
+  "MINOR-3 (review round 2). Measured against the bridge's own
+`note_type_ensure' called twice with the identical spec named ` Café \"X\" ':
+the bridge's own name handling is only `.strip()' -- it neither NFCs nor
+strips the quotes -- so its second call, looked up by that same raw
+string, finds the note type its first call made and updates it in place;
+no duplicate there.  This backend's `--fix-notetype-name' additionally
+NFCs and strips quotes (an intentional value-add over the bridge, not a
+parity bug), so the same two calls here both resolve to the stored name
+`Café X' and also reuse -- the two backends reach the same *lack* of a
+duplicate by different, both-defensible name transforms.  What does not
+match is the `answer''s `:name' and the stored name itself: the bridge's
+keeps the quotes (`Café \"X\"'), this backend's does not (`Café X')."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((first (emacs-anki-elisp-notetype-ensure
+                  db '((name . " Café \"X\" ") (fields . ["Front" "Back"]))))
+          (second (emacs-anki-elisp-notetype-ensure
+                   db '((name . " Café \"X\" ") (fields . ["Front" "Back"])))))
+      (should (plist-get first :created))
+      (should-not (plist-get second :created))
+      (should (equal (plist-get first :name) "Café X"))
+      (should (equal (plist-get second :name) "Café X"))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2)))))
+
 (provide 'emacs-anki-elisp-notetype-test)
 ;;; emacs-anki-elisp-notetype-test.el ends here

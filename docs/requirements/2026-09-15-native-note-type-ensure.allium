@@ -11,6 +11,16 @@ entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no nam
 entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction
 entity NativeNote keeps-the-spec-s-css-on-implicit-creation: note_create's spec creates a note type that did not exist → its css is the spec's, even though note_create asks note_type_ensure for updateCss:false the way the bridge does -- unlike the bridge, whose updateCss gate also withholds css from a note type nothing else has touched yet, which this backend treats as a bridge quirk rather than a rule
 entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only in case from an existing note type → that note type is used, as models.by_name finds it, and no second one is added
+# Documented divergence (MINOR-2, review round 2, not fixed -- see the
+# validated note below): the case fold above is per-character (`downcase'),
+# not Anki's full Unicode UniCase fold, so a name like `STRASSE' does not
+# find an existing `Straße', unlike the bridge.
+# Documented divergence (MINOR-3, review round 2, not fixed -- see the
+# validated note below): the bridge's own name handling only `.strip()'s a
+# note type's own name; this backend's `--fix-notetype-name' additionally
+# NFCs it and strips quotes.  Both backends still avoid a duplicate on a
+# repeated call with an identical, quoted, padded name -- they just resolve
+# it to different stored spellings, and the answer's `:name' differs too.
 entity NativeNoteType refuses-a-whitespace-only-name: the spec's name is nothing but whitespace → refused the same as an absent name, before any note type is looked up or created
 entity NativeNoteType trims-a-padded-name-before-matching: the spec's name has leading or trailing whitespace around an otherwise-matching name → the existing note type is found and used, not a second one created with the padding intact
 entity NativeNoteType does-not-collapse-a-raw-distinct-field-before-anki-fixes-it: the spec's fields list has two names that are different strings but fix to the same name once Anki removes punctuation or normalizes them (a colon variant, or an NFD/NFC spelling) → both reach Anki's own fixup and uniquify, so the second earns a `+' instead of being silently dropped
@@ -96,3 +106,9 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   new note type as much as an existing one, since the bridge runs one
 #   unified loop for both.  MINOR-1 in review round 2 (the native backend
 #   `+'-suffixed the second occurrence into a distinct "Card 1+" card).
+# ~ full-unicode-case-folding  notetype-test
+#   full-unicode-case-folding-is-a-documented-divergence; MINOR-2, not
+#   fixed -- see the comment above `matches-a-name-ignoring-case'.
+# ~ quote-and-nfd-name-duplication  notetype-test
+#   a-quoted-name-reuses-where-the-bridge-duplicates; MINOR-3, not fixed --
+#   see the comment above `matches-a-name-ignoring-case'.
