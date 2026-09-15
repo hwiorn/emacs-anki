@@ -148,18 +148,24 @@ square of the length shows as seconds."
       (should (equal (list (substring shape 0 12) (< (- (float-time) start) 0.5))
                      (list (substring shape 0 12) t))))))
 
-(defun emacs-anki-elisp-html-test--growth (unit tail small)
-  "Return how many times longer stripping UNIT repeated 8 x SMALL times,
-followed by TAIL, takes than SMALL times.  The fastest of three runs of
-each counts, so a busy machine slows both sides rather than one."
-  (let ((time (lambda (n)
-                (let ((text (concat (apply #'concat (make-list n unit)) tail))
-                      (best nil))
-                  (dotimes (_ 3 best)
-                    (let ((start (float-time)))
-                      (emacs-anki-elisp-html-to-sort-text text)
-                      (setq best (min (or best most-positive-fixnum)
-                                      (- (float-time) start)))))))))
+(defun emacs-anki-elisp-html-test--growth (head unit tail small)
+  "Return how many times longer stripping HEAD, UNIT repeated 8 x SMALL
+times and TAIL takes than with SMALL repetitions.
+
+The fastest of three runs of each counts and garbage collection is held off
+while timing, so a busy machine or a collection landing in one run slows
+both sides instead of one: under load the ratio of a linear strip otherwise
+reached 20, the limit."
+  (let* ((gc-cons-threshold most-positive-fixnum)
+         (time (lambda (n)
+                 (let ((text (concat head (apply #'concat (make-list n unit)) tail))
+                       (best nil))
+                   (garbage-collect)
+                   (dotimes (_ 3 best)
+                     (let ((start (float-time)))
+                       (emacs-anki-elisp-html-to-sort-text text)
+                       (setq best (min (or best most-positive-fixnum)
+                                       (- (float-time) start)))))))))
     (funcall time small)
     (/ (funcall time (* 8 small)) (max (funcall time small) 0.002))))
 
@@ -167,18 +173,22 @@ each counts, so a busy machine slows both sides rather than one."
   "Stripping time grows with the field, not its square.
 
 An eightfold field takes about eight times as long when linear and about
-sixty-four times when quadratic, so the test asks for under twenty.  The
-sixth review measured ordinary tags quadratic (928KB in 19.5s) and the
-seventh a tag without a file followed, far on, by a quote (760KB in 20s,
-39.5s through sync-apply): each tag start searched for a quote to the end
-of the field.  Every large pasted note's sort field goes through this."
-  (dolist (shape '(("<p>t</p><img alt=x src=a.png>" "" 2000)
-                   ("<p>t</p><img alt=x>" "<p>don't</p>" 2000)
-                   ("<video controls></video>" "<a href=\"x\">" 2000)
-                   ("<img>" "'" 2000)))
-    (should (equal (cons (car shape)
-                         (< (apply #'emacs-anki-elisp-html-test--growth shape) 20))
-                   (cons (car shape) t)))))
+sixty-four times when quadratic, so the test asks for under twenty-four.
+Each small side is sized to take tens of milliseconds, so timer noise does
+not decide the ratio.  The shapes are the ones reviews found quadratic:
+ordinary tags (sixth review, 928KB in 19.5s), a tag without a file followed
+far on by a quote (seventh, 760KB in 20s), and a tag start with no `>'
+after it followed by many `data=' or `src=' (eighth, 360KB in 9.3s)."
+  (dolist (shape '(("" "<p>t</p><img alt=x src=a.png>" "" 2000)
+                   ("" "<p>t</p><img alt=x>" "<p>don't</p>" 3000)
+                   ("" "<video controls></video>" "<a href=\"x\">" 3000)
+                   ("" "<img>" "'" 12000)
+                   ("see <img here: " "x.data=1;" "" 4000)
+                   ("<img" ",data=x" "" 4000)
+                   ("<img" "\nsrc=" "" 4000)))
+    (should (equal (cons (cadr shape)
+                         (< (apply #'emacs-anki-elisp-html-test--growth shape) 24))
+                   (cons (cadr shape) t)))))
 
 (ert-deftest emacs-anki-elisp-html-test-media-tags-match-ignoring-case-anywhere ()
   "An upper-case media tag is found whatever the caller's `case-fold-search'.

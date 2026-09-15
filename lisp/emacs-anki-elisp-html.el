@@ -293,7 +293,9 @@ following each to the end before the one before it."
               ;; A new stretch: try the attribute at each position of it.
               (let* ((gt (or (string-search ">" text p) len))
                      (from p) (quotes nil))
-                (while (and (not found) (< from gt))
+                ;; Every reading of the file value ends at a `>'; with none
+                ;; left, no attribute here can give one.
+                (while (and (not found) (< gt len) (< from gt))
                   (let ((candidate (emacs-anki-elisp-html--next
                                     attribute text emacs-anki-elisp-html--media-attribute from)))
                     (if (and candidate (< (car candidate) gt))
