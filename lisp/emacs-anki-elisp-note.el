@@ -89,9 +89,13 @@ Anki reads the digits and commas, splits on commas, keeps what parses as a
   "Return the cloze numbers TEXT's closed deletions name, zero excluded.
 
 A port of Anki's tokenizer in rslib/src/cloze.rs.  An opening counts only
-once a `}}' closes it, so `{{c1::unclosed' names nothing; openings past ten
-deep are ignored while their closings still close; a `}}' with nothing open is
+once a `}}' closes it, so `{{c1::unclosed' names nothing -- and neither does
+a closed deletion inside it, which Anki turns back into text with it
+(measured: `{{c1::a {{c2::b}}' earns no deletion).  Openings past ten deep
+are ignored while their closings still close; a `}}' with nothing open is
 text."
+  ;; Each open entry is (NUMBERS . INNER): its own numbers, and those of the
+  ;; deletions already closed inside it, which count only if it closes too.
   (let ((start 0) (open nil) (found nil) (case-fold-search nil))
     (while (string-match "{{c\\([0-9,]*\\)::\\|}}" text start)
       (let ((at (match-beginning 0)))
@@ -99,13 +103,17 @@ text."
             (progn
               (setq start (+ at 2))
               (when open
-                (dolist (n (pop open))
-                  (unless (zerop n) (cl-pushnew n found)))))
+                (let ((closed (pop open)))
+                  (dolist (n (append (car closed) (cdr closed)))
+                    (unless (zerop n)
+                      (if open
+                          (push n (cdr (car open)))
+                        (cl-pushnew n found)))))))
           (let ((numbers (emacs-anki-elisp-note--cloze-numbers text)))
             (if numbers
                 (progn
                   (when (< (length open) emacs-anki-elisp-note--cloze-depth)
-                    (push numbers open))
+                    (push (list numbers) open))
                   (setq start (match-end 0)))
               ;; Not a deletion: step past the brace and look again, as the
               ;; tokenizer does one character at a time.
