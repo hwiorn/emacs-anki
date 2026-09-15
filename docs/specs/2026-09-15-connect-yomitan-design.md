@@ -135,17 +135,24 @@ nil for a name absent from `emacs-anki-elisp--implemented`.
   reason `addNote` already does not: a note referring to a file this
   endpoint never stored would render as a broken link.
 
-## Known limitation carried forward, not fixed here
+## Divergence closed: addNote/addNotes now check notes_can_add first
 
-`addNotes` (→ `notes_create_batch` → `note_create`) does **not** itself
-reject a duplicate the way real AnkiConnect's `addNote`/`createNote` does
-— `note_create`'s behaviour is out of scope to change (task instruction:
-existing RPC behaviour must not change), so a caller that calls `addNotes`
-without first checking `canAddNotes`/`canAddNotesWithErrorDetail` can add a
-duplicate here where real Anki would refuse it. Yomitan's own flow always
-checks first, so this does not block the popup's normal path, but it is a
-real divergence from AnkiConnect and is recorded in the README and in the
-plan's "known gaps" rather than silently matched.
+An earlier version of this file recorded a known limitation here: `addNotes`
+did not itself reject a duplicate, an empty first field, or an unknown note
+type or deck the way real AnkiConnect's `addNote`/`createNote` does, because
+changing `note_create`'s own behaviour was out of scope. Review finding M4
+pointed out that this let `addNotes` silently write notes real AnkiConnect
+would refuse, and that `addNote` had the same gap.
+
+The fix keeps `note_create`/`notes_create_batch` themselves unchanged (the
+original constraint still holds) and instead asks `notes_can_add` --
+already implemented for `canAddNotes`/`canAddNotesWithErrorDetail` -- before
+either action reaches them. `addNote` signals a refusal's own `error` text
+verbatim, matching `createNote` raising before `collection.addNote` runs.
+`addNotes` answers null for a refused note without sending it to
+`notes_create_batch` at all, and only sends the notes that survived the
+check, matching AnkiConnect's own `addNotes` catching each note's `addNote`
+exception and answering null for it without aborting the batch.
 
 ## Security
 

@@ -336,11 +336,12 @@ otherwise fail that match even when the name itself is right."
 (defun emacs-anki-connect--note-payload (note)
   "Convert NOTE, an AnkiConnect note object, into `note_create' args.
 
-Unvalidated on purpose: `addNote' validates before calling this so it can
-refuse the whole request with a clear reason, while `addNotes' sends every
-note through as-is and lets the backend's own per-note validation (via
-`notes_create_batch's `continueOnError') decide which ones fail, without
-the batch aborting for one bad note."
+Unvalidated on purpose: both `addNote' and `addNotes' ask `notes_can_add'
+about a note before this is ever called on it, so what reaches here has
+already passed that check; `notes_create_batch's own `continueOnError'
+remains the guard against whatever `notes_can_add' does not check (a
+backend error on write), without one such note aborting the rest of an
+`addNotes' batch."
   `((deck . ,(alist-get 'deckName note))
     (noteType . ,(alist-get 'modelName note))
     (fields . ,(emacs-anki-connect--stringify-field-keys (alist-get 'fields note)))
@@ -348,6 +349,16 @@ the batch aborting for one bad note."
 
 (defun emacs-anki-connect--add-note (params)
   "Answer `addNote' by creating the note PARAMS describes.
+
+`notes_can_add' is asked about NOTE first, and its refusal -- if any -- is
+signalled verbatim rather than reaching `note_create' at all: AnkiConnect's
+own `addNote' raises from `createNote' before `collection.addNote' ever
+runs, on exactly the reasons `notes_can_add' already checks (unknown note
+type or deck, an empty first field, a duplicate without
+`options.allowDuplicate'), and that is the wording this answers with.
+`note_create' itself is unchanged -- its own existing callers, and its own
+willingness to write a note `notes_can_add' would refuse, still work the
+way they always have; only this action's path to it now asks first.
 
 AnkiConnect answers null when a note could not be added.  A refusal from the
 backend arrives here as an error instead and is reported with its own
@@ -368,6 +379,10 @@ link, so the fields are taken as given and nothing is fetched."
       (user-error "addNote needs a non-empty modelName"))
     (unless (consp fields)
       (user-error "addNote needs at least one field"))
+    (let ((check (car (emacs-anki-connect--notes-can-add `((notes . ,(list note)))))))
+      (unless (alist-get 'canAdd check)
+        (user-error "%s" (or (alist-get 'error check)
+                             "cannot create note for unknown reason"))))
     (let ((created (emacs-anki--rpc "note_create"
                                     (emacs-anki-connect--note-payload note))))
       (let ((note-id (or (alist-get 'noteId created)
@@ -380,23 +395,39 @@ link, so the fields are taken as given and nothing is fetched."
 (defun emacs-anki-connect--add-notes (params)
   "Answer `addNotes' with one note id, or null for a failed one, per note.
 
-`notes_create_batch' is asked with `continueOnError' so one bad note in the
-batch does not abort the rest, matching AnkiConnect's own `addNotes' (which
-catches every note's exception on its own and answers null for that one).
-This does not itself reject a duplicate -- `note_create's existing
-behaviour must not change -- so a caller relying on that protection should
-check `canAddNotes'/`canAddNotesWithErrorDetail' first, as Yomitan does."
-  (let* ((notes (alist-get 'notes params))
+Each note is asked about through `notes_can_add' first -- one batched
+request, matching the check `addNote' now makes per note -- and only the
+notes it does not refuse are sent to `notes_create_batch'; a refused note
+becomes null without ever reaching the backend, the same way AnkiConnect's
+own `addNotes' answers null for a note whose `addNote' call raised, without
+this file re-deriving what upstream's `createNote' already checks.
+`notes_create_batch' is still asked with `continueOnError', so a note that
+fails for a reason `notes_can_add' does not check (a backend error on
+write) does not abort the rest of the batch either."
+  (let* ((notes (append (alist-get 'notes params) nil))
          (final (make-vector (length notes) :null))
-         (batch (emacs-anki--rpc
-                "notes_create_batch"
-                `((continueOnError . t)
-                  (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
-                                             notes)))))))
-    (dolist (row (alist-get 'results batch))
-      (let ((index (alist-get 'index row))
-            (note-id (alist-get 'noteId (alist-get 'result row))))
-        (when (and index note-id) (aset final index note-id))))
+         (checks (emacs-anki-connect--notes-can-add `((notes . ,notes))))
+         (survivors nil)
+         (original-indices nil))
+    (let ((index 0))
+      (dolist (note notes)
+        (when (alist-get 'canAdd (nth index checks))
+          (push note survivors)
+          (push index original-indices))
+        (setq index (1+ index))))
+    (setq survivors (nreverse survivors))
+    (setq original-indices (nreverse original-indices))
+    (when survivors
+      (let ((batch (emacs-anki--rpc
+                    "notes_create_batch"
+                    `((continueOnError . t)
+                      (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
+                                                 survivors)))))))
+        (dolist (row (alist-get 'results batch))
+          (let ((index (alist-get 'index row))
+                (note-id (alist-get 'noteId (alist-get 'result row))))
+            (when (and index note-id)
+              (aset final (nth index original-indices) note-id))))))
     final))
 
 (defun emacs-anki-connect--update-note-fields (params)

@@ -88,6 +88,7 @@ refusal that still wrote would otherwise pass."
                   (pcase api
                     ("deck_tree_flat" '(((fullname . "Default"))))
                     ("note_create" '((noteId . 42) (deckId . 1)))
+                    ("notes_can_add" (list '((canAdd . t) (error . nil))))
                     (_ nil)))))
        (unwind-protect
            (progn

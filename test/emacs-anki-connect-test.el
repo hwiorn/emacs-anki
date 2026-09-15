@@ -194,9 +194,13 @@ object with a `result' of `null' and an `error' string, not a bare string."
     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
-               (lambda (_api &optional a &rest _)
-                 (setq args a)
-                 '((noteId . 1496198395707) (deckId . 1)))))
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  ((equal api "note_create")
+                   (setq args a)
+                   '((noteId . 1496198395707) (deckId . 1)))
+                  (t (error "Unexpected API %s" api))))))
       (emacs-anki-connect-test--with-shim
         (let ((reply (emacs-anki-connect-test--post
                       port (json-serialize
@@ -218,6 +222,37 @@ object with a `result' of `null' and an `error' string, not a bare string."
                          '(("Front" . "front content")
                            ("Back" . "back content"))))
           (should (equal (alist-get 'tags args) ["yomichan"])))))))
+
+(ert-deftest emacs-anki-connect-test-add-note-refuses-what-notes-can-add-refuses ()
+  "`addNote' checks `notes_can_add' first and never reaches `note_create'
+when it refuses, answering AnkiConnect's own error for the reason -- the
+same way upstream's own `createNote' raises before `collection.addNote'
+ever runs."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _)
+                 (push api asked)
+                 (if (equal api "notes_can_add")
+                     ;; `emacs-anki--rpc's replies decode JSON `false' as
+                     ;; plain nil (see `emacs-anki-connect--json-bool'),
+                     ;; not `:false', which is only the wire encoding.
+                     (list '((canAdd . nil)
+                             (error . "deck was not found: Ghost")))
+                   (error "note_create must not be reached: %s" api)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "addNote")
+                              (version . 6)
+                              (params
+                               . ((note . ((deckName . "Ghost")
+                                           (modelName . "Basic")
+                                           (fields . ((Front . "x"))))))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (equal (alist-get 'error reply) "deck was not found: Ghost"))
+          (should (equal asked '("notes_can_add"))))))))
 
 ;;; yomitan-actions
 
@@ -516,16 +551,51 @@ short audio clip needs, while still being a bound rather than none."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
              (lambda (&rest _) t))
             ((symbol-function 'emacs-anki--rpc)
-             (lambda (_api &optional _a &rest _)
-               '((count . 1) (failed . 1)
-                 (results . (((index . 0) (result . ((noteId . 42))))))
-                 (errors . (((index . 1) (error . "cannot create note because it is a duplicate"))))))))
+             (lambda (api &rest _)
+               (cond
+                ((equal api "notes_can_add")
+                 (list '((canAdd . t) (error . nil))
+                       '((canAdd . t) (error . nil))))
+                ((equal api "notes_create_batch")
+                 '((count . 1) (failed . 1)
+                   (results . (((index . 0) (result . ((noteId . 42))))))
+                   (errors . (((index . 1) (error . "cannot create note because it is a duplicate"))))))
+                (t (error "Unexpected API %s" api))))))
     (emacs-anki-connect-test--with-shim
       (let* ((document (json-serialize
                         `((action . "addNotes") (version . 6)
                           (params . ,emacs-anki-connect-test--two-notes-params))))
              (reply (emacs-anki-connect-test--post port document)))
         (should (equal (alist-get 'result reply) [42 :null]))))))
+
+(ert-deftest emacs-anki-connect-test-add-notes-skips-what-notes-can-add-refuses ()
+  "A note `notes_can_add' refuses never reaches `notes_create_batch';
+it answers null for that slot without a backend write, matching
+AnkiConnect's own `addNotes' catching every note's own `addNote' failure
+and answering null for it."
+  (let (batch-args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_can_add")
+                   (list '((canAdd . t) (error . nil))
+                         '((canAdd . nil) (error . "deck was not found: Ghost"))))
+                  ((equal api "notes_create_batch")
+                   (setq batch-args a)
+                   '((count . 1) (failed . 0)
+                     (results . (((index . 0) (result . ((noteId . 42))))))
+                     (errors . ())))
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((document (json-serialize
+                          `((action . "addNotes") (version . 6)
+                            (params . ,emacs-anki-connect-test--two-notes-params))))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (equal (alist-get 'result reply) [42 :null]))
+          ;; Only the surviving note was ever sent to be created.
+          (should (equal (length (alist-get 'notes batch-args)) 1)))))))
 
 (ert-deftest emacs-anki-connect-test-update-note-fields-maps-id-and-drops-tags ()
   "`updateNoteFields' maps `id' to `noteId' and never sends `tags'."
@@ -617,10 +687,13 @@ one does, or this reentrancy never has a chance to happen."
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional _args &rest _)
-                 (when (equal api "note_create")
-                   (setq calls (1+ calls))
-                   (accept-process-output nil 0.2))
-                 '((noteId . 1) (deckId . 1)))))
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  (t
+                   (when (equal api "note_create")
+                     (setq calls (1+ calls))
+                     (accept-process-output nil 0.2))
+                   '((noteId . 1) (deckId . 1)))))))
       (emacs-anki-connect-test--with-shim
         (let* ((body (encode-coding-string
                      emacs-anki-connect-test--add-note-document 'utf-8 t))
@@ -709,10 +782,13 @@ the reply."
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional _args &rest _)
-                 (when (equal api "note_create")
-                   ;; Longer than the idle window on purpose.
-                   (accept-process-output nil 0.4))
-                 '((noteId . 7) (deckId . 1)))))
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  (t
+                   (when (equal api "note_create")
+                     ;; Longer than the idle window on purpose.
+                     (accept-process-output nil 0.4))
+                   '((noteId . 7) (deckId . 1)))))))
       (emacs-anki-connect-test--with-shim
         (let ((reply (emacs-anki-connect-test--post
                       port emacs-anki-connect-test--add-note-document)))

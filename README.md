@@ -335,12 +335,15 @@ always the enveloped `{result: null, error}` shape, regardless of version.
 would be, so each one's own `key` and `version` — not the outer request's —
 decide its key check and reply shape.
 
-`addNotes` does **not** itself reject a duplicate the way AnkiConnect's own
-`addNote` does; the underlying `notes_create_batch`/`note_create` RPCs keep
-their existing behaviour unchanged, so a caller that skips
-`canAddNotes`/`canAddNotesWithErrorDetail` before calling `addNotes` can add
-a duplicate here where real Anki would refuse it. Yomitan's own flow always
-checks first, so this does not affect the popup's normal path.
+`addNote` and `addNotes` both check `notes_can_add` before writing anything,
+matching AnkiConnect's own `addNote`/`createNote`, which raises before
+`collection.addNote` runs on exactly the same reasons (unknown note type or
+deck, an empty first field, a duplicate without `options.allowDuplicate`).
+`addNote` signals that refusal's own error text; `addNotes` answers null for
+that note without ever sending it to `notes_create_batch`, leaving the rest
+of the batch unaffected. `note_create` and `notes_create_batch` themselves
+are unchanged -- their own existing callers still see the same behaviour;
+only this endpoint's path to them now asks first.
 
 It follows AnkiConnect's own access rules: requests without an `Origin`
 (local programs) are served; web pages are refused unless their origin is in
