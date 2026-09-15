@@ -1932,6 +1932,18 @@ class BridgeNotesCanAddTests(unittest.TestCase):
         self.assertFalse(result[0]["canAdd"])
         self.assertIn("empty", result[0]["error"])
 
+    def test_unknown_dupe_or_empty_state_cannot_add(self):
+        # A real Cloze note type's dupeOrEmpty() answers 3, not 0/1/2, when
+        # no field holds a {{cN::...}} marker -- confirmed against the
+        # bundled anki package directly, not merely inferred from
+        # FooSoft/anki-connect@1f7fc80's own createNote, which raises
+        # "cannot create note for unknown reason" for exactly this case
+        # (anything dupeOrEmpty answers other than 0, 1, or 2).
+        bridge = self._bridge_default_scope(dupe_state=3)
+        result = bridge.notes_can_add({"notes": [self._note_args()]})
+        self.assertFalse(result[0]["canAdd"])
+        self.assertEqual(result[0]["error"], "cannot create note for unknown reason")
+
     def test_duplicate_cannot_add_by_default(self):
         bridge = self._bridge_default_scope(dupe_state=2)
         result = bridge.notes_can_add({"notes": [self._note_args()]})
@@ -2199,6 +2211,28 @@ class BridgeRealCollectionDuplicateCheckInteropTests(unittest.TestCase):
             col, second, deck, {"duplicateScope": "deck"}
         )
         self.assertEqual(state, 2)
+
+    def test_cloze_note_without_a_cloze_marker_cannot_add(self):
+        # A real Cloze note type's own dupeOrEmpty() answers 3 for this,
+        # not 0/1/2 -- see BridgeNotesCanAddTests
+        # .test_unknown_dupe_or_empty_state_cannot_add, which covers the
+        # same case with a fake dupeOrEmpty(). This proves it against the
+        # bundled Anki package's own Cloze note type and its own
+        # dupeOrEmpty(), not merely a fake standing in for it.
+        bridge = self._bridge_with_real_collection()
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    {
+                        "deckName": "Default",
+                        "modelName": "Cloze",
+                        "fields": {"Text": "no cloze markers here"},
+                    }
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+        self.assertEqual(result[0]["error"], "cannot create note for unknown reason")
 
 
 class BridgeMediaWriteFileTests(unittest.TestCase):

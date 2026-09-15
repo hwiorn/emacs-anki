@@ -1852,7 +1852,15 @@ class Bridge:
                 "canAdd": False,
                 "error": "cannot create note because it is a duplicate",
             }
-        return {"canAdd": True, "error": None}
+        if state == 0:
+            return {"canAdd": True, "error": None}
+        # Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+        # createNote's final `else` branch. A real Cloze note type's own
+        # dupeOrEmpty() answers 3, not 0/1/2, when no field holds a
+        # {{cN::...}} marker (confirmed against the bundled anki package
+        # directly); upstream raises this same message for any state past
+        # the three it names above.
+        return {"canAdd": False, "error": "cannot create note for unknown reason"}
 
     def notes_can_add(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         """`{canAdd, error}` per note, serving both `canAddNotes` and
