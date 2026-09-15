@@ -20,6 +20,6 @@
 - [x] Task 1: capture req corpus from Anki (conditionals, negation, nesting, comments, alt syntax, unknown fields, special fields, FrontSide, filters).
 - [x] Task 2 RED/GREEN: template parser + requirements against the corpus; mutations.
 - [x] Task 3 RED/GREEN: create note type row (measured shape), update text/css, refuse schema change, answer shape.
-- [ ] Task 4 RED/GREEN: serve note_type_ensure; note_create with noteTypeSpec creates it; batch path.
+- [x] Task 4 RED/GREEN: serve note_type_ensure; note_create with noteTypeSpec creates it; batch path.
 - [ ] Task 5: interop — Anki opens a collection with a note type and notes created here, fix_integrity finds nothing, sync upload collector carries the model.
 - [ ] Task 6: docs, counts, ledger; full gate; review.

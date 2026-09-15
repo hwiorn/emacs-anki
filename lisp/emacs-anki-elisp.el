@@ -711,37 +711,55 @@ closes the buffer, and the text is gone."
   "Answer `note_create' for ARGS the way the bridge answers it.
 
 ARGS carries `deckId' or `deck' (a name, created when missing), the notetype
-under `noteType', `notetype' or `model', `fields' and `tags'.  Answers
-`noteId', `deckId', `noteType', `cardIds' and `cardsCreated', plus
-`duplicate' -- Anki reports a duplicate first field without refusing it.
-
-A `noteTypeSpec' asks the bridge to create the notetype first.  This backend
-cannot create one yet, so when the named notetype is missing the call is
-refused by that name rather than made in whatever type is current."
-  (let* ((db (emacs-anki-elisp--db))
+under `noteType', `notetype' or `model', `fields' and `tags', and may carry a
+`noteTypeSpec', which creates that note type first when the collection lacks
+it -- in the same transaction as the note.  Answers `noteId', `deckId',
+`noteType', `cardIds' and `cardsCreated', plus `duplicate' -- Anki reports a
+duplicate first field without refusing it."
+  (let* ((spec (or (alist-get 'noteTypeSpec args) (alist-get 'notetypeSpec args)))
          (name (or (alist-get 'noteType args) (alist-get 'notetype args)
                    (alist-get 'model args)
-                   (alist-get 'name (alist-get 'noteTypeSpec args))))
-         (spec (alist-get 'noteTypeSpec args)))
-    (when (and spec name
-               (not (seq-find (lambda (entry)
-                                (equal (alist-get 'name (cdr entry)) name))
-                              (emacs-anki-elisp-db-models db))))
-      (user-error "Note type %s is missing, and the pure Emacs backend cannot \
-create note types yet (note_type_ensure)" name))
-    (let ((made (emacs-anki-elisp-note-create
-                 db
-                 :deck-id (alist-get 'deckId args)
-                 :deck (alist-get 'deck args)
-                 :notetype name
-                 :fields (alist-get 'fields args)
-                 :tags (alist-get 'tags args))))
-      `((noteId . ,(plist-get made :note-id))
-        (deckId . ,(plist-get made :deck-id))
-        (noteType . ,(plist-get made :notetype))
-        (cardIds . ,(plist-get made :card-ids))
-        (cardsCreated . ,(plist-get made :cards-created))
-        (duplicate . ,(plist-get made :duplicate))))))
+                   (and spec (or (alist-get 'name spec) (alist-get 'noteType spec)))))
+         (made (emacs-anki-elisp-note-create
+                (emacs-anki-elisp--db)
+                :deck-id (alist-get 'deckId args)
+                :deck (alist-get 'deck args)
+                :notetype name
+                :notetype-spec spec
+                :fields (alist-get 'fields args)
+                :tags (alist-get 'tags args))))
+    `((noteId . ,(plist-get made :note-id))
+      (deckId . ,(plist-get made :deck-id))
+      (noteType . ,(plist-get made :notetype))
+      (cardIds . ,(plist-get made :card-ids))
+      (cardsCreated . ,(plist-get made :cards-created))
+      (duplicate . ,(plist-get made :duplicate)))))
+
+(defun emacs-anki-elisp--note-type-ensure (args)
+  "Answer `note_type_ensure' for ARGS the way the bridge answers it.
+
+The spec comes under `spec' or `noteTypeSpec'; `updateTemplates' and
+`updateCss' default to true.  A schema change is refused -- see
+`emacs-anki-elisp-notetype-ensure'."
+  (let* ((spec (or (alist-get 'spec args) (alist-get 'noteTypeSpec args)
+                   (alist-get 'notetypeSpec args)))
+         (db (emacs-anki-elisp--db)))
+    (unless (consp spec)
+      (user-error "spec (or noteTypeSpec) must be an object"))
+    (let ((result (emacs-anki-elisp-db-transaction
+                   db
+                   (lambda ()
+                     (emacs-anki-elisp-notetype-ensure
+                      db spec
+                      :update-templates (if (assq 'updateTemplates args)
+                                            (alist-get 'updateTemplates args) t)
+                      :update-css (if (assq 'updateCss args)
+                                      (alist-get 'updateCss args) t))))))
+      `((name . ,(plist-get result :name))
+        (created . ,(plist-get result :created))
+        (updated . ,(plist-get result :updated))
+        (fieldCount . ,(plist-get result :field-count))
+        (templateCount . ,(plist-get result :template-count))))))
 
 (defun emacs-anki-elisp--notes-delete (args)
   "Answer `notes_delete' for ARGS: `deleted' is the count asked for."
@@ -796,6 +814,7 @@ transaction, as each is its own call in the bridge."
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("note_create" . emacs-anki-elisp--note-create)
+    ("note_type_ensure" . emacs-anki-elisp--note-type-ensure)
     ("note_update" . emacs-anki-elisp--note-update)
     ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)
     ("notes_delete" . emacs-anki-elisp--notes-delete)

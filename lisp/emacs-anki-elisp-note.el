@@ -19,6 +19,7 @@
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-guid)
 (require 'emacs-anki-elisp-html)
+(require 'emacs-anki-elisp-notetype)
 (require 'seq)
 (require 'ucs-normalize)
 
@@ -675,12 +676,19 @@ refused or failed note leaves no deck, position or tag behind."
          (given (plist-get options :fields)))
     (unless (and (consp given) given)
       (user-error "note_create needs at least one field"))
-    (let* ((model (emacs-anki-elisp-note--notetype db (plist-get options :notetype)))
-           (names (emacs-anki-elisp-note--field-names model))
-           (fields (emacs-anki-elisp-note--build-fields names given)))
-      (emacs-anki-elisp-db-transaction
-       db
-       (lambda ()
+    (emacs-anki-elisp-db-transaction
+     db
+     (lambda ()
+       ;; Inside the transaction: a note type the spec creates is part of this
+       ;; note, and goes if the note is refused.  The bridge creates it with
+       ;; template and css updates off, and so does this.
+       (when (plist-get options :notetype-spec)
+         (emacs-anki-elisp-notetype-ensure db (plist-get options :notetype-spec)
+                                           :update-templates nil :update-css nil
+                                           :now now))
+       (let* ((model (emacs-anki-elisp-note--notetype db (plist-get options :notetype)))
+              (names (emacs-anki-elisp-note--field-names model))
+              (fields (emacs-anki-elisp-note--build-fields names given)))
          (let* ((deck (emacs-anki-elisp-note--deck
                        db (plist-get options :deck-id) (plist-get options :deck) now))
                 (tags (emacs-anki-elisp-note--tags-string

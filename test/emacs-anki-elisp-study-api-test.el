@@ -296,24 +296,53 @@ in lower case, symbol field keys and a list of tags."
                                    (fields . (("Front" . ,(symbol-name key)))))))
                      "Basic")))))
 
-(ert-deftest emacs-anki-elisp-study-api-test-note-create-refuses-a-type-it-cannot-make ()
-  "A `noteTypeSpec' for a notetype the collection lacks is refused by name.
+(defconst emacs-anki-elisp-study-api-test--palace-spec
+  '((name . "Memory Palace")
+    (fields . ["LocusName" "Concept"])
+    (templates . [((name . "Card 1")
+                   (qfmt . "{{LocusName}}")
+                   (afmt . "{{Concept}}"))]))
+  "A note type spec shaped like the palace's.")
 
-The other backend creates the notetype from the spec; this one cannot yet,
-and making the note in some other type would put the fields in the wrong
-place."
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-answers-as-the-bridge-does ()
   (emacs-anki-elisp-study-api-test--with
-    (let ((err (should-error
-                (emacs-anki-elisp-dispatch
-                 "note_create"
-                 '((deck . "Default") (noteType . "Memory Palace")
-                   (noteTypeSpec . ((name . "Memory Palace")))
-                   (fields . (("LocusName" . "Door")))))
-                :type 'user-error)))
-      (should (string-search "Memory Palace" (error-message-string err))))
-    (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
-                                    "select count(*) from notes"))
-               1))))
+    (should (emacs-anki-elisp-serves-p "note_type_ensure"))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_ensure"
+                    (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+                   '((name . "Memory Palace") (created . t) (updated . t)
+                     (fieldCount . 2) (templateCount . 1))))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_ensure"
+                    (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+                   '((name . "Memory Palace") (created . nil) (updated . nil)
+                     (fieldCount . 2) (templateCount . 1))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-makes-the-type-it-asks-for ()
+  "A `noteTypeSpec' for a note type the collection lacks creates it, then the note."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default") '(noteType . "Memory Palace")
+                         (cons 'noteTypeSpec emacs-anki-elisp-study-api-test--palace-spec)
+                         '(fields . (("LocusName" . "Door")))))))
+      (should (equal (alist-get 'noteType answer) "Memory Palace"))
+      (should (= (alist-get 'cardsCreated answer) 1)))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-a-refused-note-leaves-no-note-type ()
+  "The note type and the note are one transaction: a refused note leaves neither."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((before (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                       "select models from col"))))
+      (should-error (emacs-anki-elisp-dispatch
+                     "note_create"
+                     (list '(deck . "Default") '(noteType . "Memory Palace")
+                           (cons 'noteTypeSpec emacs-anki-elisp-study-api-test--palace-spec)
+                           '(fields . (("Nope" . "x")))))
+                    :type 'user-error)
+      (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                          "select models from col"))
+                     before)))))
 
 (ert-deftest emacs-anki-elisp-study-api-test-notes-delete-answers-the-count-asked ()
   "`notes_delete' answers `deleted' as the number asked for, as the bridge does,
