@@ -109,7 +109,12 @@ back to the parent so "built but unreachable" could be checked in one place.
   (push duplicated every locus; inherited note id/type; buffer refusals
   swallowed) fixed: palaces are created by `emacs-anki-org-sync-buffer` only,
   a locus reads only its own note id, the note type is fixed, refusals stop the
-  sync. 22 tests, 7 mutations caught, gate 871/0/0. Re-review pending.
+  sync (`cab61b8`). Re-review REQUEST CHANGES on one blocker: import wrote
+  palace notes as field headings, and syncing them back broke the palace.
+  Fixed: import leaves palace notes in Anki and counts them; other styles
+  refuse the palace note type; refusals stop a buffer only inside a real
+  palace; a palace child with its own style is refused. 27 tests, 12
+  mutations caught, gate 876/0/0. Third review pending.
   Known gaps: deleting a locus heading leaves its note; org markup sent as text;
   names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
 - ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.

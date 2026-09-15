@@ -62,6 +62,7 @@
 (defvar emacs-anki-io-default-format)
 (declare-function emacs-anki-palace-note-type-spec "emacs-anki-palace" (&optional note-type-name))
 (declare-function emacs-anki-palace--org-subtree-fields "emacs-anki-palace" (&optional allow-palace))
+(declare-function emacs-anki-palace--org-within-palace-p "emacs-anki-palace" ())
 (defvar emacs-anki-palace-note-type)
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
@@ -5766,11 +5767,16 @@ Search runs asynchronously over known org files."
          (imported (or (plist-get job :imported) 0))
          (updated (or (plist-get job :updated) 0))
          (skipped (or (plist-get job :skipped) 0))
-         (failed (or (plist-get job :failed) 0)))
+         (failed (or (plist-get job :failed) 0))
+         (palaces (or (plist-get job :palaces) 0)))
     (emacs-anki--org-import-cancel-timer)
     (setq emacs-anki--org-import-job nil)
-    (message "Org import done: imported %d, updated %d, skipped %d, failed %d"
-             imported updated skipped failed)))
+    (message "Org import done: imported %d, updated %d, skipped %d, failed %d%s"
+             imported updated skipped failed
+             (if (> palaces 0)
+                 (format "; left %d palace note%s in Anki (open with `emacs-anki-palace-open')"
+                         palaces (if (= palaces 1) "" "s"))
+               ""))))
 
 (defun emacs-anki--org-import-process-next ()
   (let* ((job emacs-anki--org-import-job)
@@ -5782,7 +5788,8 @@ Search runs asynchronously over known org files."
          (updated (or (plist-get job :updated) 0))
          (skipped (or (plist-get job :skipped) 0))
          (existing-index (or (plist-get job :existing-note-index) (make-hash-table :test 'eql)))
-         (failed (or (plist-get job :failed) 0)))
+         (failed (or (plist-get job :failed) 0))
+         (palaces (or (plist-get job :palaces) 0)))
     (if (or (null job) (null pending) (not (markerp marker)) (null (marker-buffer marker)))
         (emacs-anki--org-import-finish)
       (dotimes (_ batch)
@@ -5791,6 +5798,8 @@ Search runs asynchronously over known org files."
             (setq pending (cdr pending))
             (condition-case _
                 (let* ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
+                       (palace (equal (alist-get 'noteType card nil nil #'equal)
+                                      emacs-anki-palace-note-type))
                        (note-id (or (alist-get 'noteId card nil nil #'equal) 0))
                        (target-dir (emacs-anki--org-import-media-target-dir marker))
                        (note-hash (emacs-anki--org-import-note-hash card style target-dir))
@@ -5800,10 +5809,18 @@ Search runs asynchronously over known org files."
                              (> note-id 0)
                              (gethash note-id existing-index)))
                        (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
-                       (text (emacs-anki--org-import-render-note card style target-dir heading-level note-hash)))
-                  (if (and existing-marker
+                       (text (unless palace
+                               (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))))
+                  ;; Import has no palace layout.  Written in another style, a
+                  ;; locus synced back would carry HTML in its index and name,
+                  ;; and the palace could no longer be opened.
+                  (cond
+                   (palace
+                    (setq palaces (1+ palaces)))
+                   ((and existing-marker
                            (equal (emacs-anki--org-entry-content-hash existing-marker) note-hash))
-                      (setq skipped (1+ skipped))
+                      (setq skipped (1+ skipped)))
+                   (t
                     (if existing-marker
                         (progn
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
@@ -5819,7 +5836,7 @@ Search runs asynchronously over known org files."
                                 (goto-char insert-start)
                                 (org-back-to-heading t)
                                 (puthash note-id (point-marker) existing-index))))))
-                      (setq imported (1+ imported)))))
+                      (setq imported (1+ imported))))))
               (error
                (setq failed (1+ failed)))))))
       (setq emacs-anki--org-import-job (plist-put job :pending-card-ids pending))
@@ -5828,6 +5845,7 @@ Search runs asynchronously over known org files."
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :skipped skipped))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :existing-note-index existing-index))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :failed failed))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :palaces palaces))
       (if pending
           (emacs-anki--org-import-schedule-next)
         (emacs-anki--org-import-finish)))))
@@ -6960,6 +6978,10 @@ When QUERY is non-nil, set the browser query before refreshing."
              (note-type-spec (and (memq style '(ovcloze overlapper lpcg mchoice image-occlusion palace))
                                   (emacs-anki--org-note-type-spec-for-style style note-type)))
              (spec nil))
+      (when (and (not (eq style 'palace))
+                 (equal note-type emacs-anki-palace-note-type))
+        (user-error "%S names the %s note type; its notes are made from a heading with ANKI_STYLE: palace"
+                    (org-get-heading t t t t) note-type))
       (when (and fields
                  (memq style '(ovcloze overlapper))
                  (not (emacs-anki--org-note-type-cloze-p note-type)))
@@ -7025,7 +7047,7 @@ would create it with a place missing, and the refusal is signalled instead."
   (condition-case err
       (funcall collect)
     (error
-     (if (eq (ignore-errors (emacs-anki--org-style-from-entry)) 'palace)
+     (if (emacs-anki-palace--org-within-palace-p)
          (signal (car err) (cdr err))
        nil))))
 

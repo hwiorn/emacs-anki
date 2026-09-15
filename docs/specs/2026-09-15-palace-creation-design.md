@@ -74,6 +74,12 @@ every locus update the same note, and a file-wide `ANKI_NOTE_TYPE Basic`
 adds the six palace fields to the user's Basic type. For palace style both
 are read without inheritance / ignored. *(Review M3, M4.)*
 
+**Only a palace heading makes a palace, and only palace style writes palace
+notes.** Refusals stop a buffer only when the heading is a palace or inside
+one — an inherited palace style makes no palace. A heading in another style
+naming the palace note type is refused, and import skips palace notes, so no
+path writes a locus through field headings. *(Re-review N1, N2, N4.)*
+
 **Fields are plain text, never exported to HTML.** `emacs-anki-palace-open`
 finds loci with `"PalaceName:<name>"`; a name wrapped in `<p>` would not match.
 
@@ -102,6 +108,13 @@ before anything is written.
   loci on one position, and that refusal names deletion as the likely cause.
   Detecting orphaned loci needs a search per palace during sync. *(Review M2.)*
 - Org markup in titles and bodies (links, comment lines) is sent as text.
+- Syncing one locus with `emacs-anki-org-sync-subtree` checks that locus and
+  its palace heading but not its siblings, and a backend that fails one note
+  of a batch (`continueOnError`) can leave a place missing; both show as a
+  failed or partial count, not a refusal. *(Re-review N6.)*
+- A palace still being written (no loci yet) stops a whole-buffer sync; it is
+  refused rather than skipped, which is stricter than needed. *(Re-review N3.)*
+- Import renders no palace layout: palace notes are left in Anki and counted.
 - Images, scene generation.
 
 ## Testing

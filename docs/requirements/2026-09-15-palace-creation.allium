@@ -24,3 +24,9 @@ entity PalaceOrg note-type-fixed: ANKI_NOTE_TYPE set on or above the palace → 
 entity PalaceOrg refusals-stop-the-buffer: whole buffer synced and a palace is refused → the sync stops by name before any note is written, rather than skipping the palace or creating it with a place missing
 entity PalaceOrg refuses-untitled: palace or locus heading has no title → refused
 entity MemoryPalace names-deleted-locus-as-cause: palace opened with two loci on one position → refusal says one may have been deleted from org and must be deleted in Anki
+
+# Added after re-review (REQUEST CHANGES, 2026-09-15)
+entity OrgImport leaves-palaces-alone: Anki to Org import meets a note of the palace note type → nothing is written for it, and the finished import reports how many were left in Anki
+entity PalaceOrg other-style-refuses-palace-note-type: heading in any other style names the palace note type → refused, naming ANKI_STYLE palace
+entity PalaceOrg refusals-stop-only-inside-a-palace: heading that cannot become a note is not a palace and has no palace ancestor → passed over as before, even when palace style is inherited from #+PROPERTY or emacs-anki-org-note-style
+entity PalaceOrg every-child-is-a-locus: child of a palace sets its own ANKI_STYLE → refused, naming the child

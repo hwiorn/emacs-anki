@@ -146,6 +146,17 @@ not a palace."
   (equal (downcase (string-trim (or (org-entry-get (point) "ANKI_STYLE") "")))
          "palace"))
 
+(defun emacs-anki-palace--org-within-palace-p ()
+  "Return non-nil when the heading at point is a palace or lies inside one.
+An inherited palace style alone does not count: `#+PROPERTY' or
+`emacs-anki-org-note-style' can say palace without any heading being one."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((found (emacs-anki-palace--org-palace-heading-p)))
+      (while (and (not found) (org-up-heading-safe))
+        (setq found (emacs-anki-palace--org-palace-heading-p)))
+      found)))
+
 (defun emacs-anki-palace--org-title ()
   "Return the title of the heading at point, trimmed."
   (string-trim (org-get-heading t t t t)))
@@ -159,15 +170,21 @@ not a palace."
       (string-trim (buffer-substring-no-properties (min (point) end) end)))))
 
 (defun emacs-anki-palace--org-children ()
-  "Return (TITLE . POSITION) for each direct child of the heading at point."
+  "Return (TITLE . POSITION . OWN-STYLE) for each direct child of the heading
+at point, OWN-STYLE being the ANKI_STYLE in the child's own drawer or nil."
   (save-excursion
     (org-back-to-heading t)
     (let (children)
       (when (org-goto-first-child)
-        (push (cons (emacs-anki-palace--org-title) (point)) children)
+        (push (emacs-anki-palace--org-child) children)
         (while (org-get-next-sibling)
-          (push (cons (emacs-anki-palace--org-title) (point)) children)))
+          (push (emacs-anki-palace--org-child) children)))
       (nreverse children))))
+
+(defun emacs-anki-palace--org-child ()
+  "Return (TITLE . POSITION . OWN-STYLE) for the heading at point."
+  (cons (emacs-anki-palace--org-title)
+        (cons (point) (org-entry-get (point) "ANKI_STYLE"))))
 
 (defun emacs-anki-palace--org-check-distinct-names (palace-name children)
   "Signal when a child of the palace PALACE-NAME is untitled or shares a title.
@@ -178,6 +195,9 @@ of one name would leave the user unable to tell which place is meant."
       (when (string-empty-p (car child))
         (user-error "Palace %S has a locus with no title; name the place"
                     palace-name))
+      (when (cddr child)
+        (user-error "%S sets its own ANKI_STYLE inside palace %S; every child of a palace is a locus"
+                    (car child) palace-name))
       (when (gethash (car child) seen)
         (user-error "Palace %S has two loci called %S" palace-name (car child)))
       (puthash (car child) t seen))))
@@ -215,7 +235,7 @@ file, and a sync must not erase what was bound there."
              (setting (emacs-anki-palace--org-body))
              (children (emacs-anki-palace--org-children))
              (index (1+ (cl-position locus-start children
-                                     :key #'cdr :test #'=))))
+                                     :key #'cadr :test #'=))))
         (when (string-empty-p palace-name)
           (user-error "The palace holding %S has no title; name the palace"
                       locus-name))

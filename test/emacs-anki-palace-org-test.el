@@ -308,5 +308,81 @@ exists in Anki; the refusal says so."
    "* P\n:PROPERTIES:\n:ANKI_STYLE: palace\n:ANKI_DECK: D\n:END:\n** Door\n*** Knob\nbrass\n"
    "Door" "Door" "Knob"))
 
+;;; import-leaves-palaces-alone (review 2, N1)
+
+(ert-deftest emacs-anki-palace-org-test-import-skips-palace-notes ()
+  "Import has no palace layout: written as field headings and synced back,
+a locus had its index wrapped in HTML and the palace could not be opened."
+  (with-temp-buffer
+    (org-mode)
+    (let ((marker (copy-marker (point-max) t))
+          said)
+      (setq emacs-anki--org-import-job
+            (list :pending-card-ids '(10 11) :style 'field-headings
+                  :target-marker marker :imported 0 :updated 0 :skipped 0
+                  :existing-note-index (make-hash-table :test 'eql) :failed 0))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (_api args &optional _timeout)
+                   (if (equal (alist-get 'cardId args) 10)
+                       `((noteId . 42) (deck . "Palaces")
+                         (noteType . ,emacs-anki-palace-note-type)
+                         (fields . (("LocusName" . "Hallway") ("LocusIndex" . "2"))))
+                     '((noteId . 43) (deck . "Default") (noteType . "Basic")
+                       (fields . (("Front" . "Q") ("Back" . "A")))))))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+        (emacs-anki--org-import-process-next))
+      (should-not (string-search "LocusIndex" (buffer-string)))
+      (should (string-search "Front" (buffer-string)))
+      (should (string-search "imported 1" said))
+      (should (string-search "1 palace" said)))))
+
+(ert-deftest emacs-anki-palace-org-test-other-style-refuses-palace-note-type ()
+  "A heading in another style that names the palace note type is refused,
+so field headings written by hand cannot send HTML into a locus either."
+  (emacs-anki-palace-org-test--in
+      (concat "* Hallway\n:PROPERTIES:\n:ANKI_STYLE: field-headings\n"
+              ":ANKI_DECK: Palaces\n:ANKI_NOTE_TYPE: Memory Palace\n:END:\n"
+              "** LocusIndex\n2\n")
+    (let ((err (should-error (emacs-anki-palace-org-test--spec-at "Hallway")
+                             :type 'user-error)))
+      (should (string-search "ANKI_STYLE: palace" (error-message-string err))))))
+
+;;; refusals-stop-only-inside-a-palace (review 2, N2, N5)
+
+(ert-deftest emacs-anki-palace-org-test-buffer-outside-palaces-still-skips ()
+  "Headings that cannot become notes are still passed over outside a palace."
+  (emacs-anki-palace-org-test--in
+      (concat "* Loose heading\n:PROPERTIES:\n:ANKI_STYLE: nonsense\n:END:\n"
+              "* Capital\n:PROPERTIES:\n:ANKI_STYLE: heading-body\n"
+              ":ANKI_DECK: G\n:ANKI_NOTE_TYPE: Basic\n:END:\nCanberra\n")
+    (should (= 1 (length (emacs-anki--org-collect-entries 'file))))))
+
+(ert-deftest emacs-anki-palace-org-test-inherited-palace-style-is-not-a-palace ()
+  "A file-wide palace style makes no heading a palace, so nothing is refused
+as a locus and the other notes still sync."
+  (dolist (setup '(property variable))
+    (emacs-anki-palace-org-test--in
+        (concat (if (eq setup 'property) "#+PROPERTY: ANKI_STYLE palace\n" "")
+                "* Loose heading\n"
+                "* Capital\n:PROPERTIES:\n:ANKI_STYLE: heading-body\n"
+                ":ANKI_DECK: G\n:ANKI_NOTE_TYPE: Basic\n:END:\nCanberra\n")
+      (let ((emacs-anki-org-note-style (if (eq setup 'variable) 'palace
+                                         emacs-anki-org-note-style)))
+        (should (= 1 (length (emacs-anki--org-collect-entries 'file))))))))
+
+;;; every-child-is-a-locus (review 2, N4)
+
+(ert-deftest emacs-anki-palace-org-test-refuses-child-with-own-style ()
+  "A child of a palace in another style would take a place in the walk
+without being a locus there."
+  (emacs-anki-palace-org-test--in
+      (concat "* P\n:PROPERTIES:\n:ANKI_STYLE: palace\n:ANKI_DECK: D\n:END:\n"
+              "** Door\n** Card\n:PROPERTIES:\n:ANKI_STYLE: heading-body\n:END:\nBack\n"
+              "** Hall\n")
+    (let ((err (should-error (emacs-anki--org-collect-entries 'file)
+                             :type 'user-error)))
+      (should (string-search "Card" (error-message-string err))))))
+
 (provide 'emacs-anki-palace-org-test)
 ;;; emacs-anki-palace-org-test.el ends here

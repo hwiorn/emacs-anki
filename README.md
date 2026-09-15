@@ -267,7 +267,10 @@ Mitochondria
 `emacs-anki-org-push-buffer` refuses a palace: it records no note ids, so a
 second push would create every locus again and the palace could no longer be
 opened. A palace always uses the "Memory Palace" note type, whatever
-`ANKI_NOTE_TYPE` says around it.
+`ANKI_NOTE_TYPE` says around it, and a heading in any other style that names
+that note type is refused. Anki -> Org import leaves palace notes in Anki and
+says how many: it has no palace layout, and a locus written in another style
+would come back with its position wrapped in HTML.
 
 Reordering the headings and syncing again renumbers the walk. A locus with an
 empty body sends no item, so syncing never erases one bound with `b`; a locus
@@ -275,7 +278,9 @@ whose body says something is rewritten from the file whenever its palace
 changes, replacing what `b` put there. A palace with no loci, an untitled
 palace or locus, two loci of the same name, a locus with headings under it, or
 a palace name containing `"` stops the sync by name, before anything is
-written.
+written. Inside a palace, every child is a locus: one that sets its own
+`ANKI_STYLE` is refused too. Outside palaces, headings that cannot become
+notes are still passed over as before.
 
 Limits, stated plainly: it needs the Python bridge backend (`anki-native`) —
 the pure Emacs backend cannot yet create notes, run the note-type query or
