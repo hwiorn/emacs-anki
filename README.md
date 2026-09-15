@@ -300,7 +300,8 @@ and `V` uncovers the card's own, without turning the card or grading it. Set
 deletions just before the active one included — so no deletion answers another
 before you have recalled it. This is the interaction of the Enhanced Cloze
 addon; unlike that addon, the note's text is stored once. What you uncover
-belongs to the card on screen and is forgotten when the card changes.
+belongs to that showing of the card: a card that comes back after undo or in
+relearning starts hidden again.
 
 ## Overlapping cloze: answered deletions stay visible
 

@@ -3514,22 +3514,28 @@ carries both the note it belongs to and which deletion it is."
       (emacs-anki-ovcloze-record-reveal note index))))
 
 (defvar emacs-anki--study-uncovered nil
-  "Deletions uncovered on the card being studied, as (CARD-ID . NUMBERS).
+  "Deletions uncovered on the card being shown, as ((CARD . CARD-ID) . NUMBERS).
 
-Keyed to the card rather than cleared when the card changes: answering,
+Keyed to this showing of the card -- the card object the backend handed
+over, and its id -- rather than cleared when the card changes: answering,
 skipping, undoing and burying all replace the card by different paths, and a
-value that names the card it belongs to reads as empty for every other one
-without each of those paths having to remember to reset it.")
+value that names its showing reads as empty for every other one without each
+path having to reset it.  The id alone was not enough: a card that comes back
+after undo or in relearning has the same id, and its front showed what had
+been uncovered the time before.")
 
 (defun emacs-anki--study-uncovered-for (card)
-  "Return the deletions uncovered so far on CARD, or nil."
-  (let ((id (and card (alist-get 'cardId card nil nil #'equal))))
-    (and id (equal id (car emacs-anki--study-uncovered))
+  "Return the deletions uncovered so far on this showing of CARD, or nil."
+  (let ((key (car emacs-anki--study-uncovered)))
+    (and card key
+         (eq card (car key))
+         (equal (alist-get 'cardId card nil nil #'equal) (cdr key))
          (cdr emacs-anki--study-uncovered))))
 
 (defun emacs-anki--study-enhanced-cloze-front-p (is-back)
   "Return non-nil when Enhanced Cloze should hide every deletion.
-Only on the front: the back is the answer, and shows everything."
+Only on the front.  The back keeps the ordinary rule: the card's own
+deletion and its context shown, the rest of the window still hidden."
   (and emacs-anki-study-enhanced-cloze (not is-back)))
 
 (defun emacs-anki--study-ovcloze-revealed-unless-masking (card is-back)
@@ -3554,7 +3560,8 @@ positions on screen; and :revealed, as the renderer would use them."
                     (emacs-anki--study-ovcloze-config-from-fields card)))
            (context (max 0 (or (alist-get 'context config nil nil #'equal) 1)))
            (idx (max 1 (min count (or (emacs-anki--study-cloze-index card) 1))))
-           (revealed (emacs-anki--study-ovcloze-revealed-unless-masking card nil))
+           (revealed (emacs-anki--study-ovcloze-revealed-unless-masking
+                      card emacs-anki--study-show-back))
            (range (emacs-anki--study-ovcloze-walk-range
                    count idx (alist-get 'window config nil nil #'equal) context revealed)))
       (list :idx idx :context context :revealed revealed
@@ -3564,8 +3571,9 @@ positions on screen; and :revealed, as the renderer would use them."
   "Record NUMBER as uncovered on CARD, and show the card again."
   (let ((id (alist-get 'cardId card nil nil #'equal)))
     (setq emacs-anki--study-uncovered
-          (cons id (sort (cl-adjoin number (emacs-anki--study-uncovered-for card))
-                         #'<)))
+          (cons (cons card id)
+                (sort (cl-adjoin number (emacs-anki--study-uncovered-for card))
+                      #'<)))
     (emacs-anki--study-render)))
 
 (defun emacs-anki-study-uncover-next ()
@@ -3584,7 +3592,10 @@ away.  Only deletions on screen are uncovered."
                                    (emacs-anki--study-ovcloze-shown-p
                                     n idx (plist-get plan :context)
                                     (plist-get plan :revealed) uncovered
-                                    emacs-anki-study-enhanced-cloze))
+                                    ;; The side on screen decides, as it
+                                    ;; does for the renderer.
+                                    (emacs-anki--study-enhanced-cloze-front-p
+                                     emacs-anki--study-show-back)))
                         return n)))
     (if next
         (emacs-anki--study-uncover card next)
