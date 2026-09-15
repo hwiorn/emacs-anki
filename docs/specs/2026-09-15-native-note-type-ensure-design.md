@@ -187,6 +187,59 @@ closing them costs more than the mismatch they leave:
   -- and would also have to reproduce the bridge's own inconsistency to
   match it, which is not a goal.
 
+**Round 4 documented divergences, not fixed.** Found and measured in
+review round 4; each costs more to close than the mismatch it leaves, or
+cannot be closed at all given a choice this codebase already made
+elsewhere:
+
+- *An explicit empty-object `spec` cannot be told apart from an absent
+  one.* The bridge's `_note_type_spec_from_args` reads `spec` first, and
+  only falls through to `noteTypeSpec`/`notetypeSpec`/`note_type_spec`
+  when `spec` is `None` -- so `spec: {}` (present, an empty dict, not
+  `None`) shadows a `noteTypeSpec` that would otherwise apply, and later
+  fails validation (`note type spec requires non-empty 'name'`), while
+  `spec` absent or `spec: null` both fall through and can succeed.  Every
+  JSON parse in this codebase uses `:object-type 'alist`, under which an
+  empty object and an absent key are both nil, and `:null-object nil`,
+  under which JSON `null` is nil too -- so `spec: {}`, `spec: null` and no
+  `spec` key at all are three different things to the bridge but exactly
+  one Lisp value here.  `emacs-anki-elisp--note-type-spec-from-args`
+  therefore falls through on all three, matching the bridge for `null`
+  and absent (both `None` there too, so Python cannot tell them apart
+  either) but not for `{}`: measured, `note_create` with `spec: {}` and a
+  usable `noteTypeSpec` present creates through the `noteTypeSpec'
+  fallback here, where the bridge refuses.  Closing this would mean
+  threading a "spec key was present, even if empty" flag through
+  `note_create`'s dispatch, its options plist and
+  `emacs-anki-elisp-note-create`'s own `:notetype-spec` check -- a
+  structural change disproportionate to the one edge it would close, and
+  not something a `nil` can represent without it.
+- *A field key padded with Python whitespace is not trimmed before it is
+  matched or stored.* The bridge builds each field's key with
+  `field_name = str(key).strip()` before comparing it against the note
+  type's own field names -- so a key padded with U+001C-U+001F still
+  matches.  `emacs-anki-elisp-note--build-fields` compares GIVEN's raw
+  keys against the model's field names with no trim at all: measured,
+  `note_create` with a field key `"Front\x1f"` against a note type
+  carrying `Front` is refused here ("Unknown fields for note type:
+  Front\x1f") where the bridge succeeds.  Unlike the `noteType` *argument*
+  fix in the same pass (`emacs-anki-elisp-note--notetype`, one call site),
+  closing this reaches through `--build-fields`, `--apply-fields` and
+  `--clean-field`, all of which would need to agree on which of "the
+  key used to look up the field" and "the key stored in the note" gets
+  trimmed and which does not -- deferred rather than done under a
+  judgment call meant for a single-call-site fix.
+- *A non-string `name`/`noteType` spelled `true` or an object stores
+  differently than the bridge stores it.* `str(...)` on the Python side
+  and `format "%s"` here do not print JSON `true`/an object the same way
+  Python's `str(True)`/`str({...})` do, so a spec naming its note type
+  with one of these (measured: `name: true`, `name: {"a": 1}`, `name:
+  ["a"]`) ends up a differently-spelled, differently-cased note type on
+  each side.  No caller sends a non-string name in practice -- every real
+  spec in this codebase names a note type with a string literal -- so
+  reproducing Python's exact `str()` formatting for every JSON type
+  `name` could hold is not worth doing for values nothing sends.
+
 ## Out of scope
 
 Adding, removing, renaming or reordering fields and templates of an
