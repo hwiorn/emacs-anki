@@ -586,11 +586,17 @@ usn = ? where id = ?"
 The current one is the notetype `conf.curModel' names, as the bridge's
 `models.current()' uses.  A name that matches nothing is refused by name
 rather than replaced by the current notetype: the caller's fields were
-written for the type it asked for."
+written for the type it asked for.
+
+NAME is trimmed the bridge's own way -- `note_type_name = str(args.get(
+\"noteType\") or ...).strip()' runs before the note type is ever looked up
+-- so a name padded with Python whitespace, U+001C-U+001F included, still
+finds an unpadded match; see `emacs-anki-elisp-note--bridge-whitespace'."
   (let ((models (mapcar #'cdr (emacs-anki-elisp-db-models db))))
-    (if (and name (not (string-empty-p (string-trim (format "%s" name)))))
+    (if (and name (not (string-empty-p (emacs-anki-elisp-note--bridge-trim (format "%s" name)))))
         (or (cdr (emacs-anki-elisp-db-find-named
-                  (emacs-anki-elisp-db-models db) (string-trim (format "%s" name))))
+                  (emacs-anki-elisp-db-models db)
+                  (emacs-anki-elisp-note--bridge-trim (format "%s" name))))
             (user-error "No note type called %s in this collection" name))
       (let ((conf (emacs-anki-elisp-db-config db)))
         ;; `models.current()': a missing `curModel' raises, and one naming a
@@ -613,10 +619,24 @@ regexp character class.")
   (concat "[" emacs-anki-elisp-note--white-space ":]+")
   "What Anki trims from each end of a deck name's step: whitespace and colons.")
 
+(defconst emacs-anki-elisp-note--bridge-whitespace
+  (concat emacs-anki-elisp-note--white-space (string #x1c #x1d #x1e #x1f))
+  "Python's whitespace -- the bridge's own `str.strip()' set -- as the
+inside of a regexp character class: Unicode's White_Space
+(`emacs-anki-elisp-note--white-space') plus U+001C-U+001F, which are not
+`White_Space=Yes' but which Python's `str.isspace' also treats as
+whitespace.")
+
 (defconst emacs-anki-elisp-note--bridge-strip
-  "\\`[\t-\r\u001c- \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*\\'"
+  (concat "\\`[" emacs-anki-elisp-note--bridge-whitespace "]*\\'")
   "Matches a deck name the bridge's `str.strip()' leaves empty.
 Python's whitespace, which adds U+001C to U+001F to Unicode's.")
+
+(defun emacs-anki-elisp-note--bridge-trim (string)
+  "Trim leading and trailing Python whitespace from STRING, as `str.strip'."
+  (string-trim string
+               (concat "[" emacs-anki-elisp-note--bridge-whitespace "]+")
+               (concat "[" emacs-anki-elisp-note--bridge-whitespace "]+")))
 
 (defun emacs-anki-elisp-note--deck-name (name known)
   "Return deck NAME spelled as Anki stores it, given KNOWN deck names.

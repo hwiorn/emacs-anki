@@ -337,6 +337,39 @@ in lower case, symbol field keys and a list of tags."
                    '((name . "Memory Palace") (created . nil) (updated . nil)
                      (fieldCount . 2) (templateCount . 1))))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-reads-the-note-type-spec-key ()
+  "MINOR-3 (review round 4). The bridge's own `note_type_ensure' resolves its
+spec via the shared `_note_type_spec_from_args', which reads `spec' first
+and falls back to `noteTypeSpec', `notetypeSpec' or `note_type_spec' -- the
+handler here read only the first three, refusing \"spec (or noteTypeSpec)
+must be an object\" for a caller sending the spec under the snake_case
+`note_type_spec' key alone."
+  (emacs-anki-elisp-study-api-test--with
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_ensure"
+                    (list (cons 'note_type_spec emacs-anki-elisp-study-api-test--palace-spec)))
+                   '((name . "Memory Palace") (created . t) (updated . t)
+                     (fieldCount . 2) (templateCount . 1))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-a-non-dict-spec-is-ignored-like-the-bridge ()
+  "MINOR-3 (review round 4). `_note_type_spec_from_args' reads `spec' first
+whenever the key is present at all -- even holding a non-object value --
+and only returns it when it `isinstance(raw, dict)'; a `spec' that is a
+bare string is not a dict, so the bridge answers `None', silently ignoring
+it rather than falling back to `noteTypeSpec' or crashing.  Reading `spec'
+with plain Lisp `or' here could not tell \"present but not a spec\" from
+\"absent\": a truthy string flowed straight into code that expects an
+alist, and `alist-get'/`consp' calls on it signalled `wrong-type-argument
+listp' instead of the note being made in the current (`Basic') note type,
+as the bridge does."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default") '(notetype . "Basic") '(spec . "x")
+                         (cons 'noteTypeSpec '((name . "NT A") (fields . ["Front" "Back"])))
+                         '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType answer) "Basic")))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-updates-templates-by-default ()
   "MINOR-5/M29. `updateTemplates' defaults to true when the caller omits it
 entirely, matching the bridge's own `bool(args.get(\"updateTemplates\",
@@ -356,6 +389,27 @@ to date."
                         (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
                         (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
         (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{Concept}}"))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-json-bool-reads-numeric-0-as-falsy-like-python ()
+  "MINOR-7 (review round 4). The bridge reads `updateTemplates'/`updateCss'
+with `bool(args.get(k, True))' -- Python `bool(0)' is false, the same as
+`bool(False)' -- but `emacs-anki-elisp--json-bool' only treated `nil',
+`:false' and `:json-false' as falsy, so `updateTemplates: 0' read as
+truthy and applied a template-text update the bridge would have skipped."
+  (emacs-anki-elisp-study-api-test--with
+    (emacs-anki-elisp-dispatch
+     "note_type_ensure" (list (cons 'spec emacs-anki-elisp-study-api-test--palace-spec)))
+    (let ((changed (copy-tree emacs-anki-elisp-study-api-test--palace-spec t)))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{Concept}}")
+      (let ((answer (emacs-anki-elisp-dispatch
+                     "note_type_ensure"
+                     (list (cons 'spec changed) '(updateTemplates . 0)))))
+        (should-not (alist-get 'updated answer)))
+      (let ((model (cdr (seq-find
+                        (lambda (e) (equal (alist-get 'name (cdr e)) "Memory Palace"))
+                        (emacs-anki-elisp-db--col-json (emacs-anki-elisp--db) "models")))))
+        (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model)))
+                       (alist-get 'qfmt (aref (alist-get 'templates emacs-anki-elisp-study-api-test--palace-spec) 0))))))))
 
 (ert-deftest emacs-anki-elisp-study-api-test-note-type-ensure-honors-json-false ()
   "`updateTemplates'/`updateCss' as `:json-false' -- what `json-parse-string'
@@ -439,6 +493,38 @@ current."
                                                       (afmt . "{{Back}}"))])))
                          '(fields . (("Front" . "x") ("Back" . "y")))))))
       (should (equal (alist-get 'noteType answer) "NT A")))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-name-fallback-is-python-falsy-aware ()
+  "MAJOR-1 (review round 4). The bridge's own `note_type_ensure' resolves a
+spec's name as `spec.get(\"name\") or spec.get(\"noteType\") or
+spec.get(\"notetype\") or \"\"' -- Python `or', so an explicit `name: \"\"',
+`name: false' or `name: 0' is exactly as falsy as an absent `name' and falls
+through to `noteType'/`notetype'.  `note_create's own implicit-name fallback
+must read a spec the same way: a fix that used plain Lisp `or' would treat
+`name: \"\"' as already truthy and refuse with \"requires non-empty 'name'\"
+instead of falling through to `noteType'."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((empty (emacs-anki-elisp-dispatch
+                  "note_create"
+                  (list '(deck . "Default")
+                        (cons 'noteTypeSpec '((name . "") (noteType . "NT NCF")
+                                              (fields . ["Front" "Back"])))
+                        '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType empty) "NT NCF")))
+    (let ((falsey (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default")
+                         (cons 'noteTypeSpec `((name . ,:json-false) (noteType . "NT NCF2")
+                                               (fields . ["Front" "Back"])))
+                         '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType falsey) "NT NCF2")))
+    (let ((zero (emacs-anki-elisp-dispatch
+                 "note_create"
+                 (list '(deck . "Default")
+                       (cons 'noteTypeSpec '((name . 0) (notetype . "NT NCF3")
+                                             (fields . ["Front" "Back"])))
+                       '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType zero) "NT NCF3")))))
 
 (ert-deftest emacs-anki-elisp-study-api-test-note-create-through-a-spec-moves-curmodel ()
   "MINOR-6 (review round 3). `note_create's implicit note type is made

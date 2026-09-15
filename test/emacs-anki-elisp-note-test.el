@@ -803,6 +803,19 @@ flags, data from notes where id = ?" (plist-get made :note-id))))
                            "hello" (emacs-anki-elisp-note-checksum "hello")
                            0 ""))))))
 
+(ert-deftest emacs-anki-elisp-note-test-a-padded-notetype-name-is-trimmed-python-style ()
+  "MINOR-7 (review round 4). The bridge builds `note_type_name = str(args.get(
+\"noteType\") or ...).strip()' before looking the note type up -- Python's
+`.strip()', which also trims U+001C-U+001F.  `emacs-anki-elisp-note--notetype'
+used plain `string-trim', Emacs's narrower default whitespace set, so a
+`:notetype' padded with a trailing U+001F was refused as \"No note type
+called Basic\\x1f\" instead of finding `Basic'."
+  (emacs-anki-elisp-note-test--creating db
+    (let ((made (emacs-anki-elisp-note-create
+                 db :deck-id 2 :notetype (concat "Basic" (string #x1f)) :now 1000
+                 :fields '(("Front" . "f") ("Back" . "b")))))
+      (should (equal (plist-get made :notetype) "Basic")))))
+
 (ert-deftest emacs-anki-elisp-note-test-a-new-note-gets-its-cards ()
   "Every ordinal its content earns, in the deck it was added to, as new cards."
   (emacs-anki-elisp-note-test--creating db

@@ -195,6 +195,9 @@ nothing is skipped, as the bridge's own `if not name: continue' skips it.
 A row that is not an object at all (a bare string, say) is skipped too, the
 way the bridge's own `if not isinstance(row, dict): continue' skips it --
 not a crash, which `alist-get' on anything but a proper alist would be.
+`qfmt'/`afmt' are read the way Python `or' reads them -- `str(row.get(k) or
+\"\")' -- so a row's `afmt: 0' or `afmt: false' becomes `\"\"', the same as
+an absent `afmt', rather than the literal string `\"0\"'.
 
 Trimmed with the bridge's own Python whitespace set, not Anki's Rust one;
 see `emacs-anki-elisp-notetype--python-whitespace'."
@@ -204,8 +207,10 @@ see `emacs-anki-elisp-notetype--python-whitespace'."
         (let ((raw-name (emacs-anki-elisp-notetype--python-trim
                          (format "%s" (or (alist-get 'name row) "")))))
           (unless (string-empty-p raw-name)
-            (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
-                  (afmt (format "%s" (or (alist-get 'afmt row) "")))
+            (let ((qfmt (format "%s" (or (emacs-anki-elisp-notetype--py-or
+                                          (alist-get 'qfmt row)) "")))
+                  (afmt (format "%s" (or (emacs-anki-elisp-notetype--py-or
+                                          (alist-get 'afmt row)) "")))
                   (existing (gethash raw-name table)))
               (if existing
                   (when update-templates
@@ -225,10 +230,7 @@ see `emacs-anki-elisp-notetype--raw-templates'.
 writes; `:raw-fields' (a list of (RAW . FIXED) conses) and each template
 plist's `:raw-name' carry the raw, only-`.strip()'d names the bridge itself
 compares an update against -- see `emacs-anki-elisp-notetype--update'."
-  (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
-                (emacs-anki-elisp-notetype--py-or
-                 (alist-get 'name spec) (alist-get 'noteType spec)
-                 (alist-get 'notetype spec))))
+  (let* ((name (emacs-anki-elisp-notetype-name spec))
          ;; The bridge refuses unless `isinstance(raw_fields, list)' -- a
          ;; JSON string such as `"Front"' is not a list there, and must not
          ;; be one here either: `append' also accepts a string as a
@@ -254,11 +256,21 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
          (fields (emacs-anki-elisp-notetype--unique
                   (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name raw-fields))))
          (type-raw (downcase
-                    (emacs-anki-elisp-template-trim
+                    (emacs-anki-elisp-notetype--python-trim
                      (format "%s" (or (emacs-anki-elisp-notetype--py-or
                                        (alist-get 'type spec) (alist-get 'modelType spec)
                                        (alist-get 'model_type spec))
                                       "")))))
+         ;; The bridge only reads `templates' when `isinstance(raw_templates,
+         ;; list)'; any other shape -- a JSON object among them -- is
+         ;; silently ignored and the default `Card 1' template used, same as
+         ;; an absent `templates' key.  A JSON array parses (with
+         ;; `:array-type \\='array', the shape every real caller uses) to a
+         ;; vector, and a JSON object to an alist, so `vectorp' alone tells
+         ;; the two apart -- unlike `fields-value' above, `listp' must not
+         ;; also pass here: an object's alist rows are bare (key . value)
+         ;; conses, not the name/qfmt/afmt rows `--raw-templates' expects.
+         (templates-value (alist-get 'templates spec))
          (templates (emacs-anki-elisp-notetype--unique-templates
                      (or (delq nil
                                (mapcar (lambda (raw)
@@ -268,7 +280,8 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
                                              (list :name tname :raw-name (nth 0 raw)
                                                    :qfmt (nth 1 raw) :afmt (nth 2 raw)))))
                                        (emacs-anki-elisp-notetype--raw-templates
-                                        (append (alist-get 'templates spec) nil) update-templates)))
+                                        (and (vectorp templates-value) (append templates-value nil))
+                                        update-templates)))
                          (list (list :name "Card 1" :raw-name "Card 1" :qfmt "{{Front}}"
                                      :afmt "{{FrontSide}}<hr id=answer>{{Back}}"))))))
     (unless fields
@@ -475,15 +488,29 @@ time separately, so the caller runs it inside one transaction."
             :template-count (length (alist-get 'tmpls final))
             :id (alist-get 'id final)))))
 
-(defun emacs-anki-elisp-notetype-name (raw)
-  "Return RAW as `emacs-anki-elisp-notetype-ensure' would name that note type.
+(defun emacs-anki-elisp-notetype-name (spec)
+  "Return the name SPEC's own `name'/`noteType'/`notetype' key resolves to.
 
-A pure function of RAW alone -- the same fixing `--parse-spec' applies to a
-spec's own `name'/`noteType'/`notetype' before `ensure' ever looks the note
-type up -- so a caller who has not called `ensure' yet can still predict the
-name it will answer.  Signals the same refusal an empty or quote-only RAW
-gets from `ensure' itself."
-  (emacs-anki-elisp-notetype--fix-notetype-name raw))
+Reads them the way the bridge's own `note_type_ensure' does --
+`spec.get(\"name\") or spec.get(\"noteType\") or spec.get(\"notetype\") or
+\"\"' -- Python `or', so an explicit `name: \"\"', `name: false' or `name:
+0' is exactly as falsy as an absent `name' and falls through to
+`noteType'/`notetype'; see `emacs-anki-elisp-notetype--py-or'.  The result
+is then fixed the way `emacs-anki-elisp-notetype-ensure' fixes it -- NFCed
+and quote-stripped -- before the note type is ever looked up or created, so
+a caller who has not called `ensure' yet can still predict the name it will
+answer.  Signals the same refusal an empty or quote-only name gets from
+`ensure' itself.
+
+This is the *fixed* name, not what the bridge's own `note_create' falls
+back to when no explicit notetype is named -- that is `ensured.get(\"name\")',
+only Python-`.strip()'d, never NFCed or quote-stripped; see
+`emacs-anki-elisp--note-create' in emacs-anki-elisp.el for why a quoted or
+NFD spec name is a measured, accepted divergence there, not a bug this
+function should reproduce."
+  (emacs-anki-elisp-notetype--fix-notetype-name
+   (emacs-anki-elisp-notetype--py-or
+    (alist-get 'name spec) (alist-get 'noteType spec) (alist-get 'notetype spec))))
 
 (provide 'emacs-anki-elisp-notetype)
 ;;; emacs-anki-elisp-notetype.el ends here

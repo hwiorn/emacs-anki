@@ -582,6 +582,44 @@ still leave this specific gap open."
       (should (emacs-anki-elisp-notetype-test--model db "NT US"))
       (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-file-separator-padded-name-is-trimmed-and-reuses ()
+  "MINOR-6 (review round 4), mutation-survivor coverage. The test above pads
+only with U+001F; a mutant dropping U+001C alone from
+`emacs-anki-elisp-notetype--python-whitespace' (keeping U+001D-U+001F)
+survived every existing test in this suite, because none padded with
+U+001C by itself.  Measured against the bridge: `str(chr(0x1c)).isspace()'
+is true in Python, so a name padded with the File Separator alone must
+trim and reuse the existing note type exactly as U+001F padding does."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT FS") (fields . ["Front" "Back"])))
+    (let* ((padded (concat (string ?\x1c) "NT FS"))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".fs {}")))))
+      (should (equal (plist-get answer :name) "NT FS"))
+      (should-not (plist-get answer :created))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))
+      (should (emacs-anki-elisp-notetype-test--model db "NT FS"))
+      (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-group-separator-padded-name-is-trimmed-and-reuses ()
+  "MINOR-6 (review round 4), mutation-survivor coverage. A mutant dropping
+U+001D alone from `emacs-anki-elisp-notetype--python-whitespace' (keeping
+U+001C, U+001E and U+001F) survived every existing test, because none
+padded with U+001D by itself.  Measured against the bridge:
+`str(chr(0x1d)).isspace()' is true in Python, so a name padded with the
+Group Separator alone must trim and reuse the existing note type exactly
+as U+001F padding does."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT GS") (fields . ["Front" "Back"])))
+    (let* ((padded (concat (string ?\x1d) "NT GS"))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,padded) (fields . ["Front" "Back"]) (css . ".gs {}")))))
+      (should (equal (plist-get answer :name) "NT GS"))
+      (should-not (plist-get answer :created))
+      (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))
+      (should (emacs-anki-elisp-notetype-test--model db "NT GS"))
+      (should-not (emacs-anki-elisp-notetype-test--model db padded)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-unit-separator-padded-field-name-matches-raw ()
   "MINOR-1 (review round 3), the same Python-vs-Rust whitespace gap reached
 through `--raw-field-name': an update spec field padded with U+001F must
@@ -835,6 +873,78 @@ would, not be read as a truthy value that pins the note type to \"cloze\"."
            (model (emacs-anki-elisp-notetype-test--model db "N05")))
       (should (plist-get answer :created))
       (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-type-trims-python-whitespace ()
+  "MINOR-1 (review round 4). `type-raw' in `--parse-spec' trimmed with
+`emacs-anki-elisp-template-trim' -- Rust's narrower whitespace set --
+instead of the bridge's own Python `.strip()' set, which also treats
+U+001C-U+001F as whitespace; see
+`emacs-anki-elisp-notetype--python-whitespace'.  A spec `type:
+\"cloze\\x1f\"' left `cloze\\x1f' untrimmed, which does not equal `\"cloze\"',
+so a brand-new note type came out kind 0 (basic) instead of 1 (cloze)."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "N-T1") (type . ,(concat "cloze" (string #x1f)))
+                         (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N-T1")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-type-trims-python-whitespace-on-update ()
+  "MINOR-1 (review round 4). The untrimmed-U+001F symptom above also shows on
+an update to an already-cloze note type: a spec's `type: \"cloze\\x1f\"'
+computed kind 0 against the stored kind 1, tripping the schema-change
+refusal for a spec that, once trimmed the bridge's own way, asks for no
+kind change (or anything else) at all -- measured directly against the
+bridge's own `note_type_ensure': the second call answers `updated: false',
+not a refusal."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "N-T2") (type . "cloze") (fields . ["Text"])
+          (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                         (afmt . "{{cloze:Text}}"))])))
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db `((name . "N-T2") (type . ,(concat "cloze" (string #x1f)))
+                        (fields . ["Text"])
+                        (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                       (afmt . "{{cloze:Text}}"))])))))
+      (should-not (plist-get answer :created))
+      (should-not (plist-get answer :updated)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-non-list-templates-value-is-ignored ()
+  "MINOR-2 (review round 4). The bridge only reads `templates' when
+`isinstance(raw_templates, list)'; any other shape, a JSON object among
+them, is silently ignored and the default `Card 1' template used instead.
+`--raw-templates' had no such guard: a JSON object such as `{\"qfmt\":
+\"x\"}' parses (with `:array-type \\='array') to a one-entry alist whose
+sole element is a bare `(qfmt . \"x\")' cons, not a list of rows, and
+`alist-get' on that single cons signalled `wrong-type-argument listp'
+instead of the row being skipped."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N-T3") (fields . ["Front" "Back"])
+                         (templates . ((qfmt . "x"))))))
+           (model (emacs-anki-elisp-notetype-test--model db "N-T3")))
+      (should (plist-get answer :created))
+      (should (equal (mapcar (lambda (row) (alist-get 'name row)) (alist-get 'tmpls model))
+                     '("Card 1"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-falsy-qfmt-or-afmt-becomes-empty-like-python ()
+  "MINOR-2 (review round 4). The bridge builds each template's `qfmt'/`afmt'
+with Python `or': `str(row.get(\"qfmt\") or \"\")' -- so a row's `afmt: 0'
+(or `false') is exactly as falsy as an absent `afmt' and becomes `\"\"'.
+`--raw-templates' read them with plain Lisp `or', under which `0' is
+truthy, so `afmt: 0' came out the string `\"0\"' instead of `\"\"'."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N-T4") (fields . ["Front" "Back"])
+                         (templates . [((name . "C") (qfmt . "{{Front}}")
+                                        (afmt . 0))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N-T4")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'afmt (car (alist-get 'tmpls model))) "")))))
 
 (ert-deftest emacs-anki-elisp-notetype-test-a-field-name-trims-unicode-whitespace ()
   "MINOR-5/N03. `--fix-field-name' trims with

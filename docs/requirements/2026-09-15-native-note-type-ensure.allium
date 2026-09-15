@@ -216,12 +216,22 @@ entity NativeNoteType re-applies-a-repeated-spec-instead-of-answering-a-stale-ca
 #   stores -- missing the spec's `notetype' key entirely.  Measured against
 #   the bridge's own `note_create': it reads the spec via
 #   `_note_type_spec_from_args' (`spec' first, then the other three keys),
-#   and its implicit-name fallback is `ensured.get("name")', the fixed name
-#   its own `note_type_ensure' call just answered, not the spec's raw
-#   spelling.  Fixed by reading all four spec keys and resolving the
-#   fallback name through the new `emacs-anki-elisp-notetype-name' (a pure
-#   wrapper on `--fix-notetype-name'), which predicts that fixed name
-#   without waiting on `ensure''s own return value.
+#   and its implicit-name fallback is `ensured.get("name")' -- which
+#   round-4 review found is only the Python-`.strip()'d raw name
+#   `note_type_ensure' looked the note type up under, not the Anki-fixed
+#   (NFC'd, quote-stripped) name it may actually have stored the note type
+#   as.  Fixed by reading all four spec keys and resolving the fallback
+#   name through `emacs-anki-elisp-notetype-name' (built on
+#   `--fix-notetype-name'), which computes the *fixed* name -- a
+#   deliberate, not-bug divergence from the bridge's raw fallback: for an
+#   ordinary name the two agree, but a quoted or NFD spec name shows the
+#   bridge's own fallback failing to find what Anki actually named the
+#   note type on creation, while this backend's fixed fallback finds it.
+#   See `emacs-anki-elisp-notetype-name' and
+#   `emacs-anki-elisp--note-create' for the measured detail; MAJOR-1
+#   (review round 4) generalized the name resolution itself (Python-`or'
+#   across `name'/`noteType'/`notetype') into that same function, shared
+#   with `--parse-spec'.
 # ✓ trims-a-padded-name-before-matching (Python whitespace)  notetype-test
 #   a-unit-separator-padded-name-is-trimmed-and-reuses,
 #   a-unit-separator-padded-field-name-matches-raw; MINOR-1.  Every
