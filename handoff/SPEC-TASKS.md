@@ -258,6 +258,62 @@ back to the parent so "built but unreachable" could be checked in one place.
   itself does not appear to depend on it, and no add is ever performed by
   this RPC) — recorded as a simplification, not verified against upstream
   behaviour.
+- ✅ **CONNECT-YOMITAN-1-REMEDIATION** All review findings fixed via TDD, one
+  commit per finding, on top of the state above:
+  C1 `b65a57b` version ≤4 (default when absent) answers the bare result, not
+  the `{result,error}` envelope — Yomitan sends 2 and threw on any `error`
+  member present, even `null`, so it could never connect;
+  C2 `e0aeeef` `anki.lang.set_lang` now runs before a collection opens —
+  `field_checksum`→`strip_html_media` read `anki.lang.current_i18n`, never
+  initialized outside the desktop app, and crashed the deck-scope/
+  `checkAllModels` duplicate-check path; caught only once a real bundled-Anki
+  interop test (`BridgeRealCollectionDuplicateCheckInteropTests`) stopped
+  faking `field_checksum`;
+  M1 `7e4d46c` `multi` (maps its own per-request handler over `actions`, each
+  answered by its own `key`/`version`) and `cardsInfo` (built from
+  `browser_card`, answering at least `cardId`/`note`/`queue`/`flags`, which is
+  what Yomitan's own normalizer requires) now served;
+  M2 `6cc0ff8` `notesInfo` answers `{}` at a missing id's own position instead
+  of omitting the slot, which shifted every id after it out of position;
+  M3 `176415f` default request-size limit raised 1 MiB → 32 MiB — the old
+  default 413'd an ordinary base64 screenshot before `storeMediaFile` was
+  ever reached;
+  M4 `0fd5ae0` `addNote`/`addNotes` now check `notes_can_add` first and answer
+  its refusal (verbatim error / null per note) without ever reaching
+  `note_create`, closing the gap recorded below where they silently wrote
+  duplicates, empty-first-field notes, and notes naming an unknown deck —
+  `note_create`/`notes_create_batch` themselves are unchanged;
+  M5 `5d98781` end-to-end test added: the HTTP shim → a real bridge
+  subprocess → the bundled Anki install → a real collection, `addNote` then
+  read back through `notesInfo` on the same running endpoint;
+  MINOR `6f669c2` `6eebf6a` `46cf127` `2d9f059` `21993c7` `934cf51` `1f6d2fb`
+  `2ddac76`: a Cloze note with no `{{cN::...}}` marker now answers
+  `canAdd:false` (`dupeOrEmpty()` answers 3 on the bundled package, not
+  0/1/2); `storeMediaFile` deletes an existing file first by default
+  (`deleteExisting`), accepts base64 with embedded newlines, and rejects
+  empty `data`; `canAddNotes([])`/`addNotes([])` answer `[]` instead of
+  erroring; `updateNoteFields` (not `note_update` itself) now drops a field
+  name the note type does not have and turns a `null` value into `""` rather
+  than the text `"None"`; `note_types_list` uses `all_names_and_ids`
+  (`all_names` is deprecated on the bundled package); the header's stale
+  "four of forty-seven" comment points at `emacs-anki-connect--actions`
+  instead; the API key compare is constant-time and a request naming a real
+  key is refused even with none configured, matching AnkiConnect's own
+  `key != apiKey` (`None` default) rather than admitting anything when
+  unconfigured; `--respond`'s `json-serialize` call is inside a
+  `condition-case` so a payload it cannot encode still gets a readable reply
+  instead of dropping the connection.
+  Verification: full ERT (`test/*-test.el`, 45 files) 1070/1070 as expected
+  (0 unexpected, 15 skipped — live-sync/interop needing real AnkiWeb/Anki
+  install, unchanged from before this round); bridge suite
+  (`python3 -m unittest test.test_bridge`, bundled-Anki `python3` +
+  `PYTHONPATH`) 119/119; byte-compile clean, warnings as errors, on every
+  changed `.el` file. Every fix follows RED (failing test against the
+  pre-fix code) → GREEN (minimal fix) → full-suite regression, evidenced in
+  the session transcript; several RED tests reproduced the exact upstream
+  crash/quirk directly against the bundled Anki package rather than a
+  fake standing in for it (C2, the Cloze `canAdd` case, `all_names`'
+  deprecation warning).
 - 🏗 **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
   word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
   (every mask zero-size), merge ignores distance, overlaps dropped instead of

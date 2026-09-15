@@ -31,6 +31,11 @@ try:
 except Exception:
     field_checksum = None
 
+try:
+    import anki.lang as _anki_lang
+except Exception:
+    _anki_lang = None
+
 
 def _json_response(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -317,10 +322,25 @@ class Bridge:
         )
         return (True, prompt, expected)
 
+    @staticmethod
+    def _ensure_lang_initialized() -> None:
+        """Initialize `anki.lang`'s i18n backend before a collection opens.
+
+        `anki.utils.field_checksum` calls `anki.utils.strip_html_media',
+        which reads `anki.lang.current_i18n'.  The Anki desktop app sets
+        that during its own startup; this standalone bridge never did, so
+        the first duplicate check needing a checksum (`duplicateScope`
+        `"deck"`, or `checkAllModels`) crashed with `AttributeError:
+        'NoneType' object has no attribute 'strip_html'`.
+        """
+        if _anki_lang is not None and _anki_lang.current_i18n is None:
+            _anki_lang.set_lang(_anki_lang.get_def_lang()[1])
+
     def _col_obj(self):
         if self._col is None:
             from anki.collection import Collection
 
+            self._ensure_lang_initialized()
             self._col = Collection(self.collection_path)
         return self._col
 
@@ -1166,6 +1186,7 @@ class Bridge:
             "cardId": int(card.id),
             "noteId": int(note.id),
             "deck": col.decks.name(card.did),
+            "queue": int(card.queue),
             "cardType": card_type,
             "clozeIndex": cloze_index,
             "noteType": note_type_name,
@@ -1484,9 +1505,16 @@ class Bridge:
         }
 
     def note_types_list(self) -> list[str]:
-        """Every note type name, for AnkiConnect's `modelNames`."""
+        """Every note type name, for AnkiConnect's `modelNames`.
+
+        `col.models.all_names()` is deprecated in favour of
+        `all_names_and_ids()` (the bundled anki package prints "all_names
+        is deprecated: please use 'all_names_and_ids'" on every call), so
+        this uses that and keeps only the name, matching
+        `col.decks.all_names_and_ids` already used elsewhere in this file.
+        """
         col = self._col_obj()
-        return list(col.models.all_names())
+        return [row.name for row in col.models.all_names_and_ids()]
 
     def note_type_fields(self, args: dict[str, Any]) -> list[str]:
         """Field names of one note type, in order, for `modelFieldNames`."""
@@ -1672,10 +1700,11 @@ class Bridge:
     def notes_info(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         """Fields, tags, and cards for the requested note ids, for `notesInfo`.
 
-        A requested id that does not exist is skipped rather than raising:
-        Yomitan reads a missing entry the same way it reads one whose
-        `noteId` member is absent, and a partial answer is more useful to it
-        than none at all for the rest of the batch.
+        Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+        `notesInfo`: a requested id that does not exist answers `{}` at
+        that position rather than being skipped, so the reply still lines
+        up positionally with the ids that were asked for -- skipping it
+        would shift every id after it out of position instead.
         """
         raw_ids = args.get("notes")
         if not isinstance(raw_ids, list):
@@ -1686,10 +1715,12 @@ class Bridge:
             try:
                 note_id = int(raw_id)
             except (TypeError, ValueError):
+                rows.append({})
                 continue
             try:
                 note = col.get_note(note_id)
             except Exception:
+                rows.append({})
                 continue
             model = note.note_type() if hasattr(note, "note_type") else None
             model_name = str(model.get("name") or "") if isinstance(model, dict) else ""
@@ -1828,7 +1859,15 @@ class Bridge:
                 "canAdd": False,
                 "error": "cannot create note because it is a duplicate",
             }
-        return {"canAdd": True, "error": None}
+        if state == 0:
+            return {"canAdd": True, "error": None}
+        # Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+        # createNote's final `else` branch. A real Cloze note type's own
+        # dupeOrEmpty() answers 3, not 0/1/2, when no field holds a
+        # {{cN::...}} marker (confirmed against the bundled anki package
+        # directly); upstream raises this same message for any state past
+        # the three it names above.
+        return {"canAdd": False, "error": "cannot create note for unknown reason"}
 
     def notes_can_add(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         """`{canAdd, error}` per note, serving both `canAddNotes` and
@@ -1839,8 +1878,12 @@ class Bridge:
         checking N notes before adding them needs an answer for all N.
         """
         notes = args.get("notes")
-        if not isinstance(notes, list) or not notes:
-            raise ValueError("notes must be a non-empty list")
+        if not isinstance(notes, list):
+            raise ValueError("notes must be a list of note objects")
+        if not notes:
+            # AnkiConnect's own canAddNotes has no special case for an
+            # empty list -- `for note in notes: ...` just answers [].
+            return []
         col = self._col_obj()
         results: list[dict[str, Any]] = []
         for note_args in notes:
@@ -1948,12 +1991,21 @@ class Bridge:
             raise ValueError(f"filename must not include path separators: {name}")
 
         data = args.get("data")
-        if data is None:
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # `if not (data or path or url): raise ...` treats an empty
+        # string the same as a missing field, not as zero bytes to write.
+        if not data:
             raise ValueError("data is required")
         encoding = str(args.get("encoding") or "utf8").strip().lower()
         if encoding in ("base64", "b64"):
             try:
-                payload = base64.b64decode(str(data), validate=True)
+                # No `validate=True`: upstream calls plain
+                # base64.b64decode(data), whose default (validate=False)
+                # discards a character outside the base64 alphabet --
+                # including a newline from output wrapped at a fixed
+                # width, a common encoder default -- rather than
+                # rejecting the whole payload for carrying one.
+                payload = base64.b64decode(str(data))
             except Exception as exc:
                 raise ValueError(f"data is not valid base64: {exc}") from exc
         elif encoding in ("utf8", "utf-8"):
@@ -1962,6 +2014,13 @@ class Bridge:
             raise ValueError(f"unsupported encoding: {encoding}")
 
         col = self._col_obj()
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # deleteExisting=True is the default, and it deletes any existing
+        # file under this name first so the new content reuses the same
+        # name -- without it, a name already in use gets Anki's own
+        # renamed variant on a content collision instead.
+        if args.get("deleteExisting", True):
+            col.media.trash_files([name])
         written_name = col.media.write_data(name, payload)
         return {"filename": str(written_name) if written_name else name}
 

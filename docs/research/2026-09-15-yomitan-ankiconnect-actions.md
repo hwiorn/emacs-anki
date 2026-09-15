@@ -40,7 +40,7 @@ unreachable during the research. Captured to the wiki.
 | `findCards` | cards of a note before suspending | minor |
 | `apiReflect` | feature detection | fallback by error still works |
 | `sync` | force sync button | minor |
-| `multi` | batching `findNotes` | slower |
+| `multi` | run a list of `{action, params}` sub-requests as one call, answered as an array of full per-action replies (each shaped by its own `version`/`key`, exactly as a top-level request would be) — used to batch several differently-queried `findNotes` calls when checking duplicates across notes that do not share a search query | that duplicate-check path fails outright, not merely slower |
 
 ## What blocks the basic flow here
 

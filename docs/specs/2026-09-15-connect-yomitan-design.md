@@ -53,9 +53,14 @@ Four are new; nothing already served by the bridge changes shape or name.
   dict shape the rest of this file already works with — kept for
   consistency rather than switching to the pylib helper mid-file).
 - **`notes_info`** — for each requested note id, `col.get_note(id)`; a
-  missing note is skipped (Yomitan's own `notesInfo` maps a missing id to
-  `null` client-side by checking for a numeric `noteId` in the reply, so an
-  entry this RPC omits reads the same as one whose `noteId` were absent).
+  missing note answers `{}` at that position rather than being skipped.
+  Yomitan's own normalizer (`_normalizeNoteInfoArray`) walks the reply by
+  index with no separate check against how many ids it asked for, so an
+  entry this RPC omitted would shift every id after it out of position
+  instead of reading as a `null`; `{}` is what upstream's own `notesInfo`
+  answers for a missing id too (a `NotFoundError` caught per id), and
+  `_normalizeNoteInfoArray` reads it as `null` at the right position by
+  finding no numeric `noteId` on it.
   Answers `{noteId, modelName, tags, fields: {name: {value, order}}, cards}`
   per note, `fields` ordered by each field's position in the note type.
 - **`notes_can_add`** — the one genuinely new piece of logic, because it
@@ -130,29 +135,39 @@ nil for a name absent from `emacs-anki-elisp--implemented`.
   reason `addNote` already does not: a note referring to a file this
   endpoint never stored would render as a broken link.
 
-## Known limitation carried forward, not fixed here
+## Divergence closed: addNote/addNotes now check notes_can_add first
 
-`addNotes` (→ `notes_create_batch` → `note_create`) does **not** itself
-reject a duplicate the way real AnkiConnect's `addNote`/`createNote` does
-— `note_create`'s behaviour is out of scope to change (task instruction:
-existing RPC behaviour must not change), so a caller that calls `addNotes`
-without first checking `canAddNotes`/`canAddNotesWithErrorDetail` can add a
-duplicate here where real Anki would refuse it. Yomitan's own flow always
-checks first, so this does not block the popup's normal path, but it is a
-real divergence from AnkiConnect and is recorded in the README and in the
-plan's "known gaps" rather than silently matched.
+An earlier version of this file recorded a known limitation here: `addNotes`
+did not itself reject a duplicate, an empty first field, or an unknown note
+type or deck the way real AnkiConnect's `addNote`/`createNote` does, because
+changing `note_create`'s own behaviour was out of scope. Review finding M4
+pointed out that this let `addNotes` silently write notes real AnkiConnect
+would refuse, and that `addNote` had the same gap.
+
+The fix keeps `note_create`/`notes_create_batch` themselves unchanged (the
+original constraint still holds) and instead asks `notes_can_add` --
+already implemented for `canAddNotes`/`canAddNotesWithErrorDetail` -- before
+either action reaches them. `addNote` signals a refusal's own `error` text
+verbatim, matching `createNote` raising before `collection.addNote` runs.
+`addNotes` answers null for a refused note without sending it to
+`notes_create_batch` at all, and only sends the notes that survived the
+check, matching AnkiConnect's own `addNotes` catching each note's `addNote`
+exception and answering null for it without aborting the batch.
 
 ## Security
 
 No change to `emacs-anki-connect--origin-allowed-p`,
-`emacs-anki-connect--key-configured-p`, the size/idle/connection limits, or
-where they are checked (`emacs-anki-connect--maybe-answer`, before any
-action's params are even parsed). Every new action reaches
+`emacs-anki-connect--key-configured-p`, the idle/connection limits, or
+where any of the limits are checked (`emacs-anki-connect--maybe-answer`,
+before any action's params are even parsed). Every new action reaches
 `emacs-anki-connect--serve` through the same `emacs-anki-connect--answer`
 → `--answer-body` → `--maybe-answer` path the four existing ones do, so it
 is gated by all of the above the same way, and by
 `emacs-anki-connect-max-request-bytes` in particular for `storeMediaFile`,
-whose base64 payload is the largest body any action here sends.
+whose base64 payload is the largest body any action here sends -- large
+enough, at an ordinary screenshot's size, that the option's original 1 MiB
+default refused one with 413; it was raised to 32 MiB for that reason (see
+review finding M3).
 `storeMediaFile`'s filename is rejected on path separators (`os.path
 .basename(name) != name`, already how `media_write_batch` and
 `media_export` guard filenames) and on an embedded NUL, before it reaches

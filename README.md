@@ -317,21 +317,33 @@ restart. With Enhanced Cloze on, fronts start fully hidden regardless.
 use your collection without the Anki desktop app. It serves `version`,
 `deckNames`, `findNotes`, `findCards`, `addNote`, `addNotes`,
 `updateNoteFields`, `modelNames`, `modelFieldNames`, `notesInfo`,
-`canAddNotes`, `canAddNotesWithErrorDetail`, and `storeMediaFile` — enough
-for Yomitan's popup to add a card with its duplicate badge and its media,
-which is what the last nine of those were added for (see
-`docs/research/2026-09-15-yomitan-ankiconnect-actions.md` and
+`canAddNotes`, `canAddNotesWithErrorDetail`, `storeMediaFile`, `cardsInfo`,
+and `multi` — enough for Yomitan's popup to add a card with its duplicate
+badge and its media, which is what the last eleven of those were added for
+(see `docs/research/2026-09-15-yomitan-ankiconnect-actions.md` and
 `docs/specs/2026-09-15-connect-yomitan-design.md`). Every action but
 `version` needs the Python bridge. Anything else — `guiBrowse`,
-`guiEditNote`, `sync`, `apiReflect`, `multi`, and the rest of AnkiConnect's
-surface — is refused by name.
+`guiEditNote`, `sync`, `apiReflect`, and the rest of AnkiConnect's surface —
+is refused by name.
 
-`addNotes` does **not** itself reject a duplicate the way AnkiConnect's own
-`addNote` does; the underlying `notes_create_batch`/`note_create` RPCs keep
-their existing behaviour unchanged, so a caller that skips
-`canAddNotes`/`canAddNotesWithErrorDetail` before calling `addNotes` can add
-a duplicate here where real Anki would refuse it. Yomitan's own flow always
-checks first, so this does not affect the popup's normal path.
+A request whose own `version` is four or below (AnkiConnect's default when
+a request carries none) gets the bare result on success, not the
+`{result, error}` envelope higher versions get — Yomitan sends two, and
+treats any `error` member present, even `null`, as a failure. A refusal is
+always the enveloped `{result: null, error}` shape, regardless of version.
+`multi` runs each of its own `actions` the same way a top-level request
+would be, so each one's own `key` and `version` — not the outer request's —
+decide its key check and reply shape.
+
+`addNote` and `addNotes` both check `notes_can_add` before writing anything,
+matching AnkiConnect's own `addNote`/`createNote`, which raises before
+`collection.addNote` runs on exactly the same reasons (unknown note type or
+deck, an empty first field, a duplicate without `options.allowDuplicate`).
+`addNote` signals that refusal's own error text; `addNotes` answers null for
+that note without ever sending it to `notes_create_batch`, leaving the rest
+of the batch unaffected. `note_create` and `notes_create_batch` themselves
+are unchanged -- their own existing callers still see the same behaviour;
+only this endpoint's path to them now asks first.
 
 It follows AnkiConnect's own access rules: requests without an `Origin`
 (local programs) are served; web pages are refused unless their origin is in

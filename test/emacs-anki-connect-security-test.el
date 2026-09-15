@@ -88,6 +88,7 @@ refusal that still wrote would otherwise pass."
                   (pcase api
                     ("deck_tree_flat" '(((fullname . "Default"))))
                     ("note_create" '((noteId . 42) (deckId . 1)))
+                    ("notes_can_add" (list '((canAdd . t) (error . nil))))
                     (_ nil)))))
        (unwind-protect
            (progn
@@ -254,6 +255,53 @@ against an empty-string key, which is a key requirement in name only."
           (should-error (emacs-anki-connect-start) :type 'user-error)
           (should-not (emacs-anki-connect-running-p)))
       (emacs-anki-connect-stop))))
+
+;;; refuses-a-key-when-none-is-configured
+
+(ert-deftest emacs-anki-connect-security-test-refuses-a-provided-key-when-none-is-configured ()
+  "No key configured refuses a request that provides a real one.
+
+AnkiConnect's own check (plugin/__init__.py `handler') is
+`key != util.setting(\\='apiKey\\=')', and unset defaults to Python
+`None': a request naming no `key' decodes to `None' too, so that
+compares equal and is let through -- but a request that names an actual,
+non-empty `key' does not, and is refused, even with no key configured
+here.  An empty-string `key' is left admitted, matching this file's own
+`an-empty-key-counts-as-none' rule, rather than the accidental-looking
+Python quirk of `\"\" != None' also being true."
+  (let ((emacs-anki-connect-api-key nil))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let ((reply (emacs-anki-connect-security-test--post
+                    port "{\"action\":\"deckNames\",\"version\":6,\"key\":\"anything\"}")))
+        (should (string-search "api key" (downcase (nth 2 reply))))
+        (should-not (string-search "Default" (nth 2 reply))))
+      (should-not writes))))
+
+(ert-deftest emacs-anki-connect-security-test-admits-no-key-or-an-empty-one-when-none-is-configured ()
+  "No key configured still admits a request naming no `key' or an empty one."
+  (let ((emacs-anki-connect-api-key nil))
+    (emacs-anki-connect-security-test--with-shim writes
+      (dolist (document '("{\"action\":\"deckNames\",\"version\":6}"
+                          "{\"action\":\"deckNames\",\"version\":6,\"key\":\"\"}"
+                          "{\"action\":\"deckNames\",\"version\":6,\"key\":null}"))
+        (let ((reply (emacs-anki-connect-security-test--post port document)))
+          (should (equal (nth 0 reply) 200))
+          (should (string-search "Default" (nth 2 reply))))))))
+
+;;; compares-the-api-key-in-constant-time
+
+(ert-deftest emacs-anki-connect-security-test-constant-time-compare-matches-equal-strings ()
+  (should (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cret"))
+  (should (emacs-anki-connect--constant-time-string-equal-p "" "")))
+
+(ert-deftest emacs-anki-connect-security-test-constant-time-compare-rejects-different-content ()
+  (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3creu"))
+  (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "S3cret")))
+
+(ert-deftest emacs-anki-connect-security-test-constant-time-compare-rejects-different-length ()
+  (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cre"))
+  (should-not (emacs-anki-connect--constant-time-string-equal-p "s3cret" "s3cretx"))
+  (should-not (emacs-anki-connect--constant-time-string-equal-p "" "x")))
 
 ;;; limits-concurrent-connections
 

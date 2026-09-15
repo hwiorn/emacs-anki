@@ -14,11 +14,13 @@
 ;; It is a shim and not a reimplementation.  Every answer is fetched through
 ;; `emacs-anki--rpc\=', so whichever backend is configured is the one that
 ;; serves the request, and `emacs-anki-backend-supports-p\=' decides beforehand
-;; whether that backend serves it at all.  Four of AnkiConnect's forty-seven
-;; actions are implemented here, and an action outside those four -- or one
-;; inside them whose backend cannot serve it -- is refused by name.  Refusing
-;; is the point: a caller handed an empty list instead of a refusal concludes
-;; the collection is empty, and writes a duplicate of every note in it.
+;; whether that backend serves it at all.  A fraction of AnkiConnect's forty-
+;; seven actions is implemented here -- see `emacs-anki-connect--actions' for
+;; the current list and count, which grows independently of this comment --
+;; and an action outside that list, or one inside it whose backend cannot
+;; serve it, is refused by name.  Refusing is the point: a caller handed an
+;; empty list instead of a refusal concludes the collection is empty, and
+;; writes a duplicate of every note in it.
 ;;
 ;; Security.  Loopback alone is not a boundary: a web page the user visits
 ;; runs on this machine too, and a browser will POST to 127.0.0.1 for it.  An
@@ -65,11 +67,12 @@
   :group 'emacs-anki)
 
 (defconst emacs-anki-connect-api-version 6
-  "The AnkiConnect API level this shim answers `version' with.
+  "The AnkiConnect API level the `version' action answers with.
 
-Six is the level current clients send and the one whose reply carries both
-`result' and `error'.  Levels four and below drop the `error' field, so a
-refusal cannot be expressed in them, and this shim does not speak them.")
+Six is the newest level AnkiConnect itself speaks.  It says nothing about
+what shape a *reply* takes: that is decided per request, from the version
+the request itself carries -- see `emacs-anki-connect--envelope-p' -- the
+way AnkiConnect's own `format_success_reply' does.  Yomitan sends two.")
 
 (defcustom emacs-anki-connect-host "127.0.0.1"
   "IPv4 address the endpoint listens on.
@@ -122,11 +125,20 @@ an address outside loopback."
   :type '(choice (const :tag "No key" nil) string)
   :group 'emacs-anki-connect)
 
-(defcustom emacs-anki-connect-max-request-bytes (* 1024 1024)
+(defcustom emacs-anki-connect-max-request-bytes (* 32 1024 1024)
   "Largest request, headers and body together, the endpoint will accept.
 
 Anything larger is refused with 413 and the connection closed.  Without a
-limit a client can make the editor hold whatever it sends."
+limit a client can make the editor hold whatever it sends.
+
+32 MiB rather than a tighter bound: `storeMediaFile' carries its payload
+as base64, a third again as large as the bytes it encodes, and a
+dictionary extension's screenshot or short audio clip attachment can
+already be a few megabytes of PNG or audio before that overhead.  A
+one-MiB default (this option's original value) refused an ordinary
+screenshot with 413 before the request was even read far enough to know
+which action it was.  This is still a bound, not none: raise it further
+only for a caller that needs to attach something larger still."
   :type 'integer
   :group 'emacs-anki-connect)
 
@@ -159,6 +171,28 @@ sending `\"key\":\"\"', which is a key requirement in name only."
   (and (stringp emacs-anki-connect-api-key)
        (not (string-empty-p emacs-anki-connect-api-key))))
 
+(defun emacs-anki-connect--constant-time-string-equal-p (a b)
+  "Return non-nil when strings A and B hold the same text.
+
+Every byte of both is looked at regardless of an earlier mismatch, unlike
+`equal' or `string-equal', which may return as soon as they find one:
+comparing an attacker-supplied key against the configured one that way
+leaks, through how long the reply takes, how many leading bytes it got
+right.  Encoded length -- unavoidable without hashing first -- is the
+only thing here allowed to take a shortcut, and it is compared with
+`logxor' rather than by branching on it, so equal-length strings and
+different-length ones still take the same shape of comparison."
+  (let* ((abytes (encode-coding-string a 'utf-8 t))
+         (bbytes (encode-coding-string b 'utf-8 t))
+         (alen (length abytes))
+         (blen (length bbytes))
+         (diff (logxor alen blen)))
+    (dotimes (i (max alen blen))
+      (setq diff (logior diff
+                         (logxor (if (< i alen) (aref abytes i) 0)
+                                 (if (< i blen) (aref bbytes i) 0)))))
+    (zerop diff)))
+
 ;;; The actions served
 
 (defconst emacs-anki-connect--actions
@@ -174,24 +208,29 @@ sending `\"key\":\"\"', which is a key requirement in name only."
     ("notesInfo"                  "notes_info"         emacs-anki-connect--notes-info)
     ("canAddNotes"                "notes_can_add"      emacs-anki-connect--can-add-notes)
     ("canAddNotesWithErrorDetail" "notes_can_add"      emacs-anki-connect--can-add-notes-with-error-detail)
-    ("storeMediaFile"             "media_write_file"   emacs-anki-connect--store-media-file))
+    ("storeMediaFile"             "media_write_file"   emacs-anki-connect--store-media-file)
+    ("cardsInfo"                  "browser_card"       emacs-anki-connect--cards-info)
+    ("multi"                      nil                  emacs-anki-connect--multi))
   "Each action served, the RPC API it needs, and the function answering it.
 
-Thirteen of AnkiConnect's forty-seven. The original four are the
+Fifteen of AnkiConnect's forty-seven. The original four are the
 conversation a dictionary add-on has just to add one note by hand: ask what
 the endpoint is, list the decks to offer, look for a note that already
-holds the term, and add one when there is none. The other nine are what
+holds the term, and add one when there is none. Nine more are what
 Yomitan's popup needs beyond that: pick a note type and see its fields
 before adding anything (`modelNames', `modelFieldNames'), show the
 duplicate badge before the user commits
 (`canAddNotes'/`canAddNotesWithErrorDetail'), read back what it already
 added (`notesInfo'), attach audio or a screenshot (`storeMediaFile'), and
 the batch/search surface Yomitan also calls (`addNotes',
-`updateNoteFields', `findCards'). An API of nil means the action is about
-this shim rather than about a collection, so no backend is consulted.
-`canAddNotes' and `canAddNotesWithErrorDetail' share one API and one
-duplicate-check implementation on the backend; only how the two answers
-are shaped differs.
+`updateNoteFields', `findCards'). The last two are what Yomitan's own
+`_invokeMulti' and `cardsInfo' calls need (`multi', `cardsInfo').  An API
+of nil means the action is about this shim rather than about a collection,
+so no backend is consulted -- true of `version' and, in a different way, of
+`multi', which consults a backend once per action inside it rather than
+itself.  `canAddNotes' and `canAddNotesWithErrorDetail' share one API and
+one duplicate-check implementation on the backend; only how the two
+answers are shaped differs.
 
 Growing this list means adding an action whose API the contract in
 `emacs-anki-backend--api-names' already carries.  Anything else would be a
@@ -242,6 +281,50 @@ notes than exist is bad; never answering at all is worse."
         (setq offset (if rows (+ offset (length rows)) total))))
     (vconcat (nreverse ids))))
 
+(defun emacs-anki-connect--cards-info (params)
+  "Answer `cardsInfo' with per-card details for PARAMS' card ids.
+
+Built from `browser_card', one request per id, because that is the API
+this endpoint already has for a single card's full detail -- unlike
+`notesInfo', `notes_info' has no per-card equivalent to batch this over. A
+requested id `browser_card' cannot find answers `{}', matching AnkiConnect's
+own `cardsInfo', which appends `{}' on a `NotFoundError' rather than
+dropping the slot, so the reply still lines up positionally with the ids
+that were asked for.
+
+Not every field AnkiConnect's own `cardsInfo' answers is here -- `fields',
+`css', `factor', `interval', and the rest `browser_card' has no equivalent
+for are left out -- but `cardId', `note', `queue', and `flags' are, which is
+what Yomitan's own normalizer (`ext/anki-connect.js's
+`_normalizeCardInfoArray') reads: the first two are required, or the card is
+dropped as unrecognised; the other two are read with a default when absent."
+  (vconcat
+   (mapcar (lambda (card-id)
+             (condition-case nil
+                 (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)))))
+                   `((cardId . ,(alist-get 'cardId card))
+                     (note . ,(alist-get 'noteId card))
+                     (deckName . ,(alist-get 'deck card))
+                     (modelName . ,(alist-get 'noteType card))
+                     (question . ,(alist-get 'front card))
+                     (answer . ,(alist-get 'back card))
+                     (queue . ,(alist-get 'queue card))
+                     (flags . ,(or (alist-get 'flag card) 0))))
+               (error nil)))
+           (append (alist-get 'cards params) nil))))
+
+(defun emacs-anki-connect--multi (params)
+  "Answer `multi' by running each of PARAMS' `actions' as its own request.
+
+AnkiConnect's own `multi' maps its per-request handler over the list, so
+each element of `actions' is answered exactly the way a top-level request
+would be: its own `key' (not the outer request's) is what its own key check
+consults, and its own `version' (not the outer request's) decides whether
+its reply is enveloped -- see `emacs-anki-connect--answer' and
+`emacs-anki-connect--envelope-p'."
+  (vconcat (mapcar #'emacs-anki-connect--answer
+                   (append (alist-get 'actions params) nil))))
+
 (defun emacs-anki-connect--find-cards (params)
   "Answer `findCards' with the card ids matching the query in PARAMS.
 
@@ -277,11 +360,12 @@ otherwise fail that match even when the name itself is right."
 (defun emacs-anki-connect--note-payload (note)
   "Convert NOTE, an AnkiConnect note object, into `note_create' args.
 
-Unvalidated on purpose: `addNote' validates before calling this so it can
-refuse the whole request with a clear reason, while `addNotes' sends every
-note through as-is and lets the backend's own per-note validation (via
-`notes_create_batch's `continueOnError') decide which ones fail, without
-the batch aborting for one bad note."
+Unvalidated on purpose: both `addNote' and `addNotes' ask `notes_can_add'
+about a note before this is ever called on it, so what reaches here has
+already passed that check; `notes_create_batch's own `continueOnError'
+remains the guard against whatever `notes_can_add' does not check (a
+backend error on write), without one such note aborting the rest of an
+`addNotes' batch."
   `((deck . ,(alist-get 'deckName note))
     (noteType . ,(alist-get 'modelName note))
     (fields . ,(emacs-anki-connect--stringify-field-keys (alist-get 'fields note)))
@@ -289,6 +373,16 @@ the batch aborting for one bad note."
 
 (defun emacs-anki-connect--add-note (params)
   "Answer `addNote' by creating the note PARAMS describes.
+
+`notes_can_add' is asked about NOTE first, and its refusal -- if any -- is
+signalled verbatim rather than reaching `note_create' at all: AnkiConnect's
+own `addNote' raises from `createNote' before `collection.addNote' ever
+runs, on exactly the reasons `notes_can_add' already checks (unknown note
+type or deck, an empty first field, a duplicate without
+`options.allowDuplicate'), and that is the wording this answers with.
+`note_create' itself is unchanged -- its own existing callers, and its own
+willingness to write a note `notes_can_add' would refuse, still work the
+way they always have; only this action's path to it now asks first.
 
 AnkiConnect answers null when a note could not be added.  A refusal from the
 backend arrives here as an error instead and is reported with its own
@@ -309,6 +403,10 @@ link, so the fields are taken as given and nothing is fetched."
       (user-error "addNote needs a non-empty modelName"))
     (unless (consp fields)
       (user-error "addNote needs at least one field"))
+    (let ((check (car (emacs-anki-connect--notes-can-add `((notes . ,(list note)))))))
+      (unless (alist-get 'canAdd check)
+        (user-error "%s" (or (alist-get 'error check)
+                             "cannot create note for unknown reason"))))
     (let ((created (emacs-anki--rpc "note_create"
                                     (emacs-anki-connect--note-payload note))))
       (let ((note-id (or (alist-get 'noteId created)
@@ -321,27 +419,64 @@ link, so the fields are taken as given and nothing is fetched."
 (defun emacs-anki-connect--add-notes (params)
   "Answer `addNotes' with one note id, or null for a failed one, per note.
 
-`notes_create_batch' is asked with `continueOnError' so one bad note in the
-batch does not abort the rest, matching AnkiConnect's own `addNotes' (which
-catches every note's exception on its own and answers null for that one).
-This does not itself reject a duplicate -- `note_create's existing
-behaviour must not change -- so a caller relying on that protection should
-check `canAddNotes'/`canAddNotesWithErrorDetail' first, as Yomitan does."
-  (let* ((notes (alist-get 'notes params))
+Each note is asked about through `notes_can_add' first -- one batched
+request, matching the check `addNote' now makes per note -- and only the
+notes it does not refuse are sent to `notes_create_batch'; a refused note
+becomes null without ever reaching the backend, the same way AnkiConnect's
+own `addNotes' answers null for a note whose `addNote' call raised, without
+this file re-deriving what upstream's `createNote' already checks.
+`notes_create_batch' is still asked with `continueOnError', so a note that
+fails for a reason `notes_can_add' does not check (a backend error on
+write) does not abort the rest of the batch either."
+  (let* ((notes (append (alist-get 'notes params) nil))
          (final (make-vector (length notes) :null))
-         (batch (emacs-anki--rpc
-                "notes_create_batch"
-                `((continueOnError . t)
-                  (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
-                                             notes)))))))
-    (dolist (row (alist-get 'results batch))
-      (let ((index (alist-get 'index row))
-            (note-id (alist-get 'noteId (alist-get 'result row))))
-        (when (and index note-id) (aset final index note-id))))
+         (checks (emacs-anki-connect--notes-can-add `((notes . ,notes))))
+         (survivors nil)
+         (original-indices nil))
+    (let ((index 0))
+      (dolist (note notes)
+        (when (alist-get 'canAdd (nth index checks))
+          (push note survivors)
+          (push index original-indices))
+        (setq index (1+ index))))
+    (setq survivors (nreverse survivors))
+    (setq original-indices (nreverse original-indices))
+    (when survivors
+      (let ((batch (emacs-anki--rpc
+                    "notes_create_batch"
+                    `((continueOnError . t)
+                      (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
+                                                 survivors)))))))
+        (dolist (row (alist-get 'results batch))
+          (let ((index (alist-get 'index row))
+                (note-id (alist-get 'noteId (alist-get 'result row))))
+            (when (and index note-id)
+              (aset final (nth index original-indices) note-id))))))
     final))
+
+(defun emacs-anki-connect--note-field-names (note-id)
+  "Return NOTE-ID's own field names, as strings, from `notes_info'.
+
+A nonexistent NOTE-ID answers no names at all here -- `note_update' itself
+still signals for that case once it is asked to write to it, from its own
+`col.get_note' call, so nothing is lost by not checking it twice."
+  (let ((row (car (emacs-anki--rpc "notes_info" `((notes . ,(list note-id)))))))
+    (mapcar (lambda (field) (symbol-name (car field)))
+            (alist-get 'fields row))))
 
 (defun emacs-anki-connect--update-note-fields (params)
   "Answer `updateNoteFields' by writing PARAMS' note's fields onto it.
+
+`note_update' itself is unchanged and still does exactly what it always
+did (`note[key] = str(value)`, signalling for an unknown key rather than
+skipping it) -- other callers of it must keep seeing that. AnkiConnect's
+own `updateNoteFields' behaves differently from that, so this asks
+`notes_info' for the note's real field names first and adapts the
+request to match before it ever reaches `note_update': a field name the
+note does not have is dropped rather than sent through to fail the whole
+call (upstream's own `if name in ankiNote:' skips it the same way), and a
+`null' value is sent as `\"\"' rather than the four-letter text
+`str()'-ing Python's `None' would answer.
 
 Tags are never sent to the backend: AnkiConnect's own `updateNoteFields'
 does not touch them either -- tag changes are a separate action,
@@ -350,12 +485,16 @@ does not touch them either -- tag changes are a separate action,
 does not read them."
   (let* ((note (alist-get 'note params))
          (note-id (alist-get 'id note))
-         (fields (alist-get 'fields note)))
+         (fields (emacs-anki-connect--stringify-field-keys (alist-get 'fields note))))
     (unless note-id
       (user-error "updateNoteFields needs a note id"))
-    (emacs-anki--rpc "note_update"
-                      `((noteId . ,note-id)
-                        (fields . ,(emacs-anki-connect--stringify-field-keys fields))))
+    (let* ((valid-names (emacs-anki-connect--note-field-names note-id))
+           (safe-fields
+            (mapcar (lambda (field) (cons (car field) (or (cdr field) "")))
+                    (seq-filter (lambda (field) (member (car field) valid-names))
+                                fields))))
+      (emacs-anki--rpc "note_update"
+                        `((noteId . ,note-id) (fields . ,safe-fields))))
     :null))
 
 (defun emacs-anki-connect--model-names (_params)
@@ -372,20 +511,26 @@ does not read them."
 (defun emacs-anki-connect--notes-info (params)
   "Answer `notesInfo' with fields, tags, and cards for PARAMS' note ids.
 
-A requested id that does not exist is simply absent from the answer,
-matching `notes_info's own contract -- there is nothing further to
-translate here. `tags' and `cards' come back from the bridge as plain
-Lisp lists (every JSON array does, on this decode path); `json-serialize'
-only recognises a vector as a JSON array, so each is rebuilt into one
-here -- `fields' is left as the alist it already is, since that is what
-`json-serialize' turns into the JSON object it needs to stay."
+A requested id that does not exist answers `{}' at its own position,
+matching `notes_info's own contract and AnkiConnect's own `notesInfo' --
+skipping it instead would shift every id after it out of position, which
+is worse than answering nothing for it.  The bridge already reports that
+case as an empty row, which arrives here as nil (`notes_info's `{}' and
+the empty alist decode to the same Lisp value), so it is passed through
+rather than turned into an object full of null fields.  `tags' and
+`cards' come back from the bridge as plain Lisp lists (every JSON array
+does, on this decode path); `json-serialize' only recognises a vector as
+a JSON array, so each is rebuilt into one here -- `fields' is left as
+the alist it already is, since that is what `json-serialize' turns into
+the JSON object it needs to stay."
   (vconcat
    (mapcar (lambda (row)
-             `((noteId . ,(alist-get 'noteId row))
-               (modelName . ,(alist-get 'modelName row))
-               (tags . ,(vconcat (alist-get 'tags row)))
-               (fields . ,(alist-get 'fields row))
-               (cards . ,(vconcat (alist-get 'cards row)))))
+             (when row
+               `((noteId . ,(alist-get 'noteId row))
+                 (modelName . ,(alist-get 'modelName row))
+                 (tags . ,(vconcat (alist-get 'tags row)))
+                 (fields . ,(alist-get 'fields row))
+                 (cards . ,(vconcat (alist-get 'cards row))))))
            (emacs-anki--rpc "notes_info" `((notes . ,(alist-get 'notes params)))))))
 
 (defun emacs-anki-connect--json-bool (value)
@@ -486,22 +631,67 @@ error it raised on the way down."
          action (format "the active backend does not serve %s" api)))
       (funcall (nth 2 entry) params))))
 
+(defun emacs-anki-connect--envelope-p (request)
+  "Return non-nil when REQUEST's `version' calls for the wrapped reply shape.
+
+AnkiConnect's own `format_success_reply' (plugin/web.py) bases this on the
+request's `version' member, defaulting to four when the request carries
+none: four and below answer the bare result, and only a higher version gets
+`{result, error}'.  Yomitan sends two, and its `_invoke' throws on any
+`error' member present in the reply -- even one holding `null' -- so a
+version-two request answered with the envelope reads to it as a refusal.
+
+A refusal's own shape never depends on this: `format_exception_reply'
+always answers the enveloped form, so only a success reply consults it."
+  (> (alist-get 'version request 4) 4))
+
+(defun emacs-anki-connect--key-mismatch-p (request)
+  "Return non-nil when REQUEST's `key' does not satisfy what is configured.
+
+Mirrors AnkiConnect's own check (`plugin/__init__.py's `handler'):
+`key != util.setting(\\='apiKey\\=')', whose unset default is Python `None'.
+A request naming no `key' decodes to nil here too, so it is treated the
+same as `None' there, and matches an unconfigured key.  A request naming
+a real, non-empty `key' does not match `None', and is refused even with
+none configured here -- the same as upstream -- so a caller misconfigured
+to send one is told so rather than believing it authenticated.  An
+empty-string `key' is still treated as none on both sides of the
+comparison, rather than reproducing the narrower, accidental-looking
+Python quirk where `\"\" != None' is also true.
+
+The two real, non-empty strings case compares in constant time -- see
+`emacs-anki-connect--constant-time-string-equal-p' -- since that is the
+one comparison here an attacker able to send many requests could time."
+  (let ((configured (and (emacs-anki-connect--key-configured-p)
+                         emacs-anki-connect-api-key))
+        (provided (let ((key (alist-get 'key request)))
+                    (and (stringp key) (not (string-empty-p key)) key))))
+    (cond
+     ((and (null configured) (null provided)) nil)
+     ((or (null configured) (null provided)) t)
+     (t (not (emacs-anki-connect--constant-time-string-equal-p
+              configured provided))))))
+
 (defun emacs-anki-connect--answer (request)
   "Return the reply object for REQUEST, an AnkiConnect request object.
 
-Every failure becomes an `error' string in the reply rather than an escaping
-signal: a caller is owed an answer it can read, and a dropped connection
-looks to it like the endpoint is gone."
+Every failure becomes an `error' string in the enveloped `{result, error}'
+reply rather than an escaping signal: a caller is owed an answer it can
+read, and a dropped connection looks to it like the endpoint is gone.  A
+success is enveloped the same way only when REQUEST's `version' calls for
+it -- see `emacs-anki-connect--envelope-p' -- and is the bare result
+otherwise."
   (condition-case err
       (progn
-        (when (and (emacs-anki-connect--key-configured-p)
-                   (not (equal (alist-get 'key request) emacs-anki-connect-api-key)))
+        (when (emacs-anki-connect--key-mismatch-p request)
           ;; AnkiConnect's own wording, so a client that recognises it can
           ;; tell the user what to configure.
           (error "valid api key must be provided"))
-        `((result . ,(emacs-anki-connect--serve (alist-get 'action request)
-                                                (alist-get 'params request)))
-          (error . :null)))
+        (let ((result (emacs-anki-connect--serve (alist-get 'action request)
+                                                  (alist-get 'params request))))
+          (if (emacs-anki-connect--envelope-p request)
+              `((result . ,result) (error . :null))
+            result)))
     (emacs-anki-connect-unsupported
      `((result . :null) (error . ,(cadr err))))
     (error
@@ -592,10 +782,27 @@ to do then is close."
   (emacs-anki-connect--close proc))
 
 (defun emacs-anki-connect--respond (proc status payload &optional origin)
-  "Send PAYLOAD to PROC as a JSON reply with STATUS, naming ORIGIN for CORS."
+  "Send PAYLOAD to PROC as a JSON reply with STATUS, naming ORIGIN for CORS.
+
+PAYLOAD failing to encode -- a value `json-serialize' cannot represent
+(an IEEE infinity or NaN, for instance), reaching here from a handler or
+a backend reply this file did not anticipate -- still answers PROC a
+reply it can read, rather than letting the error escape this function
+and drop the connection with nothing sent at all: the caller would
+otherwise see a network failure instead of a message telling it what
+went wrong."
   (emacs-anki-connect--send
    proc status origin
-   (encode-coding-string (json-serialize payload :null-object :null) 'utf-8 t)))
+   (condition-case err
+       (encode-coding-string (json-serialize payload :null-object :null) 'utf-8 t)
+     (error
+      (encode-coding-string
+       (json-serialize
+        `((result . :null)
+          (error . ,(format "could not encode the reply: %s"
+                            (error-message-string err))))
+        :null-object :null)
+       'utf-8 t)))))
 
 (defun emacs-anki-connect--refuse-request (proc status reason)
   "Refuse PROC's request with STATUS and REASON, running nothing."

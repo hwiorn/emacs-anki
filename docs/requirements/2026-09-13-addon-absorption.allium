@@ -93,6 +93,10 @@ entity ConnectShim keeps-a-slow-backends-connection: a whole request has been re
 
 entity ConnectShim treats-an-empty-key-as-none: `emacs-anki-connect-api-key` is set to the empty string → requests need not carry a key, and listening outside loopback is refused the same as with no key configured, because a key a caller can satisfy by sending none is not a key requirement
 
+entity ConnectShim refuses-a-provided-key-with-none-configured: no `emacs-anki-connect-api-key` is set and a request carries a real, non-empty `key` member → the request is refused, matching AnkiConnect's own check (`key != apiKey`, whose unset default is `None`, so a real key never equals it); a request carrying no `key`, an empty one, or a JSON `null` one is still admitted
+
+entity ConnectShim compares-the-configured-key-in-constant-time: `emacs-anki-connect-api-key` is set and a request carries a `key` member → whether it matches is decided by `emacs-anki-connect--constant-time-string-equal-p`, which looks at every byte of both strings regardless of an earlier mismatch, rather than a comparison that could return as soon as it finds one
+
 entity ConnectShim bounds-concurrent-connections: a connection is accepted while `emacs-anki-connect-max-connections` are already open → the new one is refused with 503 and closed before any request of it is read, rather than accepted and left to wait
 
 # --- navigation -------------------------------------------------------------

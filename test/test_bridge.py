@@ -474,6 +474,7 @@ class BridgeBrowserCardTests(unittest.TestCase):
                 self.nid = 202
                 self.did = 303
                 self.ord = 1
+                self.queue = 2
                 self._note = _FakeNote()
 
             @staticmethod
@@ -1715,9 +1716,18 @@ class BridgeNotesDeleteTests(unittest.TestCase):
 
 class BridgeNoteTypesListTests(unittest.TestCase):
     def test_note_types_list_returns_all_names(self):
+        # col.models.all_names() is deprecated in the bundled anki package
+        # ("please use 'all_names_and_ids'") -- this fake has no all_names
+        # at all, so the test fails loudly if the implementation still
+        # reaches for it instead of all_names_and_ids().
+        class _FakeNameId:
+            def __init__(self, name, note_type_id):
+                self.name = name
+                self.id = note_type_id
+
         class _FakeModels:
-            def all_names(self):
-                return ["Basic", "Cloze"]
+            def all_names_and_ids(self):
+                return [_FakeNameId("Basic", 1), _FakeNameId("Cloze", 2)]
 
         class _FakeCol:
             def __init__(self):
@@ -1836,10 +1846,16 @@ class BridgeNotesInfoTests(unittest.TestCase):
         self.assertEqual(row["fields"]["Front"], {"value": "cat", "order": 0})
         self.assertEqual(row["fields"]["Back"], {"value": "猫", "order": 1})
 
-    def test_notes_info_skips_missing_notes(self):
+    def test_notes_info_answers_empty_object_for_missing_notes(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+        # notesInfo: a NotFoundError appends {} rather than skipping the
+        # slot, so the reply still lines up positionally with the ids
+        # that were asked for.
         bridge = self._bridge_with_notes()
-        result = bridge.notes_info({"notes": [501, 999]})
-        self.assertEqual([row["noteId"] for row in result], [501])
+        result = bridge.notes_info({"notes": [999, 501, 998]})
+        self.assertEqual(result[0], {})
+        self.assertEqual(result[1]["noteId"], 501)
+        self.assertEqual(result[2], {})
 
     def test_notes_info_rejects_non_list(self):
         bridge = self._bridge_with_notes()
@@ -1925,6 +1941,18 @@ class BridgeNotesCanAddTests(unittest.TestCase):
         self.assertFalse(result[0]["canAdd"])
         self.assertIn("empty", result[0]["error"])
 
+    def test_unknown_dupe_or_empty_state_cannot_add(self):
+        # A real Cloze note type's dupeOrEmpty() answers 3, not 0/1/2, when
+        # no field holds a {{cN::...}} marker -- confirmed against the
+        # bundled anki package directly, not merely inferred from
+        # FooSoft/anki-connect@1f7fc80's own createNote, which raises
+        # "cannot create note for unknown reason" for exactly this case
+        # (anything dupeOrEmpty answers other than 0, 1, or 2).
+        bridge = self._bridge_default_scope(dupe_state=3)
+        result = bridge.notes_can_add({"notes": [self._note_args()]})
+        self.assertFalse(result[0]["canAdd"])
+        self.assertEqual(result[0]["error"], "cannot create note for unknown reason")
+
     def test_duplicate_cannot_add_by_default(self):
         bridge = self._bridge_default_scope(dupe_state=2)
         result = bridge.notes_can_add({"notes": [self._note_args()]})
@@ -1965,8 +1993,14 @@ class BridgeNotesCanAddTests(unittest.TestCase):
 
     def test_rejects_non_list_notes(self):
         bridge = self._bridge_default_scope(dupe_state=0)
-        with self.assertRaisesRegex(ValueError, "notes must be a non-empty list"):
-            bridge.notes_can_add({"notes": []})
+        with self.assertRaisesRegex(ValueError, "notes must be a list"):
+            bridge.notes_can_add({"notes": "not-a-list"})
+
+    def test_empty_notes_list_answers_empty_list(self):
+        # AnkiConnect's own canAddNotes is `for note in notes: ...` with
+        # no special case for an empty list -- it just answers [].
+        bridge = self._bridge_default_scope(dupe_state=0)
+        self.assertEqual(bridge.notes_can_add({"notes": []}), [])
 
     def test_dispatch_routes_notes_can_add(self):
         bridge = Bridge.__new__(Bridge)
@@ -2122,14 +2156,112 @@ class BridgeNotesCanAddTests(unittest.TestCase):
         self.assertIn("empty", result[0]["error"])
 
 
+class BridgeRealCollectionDuplicateCheckInteropTests(unittest.TestCase):
+    """Exercises `_note_duplicate_or_empty` against a real Anki collection.
+
+    Every duplicate-check test above monkeypatches
+    `emacs_anki_bridge_module.field_checksum` with a fake crc32, so none of
+    them can catch the real `anki.utils.field_checksum` ->
+    `anki.utils.strip_html_media` chain crashing because
+    `anki.lang.current_i18n` is never initialized outside the Anki desktop
+    app (C2).  Skipped unless the bundled Anki package this project ships
+    in `refs/` is importable -- run with
+    `PYTHONPATH=refs/anki-linux/app_packages:.` and its bundled `python3`
+    (see the bridge unittest command in README.md) to exercise it.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from anki.collection import Collection
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.Collection = Collection
+
+    def _bridge_with_real_collection(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        bridge = Bridge.__new__(Bridge)
+        bridge.collection_path = os.path.join(tmpdir.name, "collection.anki2")
+        bridge._col = None
+        self.addCleanup(bridge.close)
+        return bridge
+
+    @staticmethod
+    def _new_note(col, front):
+        note = col.new_note(col.models.by_name("Basic"))
+        note["Front"] = front
+        return note
+
+    def test_deck_scoped_check_does_not_crash_on_uninitialized_i18n(self):
+        bridge = self._bridge_with_real_collection()
+        col = bridge._col_obj()
+        deck = col.decks.by_name("Default")
+        note = self._new_note(col, "hello")
+        state = bridge._note_duplicate_or_empty(
+            col, note, deck, {"duplicateScope": "deck"}
+        )
+        self.assertEqual(state, 0)
+
+    def test_check_all_models_does_not_crash_on_uninitialized_i18n(self):
+        bridge = self._bridge_with_real_collection()
+        col = bridge._col_obj()
+        deck = col.decks.by_name("Default")
+        note = self._new_note(col, "hello")
+        state = bridge._note_duplicate_or_empty(
+            col, note, deck, {"duplicateScopeOptions": {"checkAllModels": True}}
+        )
+        self.assertEqual(state, 0)
+
+    def test_deck_scoped_check_finds_a_real_duplicate(self):
+        bridge = self._bridge_with_real_collection()
+        col = bridge._col_obj()
+        deck = col.decks.by_name("Default")
+
+        first = self._new_note(col, "hello")
+        col.add_note(first, deck["id"])
+
+        second = self._new_note(col, "hello")
+        state = bridge._note_duplicate_or_empty(
+            col, second, deck, {"duplicateScope": "deck"}
+        )
+        self.assertEqual(state, 2)
+
+    def test_cloze_note_without_a_cloze_marker_cannot_add(self):
+        # A real Cloze note type's own dupeOrEmpty() answers 3 for this,
+        # not 0/1/2 -- see BridgeNotesCanAddTests
+        # .test_unknown_dupe_or_empty_state_cannot_add, which covers the
+        # same case with a fake dupeOrEmpty(). This proves it against the
+        # bundled Anki package's own Cloze note type and its own
+        # dupeOrEmpty(), not merely a fake standing in for it.
+        bridge = self._bridge_with_real_collection()
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    {
+                        "deckName": "Default",
+                        "modelName": "Cloze",
+                        "fields": {"Text": "no cloze markers here"},
+                    }
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+        self.assertEqual(result[0]["error"], "cannot create note for unknown reason")
+
+
 class BridgeMediaWriteFileTests(unittest.TestCase):
     def _bridge_with_media(self):
         written = {}
+        trashed = []
 
         class _FakeMedia:
             def write_data(self, name, data):
                 written[name] = data
                 return name
+
+            def trash_files(self, fnames):
+                trashed.extend(fnames)
 
         class _FakeCol:
             def __init__(self):
@@ -2137,10 +2269,10 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
 
         bridge = Bridge.__new__(Bridge)
         bridge._col_obj = lambda: _FakeCol()
-        return bridge, written
+        return bridge, written, trashed
 
     def test_writes_base64_decoded_bytes(self):
-        bridge, written = self._bridge_with_media()
+        bridge, written, _trashed = self._bridge_with_media()
         encoded = base64.b64encode(b"\x89PNG\r\n").decode("ascii")
 
         result = bridge.media_write_file(
@@ -2151,7 +2283,7 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
         self.assertEqual(written["shot.png"], b"\x89PNG\r\n")
 
     def test_defaults_to_utf8_when_encoding_omitted(self):
-        bridge, written = self._bridge_with_media()
+        bridge, written, _trashed = self._bridge_with_media()
 
         result = bridge.media_write_file({"name": "note.svg", "data": "<svg/>"})
 
@@ -2165,6 +2297,9 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
                 # the name actually used, not the one it asked for.
                 return "shot-1.png"
 
+            def trash_files(self, fnames):
+                pass
+
         class _FakeCol:
             def __init__(self):
                 self.media = _RenamingMedia()
@@ -2176,16 +2311,57 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
         self.assertEqual(result["filename"], "shot-1.png")
 
     def test_rejects_path_separator(self):
-        bridge, _written = self._bridge_with_media()
+        bridge, _written, _trashed = self._bridge_with_media()
         with self.assertRaisesRegex(ValueError, "path separators"):
             bridge.media_write_file({"name": "../evil.svg", "data": "x"})
 
     def test_rejects_invalid_base64(self):
-        bridge, _written = self._bridge_with_media()
+        bridge, _written, _trashed = self._bridge_with_media()
         with self.assertRaisesRegex(ValueError, "base64"):
             bridge.media_write_file(
                 {"name": "a.png", "data": "not base64!!", "encoding": "base64"}
             )
+
+    def test_accepts_base64_with_embedded_newlines(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile, which
+        # calls plain base64.b64decode(data) -- validate defaults to
+        # False, so a newline (from base64 output wrapped at a fixed
+        # width, a common encoder default) is discarded rather than
+        # rejected.
+        bridge, written, _trashed = self._bridge_with_media()
+        encoded = base64.b64encode(b"hello world").decode("ascii")
+        wrapped = "\n".join(encoded[i : i + 4] for i in range(0, len(encoded), 4))
+
+        result = bridge.media_write_file(
+            {"name": "a.bin", "data": wrapped, "encoding": "base64"}
+        )
+
+        self.assertEqual(result["filename"], "a.bin")
+        self.assertEqual(written["a.bin"], b"hello world")
+
+    def test_rejects_empty_data(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # `if not (data or path or url): raise Exception(...)` treats an
+        # empty string the same as a missing field.
+        bridge, _written, _trashed = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "data is required"):
+            bridge.media_write_file({"name": "a.svg", "data": ""})
+
+    def test_delete_existing_defaults_to_true(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # deleteExisting=True is the default, and it deletes the old file
+        # under that name before writing so the new content reuses the
+        # same name instead of Anki renaming it on a content collision.
+        bridge, _written, trashed = self._bridge_with_media()
+        bridge.media_write_file({"name": "shot.png", "data": "x"})
+        self.assertEqual(trashed, ["shot.png"])
+
+    def test_delete_existing_false_skips_the_delete(self):
+        bridge, _written, trashed = self._bridge_with_media()
+        bridge.media_write_file(
+            {"name": "shot.png", "data": "x", "deleteExisting": False}
+        )
+        self.assertEqual(trashed, [])
 
     def test_dispatch_routes_media_write_file(self):
         bridge = Bridge.__new__(Bridge)

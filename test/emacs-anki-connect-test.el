@@ -20,12 +20,31 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
-(let ((root (file-name-directory (directory-file-name
-                                  (file-name-directory
-                                   (or load-file-name (buffer-file-name)))))))
+(defconst emacs-anki-connect-test--project-root
+  (file-name-directory (directory-file-name
+                        (file-name-directory
+                         (or load-file-name (buffer-file-name)))))
+  "The repository root this test file lives under, however it was loaded.
+
+Captured once at load time: `load-file-name' and `buffer-file-name' both
+reflect whatever is loading or visiting this file right now, which is not
+true from inside a test body run later.")
+(let ((root emacs-anki-connect-test--project-root))
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki-connect)
+
+;; Declared, not required, at the top level: `emacs-anki.el' is loaded (with
+;; `require') only inside the end-to-end test below, and only when the
+;; bundled Anki install it needs is actually present.  Without these, the
+;; byte-compiler would not know `emacs-anki-python-command' and the rest are
+;; another file's special variables, and would flag every `let' binding of
+;; them here as an unused lexical variable instead.
+(defvar emacs-anki-python-command)
+(defvar emacs-anki-bridge-script)
+(defvar emacs-anki-collection-path)
+(declare-function emacs-anki-start "emacs-anki" ())
+(declare-function emacs-anki-stop "emacs-anki" ())
 
 ;;; Talking to it
 
@@ -41,12 +60,19 @@ with the same code that wrote it cannot notice the two disagreeing."
     (when (string-match "^content-length:[ \t]*\\([0-9]+\\)" folded)
       (string-to-number (match-string 1 folded)))))
 
-(defun emacs-anki-connect-test--post (port document)
+(defun emacs-anki-connect-test--post (port document &optional deadline)
   "POST DOCUMENT to the shim on PORT and return the reply object.
 
 DOCUMENT is JSON text.  It is sent as UTF-8 bytes with the byte count in
 Content-Length, as a real client sends it, so a shim that counted characters
-would be caught by any request carrying a character outside ASCII."
+would be caught by any request carrying a character outside ASCII.
+
+DEADLINE, when given, is an absolute `float-time' to give up by, for a
+caller whose backend can legitimately take longer than
+`emacs-anki-connect-test--deadline' -- a real bridge subprocess starting
+Python and importing `anki', rather than a fake `emacs-anki--rpc' answering
+at once.  It defaults to `emacs-anki-connect-test--deadline' seconds from
+now, as before."
   (let* ((reply "")
          (body (encode-coding-string document 'utf-8 t))
          (proc (make-network-process
@@ -54,7 +80,7 @@ would be caught by any request carrying a character outside ASCII."
                 :host "127.0.0.1" :service port :family 'ipv4
                 :coding 'binary :noquery t
                 :filter (lambda (_proc chunk) (setq reply (concat reply chunk)))))
-         (deadline (+ (float-time) emacs-anki-connect-test--deadline))
+         (deadline (or deadline (+ (float-time) emacs-anki-connect-test--deadline)))
          (split nil) (declared nil))
     (unwind-protect
         (progn
@@ -118,6 +144,55 @@ assert what an unconfigured listener does with it."
           (should (eq (alist-get 'error reply) :null))
           (should (equal (mapcar #'car asked) '("deck_tree_flat"))))))))
 
+(ert-deftest emacs-anki-connect-test-bare-reply-for-version-two ()
+  "A request whose `version' is 2 gets the bare result, not the envelope.
+
+Yomitan sends `version:2' and treats any `error' member in the reply --
+even one holding `null' -- as a failure (see `ext/anki-connect.js's
+`_invoke'), so a reply that still wraps the result the way `version:6'
+does would look like a refusal to it."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (if (equal api "deck_tree_flat")
+                   '(((fullname . "Default")))
+                 (error "Unexpected API %s" api)))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"deckNames\",\"version\":2}")))
+        (should (equal reply ["Default"]))))))
+
+(ert-deftest emacs-anki-connect-test-bare-reply-when-version-omitted ()
+  "A request with no `version' member is treated as version four: bare."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) nil))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) (error "version must not reach a backend"))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"version\"}")))
+        (should (equal reply 6))))))
+
+(ert-deftest emacs-anki-connect-test-error-still-enveloped-for-version-two ()
+  "A refusal keeps the `{result, error}' shape even when `version' is 2.
+
+`format_exception_reply' never consults the version in real AnkiConnect --
+only a success reply's shape depends on it -- so this must still be an
+object with a `result' of `null' and an `error' string, not a bare string."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _) (push api asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"guiBrowse\",\"version\":2}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (string-search "guiBrowse" (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-find-notes-folds-cards-onto-notes ()
   "`findNotes' carries the query to the backend and answers note ids once."
   (let (queries)
@@ -145,9 +220,13 @@ assert what an unconfigured listener does with it."
     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
-               (lambda (_api &optional a &rest _)
-                 (setq args a)
-                 '((noteId . 1496198395707) (deckId . 1)))))
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  ((equal api "note_create")
+                   (setq args a)
+                   '((noteId . 1496198395707) (deckId . 1)))
+                  (t (error "Unexpected API %s" api))))))
       (emacs-anki-connect-test--with-shim
         (let ((reply (emacs-anki-connect-test--post
                       port (json-serialize
@@ -169,6 +248,37 @@ assert what an unconfigured listener does with it."
                          '(("Front" . "front content")
                            ("Back" . "back content"))))
           (should (equal (alist-get 'tags args) ["yomichan"])))))))
+
+(ert-deftest emacs-anki-connect-test-add-note-refuses-what-notes-can-add-refuses ()
+  "`addNote' checks `notes_can_add' first and never reaches `note_create'
+when it refuses, answering AnkiConnect's own error for the reason -- the
+same way upstream's own `createNote' raises before `collection.addNote'
+ever runs."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _)
+                 (push api asked)
+                 (if (equal api "notes_can_add")
+                     ;; `emacs-anki--rpc's replies decode JSON `false' as
+                     ;; plain nil (see `emacs-anki-connect--json-bool'),
+                     ;; not `:false', which is only the wire encoding.
+                     (list '((canAdd . nil)
+                             (error . "deck was not found: Ghost")))
+                   (error "note_create must not be reached: %s" api)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "addNote")
+                              (version . 6)
+                              (params
+                               . ((note . ((deckName . "Ghost")
+                                           (modelName . "Basic")
+                                           (fields . ((Front . "x"))))))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (equal (alist-get 'error reply) "deck was not found: Ghost"))
+          (should (equal asked '("notes_can_add"))))))))
 
 ;;; yomitan-actions
 
@@ -225,6 +335,104 @@ assert what an unconfigured listener does with it."
             (should (equal (alist-get 'tags row) ["animal"]))
             (should (equal (alist-get 'cards row) [9001]))))))))
 
+(ert-deftest emacs-anki-connect-test-notes-info-answers-empty-object-for-missing-note ()
+  "A note id the backend cannot find answers `{}' at its own position.
+
+`notes_info' now answers `{}' for a missing id rather than omitting the
+slot (see `scripts/emacs_anki_bridge.py's `notes_info'), so this must keep
+that placement -- a real row after it must not shift into its place."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (_api &rest _)
+               (list nil
+                     '((noteId . 501) (modelName . "Basic")
+                       (tags . ("animal")) (fields . ())
+                       (cards . (9001)))))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "notesInfo") (version . 6)
+                            (params . ((notes . [999 501]))))))))
+        (should (equal (aref (alist-get 'result reply) 0) '()))
+        (should (equal (alist-get 'noteId (aref (alist-get 'result reply) 1)) 501))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-answers-anki-connect-shape ()
+  "`cardsInfo' answers per-card details built from `browser_card'.
+
+The keys Yomitan's own normalizer reads (`ext/anki-connect.js's
+`_normalizeCardInfoArray') are `cardId' and `note' -- both required to be
+numbers, or the whole card is dropped as unrecognised -- plus the optional
+`flags' and `queue'."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (push (alist-get 'cardId a) asked)
+                 '((cardId . 101) (noteId . 202) (deck . "Default")
+                   (front . "<div>front</div>") (back . "<div>back</div>")
+                   (noteType . "Basic") (queue . 2) (flag . 1)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "cardsInfo") (version . 6)
+                              (params . ((cards . [101]))))))))
+          (should (equal (nreverse asked) '(101)))
+          (let ((row (aref (alist-get 'result reply) 0)))
+            (should (equal (alist-get 'cardId row) 101))
+            (should (equal (alist-get 'note row) 202))
+            (should (equal (alist-get 'deckName row) "Default"))
+            (should (equal (alist-get 'modelName row) "Basic"))
+            (should (equal (alist-get 'question row) "<div>front</div>"))
+            (should (equal (alist-get 'answer row) "<div>back</div>"))
+            (should (equal (alist-get 'queue row) 2))
+            (should (equal (alist-get 'flags row) 1))))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-answers-empty-object-for-missing-card ()
+  "A card id `browser_card' cannot find answers `{}', not a dropped slot.
+
+Matches AnkiConnect's own `cardsInfo', which appends `{}' on a
+`NotFoundError' so the reply's ids still line up positionally with the
+request's."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) (user-error "Card not found"))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "cardsInfo") (version . 6)
+                            (params . ((cards . [999]))))))))
+        (should (equal (aref (alist-get 'result reply) 0) '()))))))
+
+(ert-deftest emacs-anki-connect-test-multi-runs-each-action-and-shapes-its-reply ()
+  "`multi' answers one reply per action, each shaped by its own `version'.
+
+AnkiConnect's own `multi' maps its per-request handler over the list, so a
+sub-action missing a `version' defaults to four -- the bare result -- the
+same as a top-level request would; it is not the outer request's version
+that decides."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (if (equal api "deck_tree_flat")
+                   '(((fullname . "Default")))
+                 (error "Unexpected API %s" api)))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "multi") (version . 2)
+                            (params
+                             . ((actions
+                                 . [((action . "deckNames"))
+                                    ((action . "version") (version . 6))]))))))))
+        ;; The outer request's own version (2) makes this reply bare too.
+        (should (equal (aref reply 0) ["Default"]))
+        (should (equal (alist-get 'result (aref reply 1)) 6))
+        (should (eq (alist-get 'error (aref reply 1)) :null))))))
+
 (ert-deftest emacs-anki-connect-test-find-cards-does-not-fold-onto-notes ()
   "`findCards' answers card ids, not the notes they belong to."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
@@ -278,6 +486,37 @@ assert what an unconfigured listener does with it."
         ;; nil instead. See `emacs-anki-connect--json-bool'.
         (should (equal (alist-get 'result reply) [t nil]))))))
 
+(ert-deftest emacs-anki-connect-test-can-add-notes-with-empty-list-answers-empty-list ()
+  "`canAddNotes' with no notes answers `[]', not an error.
+
+AnkiConnect's own `canAddNotes' has no special case for an empty list --
+`for note in notes: ...' just answers `[]'."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) nil)))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "canAddNotes") (version . 6)
+                            (params . ((notes . []))))))))
+        (should (equal (alist-get 'result reply) []))))))
+
+(ert-deftest emacs-anki-connect-test-add-notes-with-empty-list-answers-empty-list ()
+  "`addNotes' with no notes answers `[]' without any backend write."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _) (push api asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "addNotes") (version . 6)
+                              (params . ((notes . []))))))))
+          (should (equal (alist-get 'result reply) []))
+          (should (equal asked '("notes_can_add"))))))))
+
 (ert-deftest emacs-anki-connect-test-can-add-notes-with-error-detail-passes-error-through ()
   "`canAddNotesWithErrorDetail' keeps the error string, unlike `canAddNotes'."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
@@ -317,6 +556,36 @@ assert what an unconfigured listener does with it."
           (should (equal (alist-get 'data args) "aGVsbG8="))
           (should (equal (alist-get 'encoding args) "base64")))))))
 
+(ert-deftest emacs-anki-connect-test-default-request-limit-fits-a-screenshot ()
+  "The default request-size limit is raised well past a base64 screenshot.
+
+A screenshot Yomitan attaches through `storeMediaFile' arrives as base64,
+which is a third again as large as the PNG bytes it encodes; the old 1 MiB
+default refused an ordinary one with 413 before this endpoint ever saw the
+action name.  32 MiB is generous headroom above what a screenshot or a
+short audio clip needs, while still being a bound rather than none."
+  (should (>= (default-value 'emacs-anki-connect-max-request-bytes)
+              (* 32 1024 1024))))
+
+(ert-deftest emacs-anki-connect-test-store-media-file-accepts-a-multi-megabyte-screenshot ()
+  "A base64 payload past the old 1 MiB cap is no longer refused with 413."
+  (let* ((raw (make-string (* 2 1024 1024) ?a))
+         (encoded (base64-encode-string raw t))
+         args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (setq args a) '((filename . "shot.png")))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            `((action . "storeMediaFile") (version . 6)
+                              (params . ((filename . "shot.png")
+                                         (data . ,encoded))))))))
+          (should (equal (alist-get 'result reply) "shot.png"))
+          (should (equal (alist-get 'data args) encoded)))))))
+
 (ert-deftest emacs-anki-connect-test-store-media-file-refuses-path-traversal-unasked ()
   "A `../'-escaping filename is refused before the backend is ever asked."
   (let (asked)
@@ -339,10 +608,16 @@ assert what an unconfigured listener does with it."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
              (lambda (&rest _) t))
             ((symbol-function 'emacs-anki--rpc)
-             (lambda (_api &optional _a &rest _)
-               '((count . 1) (failed . 1)
-                 (results . (((index . 0) (result . ((noteId . 42))))))
-                 (errors . (((index . 1) (error . "cannot create note because it is a duplicate"))))))))
+             (lambda (api &rest _)
+               (cond
+                ((equal api "notes_can_add")
+                 (list '((canAdd . t) (error . nil))
+                       '((canAdd . t) (error . nil))))
+                ((equal api "notes_create_batch")
+                 '((count . 1) (failed . 1)
+                   (results . (((index . 0) (result . ((noteId . 42))))))
+                   (errors . (((index . 1) (error . "cannot create note because it is a duplicate"))))))
+                (t (error "Unexpected API %s" api))))))
     (emacs-anki-connect-test--with-shim
       (let* ((document (json-serialize
                         `((action . "addNotes") (version . 6)
@@ -350,13 +625,59 @@ assert what an unconfigured listener does with it."
              (reply (emacs-anki-connect-test--post port document)))
         (should (equal (alist-get 'result reply) [42 :null]))))))
 
+(ert-deftest emacs-anki-connect-test-add-notes-skips-what-notes-can-add-refuses ()
+  "A note `notes_can_add' refuses never reaches `notes_create_batch';
+it answers null for that slot without a backend write, matching
+AnkiConnect's own `addNotes' catching every note's own `addNote' failure
+and answering null for it."
+  (let (batch-args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_can_add")
+                   (list '((canAdd . t) (error . nil))
+                         '((canAdd . nil) (error . "deck was not found: Ghost"))))
+                  ((equal api "notes_create_batch")
+                   (setq batch-args a)
+                   '((count . 1) (failed . 0)
+                     (results . (((index . 0) (result . ((noteId . 42))))))
+                     (errors . ())))
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((document (json-serialize
+                          `((action . "addNotes") (version . 6)
+                            (params . ,emacs-anki-connect-test--two-notes-params))))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (equal (alist-get 'result reply) [42 :null]))
+          ;; Only the surviving note was ever sent to be created.
+          (should (equal (length (alist-get 'notes batch-args)) 1)))))))
+
+(defconst emacs-anki-connect-test--update-note-fields-info
+  '((noteId . 501) (modelName . "Basic")
+    (tags . nil)
+    (fields . ((Front . ((value . "old front") (order . 0)))
+               (Back . ((value . "old back") (order . 1)))))
+    (cards . (9001)))
+  "A `notesInfo' row for note 501, whose only fields are Front and Back.
+
+Reused by the `updateNoteFields' tests below, which need to mock
+`notes_info' since `emacs-anki-connect--update-note-fields' now asks it
+for the note's real field names before sending anything to `note_update'.")
+
 (ert-deftest emacs-anki-connect-test-update-note-fields-maps-id-and-drops-tags ()
   "`updateNoteFields' maps `id' to `noteId' and never sends `tags'."
   (let (args)
     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
-               (lambda (_api &optional a &rest _) (setq args a) t)))
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_info")
+                   (list emacs-anki-connect-test--update-note-fields-info))
+                  ((equal api "note_update") (setq args a) t)
+                  (t (error "Unexpected API %s" api))))))
       (emacs-anki-connect-test--with-shim
         (let* ((note `((id . 501)
                        (fields . ((Front . "new front")))
@@ -370,6 +691,59 @@ assert what an unconfigured listener does with it."
           (should (equal (alist-get 'fields args) '(("Front" . "new front"))))
           (should-not (alist-get 'tags args)))))))
 
+(ert-deftest emacs-anki-connect-test-update-note-fields-skips-unknown-field-names ()
+  "A field name the note type does not have is dropped, not sent onward.
+
+AnkiConnect's own `updateNoteFields' checks `if name in ankiNote:' and
+skips a field absent from the note before writing anything, rather than
+letting the whole call fail the way `note_update's own `note[key] = ...'
+would for an unknown key -- see `_note_update' in
+`scripts/emacs_anki_bridge.py', unchanged here on purpose."
+  (let (args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_info")
+                   (list emacs-anki-connect-test--update-note-fields-info))
+                  ((equal api "note_update") (setq args a) t)
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((note `((id . 501)
+                       (fields . ((Front . "new front")
+                                  (Ghost . "should be dropped")))))
+               (document (json-serialize
+                         `((action . "updateNoteFields") (version . 6)
+                           (params . ((note . ,note))))))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (eq (alist-get 'result reply) :null))
+          (should (equal (alist-get 'fields args) '(("Front" . "new front")))))))))
+
+(ert-deftest emacs-anki-connect-test-update-note-fields-turns-null-into-empty-string ()
+  "A `null' field value is sent as `\"\"', never the four-letter text
+\"None\" `str()'-ing Python's `None' would answer -- see `_note_update'
+in `scripts/emacs_anki_bridge.py', unchanged here on purpose."
+  (let (args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_info")
+                   (list emacs-anki-connect-test--update-note-fields-info))
+                  ((equal api "note_update") (setq args a) t)
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((note `((id . 501) (fields . ((Front . nil)))))
+               (document (json-serialize
+                         `((action . "updateNoteFields") (version . 6)
+                           (params . ((note . ,note))))
+                         :null-object nil))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (eq (alist-get 'result reply) :null))
+          (should (equal (alist-get 'fields args) '(("Front" . "")))))))))
+
 (ert-deftest emacs-anki-connect-test-yomitan-actions-refused-without-backend-support ()
   "Every new action is refused, and never asked, when its RPC is unsupported."
   (dolist (case '(("modelNames" . "note_types_list")
@@ -380,7 +754,8 @@ assert what an unconfigured listener does with it."
                   ("storeMediaFile" . "media_write_file")
                   ("addNotes" . "notes_create_batch")
                   ("updateNoteFields" . "note_update")
-                  ("findCards" . "browser_search")))
+                  ("findCards" . "browser_search")
+                  ("cardsInfo" . "browser_card")))
     (let ((action (car case)) (api (cdr case)) asked)
       (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                  (lambda (candidate &rest _) (not (equal candidate api))))
@@ -439,10 +814,13 @@ one does, or this reentrancy never has a chance to happen."
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional _args &rest _)
-                 (when (equal api "note_create")
-                   (setq calls (1+ calls))
-                   (accept-process-output nil 0.2))
-                 '((noteId . 1) (deckId . 1)))))
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  (t
+                   (when (equal api "note_create")
+                     (setq calls (1+ calls))
+                     (accept-process-output nil 0.2))
+                   '((noteId . 1) (deckId . 1)))))))
       (emacs-anki-connect-test--with-shim
         (let* ((body (encode-coding-string
                      emacs-anki-connect-test--add-note-document 'utf-8 t))
@@ -531,15 +909,52 @@ the reply."
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
                (lambda (api &optional _args &rest _)
-                 (when (equal api "note_create")
-                   ;; Longer than the idle window on purpose.
-                   (accept-process-output nil 0.4))
-                 '((noteId . 7) (deckId . 1)))))
+                 (cond
+                  ((equal api "notes_can_add") (list '((canAdd . t) (error . nil))))
+                  (t
+                   (when (equal api "note_create")
+                     ;; Longer than the idle window on purpose.
+                     (accept-process-output nil 0.4))
+                   '((noteId . 7) (deckId . 1)))))))
       (emacs-anki-connect-test--with-shim
         (let ((reply (emacs-anki-connect-test--post
                       port emacs-anki-connect-test--add-note-document)))
           (should (equal (alist-get 'result reply) 7))
           (should (eq (alist-get 'error reply) :null)))))))
+
+;;; a-reply-that-cannot-be-encoded
+
+(ert-deftest emacs-anki-connect-test-a-reply-json-serialize-cannot-encode-still-answers ()
+  "A result `json-serialize' cannot encode still gets a valid JSON reply.
+
+`emacs-anki-connect--respond' used to call `json-serialize' outside any
+`condition-case': a value it cannot represent -- an IEEE infinity, used
+here because it is a value ordinary Lisp arithmetic can produce without
+any handler needing to construct one on purpose, standing in for
+whatever a handler or a backend reply this file did not anticipate
+might embed -- would signal past `--respond' entirely, dropping the
+connection with nothing sent rather than answering with a reply the
+caller could read.  The caller must see a network failure over one it
+can tell was this endpoint's own fault.
+
+`notesInfo' is the vehicle: its handler passes a row's member values
+through as given (`(alist-get \\='noteId row)'), so the poison value
+reaches the final payload without a type check inside the handler
+itself catching it first, the way every other action's own list/vector
+building would."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _)
+               (list `((noteId . ,(/ 1.0 0.0)) (modelName . "Basic")
+                       (tags . nil) (fields . nil) (cards . nil))))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "notesInfo") (version . 6)
+                            (params . ((notes . [501]))))))))
+        (should (eq (alist-get 'result reply) :null))
+        (should (stringp (alist-get 'error reply)))))))
 
 ;;; refuses-unknown-actions
 
@@ -617,6 +1032,77 @@ the reply."
                    :coding 'binary :noquery t))))
       (when proc (delete-process proc))
       (should-not proc))))
+
+;;; end-to-end-against-a-real-bridge
+
+(ert-deftest emacs-anki-connect-test-end-to-end-add-note-through-a-real-bridge ()
+  "The HTTP shim, a real Python bridge process, and a real collection.
+
+Every other test in this file fakes `emacs-anki--rpc' entirely, which can
+prove this shim maps an AnkiConnect request onto the right RPC call and
+shape, but not that the whole chain -- HTTP request in, `emacs-anki--rpc',
+the actual bridge subprocess, a real Anki collection, and back -- produces
+a note that is really there afterward (review finding M5). `addNote' is
+answered, and the id it answers is then read back through `notesInfo' on
+the same running endpoint, so this is not merely trusting whatever
+`addNote' claims.
+
+Skipped unless this machine has the bundled Anki install the repository
+ships under `refs/anki-linux' -- a worktree does not have it; run from
+the main checkout to exercise this test."
+  (let* ((anki-root "/home/gglee/emacs-anki/refs/anki-linux")
+         (python (expand-file-name "python/bin/python3" anki-root))
+         (packages (expand-file-name "app_packages" anki-root))
+         (bridge-script (expand-file-name "scripts/emacs_anki_bridge.py"
+                                          emacs-anki-connect-test--project-root)))
+    (unless (and (file-executable-p python)
+                (file-directory-p packages)
+                (file-exists-p bridge-script)
+                (require 'emacs-anki nil t))
+      (ert-skip "bundled Anki install under refs/anki-linux not found"))
+    (let* ((tmpdir (make-temp-file "emacs-anki-connect-e2e-" t))
+           (collection-path (expand-file-name "collection.anki2" tmpdir))
+           (process-environment
+            (cons (concat "PYTHONPATH=" packages) process-environment))
+           (emacs-anki-python-command python)
+           (emacs-anki-bridge-script bridge-script)
+           (emacs-anki-collection-path collection-path)
+           (emacs-anki-backend 'anki-native)
+           (emacs-anki-connect-port t)
+           (deadline (+ (float-time) 30.0)))
+      (unwind-protect
+          (progn
+            (emacs-anki-connect-start)
+            (let* ((port (cdr (emacs-anki-connect-address)))
+                   (note-id
+                    (let ((reply
+                           (emacs-anki-connect-test--post
+                            port
+                            (json-serialize
+                             '((action . "addNote") (version . 6)
+                               (params
+                                . ((note . ((deckName . "Default")
+                                            (modelName . "Basic")
+                                            (fields
+                                             . ((Front . "e2e front")
+                                                (Back . "e2e back")))))))))
+                            deadline)))
+                      (should (integerp (alist-get 'result reply)))
+                      (should (eq (alist-get 'error reply) :null))
+                      (alist-get 'result reply))))
+              (let* ((info-reply
+                      (emacs-anki-connect-test--post
+                       port
+                       (json-serialize
+                        `((action . "notesInfo") (version . 6)
+                          (params . ((notes . [,note-id])))))
+                       deadline))
+                     (row (aref (alist-get 'result info-reply) 0)))
+                (should (equal (alist-get 'noteId row) note-id))
+                (should (equal (alist-get 'modelName row) "Basic")))))
+        (emacs-anki-connect-stop)
+        (when (fboundp 'emacs-anki-stop) (emacs-anki-stop))
+        (delete-directory tmpdir t)))))
 
 (provide 'emacs-anki-connect-test)
 ;;; emacs-anki-connect-test.el ends here
