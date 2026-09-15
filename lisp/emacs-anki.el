@@ -5735,11 +5735,15 @@ Search runs asynchronously over known org files."
       (save-excursion
         (goto-char marker)
         (org-back-to-heading t)
-        (let ((start (point))
-              (end (save-excursion (org-end-of-subtree t t) (point))))
-          (delete-region start end)
-          (goto-char start)
+        ;; Insert before deleting.  The next note's index marker sits where
+        ;; this subtree ends; deleting first collapses it onto START, where
+        ;; the replacement then lands, and that note's card would overwrite
+        ;; this one.  Deleting the old text after the new keeps it at the end.
+        (let* ((start (point))
+               (end (save-excursion (org-end-of-subtree t t) (point)))
+               (length (length text)))
           (insert text)
+          (delete-region (+ start length) (+ end length))
           (set-marker marker start)
           marker)))))
 

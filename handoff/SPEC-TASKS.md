@@ -119,10 +119,11 @@ back to the parent so "built but unreachable" could be checked in one place.
   empty child ANKI_STYLE stays a locus, README names the note-type clash.
   29 tests, gate 878/0/0.
 - 🏗 **ORG-IMPORT-UPSERT-1** Pre-existing data loss found by the palace
-  re-review and reproduced: re-importing after one note changed replaces the
-  next note's subtree too (index markers are dragged to the replaced start),
-  so a note disappears and another is duplicated. Reproduces before palace
-  work (`df2c28a~1`).
+  re-review and reproduced: re-importing replaced a note, then the next note's
+  card overwrote it, because deleting the old subtree first dragged the next
+  note's index marker onto the replacement. Fixed by inserting before
+  deleting; regression test fails on the old code. Gate 879/0/0. Review
+  pending.
   Known gaps: deleting a locus heading leaves its note; org markup sent as text;
   names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
 - ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.
