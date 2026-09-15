@@ -6332,8 +6332,23 @@ a trailing count.  Returns nil for an empty REASONS."
                   (cond
                    (palace
                     (setq palaces (1+ palaces)))
+                   ;; The stored ANKI_IMPORT_HASH, when present, is already
+                   ;; in the same hash space NOTE-HASH is: it is written by
+                   ;; both sync (from the exact value it just pushed) and
+                   ;; import itself (below), so it always compares like for
+                   ;; like.  A note pushed before this property existed, or
+                   ;; in a style import does not stamp it for, has none;
+                   ;; the fallback then compares against
+                   ;; ANKI_CONTENT_HASH the way import always did before
+                   ;; this property existed -- an imperfect signal once
+                   ;; ANKI_CONTENT_HASH has ever been overwritten by a push
+                   ;; in the *other* hash space (CRITICAL-A), but not a new
+                   ;; regression for a note this change does not touch.
                    ((and existing-marker
-                           (equal (emacs-anki--org-entry-content-hash existing-marker) note-hash))
+                         (let ((import-hash (emacs-anki--org-entry-import-hash existing-marker)))
+                           (if import-hash
+                               (equal import-hash note-hash)
+                             (equal (emacs-anki--org-entry-content-hash existing-marker) note-hash))))
                       (setq skipped (1+ skipped)))
                    (t
                     (if existing-marker
@@ -6344,10 +6359,11 @@ a trailing count.  Returns nil for an empty REASONS."
                                         note-id (string-join foreign ", ")))
                           (when (emacs-anki--org-import-existing-heading-locally-edited-p
                                  existing-marker)
-                            (user-error "Note %s has local changes not pushed to Anki; import left it alone"
+                            (user-error "Note %s has local org changes since it was last synced; import left it alone.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
                                         note-id))
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
                           (emacs-anki--org-set-fingerprint-at-marker existing-marker)
+                          (emacs-anki--org-set-import-hash-at-marker existing-marker note-hash)
                           (setq updated (1+ updated)))
                       (with-current-buffer (marker-buffer marker)
                         (save-excursion
@@ -6402,6 +6418,8 @@ a trailing count.  Returns nil for an empty REASONS."
                               (org-back-to-heading t)
                               (org-entry-put (point) emacs-anki--org-fingerprint-property
                                              (emacs-anki--org-subtree-fingerprint))
+                              (when (and (stringp note-hash) (not (string-empty-p note-hash)))
+                                (org-entry-put (point) emacs-anki--org-import-hash-property note-hash))
                               (when (and (numberp note-id) (> note-id 0))
                                 (puthash note-id (point-marker) existing-index)))))))
                       (setq imported (1+ imported))))))
@@ -7901,6 +7919,13 @@ STYLE must be one of:
                                                    "palace"))))
               :content-hash-current (emacs-anki--org-entry-content-hash (point))
               :content-hash-computed (emacs-anki--org-spec-content-hash spec)
+              ;; The hash a later import will read this note's fields back
+              ;; as, once pushed -- nil for a style import does not render
+              ;; (see `emacs-anki--org-spec-import-hash'); CRITICAL-A.
+              :import-hash-computed
+              (emacs-anki--org-spec-import-hash
+               spec (emacs-anki--org-import-style-from-choice
+                     (alist-get 'style spec nil nil #'equal)))
               ;; A deterministic snapshot of this heading's own raw org
               ;; text, for `emacs-anki--org-sync-entry-still-there-p' to
               ;; compare against later: unlike :content-hash-computed (an
@@ -7992,6 +8017,35 @@ STYLE must be one of:
              (not (string= current-hash computed-hash)))))
      entries)))
 
+(defun emacs-anki--org-sync-update-entry-owns-marker-p (entry)
+  "Return non-nil when ENTRY's marker still sits on the heading that owns
+ENTRY's own :note-id.
+
+A chunk boundary lets the user edit or delete a tracked note's subtree
+between when ENTRY was collected and when this chunk's RPC result is
+applied.  Deleting it collapses its stale marker onto whatever heading
+follows -- often another tracked note -- and without this check its
+content hash, import hash, and fingerprint were then silently stamped
+onto that unrelated note under the wrong ANKI_NOTE_ID (CRITICAL-B,
+reviewer MS2, the update path's own version of the marker-collision bug
+`emacs-anki--org-import-existing-heading-owns-note-p' already guards on
+the import side).  Read without inheritance: an inherited value would
+also match a heading nested under some other note."
+  (let ((marker (plist-get entry :marker))
+        (note-id (plist-get entry :note-id)))
+    (and (markerp marker)
+         (marker-buffer marker)
+         (numberp note-id)
+         (with-current-buffer (marker-buffer marker)
+           (save-excursion
+             (save-restriction
+               (widen)
+               (goto-char marker)
+               (and (ignore-errors (org-back-to-heading t) t)
+                    (equal (emacs-anki--org-entry-note-id
+                            (org-entry-get (point) "ANKI_NOTE_ID"))
+                           note-id))))))))
+
 (defun emacs-anki--org-sync-apply-update-results (entries results)
   (let ((fallback-index 0))
     (dolist (item results)
@@ -8001,13 +8055,28 @@ STYLE must be one of:
                             (prog1 fallback-index
                               (setq fallback-index (1+ fallback-index)))))
              (entry (nth entry-index entries))
-             (content-hash (and entry (plist-get entry :content-hash-computed))))
-        (when (and entry content-hash)
+             (content-hash (and entry (plist-get entry :content-hash-computed)))
+             (import-hash (and entry (plist-get entry :import-hash-computed)))
+             (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
+        (when (and entry content-hash
+                   ;; Refuses to write anything when the marker no longer
+                   ;; owns this entry's note id (CRITICAL-B) -- the push
+                   ;; already happened and cannot be undone, but stamping
+                   ;; these properties on whatever heading a stale marker
+                   ;; now sits on would corrupt that unrelated note.
+                   (emacs-anki--org-sync-update-entry-owns-marker-p entry))
           (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash)
-          ;; Stamped after the content hash is in place, so a later import
-          ;; comparing against this fingerprint sees the org text exactly
-          ;; as sync left it (see `emacs-anki--org-subtree-fingerprint').
-          (emacs-anki--org-set-fingerprint-at-marker (plist-get entry :marker)))))))
+          (when import-hash
+            (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash))
+          ;; The fingerprint stamped is the one collected *before* the
+          ;; push ran, not one recomputed from the buffer now: on a
+          ;; chunked sync, the user can edit a later chunk's note while an
+          ;; earlier chunk's result is still being applied, and
+          ;; recomputing here would silently adopt that unpushed edit as
+          ;; the new baseline instead of leaving it detectable as a
+          ;; mismatch on the next check (CRITICAL-B, reviewer MS1).
+          (when fingerprint
+            (emacs-anki--org-set-raw-fingerprint-at-marker (plist-get entry :marker) fingerprint)))))))
 
 (defun emacs-anki--org-sync-apply-create-results (entries results)
   (let ((fallback-index 0))
@@ -8020,7 +8089,9 @@ STYLE must be one of:
              (entry (nth entry-index entries))
              (payload (or (alist-get 'result item nil nil #'equal) item))
              (note-id (alist-get 'noteId payload nil nil #'equal))
-             (content-hash (and entry (plist-get entry :content-hash-computed))))
+             (content-hash (and entry (plist-get entry :content-hash-computed)))
+             (import-hash (and entry (plist-get entry :import-hash-computed)))
+             (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
         (when entry
           (if (emacs-anki--org-sync-entry-still-there-p entry)
               (progn
@@ -8028,9 +8099,18 @@ STYLE must be one of:
                 (when content-hash
                   (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
                                                               content-hash))
+                (when import-hash
+                  (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash))
                 ;; Stamped after the note id and content hash are in
                 ;; place, for the same reason as the update path above.
-                (emacs-anki--org-set-fingerprint-at-marker (plist-get entry :marker)))
+                ;; `emacs-anki--org-sync-entry-still-there-p' already
+                ;; confirmed the buffer's current fingerprint equals the
+                ;; one collected, so stamping the collected value here
+                ;; (rather than recomputing) gives the identical result
+                ;; while sharing the same no-recompute primitive the
+                ;; update path needs for CRITICAL-B.
+                (when fingerprint
+                  (emacs-anki--org-set-raw-fingerprint-at-marker (plist-get entry :marker) fingerprint)))
             ;; The heading moved or went away while the sync ran, and its
             ;; marker now sits on another one.  Writing the id there would
             ;; replace that heading's own and cut it off from its note.

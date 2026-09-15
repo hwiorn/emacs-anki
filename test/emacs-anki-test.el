@@ -3663,6 +3663,271 @@ primitive is what makes that possible."
       (should-not (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
                           (emacs-anki--org-subtree-fingerprint))))))
 
+;;; ORG-IMPORT-UPSERT-1 round 5: scenario matrix against a fake Anki
+;;; backend, per docs/specs/2026-09-15-org-anki-sync-state-design.md.
+;;; A card id and a note id are the same integer throughout: the fake
+;;; backend has exactly one card per note.
+
+(defvar emacs-anki-test--matrix-anki nil
+  "note-id -> fields alist, standing in for Anki's own note storage.")
+(defvar emacs-anki-test--matrix-next-id 100)
+
+(defun emacs-anki-test--matrix-card-for (id)
+  `((noteId . ,id) (deck . "Default") (noteType . "Basic") (tags . nil)
+    (fields . ,(gethash id emacs-anki-test--matrix-anki))))
+
+(defun emacs-anki-test--matrix-rpc (api args &optional _timeout)
+  (pcase api
+    ("browser_card" (emacs-anki-test--matrix-card-for (alist-get 'cardId args)))
+    ("browser_search"
+     (let ((query (alist-get 'query args)))
+       (if (string-match "\\`nid:\\([0-9]+\\)\\'" query)
+           (let ((id (string-to-number (match-string 1 query))))
+             (if (gethash id emacs-anki-test--matrix-anki)
+                 `((rows . (((noteId . ,id) (cardId . ,id)))))
+               '((rows . nil))))
+         (error "Unexpected matrix browser_search query %s" query))))
+    ("notes_update_batch"
+     (let ((i -1) res)
+       (dolist (n (alist-get 'notes args))
+         (cl-incf i)
+         (puthash (alist-get 'noteId n) (alist-get 'fields n) emacs-anki-test--matrix-anki)
+         (push `((index . ,i)) res))
+       `((count . ,(1+ i)) (results . ,(nreverse res)))))
+    ("notes_create_batch"
+     (let ((i -1) res)
+       (dolist (n (alist-get 'notes args))
+         (cl-incf i)
+         (let ((id (cl-incf emacs-anki-test--matrix-next-id)))
+           (puthash id (alist-get 'fields n) emacs-anki-test--matrix-anki)
+           (push `((index . ,i) (result . ((noteId . ,id)))) res)))
+       `((count . ,(1+ i)) (results . ,(nreverse res)))))
+    (_ (error "Unexpected matrix rpc %s" api))))
+
+(defmacro emacs-anki-test--matrix-with-rpc (&rest body)
+  `(cl-letf (((symbol-function 'emacs-anki--rpc) #'emacs-anki-test--matrix-rpc)
+             ((symbol-function 'emacs-anki--org-ensure-context) #'ignore)
+             ((symbol-function 'emacs-anki--mark-dirty) #'ignore))
+     ,@body))
+
+(defun emacs-anki-test--matrix-sync ()
+  (emacs-anki-test--matrix-with-rpc
+   (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))))
+
+(defun emacs-anki-test--matrix-import (ids &optional style)
+  "Import IDS (note ids, doubling as this fake backend's card ids) into
+the current buffer as one synchronous chunk; returns the finished job
+plist (:imported :updated :skipped :failed ...)."
+  (let (result)
+    (setq emacs-anki--org-import-job
+          (list :pending-card-ids ids :style (or style 'field-headings)
+                :target-marker (copy-marker (point-max) t)
+                :imported 0 :updated 0 :skipped 0 :failed 0
+                :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))))
+    (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
+              ((symbol-function 'message) #'ignore)
+              ((symbol-function 'emacs-anki--org-import-finish)
+               (lambda () (setq result emacs-anki--org-import-job))))
+      (let ((emacs-anki-org-import-chunk-size (max 1 (length ids))))
+        (emacs-anki-test--matrix-with-rpc (emacs-anki--org-import-process-next))))
+    result))
+
+(defmacro emacs-anki-test--matrix-scenario (&rest body)
+  "Run BODY in a fresh temp org buffer with a fresh fake Anki backend."
+  `(with-temp-buffer
+     (org-mode)
+     (let ((emacs-anki-test--matrix-anki (make-hash-table))
+           (emacs-anki-test--matrix-next-id 100))
+       ,@body)))
+
+(defconst emacs-anki-test--matrix-org-markup-samples
+  '(("bold" . "Some *bold* text")
+    ("link" . "See [[https://example.org][a link]]")
+    ("src" . "#+begin_src python\nprint(1)\n#+end_src")
+    ("table" . "| a | b |\n|---+---|\n| 1 | 2 |")
+    ("list" . "- one\n- two")
+    ("comment-and-math" . "# a private comment\n$x^2$ inline math"))
+  "org markup samples the round-5 review's LOOP scenario exercised
+(reviewer r5-loop.el): bold, a link, a source block, a table, a list, a
+comment, and inline math.")
+
+(ert-deftest emacs-anki-org-sync-state-matrix-1-anki-unchanged-skips-every-cycle-and-preserves-markup ()
+  "Scenario 1 (CRITICAL-A): org authored -> sync -> Anki unchanged ->
+import -> sync, repeated three times.  Each cycle must skip (no re-push,
+no rewritten text) and the user's original org markup must survive
+verbatim -- the whole reason the round 4 -> round 5 regression this
+scenario reproduces (reviewer LOOP) went unnoticed for as long as it did
+is that no single cycle ever discarded content; it only slowly rewrote
+the org source into Anki's own lossy re-export of it."
+  (dolist (sample emacs-anki-test--matrix-org-markup-samples)
+    (emacs-anki-test--matrix-scenario
+     (insert (format "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\n%s\n"
+                      (cdr sample)))
+     (let ((sync1 (emacs-anki-test--matrix-sync)))
+       (should (= 1 (plist-get sync1 :created))))
+     (let ((note-id (car (hash-table-keys emacs-anki-test--matrix-anki))))
+       (dotimes (_ 3)
+         (let ((import-result (emacs-anki-test--matrix-import (list note-id))))
+           (should (= 0 (plist-get import-result :imported)))
+           (should (= 0 (plist-get import-result :updated)))
+           (should (= 1 (plist-get import-result :skipped))))
+         (should (string-search (cdr sample) (buffer-string)))
+         (let ((sync-result (emacs-anki-test--matrix-sync)))
+           (should (= 0 (plist-get sync-result :created)))
+           (should (= 0 (plist-get sync-result :updated)))
+           (should (= 1 (plist-get sync-result :skipped)))))))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-2-anki-changed-updates-on-import ()
+  "Scenario 2: org authored -> sync -> Anki changed -> import must update."
+  (emacs-anki-test--matrix-scenario
+   (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA\n")
+   (emacs-anki-test--matrix-sync)
+   (let ((note-id (car (hash-table-keys emacs-anki-test--matrix-anki))))
+     (puthash note-id '(("Front" . "Q") ("Back" . "A from phone")) emacs-anki-test--matrix-anki)
+     (let ((result (emacs-anki-test--matrix-import (list note-id))))
+       (should (= 1 (plist-get result :updated)))
+       (should (= 0 (plist-get result :skipped)))))
+   (should (string-search "A from phone" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-3-import-then-sync-then-anki-change-updates-on-reimport ()
+  "Scenario 3: import -> sync with no edit -> Anki changed -> a second
+import must update."
+  (emacs-anki-test--matrix-scenario
+   (puthash 1 '(("Front" . "Q") ("Back" . "A")) emacs-anki-test--matrix-anki)
+   (emacs-anki-test--matrix-import '(1))
+   ;; A freshly-imported note has no ANKI_CONTENT_HASH yet (import never
+   ;; writes that property -- see the design doc), so this first sync
+   ;; legitimately pushes once to establish it; that push is a no-op on
+   ;; Anki's own fields, not the "edit" this scenario is about.
+   (let ((sync-result (emacs-anki-test--matrix-sync)))
+     (should (= 0 (plist-get sync-result :created))))
+   (puthash 1 '(("Front" . "Q") ("Back" . "A from phone")) emacs-anki-test--matrix-anki)
+   (let ((result (emacs-anki-test--matrix-import '(1))))
+     (should (= 1 (plist-get result :updated))))
+   (should (string-search "A from phone" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-4-mid-chunk-edit-is-not-absorbed-and-import-refuses ()
+  "Scenario 4 (CRITICAL-B, reviewer MS1): editing note2 between two sync
+chunks must not get silently adopted as the new fingerprint baseline -- a
+later Anki-side change on that same note must still leave import
+refusing to overwrite the unpushed edit."
+  (emacs-anki-test--matrix-scenario
+   (insert "* Q1\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ1\n** Back\nA1\n")
+   (insert "* Q2\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ2\n** Back\nA2\n")
+   (emacs-anki-test--matrix-sync)
+   (goto-char (point-min))
+   (while (re-search-forward "^A\\([12]\\)$" nil t) (replace-match "A\\1 v2"))
+   (let ((entries (emacs-anki-test--matrix-with-rpc (emacs-anki--org-collect-entries 'file))))
+     (emacs-anki-test--matrix-with-rpc (emacs-anki--org-sync-run-entries (list (car entries))))
+     (goto-char (point-min))
+     (re-search-forward "^A2 v2$")
+     (replace-match "A2 v2 PLUS UNPUSHED EDIT")
+     (emacs-anki-test--matrix-with-rpc (emacs-anki--org-sync-run-entries (cdr entries))))
+   (goto-char (point-min))
+   (search-forward "* Q2")
+   (org-back-to-heading t)
+   (let ((note-id2 (string-to-number (org-entry-get (point) "ANKI_NOTE_ID"))))
+     (puthash note-id2 '(("Front" . "Q2 phone") ("Back" . "A2 v2")) emacs-anki-test--matrix-anki)
+     (let ((result (emacs-anki-test--matrix-import (list note-id2))))
+       (should (= 0 (plist-get result :updated)))
+       (should (= 1 (plist-get result :failed)))))
+   (should (string-search "PLUS UNPUSHED EDIT" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-5-mid-chunk-delete-does-not-misstamp-the-next-note ()
+  "Scenario 5 (CRITICAL-B, reviewer MS2): deleting note1 between two sync
+chunks collapses its stale marker onto note2's heading; note2's own
+properties must not get overwritten with note1's."
+  (emacs-anki-test--matrix-scenario
+   (insert "* Q1\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ1\n** Back\nA1\n")
+   (insert "* Q2\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ2\n** Back\nA2\n")
+   (emacs-anki-test--matrix-sync)
+   (goto-char (point-min))
+   (while (re-search-forward "^A\\([12]\\)$" nil t) (replace-match "A\\1 v2"))
+   (let ((entries (emacs-anki-test--matrix-with-rpc (emacs-anki--org-collect-entries 'file))))
+     (goto-char (point-min))
+     (org-cut-subtree)
+     (re-search-forward "^A2 v2$")
+     (replace-match "A2 LOCAL EDIT")
+     (emacs-anki-test--matrix-with-rpc (emacs-anki--org-sync-run-entries (list (car entries)))))
+   (goto-char (point-min))
+   (org-back-to-heading t)
+   (let ((note-id2 (string-to-number (org-entry-get (point) "ANKI_NOTE_ID"))))
+     (puthash note-id2 '(("Front" . "Q2 phone") ("Back" . "A2")) emacs-anki-test--matrix-anki)
+     (let ((result (emacs-anki-test--matrix-import (list note-id2))))
+       (should (= 0 (plist-get result :updated)))))
+   (should (string-search "A2 LOCAL EDIT" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-9-both-push-modes-skip-when-anki-unchanged ()
+  "Scenario 9: CRITICAL-A's fix must hold for both raw and HTML push."
+  (dolist (html-push '(nil t))
+    (emacs-anki-test--matrix-scenario
+     (let ((emacs-anki-org-export-note-fields-on-push html-push))
+       (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA\n")
+       (emacs-anki-test--matrix-sync)
+       (let ((note-id (car (hash-table-keys emacs-anki-test--matrix-anki))))
+         (let ((result (emacs-anki-test--matrix-import (list note-id))))
+           (should (= 1 (plist-get result :skipped)))
+           (should (= 0 (plist-get result :updated)))))))))
+
+(ert-deftest emacs-anki-org-sync-update-path-stamps-the-fingerprint-collected-before-the-push ()
+  "N11/CRITICAL-B unit test: the update-apply path must stamp
+ANKI_ORG_FINGERPRINT, and must stamp the value collected before the RPC
+ran, not one recomputed from whatever the buffer looks like when results
+are applied."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:END:\n** Front\nQ\n** Back\nOld\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let* ((entry (emacs-anki--org-subtree-entry nil))
+           (collected-fingerprint (plist-get entry :org-fingerprint-computed)))
+      ;; Simulate a mid-chunk edit: the buffer changes after ENTRY was
+      ;; collected but before its result is applied.
+      (goto-char (point-min))
+      (search-forward "Old")
+      (replace-match "Old edited-after-collection")
+      (emacs-anki--org-sync-apply-update-results (list entry) '(((index . 0))))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") collected-fingerprint))
+      (should-not (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
+                          (emacs-anki--org-subtree-fingerprint))))))
+
+(ert-deftest emacs-anki-org-sync-update-path-refuses-to-stamp-a-marker-that-no-longer-owns-the-note ()
+  "CRITICAL-B unit test for `emacs-anki--org-sync-update-entry-owns-marker-p':
+a marker whose heading's own ANKI_NOTE_ID no longer matches the entry it
+was collected for (a chunk-boundary deletion collapsed it onto the next
+note) must not have anything stamped onto it."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:END:\n** Front\nQ1\n** Back\nA1\n")
+    (insert "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 2\n:END:\n** Front\nQ2\n** Back\nA2\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let ((entry (list :marker (progn (search-forward "* Two") (org-back-to-heading t) (point-marker))
+                        :note-id 1
+                        :content-hash-computed "unrelated-hash"
+                        :org-fingerprint-computed "unrelated-fingerprint")))
+      (emacs-anki--org-sync-apply-update-results (list entry) '(((index . 0))))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should-not (equal (org-entry-get (point) "ANKI_CONTENT_HASH") "unrelated-hash"))
+      (should-not (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "unrelated-fingerprint")))))
+
+(ert-deftest emacs-anki-org-import-updates-the-fingerprint-after-replacing-an-existing-note ()
+  "N16: re-importing an existing note must restamp its fingerprint to
+match the freshly written text, so a later local-edit check does not
+false-positive against the stale pre-reimport fingerprint."
+  (with-temp-buffer
+    (insert "* Top\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(10) (point-max) '((10 1 "Q" "A")))
+    (emacs-anki-test--org-import-run '(10) (point-max) '((10 1 "Q" "A changed")))
+    (goto-char (point-min))
+    (search-forward "* Q")
+    (org-back-to-heading t)
+    (should (string-search "A changed" (buffer-string)))
+    (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
+                    (emacs-anki--org-subtree-fingerprint)))))
+
 (ert-deftest emacs-anki-study-undo-marks-dirty ()
   (let ((emacs-anki--sync-dirty nil))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
