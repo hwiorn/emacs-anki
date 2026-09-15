@@ -205,6 +205,51 @@ that changes nothing (`:updated' nil) never reaches `models.save', so
       (should (equal (emacs-anki-elisp-db--col-json db "models") before))
       (should (= (emacs-anki-elisp-notetype-test--scm db) 555)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-refuses-a-schema-change-by-raw-field-name ()
+  "MAJOR-A (review round 3). Measured against the bridge's own
+`note_type_ensure': its schema-change detection is `field_name not in
+known_fields', where `field_name' is only `.strip()'d, not run through
+`NoteField::fix_name' -- so a spec field `Front:' is not the same raw string
+as the existing `Front' field, and the bridge treats it as a genuinely new
+field (silently adding it, a schema change the bridge does not guard
+against).  A fix that compared the *fixed* spec name (`Front:' fixed strips
+the colon to `Front') against the existing fixed names would wrongly find a
+match and let the change through unrefused."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT F9") (fields . ["Front" "Back"])) :now 1000)
+    (let ((before (emacs-anki-elisp-db--col-json db "models")))
+      (let ((err (should-error (emacs-anki-elisp-notetype-ensure
+                                db '((name . "NT F9") (fields . ["Front:" "Back"])) :now 2000)
+                               :type 'user-error)))
+        (should (string-search "Front:" (error-message-string err))))
+      (should (equal (emacs-anki-elisp-db--col-json db "models") before)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-refuses-a-schema-change-by-raw-template-name ()
+  "MAJOR-A (review round 3). Measured against the bridge's own
+`note_type_ensure': `template_by_name' is keyed by the raw, only-`.strip()'d
+template name -- so a spec template named `\"Card 1\"' (with literal quote
+characters) is not the same raw string as the existing `Card 1' template,
+and the bridge treats it as a new card (`Card 1+' once Anki uniquifies it),
+a schema change.  A fix that matched the *fixed* spec template name (quotes
+stripped, so `\"Card 1\"' fixes to `Card 1') against the existing template's
+name would wrongly find a match and silently overwrite its `qfmt' instead of
+refusing."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "NT A") (fields . ["Front" "Back"])
+          (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{Back}}"))]))
+     :now 1000)
+    (let ((before (emacs-anki-elisp-db--col-json db "models")))
+      (let ((err (should-error
+                  (emacs-anki-elisp-notetype-ensure
+                   db '((name . "NT A") (fields . ["Front" "Back"])
+                        (templates . [((name . "\"Card 1\"") (qfmt . "<i>{{Front}}</i>")
+                                       (afmt . "{{Back}}"))]))
+                   :now 2000)
+                  :type 'user-error)))
+        (should (string-search "Card 1" (error-message-string err))))
+      (should (equal (emacs-anki-elisp-db--col-json db "models") before)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-refuses-templates-anki-refuses ()
   (emacs-anki-elisp-notetype-test--with db
     (dolist (templates (list [((name . "Card 1") (qfmt . "no field") (afmt . "x"))]
