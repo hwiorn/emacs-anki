@@ -112,3 +112,35 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 # ~ quote-and-nfd-name-duplication  notetype-test
 #   a-quoted-name-reuses-where-the-bridge-duplicates; MINOR-3, not fixed --
 #   see the comment above `matches-a-name-ignoring-case'.
+#
+# MINOR-5 mutants judged equivalent (review round 2), no test added -- each
+# traced through the code rather than guessed at:
+#
+# - M04 "comment as text" (template.el `--tokens', a `<!--...-->' pushed as
+#   `(text . ...)' instead of `(comment . ...)'): `--parse-inner' handles
+#   `'text' and `'comment' identically (`((or 'text 'comment) (push token
+#   nodes))'), and neither `--empty-p' nor `--referenced' matches either
+#   tag -- a comment and ordinary text are indistinguishable to every
+#   consumer of a parsed template.  No input can tell them apart.
+# - N15 "u32 conditional" (template.el `--classify', `(< (string-bytes
+#   start) 2)' vs `(< (length start) 2)'): both branches this condition
+#   chooses between construct the identical `(list 'replacement-token
+#   start)' -- the branch only decides *whether* to skip the `#'/`/'/`^'
+#   prefix checks, and a `start' short enough to trigger either version of
+#   this condition (0 or 1 character) can never itself equal `#', `/' or
+#   `^' followed by more text, since those are one-byte, one-character
+#   prefixes.  No `start' value reaches a different branch under the two
+#   conditions, so no input can tell them apart either.
+# - N03 "field trim ascii" (notetype.el `--fix-field-name', its own first
+#   `emacs-anki-elisp-template-trim' vs a plain `string-trim'): true before
+#   MAJOR-2c fixed the field-dedup regression, no longer true after --
+#   `--parse-spec' now dedupes `raw-fields' with
+#   `--raw-field-name' (still the Unicode-aware trim) *before*
+#   `--fix-field-name' ever runs, and `--fix-field-name' trims a *second*
+#   time via `emacs-anki-elisp-template-trim' on `no-bad-chars' regardless
+#   of what its own first trim left behind, so the first trim's own
+#   Unicode-awareness is now redundant and unobservable through the public
+#   API.  `field-name-trims-unicode-whitespace' below still exercises
+#   Unicode trimming through the pipeline (at the `--raw-field-name'
+#   stage) and is kept for that documentation value, but it does not, and
+#   cannot, kill this specific mutant anymore.
