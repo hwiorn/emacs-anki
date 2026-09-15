@@ -1980,12 +1980,21 @@ class Bridge:
             raise ValueError(f"filename must not include path separators: {name}")
 
         data = args.get("data")
-        if data is None:
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # `if not (data or path or url): raise ...` treats an empty
+        # string the same as a missing field, not as zero bytes to write.
+        if not data:
             raise ValueError("data is required")
         encoding = str(args.get("encoding") or "utf8").strip().lower()
         if encoding in ("base64", "b64"):
             try:
-                payload = base64.b64decode(str(data), validate=True)
+                # No `validate=True`: upstream calls plain
+                # base64.b64decode(data), whose default (validate=False)
+                # discards a character outside the base64 alphabet --
+                # including a newline from output wrapped at a fixed
+                # width, a common encoder default -- rather than
+                # rejecting the whole payload for carrying one.
+                payload = base64.b64decode(str(data))
             except Exception as exc:
                 raise ValueError(f"data is not valid base64: {exc}") from exc
         elif encoding in ("utf8", "utf-8"):
@@ -1994,6 +2003,13 @@ class Bridge:
             raise ValueError(f"unsupported encoding: {encoding}")
 
         col = self._col_obj()
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # deleteExisting=True is the default, and it deletes any existing
+        # file under this name first so the new content reuses the same
+        # name -- without it, a name already in use gets Anki's own
+        # renamed variant on a content collision instead.
+        if args.get("deleteExisting", True):
+            col.media.trash_files([name])
         written_name = col.media.write_data(name, payload)
         return {"filename": str(written_name) if written_name else name}
 

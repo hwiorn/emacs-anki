@@ -2238,11 +2238,15 @@ class BridgeRealCollectionDuplicateCheckInteropTests(unittest.TestCase):
 class BridgeMediaWriteFileTests(unittest.TestCase):
     def _bridge_with_media(self):
         written = {}
+        trashed = []
 
         class _FakeMedia:
             def write_data(self, name, data):
                 written[name] = data
                 return name
+
+            def trash_files(self, fnames):
+                trashed.extend(fnames)
 
         class _FakeCol:
             def __init__(self):
@@ -2250,10 +2254,10 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
 
         bridge = Bridge.__new__(Bridge)
         bridge._col_obj = lambda: _FakeCol()
-        return bridge, written
+        return bridge, written, trashed
 
     def test_writes_base64_decoded_bytes(self):
-        bridge, written = self._bridge_with_media()
+        bridge, written, _trashed = self._bridge_with_media()
         encoded = base64.b64encode(b"\x89PNG\r\n").decode("ascii")
 
         result = bridge.media_write_file(
@@ -2264,7 +2268,7 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
         self.assertEqual(written["shot.png"], b"\x89PNG\r\n")
 
     def test_defaults_to_utf8_when_encoding_omitted(self):
-        bridge, written = self._bridge_with_media()
+        bridge, written, _trashed = self._bridge_with_media()
 
         result = bridge.media_write_file({"name": "note.svg", "data": "<svg/>"})
 
@@ -2278,6 +2282,9 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
                 # the name actually used, not the one it asked for.
                 return "shot-1.png"
 
+            def trash_files(self, fnames):
+                pass
+
         class _FakeCol:
             def __init__(self):
                 self.media = _RenamingMedia()
@@ -2289,16 +2296,57 @@ class BridgeMediaWriteFileTests(unittest.TestCase):
         self.assertEqual(result["filename"], "shot-1.png")
 
     def test_rejects_path_separator(self):
-        bridge, _written = self._bridge_with_media()
+        bridge, _written, _trashed = self._bridge_with_media()
         with self.assertRaisesRegex(ValueError, "path separators"):
             bridge.media_write_file({"name": "../evil.svg", "data": "x"})
 
     def test_rejects_invalid_base64(self):
-        bridge, _written = self._bridge_with_media()
+        bridge, _written, _trashed = self._bridge_with_media()
         with self.assertRaisesRegex(ValueError, "base64"):
             bridge.media_write_file(
                 {"name": "a.png", "data": "not base64!!", "encoding": "base64"}
             )
+
+    def test_accepts_base64_with_embedded_newlines(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile, which
+        # calls plain base64.b64decode(data) -- validate defaults to
+        # False, so a newline (from base64 output wrapped at a fixed
+        # width, a common encoder default) is discarded rather than
+        # rejected.
+        bridge, written, _trashed = self._bridge_with_media()
+        encoded = base64.b64encode(b"hello world").decode("ascii")
+        wrapped = "\n".join(encoded[i : i + 4] for i in range(0, len(encoded), 4))
+
+        result = bridge.media_write_file(
+            {"name": "a.bin", "data": wrapped, "encoding": "base64"}
+        )
+
+        self.assertEqual(result["filename"], "a.bin")
+        self.assertEqual(written["a.bin"], b"hello world")
+
+    def test_rejects_empty_data(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # `if not (data or path or url): raise Exception(...)` treats an
+        # empty string the same as a missing field.
+        bridge, _written, _trashed = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "data is required"):
+            bridge.media_write_file({"name": "a.svg", "data": ""})
+
+    def test_delete_existing_defaults_to_true(self):
+        # Ported from FooSoft/anki-connect@1f7fc80 storeMediaFile:
+        # deleteExisting=True is the default, and it deletes the old file
+        # under that name before writing so the new content reuses the
+        # same name instead of Anki renaming it on a content collision.
+        bridge, _written, trashed = self._bridge_with_media()
+        bridge.media_write_file({"name": "shot.png", "data": "x"})
+        self.assertEqual(trashed, ["shot.png"])
+
+    def test_delete_existing_false_skips_the_delete(self):
+        bridge, _written, trashed = self._bridge_with_media()
+        bridge.media_write_file(
+            {"name": "shot.png", "data": "x", "deleteExisting": False}
+        )
+        self.assertEqual(trashed, [])
 
     def test_dispatch_routes_media_write_file(self):
         bridge = Bridge.__new__(Bridge)
