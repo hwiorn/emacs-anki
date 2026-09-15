@@ -194,6 +194,21 @@ CASES = [
     "<img 'q' \"<img \"a>b\" src=c.png>",
     "<img \"a>b\" x> t <img 'c>d' data=f.png>",
     "<img \"a> <img src=q.png> b\" x>",
+    # Added after the sixth note-editing review: a stretch holding several
+    # quotes, where Anki tries the deepest quoted value first.
+    "<img \"x'>y\" data=a >' src=b>",
+    "<img 'x\">y' data=a >\" src=b>",
+    "<img \"a'>b\" src=c.png >' src=d.png>",
+    "<img 'p' \"x'>y\" data=a >' src=b>",
+    "<img \"x'>y\" data=a>' src=b>",
+    "<img\"'>\"src='src=e>",
+    "<img src=>a.png>",
+    "<img src=> data=b.png>",
+    "<img \"a>b\" src=>c src=d>",
+    # Fuzzed fields where a stretch read without a file is followed closely by
+    # one reached through a quoted value.
+    "<img\"''<imga<imgx>\n<audio<audioa>'>\"\"SRC=</script>'>\n''>b.pngsrc =\"<source</style>=b.png'",
+    "_src=''<img'>'\"'<br><script>&amp;''<imgx <object\nasrc =\"''\"\"'<é'>\"src =\"-src=<IMG<imgx<script>",
 ]
 
 

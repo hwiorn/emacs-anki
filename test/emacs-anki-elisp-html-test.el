@@ -148,6 +148,24 @@ square of the length shows as seconds."
       (should (equal (list (substring shape 0 12) (< (- (float-time) start) 0.5))
                      (list (substring shape 0 12) t))))))
 
+(ert-deftest emacs-anki-elisp-html-test-ordinary-tags-strip-in-linear-time ()
+  "Stripping time grows with the field, not its square, for ordinary tags.
+
+The sixth review measured `<p>t</p><img alt=x src=a.png>' repeated: 116KB in
+0.34s, 464KB in 5s, 928KB in 19.5s, because every tag start searched for a
+quote to the end of the field.  Anki's sort field of a large pasted note
+goes through this on every sync."
+  (let ((time (lambda (n)
+                (let ((text (apply #'concat (make-list n "<p>t</p><img alt=x src=a.png>")))
+                      (start (float-time)))
+                  (emacs-anki-elisp-html-to-sort-text text)
+                  (- (float-time) start)))))
+    (funcall time 1000)
+    (let ((small (funcall time 4000))
+          (large (funcall time 16000)))
+      (should (< large 1.0))
+      (should (< large (max 0.05 (* 8 small)))))))
+
 (ert-deftest emacs-anki-elisp-html-test-media-tags-match-ignoring-case-anywhere ()
   "An upper-case media tag is found whatever the caller's `case-fold-search'.
 

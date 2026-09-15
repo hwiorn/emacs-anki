@@ -252,49 +252,71 @@ space in `[^ >]' is ignored, so the class is really `[^>]' -- measured,
                                 (string-search ">" text stop))))
                       (and gt (cons (1+ gt) (substring text at stop))))))))))
 
-(defun emacs-anki-elisp-html--media-match (text name-end attribute)
-  "Return (END FILENAME RUNS) for the media tag whose name ends at NAME-END.
+(defun emacs-anki-elisp-html--mark-read (vector from to)
+  "Set VECTOR's elements from FROM through TO, clamped to its length, to t."
+  (let ((end (min to (1- (length vector)))))
+    (while (<= from end)
+      (aset vector from t)
+      (setq from (1+ from)))))
 
-FILENAME is nil when no reading of the tag gives a file, and RUNS are then,
-in order, the stretches as (START . END) its prefix can reach.  ATTRIBUTE is the
-search cache for `src=' and `data='.
+(defun emacs-anki-elisp-html--media-match (text name-end attribute failed)
+  "Return (END . FILENAME) for the media tag whose name ends at NAME-END, or nil.
 
-Anki's prefix `(?:[^>]|\"[^\"]+?\"|'[^']+?')+?' reaches, from any position it
-reaches, everything up to the next `>' character by character; and past it
-only from a quote whose closing quote comes after that `>', to just after
-the closing quote.  Its laziness tries the nearest ending first, so the
-file comes from the first `src=' or `data=' in the reachable stretches, in
-order, that has a value -- which is what sweeping them in order finds."
+ATTRIBUTE is the search cache for `src=' and `data='; FAILED is a bool-vector
+over TEXT's positions marking those the prefix has been read from without a
+file.  What a reading from a position finds depends on nothing but that
+position, so a mark made for one tag start holds for every later one, and no
+position is read twice.
+
+Anki's prefix `(?:[^>]|\"[^\"]+?\"|'[^']+?')+?' is matched by Rust in
+backtracking priority order, and this follows that order: from a position,
+the laziness tries the file attribute at it and at every position after it
+up to the next `>' -- each an ordinary character further -- before any
+quoted value, and it tries the quoted values of that stretch deepest first,
+following each to the end before the one before it."
   (let ((len (length text))
-        (pending (list name-end))
-        (covered name-end)
-        (runs nil)
-        (found nil))
-    (while (and pending (not found))
-      (let ((x (car pending)))
-        (setq pending (cdr pending))
-        (unless (< x covered)
-          (let* ((gt (string-search ">" text x))
-                 (end (or gt len))
-                 (q x))
-            (push (cons x end) runs)
-            (while (and q (setq q (string-match "[\"']" text q)) (< q end))
-              (let ((closing (string-search (string (aref text q)) text (1+ q))))
-                (when (and closing (> closing (1+ q)) (>= (1+ closing) end))
-                  (setq pending (sort (cons (1+ closing) pending) #'<))))
-              (setq q (1+ q)))
-            (let ((from (max x (1+ name-end))))
-              (while (and (not found) (< from end))
-                (let ((candidate (emacs-anki-elisp-html--next
-                                  attribute text emacs-anki-elisp-html--media-attribute from)))
-                  (if (and candidate (< (car candidate) end))
-                      (setq found (emacs-anki-elisp-html--media-value text (cdr candidate))
-                            from (1+ (car candidate)))
-                    (setq from end)))))
-            (setq covered (if gt (1+ gt) len))))))
-    (if found
-        (list (car found) (cdr found) nil)
-      (list nil nil (nreverse runs)))))
+        (stack nil)
+        (found nil)
+        (start name-end))
+    (unless (aref failed start)
+      (let ((pending (list start)))
+        (while (and pending (not found))
+          (let ((p (car pending)))
+            (setq pending (cdr pending))
+            (unless (aref failed p)
+              ;; A new stretch: try the attribute at each position of it.
+              (let* ((gt (or (string-search ">" text p) len))
+                     (from p) (quotes nil))
+                (while (and (not found) (< from gt))
+                  (let ((candidate (emacs-anki-elisp-html--next
+                                    attribute text emacs-anki-elisp-html--media-attribute from)))
+                    (if (and candidate (< (car candidate) gt))
+                        (setq found (emacs-anki-elisp-html--media-value text (cdr candidate))
+                              from (1+ (car candidate)))
+                      (setq from gt))))
+                (unless found
+                  (let ((q p))
+                    (while (and (setq q (string-match "[\"']" text q)) (< q gt))
+                      (push q quotes)
+                      (setq q (1+ q))))
+                  (push (list p gt quotes) stack))))
+            ;; Nothing left to try in the stretch on top: follow its deepest
+            ;; untried quoted value, or mark it read and go back out.
+            (while (and (not found) (not pending) stack)
+              (let* ((frame (car stack))
+                     (q (car (nth 2 frame))))
+                (if (null q)
+                    (progn
+                      (emacs-anki-elisp-html--mark-read failed (nth 0 frame) (nth 1 frame))
+                      (setq stack (cdr stack)))
+                  (setf (nth 2 frame) (cdr (nth 2 frame)))
+                  (let ((closing (string-search (string (aref text q)) text (1+ q))))
+                    ;; A value ending inside this stretch lands where the
+                    ;; ordinary reading already went.
+                    (when (and closing (> closing (1+ q)) (>= (1+ closing) (nth 1 frame))
+                               (< (1+ closing) len))
+                      (setq pending (list (1+ closing))))))))))))
+    found))
 
 (defun emacs-anki-elisp-html--media-to-filenames (text)
   "Return TEXT with every media tag replaced by its filename between spaces.
@@ -306,37 +328,26 @@ Anki's HTML_MEDIA_TAGS, in `(?xsi)' mode:
   \\b(?:src|data)\\b=
   (?:\"([^\"]+?)\"[^>]*>|'([^']+?)'[^>]*>|([^ >]+?)(?:\\x20[^>]*>|>))
 
-Rust finds its leftmost match in linear time; Emacs's matcher backtracks on
-it, exponentially at first and cubically after, so it is read here directly,
-one tag start after another -- see `emacs-anki-elisp-html--media-match'.  A
-start that lies in a stretch an earlier start reached and failed from can
-reach nothing that start did not, so it is passed over, which keeps a field
-of openings that never give a file to one reading.
+Rust finds its leftmost match without backtracking; Emacs's matcher
+backtracks on it, exponentially at first and cubically after, so it is read
+here directly, one tag start after another -- see
+`emacs-anki-elisp-html--media-match'.
 
 Must run with `case-fold-search' t and the word syntax Rust uses."
   (let ((attribute (vector nil))
-        (parts nil) (copied 0) (pos 0)
-        (failed nil))
+        (failed (make-bool-vector (1+ (length text)) nil))
+        (parts nil) (copied 0) (pos 0))
     (while (string-match emacs-anki-elisp-html--media-start text pos)
       (let* ((start (match-beginning 0))
-             (name-end (match-end 0))
-             (match (progn
-                      ;; The stretches are in order and starts only move on.
-                      (while (and failed (<= (cdar failed) start))
-                        (setq failed (cdr failed)))
-                      (and (string-search ">" text name-end)
-                           (not (and failed (<= (caar failed) start)))
-                           (emacs-anki-elisp-html--media-match text name-end attribute)))))
-        (cond
-         ((nth 1 match)
-          (push (substring text copied start) parts)
-          (push (concat " " (nth 1 match) " ") parts)
-          (setq copied (nth 0 match)
-                pos (nth 0 match)
-                failed nil))
-         (t
-          (when match (setq failed (nth 2 match)))
-          (setq pos (1+ start))))))
+             (match (emacs-anki-elisp-html--media-match
+                     text (match-end 0) attribute failed)))
+        (if match
+            (progn
+              (push (substring text copied start) parts)
+              (push (concat " " (cdr match) " ") parts)
+              (setq copied (car match)
+                    pos (car match)))
+          (setq pos (1+ start)))))
     (apply #'concat (nreverse (cons (substring text copied) parts)))))
 
 (defun emacs-anki-elisp-html-blank-p (field)

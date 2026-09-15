@@ -963,5 +963,60 @@
   "field": "<img \"a> <img src=q.png> b\" x>",
   "sfld": "  q.png  b\" x>",
   "csum": 1303498648
+ },
+ {
+  "field": "<img \"x'>y\" data=a >' src=b>",
+  "sfld": " b ",
+  "csum": 198809038
+ },
+ {
+  "field": "<img 'x\">y' data=a >\" src=b>",
+  "sfld": " b ",
+  "csum": 198809038
+ },
+ {
+  "field": "<img \"a'>b\" src=c.png >' src=d.png>",
+  "sfld": " d.png ",
+  "csum": 1020358907
+ },
+ {
+  "field": "<img 'p' \"x'>y\" data=a >' src=b>",
+  "sfld": " b ",
+  "csum": 198809038
+ },
+ {
+  "field": "<img \"x'>y\" data=a>' src=b>",
+  "sfld": " b ",
+  "csum": 198809038
+ },
+ {
+  "field": "<img\"'>\"src='src=e>",
+  "sfld": " e ",
+  "csum": 3163621255
+ },
+ {
+  "field": "<img src=>a.png>",
+  "sfld": "a.png>",
+  "csum": 4272829016
+ },
+ {
+  "field": "<img src=> data=b.png>",
+  "sfld": " data=b.png>",
+  "csum": 148193621
+ },
+ {
+  "field": "<img \"a>b\" src=>c src=d>",
+  "sfld": "b\" src=>c src=d>",
+  "csum": 1802362501
+ },
+ {
+  "field": "<img\"''<imga<imgx>\n<audio<audioa>'>\"\"SRC=</script>'>\n''>b.pngsrc =\"<source</style>=b.png'",
+  "sfld": " \n''>b.pngsrc =\"=b.png'",
+  "csum": 1519275896
+ },
+ {
+  "field": "_src=''<img'>'\"'<br><script>&amp;''<imgx <object\nasrc =\"''\"\"'<é'>\"src =\"-src=<IMG<imgx<script>",
+  "sfld": "_src='' <IMG<imgx<script ",
+  "csum": 1536133040
  }
 ]
