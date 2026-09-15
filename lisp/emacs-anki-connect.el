@@ -1405,10 +1405,22 @@ that never quite goes quiet, bounded by
     (emacs-anki-connect--reset-idle-timer client)))
 
 (defun emacs-anki-connect--sentinel (proc _event)
-  "Forget PROC once it is no longer live."
+  "Forget PROC once it is no longer live, dropping any queued entry too.
+
+`emacs-anki-connect--serve-one' already skips a dead PROC when its turn
+in `emacs-anki-connect--queue' comes, but until then its entry -- up to
+`emacs-anki-connect-max-request-bytes' of body -- stayed queued for as
+long as it took to drain everything ahead of it, holding that memory for
+a connection that will never be served (MINOR-1, round 4 review;
+reviewer's own queue.py measured RSS climbing from abandoned
+connections' queued bodies alone).  Removed here instead, the moment
+this connection is noticed dead, rather than waiting for its turn."
   (unless (process-live-p proc)
     (setq emacs-anki-connect--connections
-          (delq proc emacs-anki-connect--connections))))
+          (delq proc emacs-anki-connect--connections))
+    (setq emacs-anki-connect--queue
+          (seq-remove (lambda (entry) (eq (car entry) proc))
+                      emacs-anki-connect--queue))))
 
 (defun emacs-anki-connect--close (proc)
   "Close PROC, cancel its idle timer, forget its buffer, and forget it."

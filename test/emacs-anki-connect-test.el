@@ -1901,6 +1901,45 @@ entries whose connections are already gone and will never be served."
           (should (null emacs-anki-connect--serving)))
       (when (emacs-anki-connect-running-p) (emacs-anki-connect-stop)))))
 
+(ert-deftest emacs-anki-connect-test-sentinel-drops-a-dead-connections-queued-entry ()
+  "A connection that hangs up while still queued is dropped from the queue
+too, not just from `--connections', as soon as it is noticed dead.
+
+MINOR-1, round 4 review: a queued request's PROC dying before its turn
+was already skipped by `emacs-anki-connect--serve-one' -- see
+`emacs-anki-connect-test-serve-one-skips-a-dead-queued-process' -- but
+its entry, body and all, stayed in `emacs-anki-connect--queue' until
+every request queued ahead of it had been drained that far, holding up
+to `emacs-anki-connect-max-request-bytes' of memory for a connection
+already gone (reviewer's own queue.py: RSS climbing from 804 to
+2143 MiB, and the queue filling to its cap, from nothing but abandoned
+connections).  `emacs-anki-connect--sentinel' now removes the dead
+PROC's own entry from the queue the moment it notices the connection is
+no longer live, freeing that body right away instead of waiting for its
+turn."
+  (let* ((live (make-network-process
+                :name "emacs-anki-connect-test-sentinel-live"
+                :host "127.0.0.1" :service t :family 'ipv4
+                :coding 'binary :noquery t :server t))
+         (dead (make-network-process
+                :name "emacs-anki-connect-test-sentinel-dead"
+                :host "127.0.0.1" :service t :family 'ipv4
+                :coding 'binary :noquery t :server t)))
+    (unwind-protect
+        (progn
+          (delete-process dead)
+          (should-not (process-live-p dead))
+          (should (process-live-p live))
+          (let ((emacs-anki-connect--queue
+                 (list (list live "live body" nil)
+                       (list dead "dead body" nil)))
+                (emacs-anki-connect--connections (list live dead)))
+            (emacs-anki-connect--sentinel dead "connection broken by remote peer\n")
+            (should (equal emacs-anki-connect--queue
+                           (list (list live "live body" nil))))
+            (should (equal emacs-anki-connect--connections (list live)))))
+      (when (process-live-p live) (delete-process live)))))
+
 ;;; end-to-end-against-a-real-bridge
 
 (defun emacs-anki-connect-test--git-common-dir (root)
