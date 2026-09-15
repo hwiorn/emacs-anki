@@ -140,8 +140,37 @@ same raw string and both survive to be fixed and uniquified by Anki."
   (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
     (unless (string-empty-p stripped) stripped)))
 
-(defun emacs-anki-elisp-notetype--parse-spec (spec)
-  "Return SPEC read the way the bridge reads it, as a plist, or refuse."
+(defun emacs-anki-elisp-notetype--raw-templates (rows update-templates)
+  "Return ROWS collapsed by raw name, as the bridge's `template_by_name' does.
+
+Each row is an alist with `name', `qfmt' and `afmt'.  The bridge keys
+`template_by_name' by the raw, only-`.strip()'d template name; a second row
+with the same raw name is not appended as a new card -- it is found in that
+dict and, only when UPDATE-TEMPLATES is non-nil, overwrites the first row's
+`qfmt'/`afmt' in place (the same `elif update_templates:' branch an update
+to an existing note type's template takes).  With UPDATE-TEMPLATES nil the
+first occurrence's text survives untouched.  A row whose name strips to
+nothing is skipped, as the bridge's own `if not name: continue' skips it."
+  (let ((table (make-hash-table :test 'equal)) (order nil))
+    (dolist (row rows)
+      (let ((raw-name (emacs-anki-elisp-template-trim (format "%s" (or (alist-get 'name row) "")))))
+        (unless (string-empty-p raw-name)
+          (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
+                (afmt (format "%s" (or (alist-get 'afmt row) "")))
+                (existing (gethash raw-name table)))
+            (if existing
+                (when update-templates
+                  (setcar (cdr existing) qfmt)
+                  (setcar (cddr existing) afmt))
+              (let ((entry (list raw-name qfmt afmt)))
+                (puthash raw-name entry table)
+                (push entry order)))))))
+    (nreverse order)))
+
+(defun emacs-anki-elisp-notetype--parse-spec (spec update-templates)
+  "Return SPEC read the way the bridge reads it, as a plist, or refuse.
+UPDATE-TEMPLATES governs how a spec with two same-named templates collapses;
+see `emacs-anki-elisp-notetype--raw-templates'."
   (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
                 (or (alist-get 'name spec) (alist-get 'noteType spec)
                     (alist-get 'notetype spec))))
@@ -157,14 +186,13 @@ same raw string and both survive to be fixed and uniquified by Anki."
                                        (alist-get 'model_type spec))
                                       "")))))
          (templates (delq nil
-                          (mapcar (lambda (row)
+                          (mapcar (lambda (raw)
                                     (let ((tname (emacs-anki-elisp-notetype--fix-template-name
-                                                  (alist-get 'name row))))
+                                                  (nth 0 raw))))
                                       (when tname
-                                        (list :name tname
-                                              :qfmt (format "%s" (or (alist-get 'qfmt row) ""))
-                                              :afmt (format "%s" (or (alist-get 'afmt row) ""))))))
-                                  (append (alist-get 'templates spec) nil)))))
+                                        (list :name tname :qfmt (nth 1 raw) :afmt (nth 2 raw)))))
+                                  (emacs-anki-elisp-notetype--raw-templates
+                                   (append (alist-get 'templates spec) nil) update-templates)))))
     (unless fields
       (user-error "note type spec requires non-empty 'fields' list"))
     (list :name name
@@ -344,10 +372,10 @@ commentary.
 
 It writes the note type, the configuration and the collection's modification
 time separately, so the caller runs it inside one transaction."
-  (let* ((parsed (emacs-anki-elisp-notetype--parse-spec spec))
-         (now (or (plist-get options :now) (floor (float-time))))
-         (update-templates (if (plist-member options :update-templates)
+  (let* ((update-templates (if (plist-member options :update-templates)
                                (plist-get options :update-templates) t))
+         (parsed (emacs-anki-elisp-notetype--parse-spec spec update-templates))
+         (now (or (plist-get options :now) (floor (float-time))))
          (update-css (if (plist-member options :update-css)
                          (plist-get options :update-css) t))
          (models (emacs-anki-elisp-db--col-json db "models" 'array))

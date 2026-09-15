@@ -14,6 +14,7 @@ entity NativeNoteType matches-a-name-ignoring-case: the spec's name differs only
 entity NativeNoteType refuses-a-whitespace-only-name: the spec's name is nothing but whitespace → refused the same as an absent name, before any note type is looked up or created
 entity NativeNoteType trims-a-padded-name-before-matching: the spec's name has leading or trailing whitespace around an otherwise-matching name → the existing note type is found and used, not a second one created with the padding intact
 entity NativeNoteType does-not-collapse-a-raw-distinct-field-before-anki-fixes-it: the spec's fields list has two names that are different strings but fix to the same name once Anki removes punctuation or normalizes them (a colon variant, or an NFD/NFC spelling) → both reach Anki's own fixup and uniquify, so the second earns a `+' instead of being silently dropped
+entity NativeNoteType a-repeated-raw-template-name-collapses-to-one: the spec's templates list repeats the exact same raw name twice → it is not two cards, it is one, and the later occurrence's qfmt/afmt overwrite the earlier one's when updates are on, or are ignored when updates are off
 entity NativeNoteType drops-an-exact-duplicate-field-name: the spec's fields list repeats a name byte-for-byte → the repeat is dropped, as the bridge's own field loop drops it before Anki ever sees it, and only fieldCount reflects the distinct names
 entity NativeNoteType renames-on-a-case-only-match: the spec's name differs only in case from an existing note type → the stored note type's name becomes the spec's spelling, marked updated, unsent, curModel moved to it, without changing the schema
 entity NativeNoteType an-update-that-writes-something-moves-curmodel: note_type_ensure writes a change to a note type that is not the current one, with no schema change → curModel moves to it, the same as creating one does
@@ -85,3 +86,13 @@ entity NativeNoteType an-update-that-writes-nothing-leaves-curmodel: note_type_e
 #   dedup (a Python `set') runs on the raw, only-`.strip()'d name, before
 #   Anki's fixup; fixed by deduping `raw-fields' before
 #   `--fix-field-name' runs, not after.
+# ✓ a-repeated-raw-template-name-collapses-to-one  notetype-test
+#   a-repeated-template-name-collapses-to-one,
+#   a-repeated-template-name-keeps-the-first-when-updates-are-off; measured
+#   against the bridge's own note_type_ensure: `template_by_name' keys on
+#   the raw name, so a second row with the same raw name updates the first
+#   row in place (gated by `updateTemplates', the `elif update_templates:'
+#   branch) instead of being appended as a second card -- true for a brand
+#   new note type as much as an existing one, since the bridge runs one
+#   unified loop for both.  MINOR-1 in review round 2 (the native backend
+#   `+'-suffixed the second occurrence into a distinct "Card 1+" card).

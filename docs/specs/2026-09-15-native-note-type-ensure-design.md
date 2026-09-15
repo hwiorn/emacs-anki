@@ -113,6 +113,23 @@ pairs were wrongly collapsed to a single field.  `--parse-spec` now dedupes
 `--fix-field-name` ever runs, and only `--unique` (case-insensitive,
 `+`-suffixing) runs on the fixed names afterward.
 
+**A repeated raw template name is one card, not two.** The bridge's
+`template_by_name` dict is keyed by the raw, only-`.strip()`'d template
+name; the *first* row with a given raw name creates it, and every later row
+with that same raw name is found in the dict and, only when
+`updateTemplates` is true, overwrites its `qfmt`/`afmt` in place -- the
+identical `elif update_templates:` branch an update to an *existing* note
+type's template takes.  This is one unified loop in the bridge for both
+brand-new and existing note types, so a spec with two templates both named
+`"Card 1"` produces exactly one card even when creating the note type for
+the first time, with the last occurrence's text (or the first, with
+`updateTemplates: false`).  The native backend used to run each row
+through `--fix-template-name` independently and `+`-suffix the second into
+a distinct `"Card 1+"` card (MINOR-1, review round 2).
+`--raw-templates` now collapses rows by raw name -- gated by
+`update-templates`, threaded into `--parse-spec` -- before
+`--fix-template-name`/`--unique-templates` ever run.
+
 ## Out of scope
 
 Adding, removing, renaming or reordering fields and templates of an

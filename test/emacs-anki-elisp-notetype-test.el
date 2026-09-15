@@ -458,5 +458,42 @@ which is what earns the second one its `+' rather than being dropped."
       (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
                      (list "Front" "Back" (string ?C ?a ?f #xE9) (concat (string ?C ?a ?f #xE9) "+")))))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-repeated-template-name-collapses-to-one ()
+  "Measured against the bridge: its `template_by_name' dict maps the raw,
+only-`.strip()'d template name to the row it creates or finds -- so a
+second template in the spec with the exact same raw name is not appended
+as a new card, it *updates* the first one's qfmt/afmt in place (the same
+branch an update to an existing note type's template takes).  With
+`updateTemplates' at its default (true), the second occurrence's text
+wins."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT TDup2") (fields . ["Front" "Back"])
+                         (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{Back}}"))
+                                       ((name . "Card 1") (qfmt . "{{Back}}") (afmt . "{{Front}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT TDup2"))
+           (tmpl (car (alist-get 'tmpls model))))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (mapcar (lambda (tm) (alist-get 'name tm)) (alist-get 'tmpls model)) '("Card 1")))
+      (should (equal (alist-get 'qfmt tmpl) "{{Back}}"))
+      (should (equal (alist-get 'afmt tmpl) "{{Front}}")))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-repeated-template-name-keeps-the-first-when-updates-are-off ()
+  "The same collapse, but with `:update-templates nil': the bridge's
+`elif update_templates:' branch is what applies a later occurrence's text
+to the row a same-named earlier occurrence already created, so with
+updates off the *first* occurrence's text survives instead."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT TDup3") (fields . ["Front" "Back"])
+                         (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{Back}}"))
+                                       ((name . "Card 1") (qfmt . "{{Back}}") (afmt . "{{Front}}"))]))
+                    :update-templates nil))
+           (model (emacs-anki-elisp-notetype-test--model db "NT TDup3"))
+           (tmpl (car (alist-get 'tmpls model))))
+      (should (equal (plist-get answer :template-count) 1))
+      (should (equal (alist-get 'qfmt tmpl) "{{Front}}"))
+      (should (equal (alist-get 'afmt tmpl) "{{Back}}")))))
+
 (provide 'emacs-anki-elisp-notetype-test)
 ;;; emacs-anki-elisp-notetype-test.el ends here
