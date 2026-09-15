@@ -6892,6 +6892,31 @@ emphasis (no space after the opening `*') as HTML must render it as
       (let ((back (alist-get "Back" (alist-get 'fields (emacs-anki--org-subtree-note-spec)) nil nil #'equal)))
         (should (string-match-p "<b>bold</b>" back))))))
 
+(ert-deftest emacs-anki-org-import-html-to-org-src-block-with-language-class-is-not-corrupted ()
+  "M7 (round 6): the nested `string-match' extracting a `<pre><code
+class=\"language-...\">' block's language clobbers the global match
+data the surrounding loop's own `replace-match'/`match-beginning' calls
+depend on, since Emacs match data is a single global slot shared by
+every `string-match' call regardless of which string it searched.  The
+loop's own replacement then lands at whatever offset the INNER
+`class=...' search on the short ATTRS string happened to leave behind,
+applied to the much longer whole TEXT -- producing corrupted, garbled
+output instead of a clean `#+begin_src' block.  This checks the full,
+exact conversion, not just that the desired substrings appear somewhere
+in it (the pre-fix garbled output still happened to contain both
+`#+begin_src python' and `print(\"hi\")' as substrings, which is why the
+existing preserves-code-and-media-links test did not catch this)."
+  (should (equal (emacs-anki--org-import-html-to-org
+                   "<pre><code class=\"language-python\">print(&quot;hi&quot;)</code></pre>")
+                  "#+begin_src python\nprint(\"hi\")\n#+end_src")))
+
+(ert-deftest emacs-anki-org-import-html-to-org-two-src-blocks-with-language-classes ()
+  "M7 follow-on: two consecutive language-tagged blocks must both survive,
+each converted independently and nothing from the buffer in between lost."
+  (should (equal (emacs-anki--org-import-html-to-org
+                   "<pre><code class=\"language-python\">one</code></pre>\ntext between\n<pre><code class=\"language-js\">two</code></pre>")
+                  "#+begin_src python\none\n#+end_src\ntext between\n#+begin_src js\ntwo\n#+end_src")))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

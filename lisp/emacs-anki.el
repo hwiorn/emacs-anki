@@ -5665,7 +5665,22 @@ hiding it from a later local-edit check instead of leaving it detectable
             "<pre[^>]*>\\s-*<code\\([^>]*\\)>\\(\\(?:.\\|\n\\)*?\\)</code>\\s-*</pre>"
             text
             start)
-      (let* ((attrs (or (match-string 1 text) ""))
+      ;; Captured as plain integers, immediately: `match-string' calls
+      ;; below only need the match data this string-match just set, but
+      ;; computing LANG and CODE runs another `string-match' (on ATTRS)
+      ;; and `replace-regexp-in-string' calls (inside
+      ;; `emacs-anki--html-unescape-basic') of their own, which -- Emacs
+      ;; match data is a single global slot, not scoped per string --
+      ;; overwrite this one.  `replace-match'/`match-beginning' relying
+      ;; on it still being THIS match's data by the time they ran below
+      ;; used whatever the last nested call happened to leave behind
+      ;; instead, splicing the replacement in at the wrong offset and
+      ;; corrupting TEXT (M7, round 6); with two blocks in the same
+      ;; call, the corrupted START this loop then continued from could
+      ;; make it never advance past the first one, looping forever.
+      (let* ((match-start (match-beginning 0))
+             (match-end (match-end 0))
+             (attrs (or (match-string 1 text) ""))
              (raw-code (or (match-string 2 text) ""))
              (lang (if (string-match "class=[\"'][^\"']*\\(?:language-\\|lang-\\)\\([[:alnum:]_+-]+\\)" attrs)
                        (match-string 1 attrs)
@@ -5676,8 +5691,8 @@ hiding it from a later local-edit check instead of leaving it detectable
                               (format "#+begin_example\n%s\n#+end_example" code)
                             (format "#+begin_src %s\n%s\n#+end_src" lang code))))
         (push (cons token replacement) code-blocks)
-        (setq text (replace-match token t t text)
-              start (+ (match-beginning 0) (length token)))))
+        (setq text (concat (substring text 0 match-start) token (substring text match-end))
+              start (+ match-start (length token)))))
     (setq start 0)
     (while (string-match "\\[sound:\\([^]]+\\)\\]" text start)
       (let* ((filename (emacs-anki--org-import-media-filename (match-string 1 text)))
