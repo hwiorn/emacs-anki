@@ -87,7 +87,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   reachability test names the five commands and the two study-path functions.
   **Not wired:** `emacs-anki-palace-note-type-spec` has no caller — there is
   no path to create a palace.
-- ⚠️ **ABSORB-REVIEW** Three-lens review returned **REQUEST CHANGES** from all
+- 🏗 **ABSORB-REVIEW** Three-lens review returned **REQUEST CHANGES** from all
   three. RM reproduced a web page writing a note into the collection through
   the AnkiConnect endpoint. EM reproduced an answered cloze deletion outside
   the render window never being drawn, found the reveal rule implemented
