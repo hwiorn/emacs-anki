@@ -60,7 +60,20 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   upload — found while fixing); `c10a1aa` tags within one call; `bafec63`
   card placement and no-op edits. Known gaps in the editing allium. Full
   gate after all of it, with interop, live sync and tesseract forced:
-  955 tests, 0 unexpected, 0 skipped. Awaiting round four.
+  955 tests, 0 unexpected, 0 skipped. Round four returned REQUEST CHANGES.
+- 🏗 **NOTE-EDIT-1-REREVIEW-4** Round four (2026-09-15) REQUEST CHANGES —
+  C1 exponential media regex, M1 edit last deck from model `did`, M2 add not
+  remembering lastDeck/lastNotetype/curModel, M3 control characters, M4 deck
+  names, nine minors. All fixed, each measured against Anki 26.08.1 or read
+  from rslib source, TDD with mutations: `074c363` (C1), `5fb6e68` (M3),
+  `afc4c71` (M1, M2, curModel), `fb9e582` (M4, missing deck id), `13da318`
+  (notetype name case, empty-first-field duplicate), `15655d4` (nested
+  unclosed cloze; corpus 26→34), `e2fe67e` (tags compared as given, one grave
+  per row), `2f4fa4a` (card editor/browser read fields as bytes), `07ef053`
+  (collapsed and filtered-sibling pins). Kept on purpose, in the allium: a note
+  with fewer fields than its notetype is padded (bridge raises); a re-removed
+  id's grave is reset to unsent (Anki keeps the old usn). Full gate forced:
+  1026 tests, 0 unexpected, 0 skipped. Awaiting round five.
 
 ## Slice: Absorbing four addon capabilities (2026-09-14)
 
@@ -171,8 +184,10 @@ back to the parent so "built but unreachable" could be checked in one place.
 - 🏗 **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
   word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
   (every mask zero-size), merge ignores distance, overlaps dropped instead of
-  merged, overwrite confirmed before OCR, pipeline wiring untested. Fixes in
-  progress in a worktree.
+  merged, overwrite confirmed before OCR, pipeline wiring untested. Fixed in
+  `5c5ba8a` (merged `98117d6`): OCR text to `:ocr-text`, labels escaped, JPEG
+  SOF size, distance-bounded merge, overlap union, OCR before confirm; 27
+  mutations caught. Awaiting re-review.
   Local tesseract bbox masking implemented; **not done**
   until reviewed. `lisp/emacs-anki-io-ocr.el`: tsv parse, confidence/height/
   leader-line filters, page/block/par/line grouping, continuation-line
