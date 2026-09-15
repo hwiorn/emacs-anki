@@ -225,10 +225,7 @@ see `emacs-anki-elisp-notetype--raw-templates'.
 writes; `:raw-fields' (a list of (RAW . FIXED) conses) and each template
 plist's `:raw-name' carry the raw, only-`.strip()'d names the bridge itself
 compares an update against -- see `emacs-anki-elisp-notetype--update'."
-  (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
-                (emacs-anki-elisp-notetype--py-or
-                 (alist-get 'name spec) (alist-get 'noteType spec)
-                 (alist-get 'notetype spec))))
+  (let* ((name (emacs-anki-elisp-notetype-name spec))
          ;; The bridge refuses unless `isinstance(raw_fields, list)' -- a
          ;; JSON string such as `"Front"' is not a list there, and must not
          ;; be one here either: `append' also accepts a string as a
@@ -475,15 +472,29 @@ time separately, so the caller runs it inside one transaction."
             :template-count (length (alist-get 'tmpls final))
             :id (alist-get 'id final)))))
 
-(defun emacs-anki-elisp-notetype-name (raw)
-  "Return RAW as `emacs-anki-elisp-notetype-ensure' would name that note type.
+(defun emacs-anki-elisp-notetype-name (spec)
+  "Return the name SPEC's own `name'/`noteType'/`notetype' key resolves to.
 
-A pure function of RAW alone -- the same fixing `--parse-spec' applies to a
-spec's own `name'/`noteType'/`notetype' before `ensure' ever looks the note
-type up -- so a caller who has not called `ensure' yet can still predict the
-name it will answer.  Signals the same refusal an empty or quote-only RAW
-gets from `ensure' itself."
-  (emacs-anki-elisp-notetype--fix-notetype-name raw))
+Reads them the way the bridge's own `note_type_ensure' does --
+`spec.get(\"name\") or spec.get(\"noteType\") or spec.get(\"notetype\") or
+\"\"' -- Python `or', so an explicit `name: \"\"', `name: false' or `name:
+0' is exactly as falsy as an absent `name' and falls through to
+`noteType'/`notetype'; see `emacs-anki-elisp-notetype--py-or'.  The result
+is then fixed the way `emacs-anki-elisp-notetype-ensure' fixes it -- NFCed
+and quote-stripped -- before the note type is ever looked up or created, so
+a caller who has not called `ensure' yet can still predict the name it will
+answer.  Signals the same refusal an empty or quote-only name gets from
+`ensure' itself.
+
+This is the *fixed* name, not what the bridge's own `note_create' falls
+back to when no explicit notetype is named -- that is `ensured.get(\"name\")',
+only Python-`.strip()'d, never NFCed or quote-stripped; see
+`emacs-anki-elisp--note-create' in emacs-anki-elisp.el for why a quoted or
+NFD spec name is a measured, accepted divergence there, not a bug this
+function should reproduce."
+  (emacs-anki-elisp-notetype--fix-notetype-name
+   (emacs-anki-elisp-notetype--py-or
+    (alist-get 'name spec) (alist-get 'noteType spec) (alist-get 'notetype spec))))
 
 (provide 'emacs-anki-elisp-notetype)
 ;;; emacs-anki-elisp-notetype.el ends here

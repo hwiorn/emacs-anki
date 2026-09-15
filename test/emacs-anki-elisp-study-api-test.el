@@ -440,6 +440,38 @@ current."
                          '(fields . (("Front" . "x") ("Back" . "y")))))))
       (should (equal (alist-get 'noteType answer) "NT A")))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-note-create-name-fallback-is-python-falsy-aware ()
+  "MAJOR-1 (review round 4). The bridge's own `note_type_ensure' resolves a
+spec's name as `spec.get(\"name\") or spec.get(\"noteType\") or
+spec.get(\"notetype\") or \"\"' -- Python `or', so an explicit `name: \"\"',
+`name: false' or `name: 0' is exactly as falsy as an absent `name' and falls
+through to `noteType'/`notetype'.  `note_create's own implicit-name fallback
+must read a spec the same way: a fix that used plain Lisp `or' would treat
+`name: \"\"' as already truthy and refuse with \"requires non-empty 'name'\"
+instead of falling through to `noteType'."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((empty (emacs-anki-elisp-dispatch
+                  "note_create"
+                  (list '(deck . "Default")
+                        (cons 'noteTypeSpec '((name . "") (noteType . "NT NCF")
+                                              (fields . ["Front" "Back"])))
+                        '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType empty) "NT NCF")))
+    (let ((falsey (emacs-anki-elisp-dispatch
+                   "note_create"
+                   (list '(deck . "Default")
+                         (cons 'noteTypeSpec `((name . ,:json-false) (noteType . "NT NCF2")
+                                               (fields . ["Front" "Back"])))
+                         '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType falsey) "NT NCF2")))
+    (let ((zero (emacs-anki-elisp-dispatch
+                 "note_create"
+                 (list '(deck . "Default")
+                       (cons 'noteTypeSpec '((name . 0) (notetype . "NT NCF3")
+                                             (fields . ["Front" "Back"])))
+                       '(fields . (("Front" . "a") ("Back" . "b")))))))
+      (should (equal (alist-get 'noteType zero) "NT NCF3")))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-note-create-through-a-spec-moves-curmodel ()
   "MINOR-6 (review round 3). `note_create's implicit note type is made
 through the very same `emacs-anki-elisp-notetype-ensure' that any other

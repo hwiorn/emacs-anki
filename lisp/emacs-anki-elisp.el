@@ -722,20 +722,21 @@ note type spec under `spec', `noteTypeSpec', `notetypeSpec' or
 `note_type_spec' -- the same keys `_note_type_spec_from_args' reads in the
 bridge -- which creates that note type first when the collection lacks it,
 in the same transaction as the note.  When no explicit notetype name is
-given, the spec's own name is used -- but the *fixed* name
-`emacs-anki-elisp-notetype-ensure' will actually store it under
-(`emacs-anki-elisp-notetype-name' on the spec's `name', `noteType' or
-`notetype' key), matching the bridge's own `ensured.get(\"name\")' fallback,
-not the spec's raw, as-given name.  Answers `noteId', `deckId', `noteType',
-`cardIds' and `cardsCreated', plus `duplicate' -- Anki reports a duplicate
-first field without refusing it."
+given, the spec's own `name'/`noteType'/`notetype' key resolves the way
+`emacs-anki-elisp-notetype-name' resolves it (Python-`or' falsy-aware, then
+NFCed and quote-stripped) -- deliberately *not* the bridge's own
+`ensured.get(\"name\")' fallback, which is only Python-`.strip()'d: for an
+ordinary name the two agree, but for a quoted or NFD spec name the bridge's
+raw fallback fails to find the note type Anki actually fixed the name to
+on creation, while this backend's fixed fallback finds it.  Measured,
+accepted divergence -- see `emacs-anki-elisp-notetype-name'.  Answers
+`noteId', `deckId', `noteType', `cardIds' and `cardsCreated', plus
+`duplicate' -- Anki reports a duplicate first field without refusing it."
   (let* ((spec (or (alist-get 'spec args) (alist-get 'noteTypeSpec args)
                    (alist-get 'notetypeSpec args) (alist-get 'note_type_spec args)))
          (name (or (alist-get 'noteType args) (alist-get 'notetype args)
                    (alist-get 'model args)
-                   (and spec (emacs-anki-elisp-notetype-name
-                              (or (alist-get 'name spec) (alist-get 'noteType spec)
-                                  (alist-get 'notetype spec))))))
+                   (and spec (emacs-anki-elisp-notetype-name spec))))
          (made (emacs-anki-elisp-note-create
                 (emacs-anki-elisp--db)
                 :deck-id (alist-get 'deckId args)
