@@ -393,5 +393,70 @@ Anki and earns the `+'."
         (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
                        '("Front" "Back")))))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-whitespace-only-name-is-refused ()
+  "Measured against the bridge: `note_type_name = str(...).strip()' happens
+before the bridge ever checks for a note type, so a name that is nothing
+but whitespace refuses with the same message an absent name gets, rather
+than creating a note type named by its raw spaces."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((err (should-error (emacs-anki-elisp-notetype-ensure
+                              db '((name . "   ") (fields . ["Front" "Back"])))
+                             :type 'user-error)))
+      (should (string-search "non-empty" (error-message-string err))))
+    (should-not (emacs-anki-elisp-notetype-test--model db "   "))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-padded-name-is-trimmed-and-reuses ()
+  "Measured against the bridge: its own `.strip()' on the name happens before
+`models.by_name' is even called, so leading/trailing whitespace around an
+otherwise-matching name finds and updates the existing note type instead of
+creating a second one padded with spaces."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db '((name . "NT WS") (fields . ["Front" "Back"])))
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . " NT WS ") (fields . ["Front" "Back"]) (css . ".ws {}")))))
+      (should-not (plist-get answer :created))
+      (should (equal (plist-get answer :name) "NT WS")))
+    (should-not (emacs-anki-elisp-notetype-test--model db " NT WS "))
+    (should (equal (alist-get 'css (emacs-anki-elisp-notetype-test--model db "NT WS")) ".ws {}"))
+    (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-padded-accented-name-is-trimmed ()
+  "The same `.strip()' parity, on a name that also needs NFC and has no
+quotes to strip -- so the padding is the only thing being measured here."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . " Café X ") (fields . ["Front" "Back"])))))
+      (should (equal (plist-get answer :name) "Café X")))
+    (should (emacs-anki-elisp-notetype-test--model db "Café X"))
+    (should-not (emacs-anki-elisp-notetype-test--model db " Café X "))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-colon-variant-field-is-not-collapsed ()
+  "Measured against the bridge: its own exact-duplicate check runs on the raw,
+only-`.strip()'d field name, before Anki's `NoteField::fix_name' ever strips
+`:'/`{'/`}'/`\"' -- so `Front' and `Front:' are *not* the same raw string,
+both reach Anki, and only there do they collide and earn the `+'.  A fix
+applied before the raw-level dedup would wrongly merge them into one."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "NT FC") (fields . ["Front" "Front:" "Back"]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT FC")))
+      (should (equal (plist-get answer :field-count) 3))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     '("Front" "Front+" "Back"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-nfd-and-nfc-field-names-are-not-collapsed ()
+  "The same raw-vs-fixed distinction as the colon-variant case, but for
+normalization: an NFD and an NFC spelling of the same field name are
+different raw strings, so both survive to Anki's own NFC-then-uniquify,
+which is what earns the second one its `+' rather than being dropped."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "NT NFD") (fields . ["Front" "Back" ,(string ?C ?a ?f ?e #x301)
+                                                       ,(string ?C ?a ?f #xE9)]))))
+           (model (emacs-anki-elisp-notetype-test--model db "NT NFD")))
+      (should (equal (plist-get answer :field-count) 4))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     (list "Front" "Back" (string ?C ?a ?f #xE9) (concat (string ?C ?a ?f #xE9) "+")))))))
+
 (provide 'emacs-anki-elisp-notetype-test)
 ;;; emacs-anki-elisp-notetype-test.el ends here

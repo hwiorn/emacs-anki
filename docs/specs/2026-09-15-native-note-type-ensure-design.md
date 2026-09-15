@@ -90,6 +90,29 @@ applies the spec's css whenever it creates a note type, through
 `updateCss`/`updateTemplates` only gate bringing an *existing* note type's
 text and css up to date, exactly as `notetype-ensure--update` already does.
 
+**The note type's own name is trimmed before it is looked up, not after.**
+The bridge builds `note_type_name = str(spec.get("name") or ...).strip()`
+before it ever calls `models.by_name` or creates anything, so a name that
+is only whitespace refuses right there (the same message an absent name
+gets), and a name padded with leading or trailing whitespace finds and
+updates the unpadded note type instead of creating a second, padded one.
+`--fix-notetype-name` does that trim first now, and only then applies
+Anki's own quote-stripping and NFC.
+
+**A field name that only collides after Anki's own fixup still reaches
+Anki, twice.** The bridge's exact-duplicate check is a Python `set` of raw
+names already added, tested with `field_name not in known_fields` --
+`field_name` there is only `.strip()`'d, with none of `NoteField::fix_name`'s
+colon/brace/quote removal or NFC.  So `Front` and `Front:` are different
+raw strings and both survive to Anki, which fixes both to `Front` and then
+`+`-suffixes the second; the same is true of an NFD and an NFC spelling of
+one name.  A regression in c93855b ran the exact-duplicate dedup on the
+*fixed* field name instead of the raw one, so `Front`/`Front:` and NFD/NFC
+pairs were wrongly collapsed to a single field.  `--parse-spec` now dedupes
+`raw-fields` -- each name trimmed the bridge's way, nothing else -- before
+`--fix-field-name` ever runs, and only `--unique` (case-insensitive,
+`+`-suffixing) runs on the fixed names afterward.
+
 ## Out of scope
 
 Adding, removing, renaming or reordering fields and templates of an

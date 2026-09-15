@@ -60,15 +60,20 @@ exactly as if `type' had been absent."
   (seq-find #'emacs-anki-elisp-notetype--truthy-p values))
 
 (defun emacs-anki-elisp-notetype--fix-notetype-name (value)
-  "Return VALUE as Anki fixes a note type's own name; refuse if left empty.
+  "Return VALUE as the bridge and Anki fix a note type's own name; refuse if
+left empty.
 
-`prepare_for_update' in notetype/mod.rs strips only `\"' from a note type's
-own name -- fields and templates have their own, stricter rules -- then NFCs
-it via `normalize_names'."
-  (let ((name (ucs-normalize-NFC-string (string-replace "\"" "" (format "%s" (or value ""))))))
-    (when (string-empty-p name)
+The bridge builds `note_type_name = str(...).strip()' before it ever looks
+the note type up or creates one -- so a name that is only whitespace is
+refused right there, and a padded name finds an unpadded match by
+`models.by_name' rather than creating a second, padded note type.  Only
+once that survives does `prepare_for_update' in notetype/mod.rs run: it
+strips only `\"' from a note type's own name -- fields and templates have
+their own, stricter rules -- then NFCs it via `normalize_names'."
+  (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or value "")))))
+    (when (string-empty-p stripped)
       (user-error "note type spec requires non-empty 'name'"))
-    name))
+    (ucs-normalize-NFC-string (string-replace "\"" "" stripped))))
 
 (defun emacs-anki-elisp-notetype--fix-field-name (raw)
   "Return RAW cleaned the way Anki cleans a field name, or nil to drop it.
@@ -124,13 +129,27 @@ over template names as it does over field names, in its own namespace."
              (emacs-anki-elisp-notetype--unique
               (mapcar (lambda (template) (plist-get template :name)) templates))))
 
+(defun emacs-anki-elisp-notetype--raw-field-name (raw)
+  "Return RAW as the bridge's own field loop sees it before Anki fixes it.
+
+The bridge's exact-duplicate check (`field_name not in known_fields') runs
+on `str(raw_field or \"\").strip()' -- a Python `.strip()', with none of
+`NoteField::fix_name''s colon/brace/quote removal -- so two names that only
+collide after Anki's own fixup, such as `Front' and `Front:', are not the
+same raw string and both survive to be fixed and uniquified by Anki."
+  (let ((stripped (emacs-anki-elisp-template-trim (format "%s" (or raw "")))))
+    (unless (string-empty-p stripped) stripped)))
+
 (defun emacs-anki-elisp-notetype--parse-spec (spec)
   "Return SPEC read the way the bridge reads it, as a plist, or refuse."
   (let* ((name (emacs-anki-elisp-notetype--fix-notetype-name
                 (or (alist-get 'name spec) (alist-get 'noteType spec)
                     (alist-get 'notetype spec))))
-         (fields (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name
-                                   (append (alist-get 'fields spec) nil))))
+         (raw-fields (seq-uniq
+                      (delq nil (mapcar #'emacs-anki-elisp-notetype--raw-field-name
+                                        (append (alist-get 'fields spec) nil)))
+                      #'equal))
+         (fields (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name raw-fields)))
          (type-raw (downcase
                     (emacs-anki-elisp-template-trim
                      (format "%s" (or (emacs-anki-elisp-notetype--py-or
@@ -149,12 +168,16 @@ over template names as it does over field names, in its own namespace."
     (unless fields
       (user-error "note type spec requires non-empty 'fields' list"))
     (list :name name
-          ;; The bridge's field loop keeps a Python `set' of names already
-          ;; added and skips a byte-for-byte repeat before it ever reaches
-          ;; Anki -- so an exact duplicate is dropped, not `+'-suffixed;
-          ;; `--unique' still `+'-suffixes a same-fold-case, differently
-          ;; spelled repeat, the one Anki's own `ensure_names_unique' sees.
-          :fields (emacs-anki-elisp-notetype--unique (seq-uniq fields #'equal))
+          ;; The bridge's field loop keeps a Python `set' of raw names
+          ;; already added and skips a byte-for-byte repeat before it ever
+          ;; reaches Anki -- so an exact duplicate is dropped, not
+          ;; `+'-suffixed (the dedup above, on `raw-fields', before Anki's
+          ;; own fixup ran).  `--unique' here still `+'-suffixes a
+          ;; same-fold-case, differently spelled repeat -- including one
+          ;; that only collides after Anki's own fixup, such as `Front' and
+          ;; `Front:', or an NFD and NFC spelling of the same name -- the
+          ;; ones Anki's own `ensure_names_unique' sees.
+          :fields (emacs-anki-elisp-notetype--unique fields)
           :type (and (not (string-empty-p type-raw))
                      (if (member type-raw '("cloze" "1" "model_cloze")) 1 0))
           :templates (emacs-anki-elisp-notetype--unique-templates
