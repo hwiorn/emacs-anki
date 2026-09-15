@@ -165,6 +165,28 @@ back to the parent so "built but unreachable" could be checked in one place.
   heading, point moved. Fixed in `3d713b0` (widen everywhere; refuse to delete
   headings import does not write; nested field headings at the right level;
   6 mutations caught). Awaiting review.
+  Round three: REQUEST CHANGES — a chunk-boundary index marker could
+  overwrite a different tracked note (CRITICAL, C1); a target mid a
+  heading line or at bol in a body corrupted a drawer or split the body
+  (CRITICAL, C2); a nested note named like a field heading was deleted
+  (M1); an unescaped leading `*` in a field body read as a heading and
+  accumulated on re-import (M2); a local unpushed edit was silently
+  overwritten when Anki also changed (M3); a refusal's reason was
+  swallowed into a bare failed count (M4); narrowing regressions and a
+  same-titled sync neighbor (m1-m3). Fixed in `8f3431a` (C1: own
+  ANKI_NOTE_ID check before replacing, stale entries import as new),
+  `35a31ca` (C2: insert at the entry boundary, not the next line),
+  `9208658` (M1: a heading owning its own ANKI_NOTE_ID is always foreign;
+  `emacs-anki--org-import-forget-nested` removed as unreachable; m3's
+  pointless `cdr` dropped), `eed07a7` (M2: escape/unescape a field body's
+  leading `*`), `4c4b13e` (M3: refuse to replace a note whose current
+  content hash does not match its stored one), `ee6880d` (M4: failure
+  reasons collected and reported at import finish), `7dd45b2` (m1:
+  narrowing regression tests for the sync property setters), `76d4996`
+  (m2: sync entry identity also compares content hash, not just title and
+  position). 37 org-import/org-sync/property-setter tests (16 new), full
+  suite 356/0/0, byte-compiles clean with warnings as errors. Awaiting
+  review.
   Pre-existing data loss found by the palace
   re-review and reproduced: re-importing replaced a note, then the next note's
   card overwrote it, because deleting the old subtree first dragged the next
