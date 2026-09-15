@@ -368,4 +368,26 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   mutations), `553162d` live sync (another client downloads the note type).
   The live test found `c7da4ad`: applyChanges could not send JSON null, so a
   note type made here -- or a changed deck Anki wrote -- failed to sync.
-  Served count 16. Gate: 1029 tests, 0 unexpected, 0 skipped. Review pending.
+  Review round 2 (this pass), source-read against refs/anki-linux
+  (Anki 26.08.1) rslib and scripts/emacs_anki_bridge.py, TDD per finding:
+  `a72897a` Unicode-aware handle trimming and `is_cloze_conditional`'s
+  u32 parse (template.rs `classify_handle`); `9e43e91` the cloze filter is
+  required on the first card only (`ensure_cloze_if_cloze_notetype`);
+  `e02a9a2` ported `NoteField::fix_name`/`CardTemplate::fix_name` instead of
+  one shared trim, plus the bridge's `model_type` key and Python-falsy
+  `type: 0` handling; `5fde20c` the schema-refusal message names a kind
+  change only when it actually changed, plus mutation-testing-survivor
+  coverage (kind change refused, afmt updates, invalid update writes
+  nothing, `{{Card}}` duplicate-front exception, `col.mod` touched, default
+  css/sortf/originalStockKind/id-range locked to measured values);
+  `69db12c` a case-only spec match renames the stored note type (measured:
+  neither `col.scm` nor `curModel` moves); `e1e7794` documented and locked
+  in `note_create`'s implicit-creation css diverging from the bridge's own
+  `updateCss:false` quirk; `e27e3ff` `updateTemplates`/`updateCss` read
+  `:json-false` as false, not as a truthy keyword symbol; `c93855b` an
+  exact-duplicate field name is dropped, not `+`-suffixed, matching the
+  bridge's own set-based pre-filter.
+  Gate: 1059 tests, 2 unexpected (`emacs-anki-io-ocr-test-real-tesseract-*`,
+  pre-existing and unrelated -- no `tesseract` binary in this environment),
+  0 skipped; interop (`EMACS_ANKI_REQUIRE_INTEROP=1`) 4/4 green; byte-compile
+  clean with warnings as errors. Review pending.
