@@ -6917,6 +6917,33 @@ each converted independently and nothing from the buffer in between lost."
                    "<pre><code class=\"language-python\">one</code></pre>\ntext between\n<pre><code class=\"language-js\">two</code></pre>")
                   "#+begin_src python\none\n#+end_src\ntext between\n#+begin_src js\ntwo\n#+end_src")))
 
+(ert-deftest emacs-anki-org-normalize-fields-html-push-strips-marker-on-a-src-blocks-own-opening-line ()
+  "M1 (round 6): Org's HTML exporter places a `#+begin_src' block's own
+first line of content on the SAME line as the opening `<pre
+class=\"src ...\">' tag, unlike a plain paragraph (which starts on the
+line after `<p>').  `emacs-anki--org-import-strip-leading-star-marker'
+only stripped a marker anchored to a true line start (right after a
+newline), so a heading-shaped first line of a src block -- still
+escaped by `emacs-anki--org-import-escape-leading-stars', since it
+needs the same protection against Org's own heading regexp any other
+heading-shaped line does -- leaked the marker character straight into
+the HTML pushed to Anki instead of being stripped back out.
+
+The field body is inserted already escaped (the marker literally
+precedes `* config'), the same shape import itself would have written
+it in -- an org buffer never legitimately holds an unescaped
+heading-shaped line inside a field's own body, since that is exactly
+what the escape exists to prevent (M2)."
+  (let ((emacs-anki-org-export-note-fields-on-push t))
+    (with-temp-buffer
+      (org-mode)
+      (insert (concat "* Q\n:PROPERTIES:\n:ANKI_STYLE: field-headings\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nQ\n** Back\n#+begin_src python\n"
+                       emacs-anki--org-import-leading-star-marker "* config\n#+end_src\n"))
+      (goto-char (point-min))
+      (let ((back (alist-get "Back" (alist-get 'fields (emacs-anki--org-subtree-note-spec)) nil nil #'equal)))
+        (should-not (string-search emacs-anki--org-import-leading-star-marker back))
+        (should (string-search "* config" back))))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

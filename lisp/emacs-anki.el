@@ -5823,19 +5823,30 @@ exactly one leading marker from each line, whatever follows it."
 
 (defun emacs-anki--org-import-strip-leading-star-marker (text)
   "Remove a line-leading `emacs-anki--org-import-leading-star-marker' from
-TEXT, wherever such a line starts.  Same operation as
-`emacs-anki--org-import-unescape-leading-stars'; kept as a distinct name
-for the transient HTML-export cleanup call site.
+TEXT, wherever such a line starts -- or, for a `<pre ...>' block, wherever
+the block's own first line of content starts, even when that is not a
+true line start.  Kept as a distinct name (from
+`emacs-anki--org-import-unescape-leading-stars', which this used to just
+delegate to) for the transient HTML-export cleanup call site, since it
+now diverges from that plain-org-text unescape to handle a place plain
+org text never has.
 
 Used after HTML-exporting a transiently re-escaped field value (see
-`emacs-anki--org-import-escape-leading-stars'): Org's HTML exporter puts a
-paragraph's text starting on the line right after the opening tag, so a
-marker that began an original org line is still at the start of a line in
-the exported HTML; anchoring the strip to a line start (rather than
-matching anywhere) leaves a genuine mid-line occurrence -- part of the
-user's own content, not something this module wrote -- untouched
-(MINOR-2, bug b)."
-  (emacs-anki--org-import-unescape-leading-stars text))
+`emacs-anki--org-import-escape-leading-stars'): Org's HTML exporter puts
+a PARAGRAPH's text starting on the line right after its opening `<p>'
+tag, so a marker that began an original org line is still at the start
+of a line in the exported HTML there -- but for a `#+begin_src'/
+`#+begin_example' block, it puts the block's own first line of content
+on the SAME line as the opening `<pre class=\"...\">' tag instead, so a
+marker escaping a heading-shaped FIRST line of such a block sits right
+after that tag, not after a newline, and the plain line-start anchor
+missed it, leaking the marker into the HTML pushed to Anki (M1, round
+6).  Anchoring the strip to either place (and nowhere else) still
+leaves a genuine mid-line occurrence -- part of the user's own content,
+not something this module wrote -- untouched (MINOR-2, bug b)."
+  (replace-regexp-in-string
+   (concat "\\(^\\|<pre\\b[^>]*>\\)" (regexp-quote emacs-anki--org-import-leading-star-marker))
+   "\\1" (or text "")))
 
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
