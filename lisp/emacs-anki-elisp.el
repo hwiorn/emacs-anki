@@ -523,9 +523,14 @@ what the frontend sends before the user has chosen one."
 
 (defun emacs-anki-elisp--study-note (db note-id)
   "Return NOTE-ID's notetype id, field contents and tags from DB."
-  (let ((row (car (sqlite-select (emacs-anki-elisp-db-handle db)
-                                 "select mid, flds, tags from notes where id = ?"
-                                 (list note-id)))))
+  ;; Read as bytes: the card editor sends these fields back, and a carriage
+  ;; return decoded as a newline would be stored as one.
+  (let ((row (mapcar (lambda (value)
+                       (if (stringp value) (emacs-anki-elisp-db-text value) value))
+                     (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                         "select mid, cast(flds as blob), \
+cast(tags as blob) from notes where id = ?"
+                                         (list note-id))))))
     (unless row
       (error "Card %s points at note %s, which this collection does not hold"
              note-id note-id))
@@ -990,7 +995,7 @@ join notes n on n.id = c.nid where %s" (car compiled))
                     0))
          (rows (sqlite-select
                 handle
-                (format "select c.id, c.nid, c.did, c.queue, c.due, n.flds, \
+                (format "select c.id, c.nid, c.did, c.queue, c.due, cast(n.flds as blob), \
 c.lapses, c.ivl, c.factor, c.reps \
 from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset ?"
                         (car compiled))
@@ -1003,7 +1008,9 @@ from cards c join notes n on n.id = c.nid where %s order by c.id limit ? offset 
                     (deck . ,(or (alist-get 'name
                                             (emacs-anki-elisp-db-deck db (nth 2 row)))
                                  ""))
-                    (front . ,(car (split-string (or (nth 5 row) "") "\037")))
+                    (front . ,(car (split-string
+                                    (or (emacs-anki-elisp-db-text (nth 5 row)) "")
+                                    "\037")))
                     (queue . ,(nth 3 row))
                     (due . ,(nth 4 row))
                     ;; The browser's configurable columns can ask for these,

@@ -68,6 +68,25 @@ values (100,200,2,0,0,5,0,0,1,0,2500,0,0,0,0,0,0,'{}')")
   (should (emacs-anki-elisp-serves-p "study_next"))
   (should (emacs-anki-elisp-serves-p "study_answer")))
 
+(ert-deftest emacs-anki-elisp-study-api-test-a-carriage-return-is-read-as-stored ()
+  "A field's lone carriage return reaches the card editor and the browser as is.
+
+`sqlite-select' turns it into a newline when it reads the column as text.  The
+card editor sends the fields it was given back through note_update, and a
+newline there is kept, where Anki removes the carriage return."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((db (emacs-anki-elisp--db))
+          (front (concat "fr" (string 13) "ont")))
+      (sqlite-execute (emacs-anki-elisp-db-handle db)
+                      "update notes set flds = ?, tags = ? where id = 200"
+                      (list (concat front (string 31) "back") (concat " a" (string 13) " ")))
+      (let ((note (emacs-anki-elisp--study-note db 200)))
+        (should (equal (plist-get note :fields) (list front "back")))
+        (should (equal (plist-get note :tags) (list (concat "a" (string 13))))))
+      (should (equal (alist-get 'front (car (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                               "browser_search" '((query . ""))))))
+                     front)))))
+
 (ert-deftest emacs-anki-elisp-study-api-test-the-next-card-is-rendered ()
   "`study_next' answers with the card rendered and identified."
   (emacs-anki-elisp-study-api-test--with
