@@ -465,14 +465,22 @@ Review started the endpoint on 0.0.0.0 and it bound without a question."
         (should-not writes)))))
 
 (ert-deftest emacs-anki-connect-security-test-refuses-headers-that-never-end ()
-  "Bytes with no end of headers are refused once they pass the limit.
-
-Review fed a header-less stream and watched the editor's memory climb."
-  (let ((emacs-anki-connect-max-request-bytes 1024))
+  "Bytes with no end of headers are refused once they pass the header-only
+byte limit -- `emacs-anki-connect-max-header-bytes', not the far larger
+`emacs-anki-connect-max-request-bytes' meant for a whole request including
+its body (MINOR-3, round 3 review; reviewer's own slowloris.py and
+memrecv.py held several such connections open with tens of MiB of pending
+header bytes each, well under the old 32 MiB request-wide limit, and
+watched the editor's memory climb).  431 -- \"Request Header Fields Too
+Large\" (RFC 6585), the status HTTP itself defines for exactly this case --
+rather than 413, which is for a body too large, not headers that never
+became one."
+  (let ((emacs-anki-connect-max-header-bytes 1024)
+        (emacs-anki-connect-max-request-bytes (* 32 1024 1024)))
     (emacs-anki-connect-security-test--with-shim writes
       (let ((reply (emacs-anki-connect-security-test--raw
                     port (make-string 4096 ?a))))
-        (should (equal (nth 0 reply) 413))
+        (should (equal (nth 0 reply) 431))
         (should-not writes)))))
 
 (ert-deftest emacs-anki-connect-security-test-closes-a-connection-that-goes-quiet ()

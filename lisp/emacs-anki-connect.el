@@ -138,7 +138,32 @@ already be a few megabytes of PNG or audio before that overhead.  A
 one-MiB default (this option's original value) refused an ordinary
 screenshot with 413 before the request was even read far enough to know
 which action it was.  This is still a bound, not none: raise it further
-only for a caller that needs to attach something larger still."
+only for a caller that needs to attach something larger still.
+
+Applies only once a connection's headers are complete -- see
+`emacs-anki-connect-max-header-bytes' for the separate, much smaller cap
+on the phase before that."
+  :type 'integer
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-max-header-bytes (* 64 1024)
+  "Largest header block -- everything before the blank line that ends
+headers -- the endpoint will accept from one connection.
+
+Separate from, and far smaller than, `emacs-anki-connect-max-request-bytes':
+that limit (32 MiB by default) is sized for a request whose body may
+legitimately be large, and the header-incomplete phase used to be bound by
+it too, letting a connection sending nothing but header-shaped bytes --
+never reaching the blank line that ends them -- hold tens of MiB of pending
+data before being refused (MINOR-3, round 3 review; reviewer's own
+slowloris.py and memrecv.py measured the editor's memory climbing with
+several such connections open at once).  64 KiB is generous for a real
+header block -- Yomitan's own requests carry only a handful of ordinary
+HTTP headers -- while bounding what an unfinished one can hold to a small
+fraction of the body-phase limit.  Refused with 431 \"Request Header
+Fields Too Large\" (RFC 6585), the status HTTP itself defines for this
+case, rather than 413, which is for a body too large, not headers that
+never became one."
   :type 'integer
   :group 'emacs-anki-connect)
 
@@ -1228,9 +1253,10 @@ never read to the end and nothing it asks for ever runs."
         (emacs-anki-connect--parse-head proc buffer header-end)))
     (cond
      ((null header-end)
-      (when (> (buffer-size buffer) limit)
+      (when (> (buffer-size buffer) emacs-anki-connect-max-header-bytes)
         (emacs-anki-connect--refuse-request
-         proc "413 Content Too Large" "request headers exceed the size limit")))
+         proc "431 Request Header Fields Too Large"
+         "request headers exceed the header size limit")))
      (t
       (let* ((declared (process-get proc 'emacs-anki-connect-declared))
              (origin (process-get proc 'emacs-anki-connect-origin))
