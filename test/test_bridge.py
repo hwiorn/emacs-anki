@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import base64
 import unittest
 import tempfile
 import os
 import threading
+import zlib
 
+import scripts.emacs_anki_bridge as emacs_anki_bridge_module
 from scripts.emacs_anki_bridge import Bridge
 
 
@@ -1708,6 +1711,489 @@ class BridgeNotesDeleteTests(unittest.TestCase):
 
         result = bridge.dispatch("notes_delete", {"noteIds": [1, 2]})
         self.assertEqual(result["deleted"], 2)
+
+
+class BridgeNoteTypesListTests(unittest.TestCase):
+    def test_note_types_list_returns_all_names(self):
+        class _FakeModels:
+            def all_names(self):
+                return ["Basic", "Cloze"]
+
+        class _FakeCol:
+            def __init__(self):
+                self.models = _FakeModels()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+
+        result = bridge.note_types_list()
+        self.assertEqual(result, ["Basic", "Cloze"])
+
+    def test_dispatch_routes_note_types_list(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.note_types_list = lambda: ["Basic"]
+
+        result = bridge.dispatch("note_types_list", {})
+        self.assertEqual(result, ["Basic"])
+
+
+class BridgeNoteTypeFieldsTests(unittest.TestCase):
+    def _bridge_with_model(self):
+        class _FakeModels:
+            def __init__(self):
+                self._by_name = {
+                    "Basic": {
+                        "name": "Basic",
+                        "flds": [{"name": "Front"}, {"name": "Back"}],
+                    }
+                }
+
+            def by_name(self, name):
+                return self._by_name.get(name)
+
+        class _FakeCol:
+            def __init__(self):
+                self.models = _FakeModels()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+        return bridge
+
+    def test_note_type_fields_returns_ordered_names(self):
+        bridge = self._bridge_with_model()
+        result = bridge.note_type_fields({"modelName": "Basic"})
+        self.assertEqual(result, ["Front", "Back"])
+
+    def test_note_type_fields_rejects_unknown_note_type(self):
+        bridge = self._bridge_with_model()
+        with self.assertRaisesRegex(ValueError, "Note type not found: Nope"):
+            bridge.note_type_fields({"modelName": "Nope"})
+
+    def test_note_type_fields_rejects_missing_model_name(self):
+        bridge = self._bridge_with_model()
+        with self.assertRaisesRegex(ValueError, "modelName is required"):
+            bridge.note_type_fields({})
+
+    def test_dispatch_routes_note_type_fields(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.note_type_fields = lambda args: ["Front", "Back"]
+
+        result = bridge.dispatch("note_type_fields", {"modelName": "Basic"})
+        self.assertEqual(result, ["Front", "Back"])
+
+
+class BridgeNotesInfoTests(unittest.TestCase):
+    def _bridge_with_notes(self):
+        class _FakeCardRow:
+            def __init__(self, card_id):
+                self.id = card_id
+
+        class _FakeNote(dict):
+            def __init__(self, note_id, model, field_values, tags, card_ids):
+                super().__init__(field_values)
+                self.id = note_id
+                self.tags = tags
+                self._model = model
+                self._cards = [_FakeCardRow(cid) for cid in card_ids]
+
+            def note_type(self):
+                return self._model
+
+            def cards(self):
+                return list(self._cards)
+
+        notes_by_id = {
+            501: _FakeNote(
+                501,
+                {"name": "Basic"},
+                {"Front": "cat", "Back": "猫"},
+                ["animal"],
+                [9001],
+            )
+        }
+
+        class _FakeCol:
+            def get_note(self, note_id):
+                if note_id not in notes_by_id:
+                    raise KeyError(note_id)
+                return notes_by_id[note_id]
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+        return bridge
+
+    def test_notes_info_returns_fields_tags_cards(self):
+        bridge = self._bridge_with_notes()
+        result = bridge.notes_info({"notes": [501]})
+        self.assertEqual(len(result), 1)
+        row = result[0]
+        self.assertEqual(row["noteId"], 501)
+        self.assertEqual(row["modelName"], "Basic")
+        self.assertEqual(row["tags"], ["animal"])
+        self.assertEqual(row["cards"], [9001])
+        self.assertEqual(row["fields"]["Front"], {"value": "cat", "order": 0})
+        self.assertEqual(row["fields"]["Back"], {"value": "猫", "order": 1})
+
+    def test_notes_info_skips_missing_notes(self):
+        bridge = self._bridge_with_notes()
+        result = bridge.notes_info({"notes": [501, 999]})
+        self.assertEqual([row["noteId"] for row in result], [501])
+
+    def test_notes_info_rejects_non_list(self):
+        bridge = self._bridge_with_notes()
+        with self.assertRaisesRegex(ValueError, "notes must be a list"):
+            bridge.notes_info({"notes": "501"})
+
+    def test_dispatch_routes_notes_info(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.notes_info = lambda args: [{"noteId": 1}]
+
+        result = bridge.dispatch("notes_info", {"notes": [1]})
+        self.assertEqual(result, [{"noteId": 1}])
+
+
+class BridgeNotesCanAddTests(unittest.TestCase):
+    """Ported from FooSoft/anki-connect@1f7fc80 plugin/__init__.py
+    (createNote / isNoteDuplicateOrEmptyInScope), read directly for this
+    port; see docs/specs/2026-09-15-connect-yomitan-design.md."""
+
+    @staticmethod
+    def _fake_checksum(value):
+        return zlib.crc32(str(value).encode("utf-8"))
+
+    def setUp(self):
+        self._orig_checksum = emacs_anki_bridge_module.field_checksum
+        emacs_anki_bridge_module.field_checksum = self._fake_checksum
+
+    def tearDown(self):
+        emacs_anki_bridge_module.field_checksum = self._orig_checksum
+
+    # -- default (global, same-model) scope: driven by note.dupeOrEmpty() --
+
+    def _bridge_default_scope(self, dupe_state):
+        class _FakeNote(dict):
+            def __init__(self, field_names):
+                super().__init__({name: "" for name in field_names})
+                self.id = 0
+                self.mid = 42
+
+            def dupeOrEmpty(self):
+                return dupe_state
+
+        class _FakeModels:
+            def by_name(self, name):
+                if name != "Basic":
+                    return None
+                return {"id": 42, "name": "Basic", "flds": [{"name": "Front"}, {"name": "Back"}]}
+
+        class _FakeDecks:
+            def by_name(self, name):
+                return {"id": 1} if name == "Default" else None
+
+        class _FakeCol:
+            def __init__(self):
+                self.models = _FakeModels()
+                self.decks = _FakeDecks()
+
+            def new_note(self, model):
+                return _FakeNote([row["name"] for row in model["flds"]])
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+        return bridge
+
+    def _note_args(self, **overrides):
+        args = {
+            "deckName": "Default",
+            "modelName": "Basic",
+            "fields": {"Front": "cat", "Back": "猫"},
+        }
+        args.update(overrides)
+        return args
+
+    def test_normal_note_can_add(self):
+        bridge = self._bridge_default_scope(dupe_state=0)
+        result = bridge.notes_can_add({"notes": [self._note_args()]})
+        self.assertEqual(result, [{"canAdd": True, "error": None}])
+
+    def test_empty_first_field_cannot_add(self):
+        bridge = self._bridge_default_scope(dupe_state=1)
+        result = bridge.notes_can_add({"notes": [self._note_args()]})
+        self.assertFalse(result[0]["canAdd"])
+        self.assertIn("empty", result[0]["error"])
+
+    def test_duplicate_cannot_add_by_default(self):
+        bridge = self._bridge_default_scope(dupe_state=2)
+        result = bridge.notes_can_add({"notes": [self._note_args()]})
+        self.assertFalse(result[0]["canAdd"])
+        self.assertIn("duplicate", result[0]["error"])
+
+    def test_duplicate_can_add_with_allow_duplicate(self):
+        bridge = self._bridge_default_scope(dupe_state=2)
+        result = bridge.notes_can_add(
+            {"notes": [self._note_args(options={"allowDuplicate": True})]}
+        )
+        self.assertEqual(result, [{"canAdd": True, "error": None}])
+
+    def test_unknown_model_cannot_add(self):
+        bridge = self._bridge_default_scope(dupe_state=0)
+        result = bridge.notes_can_add(
+            {"notes": [self._note_args(modelName="Nope")]}
+        )
+        self.assertFalse(result[0]["canAdd"])
+        self.assertIn("Nope", result[0]["error"])
+
+    def test_unknown_deck_cannot_add(self):
+        bridge = self._bridge_default_scope(dupe_state=0)
+        result = bridge.notes_can_add(
+            {"notes": [self._note_args(deckName="Nope")]}
+        )
+        self.assertFalse(result[0]["canAdd"])
+        self.assertIn("Nope", result[0]["error"])
+
+    def test_malformed_note_does_not_abort_the_batch(self):
+        bridge = self._bridge_default_scope(dupe_state=0)
+        result = bridge.notes_can_add(
+            {"notes": ["not-a-note-object", self._note_args()]}
+        )
+        self.assertEqual(len(result), 2)
+        self.assertFalse(result[0]["canAdd"])
+        self.assertEqual(result[1], {"canAdd": True, "error": None})
+
+    def test_rejects_non_list_notes(self):
+        bridge = self._bridge_default_scope(dupe_state=0)
+        with self.assertRaisesRegex(ValueError, "notes must be a non-empty list"):
+            bridge.notes_can_add({"notes": []})
+
+    def test_dispatch_routes_notes_can_add(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.notes_can_add = lambda args: [{"canAdd": True, "error": None}]
+
+        result = bridge.dispatch("notes_can_add", {"notes": [{}]})
+        self.assertEqual(result, [{"canAdd": True, "error": None}])
+
+    # -- manual checksum scope: duplicateScope "deck" or checkAllModels --
+
+    def _bridge_manual_scope(self, notes_by_csum, cards_by_note, deck_children=None):
+        class _FakeNote(dict):
+            def __init__(self, field_names):
+                super().__init__({name: "" for name in field_names})
+                self.id = 0
+                self.mid = 42
+
+        class _FakeModels:
+            def by_name(self, name):
+                if name != "Basic":
+                    return None
+                return {"id": 42, "name": "Basic", "flds": [{"name": "Front"}, {"name": "Back"}]}
+
+        class _FakeDecks:
+            def __init__(self):
+                self._by_name = {"Default": {"id": 1}, "Other": {"id": 2}}
+                self._children = deck_children or {}
+
+            def by_name(self, name):
+                return self._by_name.get(name)
+
+            def children(self, did):
+                return list(self._children.get(did, []))
+
+        class _FakeDb:
+            def list(self, query, *args):
+                if "from notes" in query:
+                    return list(notes_by_csum.get(args[0], []))
+                if "from cards" in query:
+                    return list(cards_by_note.get(args[0], []))
+                raise AssertionError(f"unexpected query: {query}")
+
+        class _FakeCol:
+            def __init__(self):
+                self.models = _FakeModels()
+                self.decks = _FakeDecks()
+                self.db = _FakeDb()
+
+            def new_note(self, model):
+                return _FakeNote([row["name"] for row in model["flds"]])
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+        return bridge
+
+    def test_deck_scoped_duplicate_cannot_add(self):
+        csum = self._fake_checksum("cat")
+        bridge = self._bridge_manual_scope(
+            notes_by_csum={csum: [777]}, cards_by_note={777: [1]}
+        )
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    self._note_args(
+                        options={"duplicateScope": "deck"}
+                    )
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+        self.assertIn("duplicate", result[0]["error"])
+
+    def test_deck_scoped_match_in_other_deck_can_add(self):
+        csum = self._fake_checksum("cat")
+        bridge = self._bridge_manual_scope(
+            notes_by_csum={csum: [777]}, cards_by_note={777: [2]}
+        )
+        result = bridge.notes_can_add(
+            {"notes": [self._note_args(options={"duplicateScope": "deck"})]}
+        )
+        self.assertEqual(result, [{"canAdd": True, "error": None}])
+
+    def test_deck_scoped_check_children_reaches_child_deck(self):
+        csum = self._fake_checksum("cat")
+        bridge = self._bridge_manual_scope(
+            notes_by_csum={csum: [777]},
+            cards_by_note={777: [9]},
+            deck_children={1: [("Default::sub", 9)]},
+        )
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    self._note_args(
+                        options={
+                            "duplicateScope": "deck",
+                            "duplicateScopeOptions": {"checkChildren": True},
+                        }
+                    )
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+
+    def test_deck_scoped_options_deck_name_overrides_note_deck(self):
+        csum = self._fake_checksum("cat")
+        bridge = self._bridge_manual_scope(
+            notes_by_csum={csum: [777]}, cards_by_note={777: [2]}
+        )
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    self._note_args(
+                        options={
+                            "duplicateScope": "deck",
+                            "duplicateScopeOptions": {"deckName": "Other"},
+                        }
+                    )
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+
+    def test_check_all_models_matches_regardless_of_deck(self):
+        csum = self._fake_checksum("cat")
+        bridge = self._bridge_manual_scope(
+            notes_by_csum={csum: [777]}, cards_by_note={}
+        )
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    self._note_args(
+                        options={"duplicateScopeOptions": {"checkAllModels": True}}
+                    )
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+
+    def test_manual_scope_empty_first_field_cannot_add(self):
+        bridge = self._bridge_manual_scope(notes_by_csum={}, cards_by_note={})
+        result = bridge.notes_can_add(
+            {
+                "notes": [
+                    self._note_args(
+                        fields={"Front": "  ", "Back": "x"},
+                        options={"duplicateScope": "deck"},
+                    )
+                ]
+            }
+        )
+        self.assertFalse(result[0]["canAdd"])
+        self.assertIn("empty", result[0]["error"])
+
+
+class BridgeMediaWriteFileTests(unittest.TestCase):
+    def _bridge_with_media(self):
+        written = {}
+
+        class _FakeMedia:
+            def write_data(self, name, data):
+                written[name] = data
+                return name
+
+        class _FakeCol:
+            def __init__(self):
+                self.media = _FakeMedia()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+        return bridge, written
+
+    def test_writes_base64_decoded_bytes(self):
+        bridge, written = self._bridge_with_media()
+        encoded = base64.b64encode(b"\x89PNG\r\n").decode("ascii")
+
+        result = bridge.media_write_file(
+            {"name": "shot.png", "data": encoded, "encoding": "base64"}
+        )
+
+        self.assertEqual(result["filename"], "shot.png")
+        self.assertEqual(written["shot.png"], b"\x89PNG\r\n")
+
+    def test_defaults_to_utf8_when_encoding_omitted(self):
+        bridge, written = self._bridge_with_media()
+
+        result = bridge.media_write_file({"name": "note.svg", "data": "<svg/>"})
+
+        self.assertEqual(result["filename"], "note.svg")
+        self.assertEqual(written["note.svg"], "<svg/>".encode("utf-8"))
+
+    def test_returns_the_actually_written_filename(self):
+        class _RenamingMedia:
+            def write_data(self, name, data):
+                # Anki renames on a content collision; the caller must see
+                # the name actually used, not the one it asked for.
+                return "shot-1.png"
+
+        class _FakeCol:
+            def __init__(self):
+                self.media = _RenamingMedia()
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._col_obj = lambda: _FakeCol()
+
+        result = bridge.media_write_file({"name": "shot.png", "data": "x"})
+        self.assertEqual(result["filename"], "shot-1.png")
+
+    def test_rejects_path_separator(self):
+        bridge, _written = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "path separators"):
+            bridge.media_write_file({"name": "../evil.svg", "data": "x"})
+
+    def test_rejects_invalid_base64(self):
+        bridge, _written = self._bridge_with_media()
+        with self.assertRaisesRegex(ValueError, "base64"):
+            bridge.media_write_file(
+                {"name": "a.png", "data": "not base64!!", "encoding": "base64"}
+            )
+
+    def test_dispatch_routes_media_write_file(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge._has_running_sync = lambda: False
+        bridge.media_write_file = lambda args: {"filename": args["name"]}
+
+        result = bridge.dispatch("media_write_file", {"name": "a.svg", "data": "x"})
+        self.assertEqual(result["filename"], "a.svg")
 
 
 if __name__ == "__main__":

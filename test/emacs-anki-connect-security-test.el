@@ -117,6 +117,22 @@ foreign origin."
       (should (equal (nth 0 reply) 403))
       (should-not (assoc "note_create" writes)))))
 
+(ert-deftest emacs-anki-connect-security-test-refuses-a-foreign-origin-for-store-media-file ()
+  "The Yomitan write action with the largest body is gated the same way.
+
+`storeMediaFile' carries the biggest payload any action here sends (a
+base64-encoded file), so it is the one most worth confirming explicitly
+rather than trusting that every new action shares the gate by
+construction alone."
+  (emacs-anki-connect-security-test--with-shim writes
+    (let ((reply (emacs-anki-connect-security-test--post
+                  port (concat "{\"action\":\"storeMediaFile\",\"version\":6,"
+                               "\"params\":{\"filename\":\"pwned.png\","
+                               "\"data\":\"aGVsbG8=\"}}")
+                  "Origin: https://evil.example")))
+      (should (equal (nth 0 reply) 403))
+      (should-not (assoc "media_write_file" writes)))))
+
 (ert-deftest emacs-anki-connect-security-test-refuses-a-foreign-origin-reading ()
   "A foreign origin cannot read either -- deck names are the collection's."
   (emacs-anki-connect-security-test--with-shim writes

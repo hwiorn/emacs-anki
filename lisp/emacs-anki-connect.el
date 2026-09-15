@@ -162,17 +162,36 @@ sending `\"key\":\"\"', which is a key requirement in name only."
 ;;; The actions served
 
 (defconst emacs-anki-connect--actions
-  '(("version"   nil              emacs-anki-connect--version)
-    ("deckNames" "deck_tree_flat" emacs-anki-connect--deck-names)
-    ("findNotes" "browser_search" emacs-anki-connect--find-notes)
-    ("addNote"   "note_create"    emacs-anki-connect--add-note))
+  '(("version"                    nil                  emacs-anki-connect--version)
+    ("deckNames"                  "deck_tree_flat"     emacs-anki-connect--deck-names)
+    ("findNotes"                  "browser_search"     emacs-anki-connect--find-notes)
+    ("findCards"                  "browser_search"     emacs-anki-connect--find-cards)
+    ("addNote"                    "note_create"        emacs-anki-connect--add-note)
+    ("addNotes"                   "notes_create_batch" emacs-anki-connect--add-notes)
+    ("updateNoteFields"           "note_update"        emacs-anki-connect--update-note-fields)
+    ("modelNames"                 "note_types_list"    emacs-anki-connect--model-names)
+    ("modelFieldNames"            "note_type_fields"   emacs-anki-connect--model-field-names)
+    ("notesInfo"                  "notes_info"         emacs-anki-connect--notes-info)
+    ("canAddNotes"                "notes_can_add"      emacs-anki-connect--can-add-notes)
+    ("canAddNotesWithErrorDetail" "notes_can_add"      emacs-anki-connect--can-add-notes-with-error-detail)
+    ("storeMediaFile"             "media_write_file"   emacs-anki-connect--store-media-file))
   "Each action served, the RPC API it needs, and the function answering it.
 
-Four of AnkiConnect's forty-seven, because these four are the conversation a
-dictionary add-on actually has: ask what the endpoint is, list the decks to
-offer, look for a note that already holds the term, and add one when there
-is none.  An API of nil means the action is about this shim rather than
-about a collection, so no backend is consulted.
+Thirteen of AnkiConnect's forty-seven. The original four are the
+conversation a dictionary add-on has just to add one note by hand: ask what
+the endpoint is, list the decks to offer, look for a note that already
+holds the term, and add one when there is none. The other nine are what
+Yomitan's popup needs beyond that: pick a note type and see its fields
+before adding anything (`modelNames', `modelFieldNames'), show the
+duplicate badge before the user commits
+(`canAddNotes'/`canAddNotesWithErrorDetail'), read back what it already
+added (`notesInfo'), attach audio or a screenshot (`storeMediaFile'), and
+the batch/search surface Yomitan also calls (`addNotes',
+`updateNoteFields', `findCards'). An API of nil means the action is about
+this shim rather than about a collection, so no backend is consulted.
+`canAddNotes' and `canAddNotesWithErrorDetail' share one API and one
+duplicate-check implementation on the backend; only how the two answers
+are shaped differs.
 
 Growing this list means adding an action whose API the contract in
 `emacs-anki-backend--api-names' already carries.  Anything else would be a
@@ -223,6 +242,51 @@ notes than exist is bad; never answering at all is worse."
         (setq offset (if rows (+ offset (length rows)) total))))
     (vconcat (nreverse ids))))
 
+(defun emacs-anki-connect--find-cards (params)
+  "Answer `findCards' with the card ids matching the query in PARAMS.
+
+Unlike `findNotes', cards are not folded onto the notes they belong to: a
+note with three matching cards answers three ids here, not one, which is
+what AnkiConnect's own `findCards' answers too."
+  (let ((query (alist-get 'query params))
+        (ids nil) (offset 0) (total nil))
+    (unless (stringp query)
+      (user-error "findCards needs a query string"))
+    (while (or (null total) (< offset total))
+      (let* ((page (emacs-anki--rpc "browser_search"
+                                    `((query . ,query)
+                                      (offset . ,offset)
+                                      (limit . ,emacs-anki-connect--page-size))))
+             (rows (alist-get 'rows page)))
+        (setq total (or (alist-get 'total page) 0))
+        (dolist (row rows)
+          (let ((card-id (alist-get 'cardId row)))
+            (when card-id (push card-id ids))))
+        (setq offset (if rows (+ offset (length rows)) total))))
+    (vconcat (nreverse ids))))
+
+(defun emacs-anki-connect--stringify-field-keys (fields)
+  "Return FIELDS, an alist, with every key coerced to a string.
+
+The bridge always matches a note's field names against its note type by
+string; a key that arrived as a symbol from `json-parse-string' would
+otherwise fail that match even when the name itself is right."
+  (mapcar (lambda (field) (cons (format "%s" (car field)) (cdr field)))
+          fields))
+
+(defun emacs-anki-connect--note-payload (note)
+  "Convert NOTE, an AnkiConnect note object, into `note_create' args.
+
+Unvalidated on purpose: `addNote' validates before calling this so it can
+refuse the whole request with a clear reason, while `addNotes' sends every
+note through as-is and lets the backend's own per-note validation (via
+`notes_create_batch's `continueOnError') decide which ones fail, without
+the batch aborting for one bad note."
+  `((deck . ,(alist-get 'deckName note))
+    (noteType . ,(alist-get 'modelName note))
+    (fields . ,(emacs-anki-connect--stringify-field-keys (alist-get 'fields note)))
+    ,@(let ((tags (alist-get 'tags note))) (when tags (list (cons 'tags tags))))))
+
 (defun emacs-anki-connect--add-note (params)
   "Answer `addNote' by creating the note PARAMS describes.
 
@@ -238,32 +302,164 @@ link, so the fields are taken as given and nothing is fetched."
   (let* ((note (alist-get 'note params))
          (deck (alist-get 'deckName note))
          (model (alist-get 'modelName note))
-         (fields (alist-get 'fields note))
-         (tags (alist-get 'tags note)))
+         (fields (alist-get 'fields note)))
     (unless (and (stringp deck) (not (string-empty-p deck)))
       (user-error "addNote needs a non-empty deckName"))
     (unless (and (stringp model) (not (string-empty-p model)))
       (user-error "addNote needs a non-empty modelName"))
     (unless (consp fields)
       (user-error "addNote needs at least one field"))
-    (let ((created (emacs-anki--rpc
-                    "note_create"
-                    `((deck . ,deck)
-                      (noteType . ,model)
-                      ;; String keys: that is the shape every other caller of
-                      ;; `note_create' in this tree sends, and the bridge
-                      ;; matches field names against the note type by string.
-                      (fields . ,(mapcar (lambda (field)
-                                           (cons (format "%s" (car field))
-                                                 (cdr field)))
-                                         fields))
-                      ,@(when tags (list (cons 'tags tags)))))))
+    (let ((created (emacs-anki--rpc "note_create"
+                                    (emacs-anki-connect--note-payload note))))
       (let ((note-id (or (alist-get 'noteId created)
                          (error "The backend added the note but reported no identifier"))))
         ;; A note written from outside Emacs is otherwise invisible to the
         ;; person whose collection it is.
         (message "AnkiConnect: added note %s to deck %s" note-id deck)
         note-id))))
+
+(defun emacs-anki-connect--add-notes (params)
+  "Answer `addNotes' with one note id, or null for a failed one, per note.
+
+`notes_create_batch' is asked with `continueOnError' so one bad note in the
+batch does not abort the rest, matching AnkiConnect's own `addNotes' (which
+catches every note's exception on its own and answers null for that one).
+This does not itself reject a duplicate -- `note_create's existing
+behaviour must not change -- so a caller relying on that protection should
+check `canAddNotes'/`canAddNotesWithErrorDetail' first, as Yomitan does."
+  (let* ((notes (alist-get 'notes params))
+         (final (make-vector (length notes) :null))
+         (batch (emacs-anki--rpc
+                "notes_create_batch"
+                `((continueOnError . t)
+                  (notes . ,(vconcat (mapcar #'emacs-anki-connect--note-payload
+                                             notes)))))))
+    (dolist (row (alist-get 'results batch))
+      (let ((index (alist-get 'index row))
+            (note-id (alist-get 'noteId (alist-get 'result row))))
+        (when (and index note-id) (aset final index note-id))))
+    final))
+
+(defun emacs-anki-connect--update-note-fields (params)
+  "Answer `updateNoteFields' by writing PARAMS' note's fields onto it.
+
+Tags are never sent to the backend: AnkiConnect's own `updateNoteFields'
+does not touch them either -- tag changes are a separate action,
+`updateNoteTags', which Yomitan does not call here. Media members
+(`audio', `video', `picture') are not read, for the same reason `addNote'
+does not read them."
+  (let* ((note (alist-get 'note params))
+         (note-id (alist-get 'id note))
+         (fields (alist-get 'fields note)))
+    (unless note-id
+      (user-error "updateNoteFields needs a note id"))
+    (emacs-anki--rpc "note_update"
+                      `((noteId . ,note-id)
+                        (fields . ,(emacs-anki-connect--stringify-field-keys fields))))
+    :null))
+
+(defun emacs-anki-connect--model-names (_params)
+  "Answer `modelNames' with every note type name the collection has."
+  (vconcat (emacs-anki--rpc "note_types_list")))
+
+(defun emacs-anki-connect--model-field-names (params)
+  "Answer `modelFieldNames' with PARAMS' modelName's fields, in order."
+  (let ((model-name (alist-get 'modelName params)))
+    (unless (and (stringp model-name) (not (string-empty-p model-name)))
+      (user-error "modelFieldNames needs a non-empty modelName"))
+    (vconcat (emacs-anki--rpc "note_type_fields" `((modelName . ,model-name))))))
+
+(defun emacs-anki-connect--notes-info (params)
+  "Answer `notesInfo' with fields, tags, and cards for PARAMS' note ids.
+
+A requested id that does not exist is simply absent from the answer,
+matching `notes_info's own contract -- there is nothing further to
+translate here. `tags' and `cards' come back from the bridge as plain
+Lisp lists (every JSON array does, on this decode path); `json-serialize'
+only recognises a vector as a JSON array, so each is rebuilt into one
+here -- `fields' is left as the alist it already is, since that is what
+`json-serialize' turns into the JSON object it needs to stay."
+  (vconcat
+   (mapcar (lambda (row)
+             `((noteId . ,(alist-get 'noteId row))
+               (modelName . ,(alist-get 'modelName row))
+               (tags . ,(vconcat (alist-get 'tags row)))
+               (fields . ,(alist-get 'fields row))
+               (cards . ,(vconcat (alist-get 'cards row)))))
+           (emacs-anki--rpc "notes_info" `((notes . ,(alist-get 'notes params)))))))
+
+(defun emacs-anki-connect--json-bool (value)
+  "Return VALUE coerced to a JSON-serializable boolean: `t' or `:false'.
+
+`emacs-anki--rpc's replies decode JSON `false' as plain nil, which
+`json-serialize' would otherwise write back out as an empty array rather
+than `false'."
+  (if value t :false))
+
+(defun emacs-anki-connect--note-can-add-payload (note)
+  "Convert NOTE for `notes_can_add', stringifying its `fields' keys.
+
+`deckName', `modelName', and `options' are AnkiConnect's own note-object
+member names, which is exactly what `notes_can_add' reads -- only `fields',
+whose keys are the caller's own field names, needs the same string
+coercion every other field dict sent to the backend gets."
+  `((deckName . ,(alist-get 'deckName note))
+    (modelName . ,(alist-get 'modelName note))
+    (fields . ,(emacs-anki-connect--stringify-field-keys (alist-get 'fields note)))
+    ,@(let ((options (alist-get 'options note)))
+        (when options (list (cons 'options options))))))
+
+(defun emacs-anki-connect--notes-can-add (params)
+  "Ask the backend which of PARAMS' notes could be added.
+
+Answers the shared `{canAdd, error}' shape `notes_can_add' returns.
+`canAddNotes' and `canAddNotesWithErrorDetail' both call this so the
+duplicate-check logic is not implemented twice; only how each shapes what
+comes back differs."
+  (let ((notes (alist-get 'notes params)))
+    (emacs-anki--rpc "notes_can_add"
+                      `((notes . ,(vconcat (mapcar #'emacs-anki-connect--note-can-add-payload
+                                                   notes)))))))
+
+(defun emacs-anki-connect--can-add-notes (params)
+  "Answer `canAddNotes' with one boolean per note, dropping the error text."
+  (vconcat (mapcar (lambda (row)
+                     (emacs-anki-connect--json-bool (alist-get 'canAdd row)))
+                   (emacs-anki-connect--notes-can-add params))))
+
+(defun emacs-anki-connect--can-add-notes-with-error-detail (params)
+  "Answer `canAddNotesWithErrorDetail' with `{canAdd, error}' per note."
+  (vconcat (mapcar (lambda (row)
+                     `((canAdd . ,(emacs-anki-connect--json-bool
+                                   (alist-get 'canAdd row)))
+                       (error . ,(or (alist-get 'error row) :null))))
+                   (emacs-anki-connect--notes-can-add params))))
+
+(defun emacs-anki-connect--store-media-file (params)
+  "Answer `storeMediaFile' by base64-decoding PARAMS' data and writing it.
+
+`filename' is rejected on any path separator (`file-name-nondirectory'
+disagreeing with the name itself catches both a `../' escape and an
+absolute path, the same check `media_write_batch'/`media_export' already
+use on the backend) or an embedded NUL, before the backend is ever asked --
+matching every other refusal in this file, which never risk running the
+action they refuse."
+  (let ((filename (alist-get 'filename params))
+        (data (alist-get 'data params)))
+    (unless (and (stringp filename) (not (string-empty-p filename)))
+      (user-error "storeMediaFile needs a non-empty filename"))
+    (unless (string-equal (file-name-nondirectory filename) filename)
+      (user-error "storeMediaFile filename must not include a path separator: %s"
+                  filename))
+    (when (string-search "\0" filename)
+      (user-error "storeMediaFile filename must not contain a NUL byte"))
+    (unless (stringp data)
+      (user-error "storeMediaFile needs base64 data"))
+    (alist-get 'filename
+               (emacs-anki--rpc "media_write_file"
+                                `((name . ,filename)
+                                  (data . ,data)
+                                  (encoding . "base64"))))))
 
 ;;; Dispatch
 
