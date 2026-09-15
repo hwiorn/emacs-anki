@@ -19,7 +19,8 @@ occlusion in a terminal without writing s-expressions by hand.
 
 This mirrors what the AnkiWeb add-on "Auto Image Occlusion" does — tesseract
 TSV, grouped by block/par/line, filtered by confidence and height, adjacent
-continuation lines merged, boxes padded and de-overlapped — reimplemented
+continuation lines merged where tesseract grouped them, overlapping boxes
+unioned, boxes padded without reaching their neighbours — reimplemented
 against this project's own data model rather than read from that add-on's
 source.
 
@@ -53,25 +54,31 @@ gap, not despite it.
    or matching `emacs-anki-io-ocr-leader-line-regexp` (a word with no
    alphanumeric character at all — the way a leader line or a rule tesseract
    mis-reads as text shows up).
-4. Merge a continuation line into the previous box when its text starts
-   with a lowercase letter, `(`, or `-` — the same three-way rule the ADR's
-   source add-on uses for a wrapped label — **and** the line is in the same
-   tesseract block as the box above it, its top edge is no farther below
-   that box's bottom edge than `emacs-anki-io-ocr-merge-max-gap-ratio`
-   times that box's height, and its left/right span overlaps that box's.
-   Text shape alone is not enough: a distant, unrelated label that happens
-   to start lowercase is not a wrapped continuation of whatever box was
-   kept most recently.
-5. Pad every finished box by `emacs-anki-io-ocr-margin` pixels, clamped to
-   the image when its size is known (never clamped to a guessed size when
-   it is not — see "Image size" below).
-6. Merge a later box into an already-kept one it overlaps, rather than
-   dropping the later box outright: two labels close enough that margin
-   padding makes their boxes touch must not lose the second label's word
-   to an unmasked gap.  A box with zero width or height afterward — from a
-   wrong or unknown image size clamping every box down to nothing — is
-   dropped, with a warning naming how many were dropped, rather than kept
-   and reported as a success.
+4. Merge a continuation line into the previous box when tesseract put
+   both in one block **and** its text starts with a lowercase letter, `(`,
+   or `-` — the same three-way rule the ADR's source add-on uses for a
+   wrapped label — its top edge is no farther below that box's bottom edge
+   than `emacs-anki-io-ocr-merge-max-gap-ratio` times the height of that
+   box's last line, its left/right span overlaps that box's, and its height
+   is within 1.5 times that last line's.  At the default sparse `--psm 12`
+   (and 11) tesseract gives every line its own block, so nothing merges
+   there; at `--psm 6` wrapped labels merge, and so does anything tesseract
+   reads as one paragraph.  Round three asked for merging at the default
+   and got it from geometry alone; round four then measured stacked diagram
+   labels with leader lines, a one-column table and a title over its
+   caption joined into single masks, indistinguishable by gap, overlap or
+   height.  A wrong merge silently loses a card, a wrong split leaves two
+   masks to join by hand, so the default splits.
+5. Merge boxes whose recognized text overlaps, repeating until the union
+   overlaps nothing kept earlier.
+6. Pad every box by up to `emacs-anki-io-ocr-margin` pixels, clamped to the
+   image when its size is known (never clamped to a guessed size when it is
+   not — see "Image size" below).  A side whose padding would reach a
+   neighbour's is padded only to the middle of the gap, so nearby labels
+   stay separate masks that meet at most, each covering its own text.  A
+   box with zero width or height afterward — from a wrong or unknown image
+   size clamping it down to nothing — is dropped, with a warning naming how
+   many were dropped, rather than kept and reported as a success.
 7. Emit `:type rect` masks in this project's own coordinate convention —
    absolute image pixels, the same numbers `emacs-anki-io--mask-bounding-box`
    and `emacs-anki-io--generate-builtin-cloze` already expect — with

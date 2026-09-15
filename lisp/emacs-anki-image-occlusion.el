@@ -106,9 +106,11 @@ JPEG's density before it and a BMP's resolution after it)."
                  (h (emacs-anki-io--uint bytes 8 2)))
              (and w h (cons w h))))
           ((string-prefix-p "BM" bytes)
+           ;; Signed 32-bit sizes; a negative height marks a top-down
+           ;; bitmap.  A negative width, or the 16-bit sizes of an OS/2
+           ;; header read this way, come out past the bound below.
            (let ((w (emacs-anki-io--uint bytes 18 4))
                  (h (emacs-anki-io--uint bytes 22 4)))
-             ;; A negative height marks a top-down bitmap.
              (and w h (cons w (abs (if (>= h #x80000000) (- h #x100000000) h))))))
           ((and (string-prefix-p "RIFF" bytes) (>= (length bytes) 30)
                 (equal (substring bytes 8 12) "WEBP"))
@@ -122,7 +124,9 @@ JPEG's density before it and a BMP's resolution after it)."
              ("VP8 " (and (equal (substring bytes 23 26) "\235\001\052")
                           (cons (logand (emacs-anki-io--uint bytes 26 2) #x3fff)
                                 (logand (emacs-anki-io--uint bytes 28 2) #x3fff)))))))))
-    (and size (> (car size) 0) (> (cdr size) 0) size)))
+    ;; No format this reads makes an image wider or taller than 65535 in
+    ;; practice, and a larger number is a damaged header, not a size.
+    (and size (< 0 (car size) 65536) (< 0 (cdr size) 65536) size)))
 
 ;;; Image Dimensions
 
@@ -136,7 +140,9 @@ without a sign that anything failed."
    ;; In a batch or terminal Emacs `image-size' returns nil or signals;
    ;; either way the header is read instead.
    (ignore-errors
-     (let ((size (image-size (create-image path nil nil) t)))
+     ;; At scale 1: without it Emacs 29 scales by `image-scaling-factor', and
+     ;; a display with a large font would report an enlarged size.
+     (let ((size (image-size (create-image path nil nil :scale 1) t)))
        (when (and size (> (car size) 0) (> (cdr size) 0))
          size)))
    (ignore-errors

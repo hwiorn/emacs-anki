@@ -158,34 +158,34 @@ into one box spanning both pages' unrelated positions."
 
 (ert-deftest emacs-anki-io-ocr-test-merges-continuation-lines ()
   "Lowercase, `(', and `-' starts merge into the previous box."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Hippocampus")
-                      (list :left 10 :top 30 :width 40 :height 15 :text "region A"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Hippocampus")
+                      (list :block 1 :left 10 :top 30 :width 40 :height 15 :text "region A"))))
     (let ((merged (emacs-anki-io-ocr--merge-multiline lines t)))
       (should (equal (length merged) 1))
       (should (equal (plist-get (car merged) :text) "Hippocampus region A"))
       (should (equal (plist-get (car merged) :top) 10))
       ;; bottom = max(10+15, 30+15) = 45 -> height 35
       (should (equal (plist-get (car merged) :height) 35))))
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Label")
-                      (list :left 10 :top 30 :width 40 :height 15 :text "(alt name)"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 10 :top 30 :width 40 :height 15 :text "(alt name)"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 1)))
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Label")
-                      (list :left 10 :top 30 :width 40 :height 15 :text "-second"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 10 :top 30 :width 40 :height 15 :text "-second"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 1))))
 
 (ert-deftest emacs-anki-io-ocr-test-does-not-merge-new-labels ()
   "A capitalized or digit-led line starts a new box."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "First Label")
-                      (list :left 10 :top 30 :width 40 :height 15 :text "Second Label"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "First Label")
+                      (list :block 1 :left 10 :top 30 :width 40 :height 15 :text "Second Label"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2)))
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Step one")
-                      (list :left 10 :top 30 :width 40 :height 15 :text "2. Step two"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Step one")
+                      (list :block 1 :left 10 :top 30 :width 40 :height 15 :text "2. Step two"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
 
 (ert-deftest emacs-anki-io-ocr-test-merge-off-keeps-every-line ()
   "With merging disabled, every line box is kept even when it would merge."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Label")
-                      (list :left 10 :top 30 :width 40 :height 15 :text "continues"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 10 :top 30 :width 40 :height 15 :text "continues"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines nil)) 2))))
 
 (ert-deftest emacs-anki-io-ocr-test-does-not-merge-a-distant-lowercase-line ()
@@ -194,19 +194,22 @@ that happens to start lowercase -- not that label's wrapped continuation.
 Reproduces the review's M1 finding, where \"Tom Jerry\" 336x119 merged with
 an \"aorta\" label far down the diagram purely because \"aorta\" starts
 lowercase."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Tom Jerry")
-                      (list :left 10 :top 400 :width 40 :height 15 :text "aorta"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Tom Jerry")
+                      (list :block 1 :left 10 :top 400 :width 40 :height 15 :text "aorta"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
 
-(ert-deftest emacs-anki-io-ocr-test-merges-a-continuation-in-another-block ()
-  "A wrapped label merges whatever block tesseract numbered each line.
+(ert-deftest emacs-anki-io-ocr-test-does-not-merge-across-blocks ()
+  "Lines tesseract put in different blocks stay two masks, however close.
 
-At the default `--psm 12', and at 11, tesseract gives every line its own
-block: round three measured `Hippocampus' in block 1 and `region of brain'
-in block 2.  Requiring one block turned merging off at the default."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Label")
-                      (list :left 10 :top 27 :width 50 :height 15 :text "continues"))))
-    (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 1))))
+Round four measured stacked diagram labels with leader lines, a one-column
+table and a title over its caption, all merged by geometry alone at the
+default --psm 12 -- where tesseract gives every line its own block -- and
+none of them told apart from a wrapped label by gap, overlap or height.  A
+wrong merge silently loses a card; a wrong split leaves two masks to join
+by hand, so only tesseract's own grouping merges."
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                     (list :block 2 :left 10 :top 27 :width 50 :height 15 :text "continues"))))
+    (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
 
 (ert-deftest emacs-anki-io-ocr-test-does-not-merge-table-cells ()
   "Stacked lowercase table cells are not merged into one another.
@@ -214,31 +217,31 @@ in block 2.  Requiring one block turned merging off at the default."
 A line is compared only with the box just before it, and tesseract gives a
 table row by row at psm 12, 11 and 6 (measured on round three's fixture), so
 the cell before a cell is its left neighbour, which it does not overlap."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Organ")
-                     (list :left 130 :top 10 :width 50 :height 15 :text "Size")
-                     (list :left 10 :top 32 :width 40 :height 15 :text "liver")
-                     (list :left 130 :top 32 :width 40 :height 15 :text "large"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Organ")
+                     (list :block 1 :left 130 :top 10 :width 50 :height 15 :text "Size")
+                     (list :block 1 :left 10 :top 32 :width 40 :height 15 :text "liver")
+                     (list :block 1 :left 130 :top 32 :width 40 :height 15 :text "large"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 4))))
 
 (ert-deftest emacs-anki-io-ocr-test-does-not-merge-text-of-another-size ()
   "A line much smaller or larger than the one above is not its continuation."
-  (let ((lines (list (list :left 10 :top 10 :width 200 :height 40 :text "TITLE")
-                     (list :left 10 :top 55 :width 80 :height 12 :text "caption"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 200 :height 40 :text "TITLE")
+                     (list :block 1 :left 10 :top 55 :width 80 :height 12 :text "caption"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
 
 (ert-deftest emacs-anki-io-ocr-test-does-not-merge-without-horizontal-overlap ()
   "A lowercase-led line close vertically still does not merge when it does
 not sit under the label at all -- horizontally disjoint boxes are not a
 wrapped continuation."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Label")
-                      (list :left 400 :top 27 :width 50 :height 15 :text "continues"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 400 :top 27 :width 50 :height 15 :text "continues"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
 
 (ert-deftest emacs-anki-io-ocr-test-still-merges-a-close-same-block-continuation ()
   "The positive case survives the gap and overlap conditions: a close,
 horizontally overlapping lowercase-led line still merges."
-  (let ((lines (list (list :left 10 :top 10 :width 50 :height 15 :text "Label")
-                      (list :left 10 :top 27 :width 40 :height 15 :text "continues"))))
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 10 :top 27 :width 40 :height 15 :text "continues"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 1))))
 
 (ert-deftest emacs-anki-io-ocr-test-merge-boundaries ()
@@ -247,30 +250,30 @@ Edges that only touch do not overlap; a gap of exactly the allowed ratio of
 line height, and heights exactly the allowed ratio apart, still merge."
   (let ((merge (lambda (&rest lines) (length (emacs-anki-io-ocr--merge-multiline lines t)))))
     ;; Edges that meet, on either side.
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 20 :text "Label")
-                        (list :left 60 :top 32 :width 50 :height 20 :text "continues"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                        (list :block 1 :left 60 :top 32 :width 50 :height 20 :text "continues"))
                2))
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 20 :text "Label")
-                        (list :left -40 :top 32 :width 50 :height 20 :text "continues"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                        (list :block 1 :left -40 :top 32 :width 50 :height 20 :text "continues"))
                2))
     ;; A third line is compared with the second line's height, not the first's.
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 28 :text "Label")
-                        (list :left 10 :top 40 :width 50 :height 20 :text "continues")
-                        (list :left 10 :top 62 :width 50 :height 14 :text "and ends"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 28 :text "Label")
+                        (list :block 1 :left 10 :top 40 :width 50 :height 20 :text "continues")
+                        (list :block 1 :left 10 :top 62 :width 50 :height 14 :text "and ends"))
                1))
     ;; Gap 30 = 1.5 x 20.
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 20 :text "Label")
-                        (list :left 10 :top 60 :width 50 :height 20 :text "continues"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                        (list :block 1 :left 10 :top 60 :width 50 :height 20 :text "continues"))
                1))
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 20 :text "Label")
-                        (list :left 10 :top 61 :width 50 :height 20 :text "continues"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                        (list :block 1 :left 10 :top 61 :width 50 :height 20 :text "continues"))
                2))
     ;; Heights 20 and 30: exactly 1.5 apart.
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 20 :text "Label")
-                        (list :left 10 :top 32 :width 50 :height 30 :text "continues"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                        (list :block 1 :left 10 :top 32 :width 50 :height 30 :text "continues"))
                1))
-    (should (= (funcall merge (list :left 10 :top 10 :width 50 :height 20 :text "Label")
-                        (list :left 10 :top 32 :width 50 :height 31 :text "continues"))
+    (should (= (funcall merge (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                        (list :block 1 :left 10 :top 32 :width 50 :height 31 :text "continues"))
                2))))
 
 (ert-deftest emacs-anki-io-ocr-test-margin-trim-boundaries ()
@@ -280,6 +283,41 @@ line height, and heights exactly the allowed ratio apart, still merge."
          (near (list :left 37 :top 10 :width 20 :height 10 :text "b")))
     (should (equal (emacs-anki-io-ocr--side-margins a (list far) 4) '(4 4 4 4)))
     (should (equal (emacs-anki-io-ocr--side-margins a (list near) 4) '(4 4 3 4)))))
+
+(ert-deftest emacs-anki-io-ocr-test-a-union-is-checked-again ()
+  "A union that now overlaps a box kept earlier is merged with it too.
+Round four found a single pass leaving the union of two boxes overlapping a
+third, so one card's mask covered another card's answer."
+  (let ((kept (emacs-anki-io-ocr--remove-overlaps
+               (list (list :left 0 :top 0 :width 10 :height 10 :text "a")
+                     (list :left 15 :top 0 :width 10 :height 10 :text "c")
+                     (list :left 8 :top 0 :width 9 :height 10 :text "b")))))
+    (should (equal (length kept) 1))
+    (should (equal (plist-get (car kept) :left) 0))
+    (should (equal (plist-get (car kept) :width) 25))))
+
+(ert-deftest emacs-anki-io-ocr-test-margin-trim-edge-cases ()
+  "Touching boxes get no padding between them; a box near on one axis only
+is no neighbour."
+  (let ((a (list :left 10 :top 10 :width 20 :height 10 :text "a")))
+    (should (equal (emacs-anki-io-ocr--side-margins
+                    a (list (list :left 30 :top 10 :width 20 :height 10 :text "b")) 4)
+                   '(4 4 0 4)))
+    (should (equal (emacs-anki-io-ocr--side-margins
+                    a (list (list :left -10 :top 10 :width 20 :height 10 :text "b")) 4)
+                   '(0 4 4 4)))
+    (should (equal (emacs-anki-io-ocr--side-margins
+                    a (list (list :left 33 :top 200 :width 20 :height 10 :text "b")) 4)
+                   '(4 4 4 4)))))
+
+(ert-deftest emacs-anki-io-ocr-test-gap-is-measured-by-the-last-line ()
+  "The allowed gap scales with the last merged line's height, not the box's."
+  (should (= (length (emacs-anki-io-ocr--merge-multiline
+                      (list (list :block 1 :left 10 :top 10 :width 50 :height 20 :text "Label")
+                            (list :block 1 :left 10 :top 32 :width 50 :height 20 :text "more")
+                            (list :block 1 :left 10 :top 87 :width 50 :height 20 :text "far"))
+                      t))
+             2)))
 
 (ert-deftest emacs-anki-io-ocr-test-pads-with-margin ()
   (let ((box (list :left 10 :top 10 :width 20 :height 20 :text "x")))
@@ -615,6 +653,27 @@ size."
                   ".webp")
                  '(320 . 240))))
 
+(ert-deftest emacs-anki-io-ocr-test-webp-headers-are-checked ()
+  "A VP8 frame needs its start code and a VP8L stream its signature; the
+two top bits of a VP8 size are its scale, not its size."
+  (let ((vp8 (lambda (code w)
+               (apply #'unibyte-string
+                      (append (string-to-list "RIFF") '(30 0 0 0) (string-to-list "WEBPVP8 ")
+                              '(10 0 0 0) '(0 0 0) code
+                              (emacs-anki-io-ocr-test--le w 2)
+                              (emacs-anki-io-ocr-test--le 240 2))))))
+    (should (null (emacs-anki-io-ocr-test--dimensions-of (funcall vp8 '(#x9d #x01 #x2b) 320) ".webp")))
+    (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                    (funcall vp8 '(#x9d #x01 #x2a) (logior 320 #xc000)) ".webp")
+                   '(320 . 240))))
+  (should (null (emacs-anki-io-ocr-test--dimensions-of
+                 (apply #'unibyte-string
+                        (append (string-to-list "RIFF") '(30 0 0 0) (string-to-list "WEBPVP8L")
+                                '(10 0 0 0) '(#x2e)
+                                (emacs-anki-io-ocr-test--le (logior 299 (ash 199 14)) 4)
+                                (make-list 8 0)))
+                 ".webp"))))
+
 (ert-deftest emacs-anki-io-ocr-test-jpeg-fill-bytes-and-bad-frames ()
   "Fill bytes before a marker are skipped; a zero or missing frame size is nil.
 
@@ -666,6 +725,48 @@ own frame marker is skipped whole, so the thumbnail's size is never read."
                              (funcall sof #xc0 640 480))
                     ".jpg")
                    '(640 . 480)))))
+
+(ert-deftest emacs-anki-io-ocr-test-png-dimensions-are-big-endian-width-then-height ()
+  "A PNG's IHDR holds width then height, each four bytes big-endian."
+  (should (equal (emacs-anki-io-ocr-test--dimensions-of
+                  (apply #'unibyte-string
+                         (append '(#x89 ?P ?N ?G ?\r ?\n #x1a ?\n 0 0 0 13) (string-to-list "IHDR")
+                                 '(0 0 #x03 #x20) '(0 0 #x01 #x2c) '(8 6 0 0 0)))
+                  ".png")
+                 '(800 . 300))))
+
+(ert-deftest emacs-anki-io-ocr-test-an-implausible-header-size-is-nil ()
+  "A size no real image has is no size: over 65535 on a side, which is also
+what a negative BMP width or an OS/2 BMP's 16-bit sizes read as."
+  (should (null (emacs-anki-io-ocr-test--dimensions-of
+                 (emacs-anki-io-ocr-test--bmp-bytes -321 123) ".bmp")))
+  (should (null (emacs-anki-io-ocr-test--dimensions-of
+                 (emacs-anki-io-ocr-test--bmp-bytes 70000 123) ".bmp")))
+  (should (null (emacs-anki-io-ocr-test--dimensions-of
+                 (apply #'unibyte-string
+                        (append (list ?B ?M) (emacs-anki-io-ocr-test--le 26 4) '(0 0 0 0)
+                                (emacs-anki-io-ocr-test--le 26 4) (emacs-anki-io-ocr-test--le 12 4)
+                                '(1 3 44 1 1 0 24 0) (make-list 12 0)))
+                 ".bmp")))
+  (should (null (emacs-anki-io-ocr-test--dimensions-of
+                 (apply #'unibyte-string
+                        (append '(#x89 ?P ?N ?G ?\r ?\n #x1a ?\n 0 0 0 13) (string-to-list "IHDR")
+                                '(#xff #xff #xff #xff) '(0 0 1 0) '(8 6 0 0 0)))
+                 ".png"))))
+
+(ert-deftest emacs-anki-io-ocr-test-a-frame-measures-the-image-unscaled ()
+  "A frame's measurement asks for the image at scale 1.
+
+Emacs 29's `create-image' adds a `:scale' from `image-scaling-factor' when
+none is given, so on a display with a large default font `image-size'
+reports the enlarged size, and masks in image pixels would be exported
+shrunk.  Round four found it by reading image.el; no GUI was at hand."
+  (let ((props nil))
+    (cl-letf (((symbol-function 'create-image)
+               (lambda (&rest args) (setq props (nthcdr 3 args)) '(image)))
+              ((symbol-function 'image-size) (lambda (&rest _) '(640 . 480))))
+      (should (equal (emacs-anki-io--image-dimensions "/nonexistent.png") '(640 . 480))))
+    (should (equal (plist-get props :scale) 1))))
 
 (ert-deftest emacs-anki-io-ocr-test-a-format-no-header-reader-knows-is-nil ()
   "An image this file cannot read the header of has no size, whatever its
@@ -1107,8 +1208,9 @@ because `skip-unless' exists only inside a test's body."
        (skip-unless ready))
      ,@body))
 
-(defun emacs-anki-io-ocr-test--real-masks (svg)
-  "Rasterize SVG with `rsvg-convert', run real tesseract, return the masks."
+(defun emacs-anki-io-ocr-test--real-masks (svg &optional psm)
+  "Rasterize SVG with `rsvg-convert', run real tesseract at PSM, return masks.
+PSM defaults to `emacs-anki-io-ocr-psm'."
   (progn
     (let* ((dir (make-temp-file "emacs-anki-io-ocr-test-real" t))
            (svg-file (expand-file-name "fixture.svg" dir))
@@ -1118,24 +1220,44 @@ because `skip-unless' exists only inside a test's body."
             (with-temp-file svg-file (insert svg))
             (should (equal 0 (call-process "rsvg-convert" nil nil nil "-o" image svg-file)))
             (emacs-anki-io-ocr--tsv-to-masks
-             (emacs-anki-io-ocr--run image "eng" emacs-anki-io-ocr-psm)))
+             (emacs-anki-io-ocr--run image "eng" (or psm emacs-anki-io-ocr-psm))))
         (delete-directory dir t)))))
 
-(ert-deftest emacs-anki-io-ocr-test-real-tesseract-merges-a-wrapped-label ()
-  "At the default page segmentation a two-line label is one mask.
-The fixture is round three's: 20px text, lines 30px apart."
+(ert-deftest emacs-anki-io-ocr-test-real-tesseract-merges-only-what-it-groups ()
+  "A wrapped label merges where tesseract groups its lines, and stacked
+labels never do.
+
+Round three's wrapped label (20px text, lines 30px apart) is one mask at
+--psm 6, which puts both lines in one block, and two at the sparse --psm 12,
+which does not.  Round four's five stacked labels with leader lines (18px,
+28px apart) are five masks at --psm 12; at 6 tesseract reads them as one
+paragraph and they merge, which is why 12 is the default."
   (emacs-anki-io-ocr-test--with-real-tesseract
-   (let ((masks (emacs-anki-io-ocr-test--real-masks
-                 (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"160\">"
-                         "<rect width=\"400\" height=\"160\" fill=\"white\"/>"
-                         "<text x=\"40\" y=\"60\" font-family=\"DejaVu Sans\" font-size=\"20\">Hippocampus</text>"
-                         "<text x=\"40\" y=\"90\" font-family=\"DejaVu Sans\" font-size=\"20\">region of brain</text>"
-                         "</svg>"))))
-     (should (equal (mapcar (lambda (m) (plist-get m :ocr-text)) masks)
-                    '("Hippocampus region of brain"))))))
+    (let ((wrapped (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"160\">"
+                           "<rect width=\"400\" height=\"160\" fill=\"white\"/>"
+                           "<text x=\"40\" y=\"60\" font-family=\"DejaVu Sans\" font-size=\"20\">Hippocampus</text>"
+                           "<text x=\"40\" y=\"90\" font-family=\"DejaVu Sans\" font-size=\"20\">region of brain</text>"
+                           "</svg>"))
+          (stacked (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"460\" height=\"300\">"
+                           "<rect width=\"460\" height=\"300\" fill=\"white\"/>"
+                           "<ellipse cx=\"120\" cy=\"150\" rx=\"80\" ry=\"120\" fill=\"none\" stroke=\"black\" stroke-width=\"3\"/>"
+                           (mapconcat
+                            (lambda (i)
+                              (let ((y (+ 70 (* 28 i))))
+                                (format "<line x1=\"170\" y1=\"%d\" x2=\"260\" y2=\"%d\" stroke=\"black\"/><text x=\"270\" y=\"%d\" font-family=\"DejaVu Sans\" font-size=\"18\">%s</text>"
+                                        y (- y 6) y (nth i '("femur" "tibia" "fibula" "patella" "talus")))))
+                            (number-sequence 0 4) "")
+                           "</svg>")))
+      (should (equal (mapcar (lambda (m) (plist-get m :ocr-text))
+                             (emacs-anki-io-ocr-test--real-masks wrapped 6))
+                     '("Hippocampus region of brain")))
+      (should (equal (length (emacs-anki-io-ocr-test--real-masks wrapped 12)) 2))
+      (should (equal (mapcar (lambda (m) (plist-get m :ocr-text))
+                             (emacs-anki-io-ocr-test--real-masks stacked 12))
+                     '("femur" "tibia" "fibula" "patella" "talus"))))))
 
 (ert-deftest emacs-anki-io-ocr-test-real-tesseract-keeps-table-cells-apart ()
-  "A ruled table of lowercase cells gives one mask per cell.
+  "A borderless table of lowercase cells gives one mask per cell, in order.
 Round three's fixture: 16px text, rows 22px apart; six pairs of cells in
 one column used to become single masks."
   (emacs-anki-io-ocr-test--with-real-tesseract
@@ -1155,8 +1277,7 @@ one column used to become single masks."
                            rows "")
                           "</svg>")))
           (texts (mapcar (lambda (m) (plist-get m :ocr-text)) masks)))
-     (should (> (length masks) 6))
-     (should-not (cl-some (lambda (text) (string-search " " text)) texts)))))
+     (should (equal texts (apply #'append rows))))))
 
 (provide 'emacs-anki-io-ocr-test)
 ;;; emacs-anki-io-ocr-test.el ends here
