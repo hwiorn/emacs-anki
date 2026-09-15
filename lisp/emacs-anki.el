@@ -683,6 +683,35 @@ back to vertical for that render."
 
 (defconst emacs-anki--org-content-hash-property "ANKI_CONTENT_HASH")
 
+(defconst emacs-anki--org-import-hash-property "ANKI_IMPORT_HASH"
+  "Property holding a note's field hash in import's own representation.
+
+`emacs-anki--org-content-hash-property' hashes fields in whatever space
+sync last pushed them (raw, or HTML-exported when
+`emacs-anki-org-export-note-fields-on-push' is non-nil); import computes a
+hash from the different, always-raw representation it reads a card back
+in (`emacs-anki--org-import-note-hash').  Comparing an import-space hash
+against a push-space one never reliably matches (CRITICAL-A): once a note
+had ever been pushed, import's own skip check read every later import of
+it as changed, rewrote it from Anki's own (possibly lossy, re-exported)
+representation, and pushed that straight back on the very next sync, even
+when nothing on the Anki side had actually changed.
+
+This property is written in import's space by both directions: sync
+computes it from the exact value it is about to send, run through the
+same normalization import applies to a value fetched from Anki, so a
+later import sees a hash it can compare itself against directly; import
+itself also stamps it from the `note-hash' it already computed for the
+note it just wrote, so two imports in a row with no intervening sync (and
+no Anki-side change) also skip.
+
+Meaningful only for the two styles import itself renders,
+`field-headings' and `heading-body' (see
+`emacs-anki--org-spec-import-hash'); a note pushed in another style has no
+`ANKI_IMPORT_HASH', and import's skip check falls back to comparing
+`emacs-anki--org-content-hash-property', matching its pre-round-5
+behavior for that case.")
+
 (defconst emacs-anki--org-fingerprint-property "ANKI_ORG_FINGERPRINT"
   "Property holding a note subtree's deterministic org-text fingerprint.
 
@@ -5454,8 +5483,57 @@ Search runs asynchronously over known org files."
           (org-back-to-heading t)
           (org-entry-put (point) emacs-anki--org-content-hash-property content-hash))))))
 
+(defun emacs-anki--org-entry-import-hash (&optional point)
+  (let ((raw (org-entry-get (or point (point)) emacs-anki--org-import-hash-property t)))
+    (let ((value (string-trim (or raw ""))))
+      (unless (string-empty-p value)
+        value))))
+
+(defun emacs-anki--org-set-import-hash-at-marker (marker import-hash)
+  (when (and (markerp marker)
+             (marker-buffer marker)
+             (stringp import-hash)
+             (not (string-empty-p import-hash)))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          ;; A marker outside a narrowing would land on its edge, and the
+          ;; hash would be written onto whichever heading is there.
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-entry-put (point) emacs-anki--org-import-hash-property import-hash))))))
+
+(defun emacs-anki--org-spec-import-hash (spec style)
+  "Compute the `emacs-anki--org-import-hash-property' value a later import
+will read back for SPEC's fields once they reach Anki, so sync can stamp a
+baseline import compares itself against directly instead of the
+differently-spaced `emacs-anki--org-content-hash-property' (CRITICAL-A).
+
+SPEC's fields are already in whichever space push last sent (raw, or
+HTML-exported); running them through
+`emacs-anki--org-import-normalize-fields', the same normalization import
+applies to a value `browser_card' hands back, treats them as if Anki
+already echoed them back unchanged and computes the hash import will get
+on that later fetch, assuming Anki's own storage does not itself further
+transform the value.
+
+Only meaningful for STYLE `field-headings' or `heading-body', the two
+styles import itself renders (see
+`emacs-anki--org-import-current-content-hash'); any other style yields
+nil, and the caller leaves `emacs-anki--org-import-hash-property' unset."
+  (when (memq style '(field-headings heading-body))
+    (emacs-anki--org-spec-content-hash
+     `((deck . ,(alist-get 'deck spec nil nil #'equal))
+       (noteType . ,(alist-get 'noteType spec nil nil #'equal))
+       (style . ,(emacs-anki--org-style-name style))
+       (tags . ,(alist-get 'tags spec nil nil #'equal))
+       (fields . ,(emacs-anki--org-import-normalize-fields
+                   (alist-get 'fields spec nil nil #'equal)))))))
+
 (defconst emacs-anki--org-fingerprint-excluded-properties
   (list "ANKI_NOTE_ID" emacs-anki--org-content-hash-property
+        emacs-anki--org-import-hash-property
         emacs-anki--org-fingerprint-property)
   "Property lines import and sync rewrite themselves on every run.
 
@@ -5510,6 +5588,29 @@ a raw-text hash of the same subtree does not."
     (let ((value (string-trim (or raw ""))))
       (unless (string-empty-p value)
         value))))
+
+(defun emacs-anki--org-set-raw-fingerprint-at-marker (marker value)
+  "Stamp the heading at MARKER with VALUE, an already-computed fingerprint.
+
+Unlike `emacs-anki--org-set-fingerprint-at-marker' (which recomputes the
+fingerprint from whatever the buffer looks like when it runs), this writes
+exactly the string it is given.  Sync's update-apply path uses this to
+stamp the fingerprint an entry was collected with, not one recomputed at
+apply time: recomputing there would silently adopt any edit made between
+collecting the entry and applying its chunk's result as the new baseline,
+hiding it from a later local-edit check instead of leaving it detectable
+(CRITICAL-B, reviewer MS1)."
+  (when (and (markerp marker) (marker-buffer marker)
+             (stringp value) (not (string-empty-p value)))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          ;; A marker outside a narrowing would land on its edge, and the
+          ;; fingerprint would be written onto whichever heading is there.
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (org-entry-put (point) emacs-anki--org-fingerprint-property value)))))))
 
 (defun emacs-anki--org-set-fingerprint-at-marker (marker)
   "Stamp the heading at MARKER with its current

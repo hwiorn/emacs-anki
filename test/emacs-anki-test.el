@@ -3574,6 +3574,95 @@ on that marker's own heading, not on the edge of the narrowing (m1)."
       (should (org-entry-get (point) "ANKI_CONTENT_HASH" t))
       (should emacs-anki--sync-dirty))))
 
+;;; ORG-IMPORT-UPSERT-1 round 5: state-model plumbing, per
+;;; docs/specs/2026-09-15-org-anki-sync-state-design.md.
+
+(ert-deftest emacs-anki-org-sync-spec-import-hash-nil-for-an-unsupported-style ()
+  "`emacs-anki--org-spec-import-hash' is meaningful only for the two
+styles import itself renders."
+  (should-not (emacs-anki--org-spec-import-hash
+               '((deck . "Default") (fields . (("Front" . "Q"))) (style . "ovcloze"))
+               'ovcloze)))
+
+(ert-deftest emacs-anki-org-sync-spec-import-hash-matches-a-later-org-import-note-hash ()
+  "The hash sync stamps must equal what import computes once it fetches
+back the exact value sync just sent (CRITICAL-A): the whole point of a
+separate import-hash-space property is that the two agree."
+  (let* ((spec '((deck . "Default") (fields . (("Front" . "Q") ("Back" . "A")))
+                 (style . "field-headings")))
+         (sync-side (emacs-anki--org-spec-import-hash spec 'field-headings))
+         (card '((noteId . 1) (deck . "Default")
+                 (fields . (("Front" . "Q") ("Back" . "A")))))
+         (import-side (emacs-anki--org-import-note-hash card 'field-headings)))
+    (should sync-side)
+    (should (equal sync-side import-side))))
+
+(ert-deftest emacs-anki-org-sync-set-import-hash-at-marker-widens-before-writing ()
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:END:\nBody one\n")
+    (insert "* Two\n:PROPERTIES:\n:END:\nBody two\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "* One")
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (narrow-to-region (point) (point-max))
+      (emacs-anki--org-set-import-hash-at-marker marker "deadbeef")
+      (widen)
+      (goto-char (point-min))
+      (search-forward "* One")
+      (org-back-to-heading t)
+      (should (equal (org-entry-get (point) "ANKI_IMPORT_HASH") "deadbeef"))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (should-not (org-entry-get (point) "ANKI_IMPORT_HASH")))))
+
+(ert-deftest emacs-anki-org-sync-set-fingerprint-at-marker-widens-before-writing ()
+  "N19: a marker outside a narrowing must not have its fingerprint
+computed for, and written onto, whichever heading the narrowing leaves
+accessible instead of the one MARKER actually names."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:END:\nBody one\n")
+    (insert "* Two\n:PROPERTIES:\n:END:\nBody two\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "* One")
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (narrow-to-region (point) (point-max))
+      (emacs-anki--org-set-fingerprint-at-marker marker)
+      (widen)
+      (goto-char (point-min))
+      (search-forward "* One")
+      (org-back-to-heading t)
+      (should (org-entry-get (point) "ANKI_ORG_FINGERPRINT"))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (should-not (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))
+
+(ert-deftest emacs-anki-org-sync-set-raw-fingerprint-at-marker-writes-the-given-value-verbatim ()
+  "Sync's update-apply path needs to stamp the fingerprint collected
+before a push, not one recomputed from the buffer's current state; this
+primitive is what makes that possible."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:END:\nBody\n")
+    (org-mode)
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (emacs-anki--org-set-raw-fingerprint-at-marker marker "collected-value")
+      (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "collected-value"))
+      (should-not (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
+                          (emacs-anki--org-subtree-fingerprint))))))
+
 (ert-deftest emacs-anki-study-undo-marks-dirty ()
   (let ((emacs-anki--sync-dirty nil))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
