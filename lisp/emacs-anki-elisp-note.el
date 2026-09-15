@@ -544,12 +544,16 @@ Anki's database check repairs that, and an edit will not guess which to drop"
                           (emacs-anki-elisp-note--known-tags db))
                        (nth 2 row))))
           (if (and (equal fields (emacs-anki-elisp-note--apply-fields names current nil))
-                   (equal tags (nth 2 row)))
+                   (or (not (plist-member options :tags))
+                       (equal (mapcar (lambda (tag) (format "%s" tag))
+                                      (plist-get options :tags))
+                              (split-string (or (nth 2 row) "") " " t))))
               ;; Nothing differs, so nothing is written: Anki leaves `mod'
               ;; and `usn' alone, and stamping them would queue an upload
               ;; that changes nothing -- which the reading backends, sending
               ;; the same position again and again, would do constantly.
-              ;; Anki compares the text as given, before cleaning it.
+              ;; Anki compares the fields and tags as given, before
+              ;; cleaning them, so reordering tags is a change.
               (list :fields (length fields) :cards-created 0)
             (let ((fields (mapcar #'emacs-anki-elisp-note--clean-field fields)))
               (emacs-anki-elisp-db-transaction
@@ -815,6 +819,18 @@ values (?,?,?,?,?,?,?,?,?,0,'')"
 
 ;;; Removing
 
+(defun emacs-anki-elisp-note--bury (db id type)
+  "Leave one unsent grave of TYPE for ID in DB.
+
+Ids are reused, so ID may already have a grave from a row removed before.
+Schema 11 does not key the table, and a second row would send the removal
+twice; Anki's schema-18 key keeps one, and so does this -- marked unsent,
+where Anki keeps the old row's usn and never sends the new removal."
+  (let ((handle (emacs-anki-elisp-db-handle db)))
+    (sqlite-execute handle "delete from graves where oid = ? and type = ?" (list id type))
+    (sqlite-execute handle "insert into graves (usn, oid, type) values (?, ?, ?)"
+                    (list emacs-anki-elisp-note--unsent id type))))
+
 (defun emacs-anki-elisp-notes-delete (db note-ids)
   "Remove the notes NOTE-IDS from DB with their cards; return how many were asked.
 
@@ -839,12 +855,10 @@ than measuring it."
            (when (sqlite-select handle "select 1 from notes where id = ?" (list id))
              (dolist (card (sqlite-select handle "select id from cards where nid = ?"
                                           (list id)))
-               (sqlite-execute handle "insert into graves (usn, oid, type) values (?, ?, 0)"
-                               (list emacs-anki-elisp-note--unsent (car card))))
+               (emacs-anki-elisp-note--bury db (car card) 0))
              (sqlite-execute handle "delete from cards where nid = ?" (list id))
              (sqlite-execute handle "delete from notes where id = ?" (list id))
-             (sqlite-execute handle "insert into graves (usn, oid, type) values (?, ?, 1)"
-                             (list emacs-anki-elisp-note--unsent id))
+             (emacs-anki-elisp-note--bury db id 1)
              (setq removed t)))
          (when removed
            (emacs-anki-elisp-db-touch db))

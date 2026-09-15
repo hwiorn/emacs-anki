@@ -47,6 +47,7 @@ entity NativeNote removes-a-note-with-its-cards: a note is removed → its cards
 entity NativeNote records-a-removal-for-the-server: a note is removed → a record of the removal is kept for each card and for the note, marked unsent, so the next sync tells the server rather than letting the rows come back
 
 entity NativeNote treats-a-removal-that-changes-nothing-as-success: a note that is not there is removed, or one is removed twice → nothing is written and nothing is refused, because the caller asked for a state that already holds
+entity NativeNote leaves-one-grave-per-row: a removed row's id already has a grave, because ids are reused → one grave remains, marked unsent; Anki's schema-18 key also keeps one but keeps its old usn, which would never send the removal
 
 entity NativeNote reports-a-removal-as-the-count-asked-for: notes are removed → the count reported is how many were asked for rather than how many were found, matching the other backend, so the number is an acknowledgement and not a measurement
 
@@ -100,6 +101,7 @@ entity NativeNote leaves-nothing-half-made: a creation or a removal fails partwa
 # ✓ removes-a-note-with-its-cards          note-test removing-a-note-takes-its-cards-and-leaves-graves
 # ✓ records-a-removal-for-the-server       same, usn forced to 7; interop GRAVES (mutation caught)
 # ✓ treats-a-removal-that-changes-nothing-as-success note-test removing-what-is-not-there-is-success
+# ✓ leaves-one-grave-per-row              note-test a-reused-id-keeps-one-grave
 # ✓ reports-a-removal-as-the-count-asked-for study-api-test notes-delete-answers-the-count-asked
 # ✓ refuses-a-removal-naming-nothing       note-test a-removal-naming-nothing-is-refused
 # ✓ stores-tags-the-way-anki-would-have    note-test a-new-notes-tags-are-normalised; interop TAGS

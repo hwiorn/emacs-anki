@@ -1074,6 +1074,21 @@ collection's own usn is."
                                   "select oid, type, usn from graves order by type")
                    '((100 0 -1) (200 1 -1))))))
 
+(ert-deftest emacs-anki-elisp-note-test-a-reused-id-keeps-one-grave ()
+  "Removing a row whose id already has a grave leaves one grave, unsent.
+
+Ids are reused, so a card can take the id of one removed earlier.  Anki's
+schema-18 graves table keys on (oid, type), so it keeps one row -- measured,
+it keeps the old row and its usn, which never sends this removal.  This
+backend keeps one row too, marked unsent, so the server hears of it."
+  (emacs-anki-elisp-note-test--creating db
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "insert into graves (usn, oid, type) values (3, 100, 0), (3, 200, 1)")
+    (emacs-anki-elisp-notes-delete db '(200))
+    (should (equal (sqlite-select (emacs-anki-elisp-db-handle db)
+                                  "select oid, type, usn from graves order by type")
+                   '((100 0 -1) (200 1 -1))))))
+
 (ert-deftest emacs-anki-elisp-note-test-removing-what-is-not-there-is-success ()
   "A missing id and a repeat are both no-ops, and the count is what was asked."
   (emacs-anki-elisp-note-test--creating db
@@ -1397,6 +1412,24 @@ note each time queued an upload that changed nothing."
       (should (equal (car (emacs-anki-elisp-note-test--row
                            db "select usn from notes where id = 200"))
                      -1)))))
+
+(ert-deftest emacs-anki-elisp-note-test-tags-are-compared-as-given ()
+  "An edit writes when the tags it sends differ from the stored ones as given.
+
+Anki compares the raw list before tidying it: measured against Anki 26.08.1,
+sending `(b a)', `(A b)' or `(a b a)' for a note tagged ` a b ' each marked it
+unsent while storing ` a b ' again; `(a b)' wrote nothing."
+  (dolist (case '((("b" "a") . -1) (("A" "b") . -1) (("a" "b" "a") . -1) (("a" "b") . 5)))
+    (emacs-anki-elisp-note-test--with db
+      (sqlite-execute (emacs-anki-elisp-db-handle db)
+                      "update notes set tags = ' a b ' where id = 200")
+      (sqlite-execute (emacs-anki-elisp-db-handle db)
+                      "update col set tags = '{\"a\":0,\"b\":0,\"korean\":0}'")
+      (emacs-anki-elisp-note-update db 200 :tags (car case) :now 99999)
+      (should (equal (cons (car case)
+                           (emacs-anki-elisp-note-test--row
+                            db "select usn, tags from notes where id = 200"))
+                     (list (car case) (cdr case) " a b "))))))
 
 (provide 'emacs-anki-elisp-note-test)
 ;;; emacs-anki-elisp-note-test.el ends here

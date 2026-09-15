@@ -39,6 +39,8 @@ entity NativeNote refuses-a-field-the-notetype-lacks: an edit names a field the 
 
 entity NativeNote cleans-every-field-it-saves: a note is created or an edit writes → every field, named or not, loses its ASCII control characters other than newline and tab (the field separator included, rather than refused) and is then composed to NFC, as Anki's normalize_field does; an edit whose given text equals what is stored writes nothing, so the cleaning never runs on its own
 
+entity NativeNote writes-only-a-change-as-given: an edit sends fields and tags equal, as given and before any tidying, to what the note stores → nothing is written; tags sent in another order, case or with a repeat are a change, as Anki's note_differs_from_db compares them. One difference is kept on purpose: a note holding fewer fields than its notetype is padded and saved, where the bridge raises IndexError
+
 entity NativeNote leaves-nothing-half-written: an edit fails partway → the note's fields, its tags and its cards are all as they were before it began
 
 # --- validated 2026-09-14 ----------------------------------------------------
@@ -103,7 +105,8 @@ entity NativeNote leaves-nothing-half-written: an edit fails partway → the not
 #   (167 fields: all-or-nothing entities, the 252 HTML 4 names, no surrogates, NBSP)
 # ✓ fields are composed to NFC               note-test fields-are-composed-to-nfc
 # ✓ tags within one call                     note-test a-tag-lends-its-spelling-within-one-call
-# ✓ an edit that changes nothing writes nothing  note-test an-edit-that-changes-nothing-writes-nothing
+# ✓ writes-only-a-change-as-given         note-test an-edit-that-changes-nothing-writes-nothing,
+#   tags-are-compared-as-given (4 tag lists measured), an-edit-cleans-every-field
 # ✓ control characters leave every field     note-test control-characters-leave-a-field,
 #   an-edit-cleans-every-field, creating-cleans-every-field (3 mutations caught)
 # ✓ text read back byte for byte             note-test an-edit-cleans-every-field (the no-op
