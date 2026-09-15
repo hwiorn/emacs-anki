@@ -2214,7 +2214,11 @@ card replaced part of note 1 and `ANKI_NOTE_ID: 2' appeared twice."
     (widen)
     (should (string-search "OldA1" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
-    (should (= 1 (emacs-anki-test--org-line-count "* NewQ2")))))
+    ;; C3 (round 6): an update no longer rewrites the note's own heading
+    ;; text -- only its fields -- so "Two" stays "Two"; NewQ2 (the fresh
+    ;; Front value) lands in the field body instead.
+    (should (= 1 (emacs-anki-test--org-line-count "* Two")))
+    (should (string-search "NewQ2" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-never-deletes-headings-it-did-not-write ()
   "A note whose subtree holds headings the import would not write is left alone.
@@ -2241,8 +2245,17 @@ folded into a bare failed count (M4, reviewer S7).
 in the same `condition-case' as a genuine error and only incremented a
 counter, so the reason (which heading held what) was thrown away instead
 of being shown to the user."
+  ;; C3 (round 6): a sibling heading the merge does not recognize (like
+  ;; the original `** Mine' this test used to nest directly under the
+  ;; note) is no longer at risk at all -- the update only ever touches a
+  ;; child heading whose title matches a field name, so an unrecognized
+  ;; sibling is simply left alone instead of needing a refusal.  A
+  ;; heading nested UNDER a field the update does touch is still at
+  ;; risk, so this scenario nests one under `Back' instead, to keep
+  ;; exercising the same "the refusal names what it would have deleted"
+  ;; behavior this test is actually about.
   (with-temp-buffer
-    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nx\n** Mine\nkeep\n")
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nx\n** Back\nkeep\n*** Sub\nnested\n")
     (org-mode)
     (let ((emacs-anki-org-import-chunk-size 1)
           said)
@@ -2260,7 +2273,7 @@ of being shown to the user."
                    '((noteId . 1) (deck . "Default") (noteType . "Basic")
                      (fields . (("Front" . "NewQ") ("Back" . "NewA")))))))
         (emacs-anki--org-import-process-next))
-      (should (seq-some (lambda (line) (string-search "Mine" line)) said)))))
+      (should (seq-some (lambda (line) (string-search "Sub" line)) said)))))
 
 (ert-deftest emacs-anki-org-import-a-nested-note-named-like-a-field-heading-is-never-deleted ()
   "A nested note is refused even when its own heading text matches a field
@@ -2608,9 +2621,12 @@ is started, and the target marker sits at the true end of the buffer."
     (goto-char (point-min))
     (search-forward "OldA")
     (emacs-anki-test--org-import-run '(90 10 20) (point))
-    (dolist (line '("* NewQ9" "* NewQ1" "* NewQ2" ":ANKI_NOTE_ID: 9"
+    ;; C3 (round 6): existing notes 1 and 2 keep their own heading text.
+    (dolist (line '("* NewQ9" "* One" "* Two" ":ANKI_NOTE_ID: 9"
                     ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
-      (should (= 1 (emacs-anki-test--org-line-count line))))))
+      (should (= 1 (emacs-anki-test--org-line-count line))))
+    (should (string-search "NewQ1" (buffer-string)))
+    (should (string-search "NewQ2" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-leaves-the-users-point-where-it-was ()
   "Inserting a note where point is does not carry point past the new text."
@@ -2633,9 +2649,13 @@ place."
                      (emacs-anki-test--content-hash "* Five\n:PROPERTIES:\n:END:\n** Front\nOldQ5\n")))
     (org-mode)
     (emacs-anki-test--org-import-run '(50) (point-max))
-    (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))
+    ;; C3 (round 6): an update no longer rewrites the note's own heading
+    ;; text, so "Five" stays "Five"; OldQ5 -> NewQ5 lands in the Front
+    ;; field body instead.
+    (should (= 1 (emacs-anki-test--org-line-count "** Five")))
     (should (= 1 (emacs-anki-test--org-line-count "*** Front")))
-    (should (= 0 (emacs-anki-test--org-line-count "** Front")))))
+    (should (= 0 (emacs-anki-test--org-line-count "** Front")))
+    (should (string-search "NewQ5" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-a-new-note-inserted-before-a-heading-leaves-that-note ()
   "Importing a new note where an existing note's heading starts keeps that note.
@@ -2647,17 +2667,29 @@ vanished and note 1 appeared twice."
     (insert emacs-anki-test--two-imported-notes)
     (org-mode)
     (emacs-anki-test--org-import-run '(90 10 20) (point-min))
-    (dolist (line '("* NewQ9" "* NewQ1" "* NewQ2" ":ANKI_NOTE_ID: 9"
+    ;; C3 (round 6): an update no longer rewrites an existing note's own
+    ;; heading text, so "One"/"Two" stay put; only the brand new note 9
+    ;; gets a fresh heading derived from its Front field.
+    (dolist (line '("* NewQ9" "* One" "* Two" ":ANKI_NOTE_ID: 9"
                     ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
       (should (= 1 (emacs-anki-test--org-line-count line))))
+    (should (string-search "NewQ1" (buffer-string)))
+    (should (string-search "NewQ2" (buffer-string)))
     (should-not (string-search "Old" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-replacing-a-parent-never-overwrites-a-note-outside-it ()
   "A note nested inside a replaced note never sends its card to another note.
 
-Replacing note 1 took its nested note 5 with it, and note 5's marker moved to
-note 2's heading -- a note this import never asked about -- so note 5's card
-replaced note 2."
+Note 1's fixture content hash is computed from its own text alone
+(`Front' only), while its real body also holds note 5 as an extra
+sibling at the same level `Front' is written at; note 5 is not itself
+one of note 1's field names, so the fresh hash
+`emacs-anki--org-import-existing-heading-locally-edited-p' falls back to
+(no `ANKI_ORG_FINGERPRINT' exists yet) never matches the fixture's, and
+note 1's update is left alone -- same outcome as the pre-C3 (round 6)
+foreign-heading refusal this test originally exercised, by a different
+route.  Note 5 is still updated independently, where it is, by its own
+card."
   (with-temp-buffer
     (insert (format "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: %s\n:END:\n** Front\nOldQ1\n"
                      (emacs-anki-test--content-hash "* One\n:PROPERTIES:\n:END:\n** Front\nOldQ1\n"))
@@ -2668,11 +2700,12 @@ replaced note 2."
     (emacs-anki-test--org-import-run '(10 50) (point-max))
     (should (string-search "OldQ2" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
-    ;; Note 1 holds note 5, so replacing it is refused rather than deleting
-    ;; note 5; note 5 is updated where it is.
     (should (string-search "OldQ1" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
-    (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))))
+    ;; C3: note 5's own heading text is preserved too (was "** NewQ5"
+    ;; before this fix).
+    (should (= 1 (emacs-anki-test--org-line-count "** Five")))
+    (should (string-search "NewQ5" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-stale-index-marker-does-not-overwrite-a-different-note ()
   "A note deleted between chunks does not let its stale index marker
@@ -2706,8 +2739,10 @@ it back onto the replacement, and the next card overwrote the first note."
     (insert emacs-anki-test--two-imported-notes)
     (org-mode)
     (emacs-anki-test--org-import-run '(10 20) (point-max))
-    ;; Front is written twice, as the heading and as its field.
-    (dolist (line '("* NewQ1" "* NewQ2" "NewA1" "NewA2"
+    ;; C3 (round 6): an update no longer rewrites the note's own heading
+    ;; text -- only its fields -- so "One"/"Two" stay put and NewQ1/NewQ2
+    ;; appear once each, in the Front field body.
+    (dolist (line '("* One" "* Two" "NewQ1" "NewQ2" "NewA1" "NewA2"
                     ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
       (should (= 1 (emacs-anki-test--org-line-count line))))
     (should-not (string-search "Old" (buffer-string)))))
@@ -6734,6 +6769,49 @@ looping -- across both push modes."
        (let ((second (emacs-anki-test--r6-sync)))
          (should (= 0 (plist-get second :updated)))
          (should (= 1 (plist-get second :skipped))))))))
+
+(ert-deftest emacs-anki-org-import-update-preserves-org-only-content-around-the-fields ()
+  "C3 (reviewer r6-orgonly.el, scenario OO1): the update decision-table
+row must update only the fields, not the whole subtree.  An
+org-authored note has a title different from its Front field, a TODO
+keyword, tags, a SCHEDULED line, a user-supplied :ID:, and a private
+paragraph before its first field heading -- none of which Anki has any
+way to send back.  Re-importing after an Anki-side field edit must keep
+every one of them exactly as written, updating only the Back field's
+text."
+  (dolist (html '(nil t))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (insert (concat
+                "* TODO Quicksort complexity :cs:algo:\n"
+                "SCHEDULED: <2026-09-20 Sun>\n"
+                ":PROPERTIES:\n"
+                ":ID: 9f1c-quick\n"
+                ":ANKI_DECK: Default\n"
+                ":ANKI_NOTE_TYPE: Basic\n"
+                ":ANKI_STYLE: field-headings\n"
+                ":END:\n"
+                "My private context paragraph.\n"
+                "** Front\n"
+                "What is quicksort's average complexity?\n"
+                "** Back\n"
+                "O(n log n)\n"))
+       (emacs-anki-test--r6-sync)
+       (let ((note-id (car (hash-table-keys emacs-anki-test--r6-anki))))
+         (should (= 0 (plist-get (emacs-anki-test--r6-import (list note-id)) :updated)))
+         (emacs-anki-test--r6-put
+          note-id "Basic"
+          `(("Front" . "What is quicksort's average complexity?")
+            ("Back" . "O(n log n) typo-fixed")))
+         (should (= 1 (plist-get (emacs-anki-test--r6-import (list note-id)) :updated))))
+       (let ((body (buffer-string)))
+         (should (string-search "Quicksort complexity" body))
+         (should (string-search "* TODO" body))
+         (should (string-search ":cs:algo:" body))
+         (should (string-search "SCHEDULED" body))
+         (should (string-match-p "^:ID: +9f1c-quick" body))
+         (should (string-search "private context" body))
+         (should (string-search "typo-fixed" body)))))))
 
 (provide 'emacs-anki-test)
 

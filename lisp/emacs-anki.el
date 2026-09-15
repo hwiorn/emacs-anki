@@ -5864,57 +5864,91 @@ parses as one heading titled `* literal', not two."
         (mapconcat (lambda (line) (concat "- " line)) lines "\n")
       "")))
 
-(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style &optional overlap-settings extra-properties)
-  "Build the `:PROPERTIES:' drawer text for an imported note heading.
+(defun emacs-anki--org-import-tracked-property-pairs (deck note-type tags style &optional overlap-settings extra-properties)
+  "Return the (KEY . VALUE) pairs import keeps in sync with Anki, for a
+note under DECK/NOTE-TYPE/TAGS/STYLE/OVERLAP-SETTINGS/EXTRA-PROPERTIES.
 
-Never writes `emacs-anki--org-content-hash-property': per
-docs/specs/2026-09-15-org-anki-sync-state-design.md, that property is
-push-space and sync-only (\"Import never writes this property\").
-`ANKI_IMPORT_HASH' is import's own space, and is stamped separately by
-the caller once it knows the exact `note-hash' it just wrote (see
-`emacs-anki--org-import-process-next' and
-`emacs-anki-org-force-import-note-at-point'), not through this drawer
-builder (CRITICAL-A, C2 round 6)."
+Excludes `ANKI_NOTE_ID' (identity, never rewritten by an update) and
+every hash/fingerprint property (`ANKI_CONTENT_HASH' is never import's
+to write at all -- see `emacs-anki--org-import-render-note';
+`ANKI_IMPORT_HASH'/`ANKI_ORG_FINGERPRINT' are stamped separately by the
+caller once it knows the exact values it just wrote).  Shared by
+`emacs-anki--org-import-note-properties' (a fresh `:PROPERTIES:' drawer,
+for a brand new note) and
+`emacs-anki--org-import-merge-tracked-properties-at-marker' (updating
+only these keys on an EXISTING heading's drawer in place, leaving every
+other property -- `:ID:', a user's own, anything else -- untouched;
+C3, round 6)."
   (let* ((resolved (and (emacs-anki--org-overlap-derived-style-p style)
                         (emacs-anki--org-overlap-settings-resolved overlap-settings)))
          (mode (and resolved (alist-get 'mode resolved nil nil #'equal)))
          (line-end (and resolved (alist-get 'lineEnd resolved nil nil #'equal)))
          (context (and resolved (alist-get 'context resolved nil nil #'equal)))
          (template-style (and resolved (alist-get 'templateStyle resolved nil nil #'equal)))
-         (lines
+         (pairs
           (delq nil
-                (list ":PROPERTIES:"
-                      (format ":ANKI_DECK: %s" (or deck emacs-anki-org-default-deck))
+                (list (cons "ANKI_DECK" (or deck emacs-anki-org-default-deck))
                       (when (and note-type (not (string-empty-p note-type)))
-                        (format ":ANKI_NOTE_TYPE: %s" note-type))
-                      (format ":ANKI_NOTE_ID: %d" note-id)
+                        (cons "ANKI_NOTE_TYPE" note-type))
                       (when tags
-                        (format ":ANKI_TAGS: %s" (string-join tags " ")))
-                      (format ":ANKI_STYLE: %s" (emacs-anki--org-style-name style))
+                        (cons "ANKI_TAGS" (string-join tags " ")))
+                      (cons "ANKI_STYLE" (emacs-anki--org-style-name style))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_MODE: %s" mode))
+                        (cons "ANKI_OVERLAP_MODE" mode))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_LINE_END: %s" line-end))
+                        (cons "ANKI_OVERLAP_LINE_END" line-end))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_CONTEXT: %d" context))
+                        (cons "ANKI_OVERLAP_CONTEXT" (number-to-string context)))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_TEMPLATE_STYLE: %s" template-style))
+                        (cons "ANKI_OVERLAP_TEMPLATE_STYLE" template-style))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_SOURCE: %s" mode))
+                        (cons "ANKI_OVCLOZE_SOURCE" mode))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_LINE_END: %s" line-end))
+                        (cons "ANKI_OVCLOZE_LINE_END" line-end))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_CONTEXT: %d" context))
+                        (cons "ANKI_OVCLOZE_CONTEXT" (number-to-string context)))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_TEMPLATE_STYLE: %s" template-style))))))
-    (when extra-properties
-      (setq lines
-            (append lines
-                    (mapcar (lambda (pair)
-                              (format ":%s: %s" (car pair) (cdr pair)))
-                            extra-properties))))
-    (setq lines (append lines '(":END:")))
+                        (cons "ANKI_OVCLOZE_TEMPLATE_STYLE" template-style))))))
+    (append pairs extra-properties)))
+
+(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style &optional overlap-settings extra-properties)
+  "Build the `:PROPERTIES:' drawer text for a brand new imported note
+heading.  See `emacs-anki--org-import-tracked-property-pairs' for which
+properties this writes and why `ANKI_CONTENT_HASH' is never among them."
+  (let ((lines
+         (append
+          (list ":PROPERTIES:" (format ":ANKI_NOTE_ID: %d" note-id))
+          (mapcar (lambda (pair) (format ":%s: %s" (car pair) (cdr pair)))
+                  (emacs-anki--org-import-tracked-property-pairs
+                   deck note-type tags style overlap-settings extra-properties))
+          (list ":END:"))))
     (string-join lines "\n")))
+
+(defun emacs-anki--org-import-merge-tracked-properties-at-marker
+    (marker deck note-type tags style &optional overlap-settings extra-properties)
+  "Update only the Anki-managed properties on the heading at MARKER,
+in place, leaving every other property line -- `:ID:', a user's own,
+anything else -- untouched.  See
+`emacs-anki--org-import-tracked-property-pairs' for the exact key set.
+
+C3 (round 6): the update path used to replace an existing note's whole
+subtree with a freshly rendered one, discarding every property this
+function does not touch along with the heading's own title, TODO state,
+tags, planning lines, and any org-authored text above the fields --
+none of which Anki has any way to send back, so replacing them from a
+freshly rendered note silently deleted them every time an Anki-side
+field edit was reimported."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (let ((point (point)))
+              (dolist (pair (emacs-anki--org-import-tracked-property-pairs
+                             deck note-type tags style overlap-settings extra-properties))
+                (org-entry-put point (car pair) (cdr pair))))))))))
 
 (defun emacs-anki--org-import-ovcloze-source-text (fields &optional style)
   (pcase style
@@ -5935,7 +5969,57 @@ builder (CRITICAL-A, C2 round 6)."
          (alist-get "Back" fields nil nil #'equal)
          ""))))
 
-(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level)
+(defun emacs-anki--org-import-render-note-body (fields style heading-prefix import-mode)
+  "Render the body text -- the part of a rendered note below its own
+`:PROPERTIES:' drawer -- for FIELDS under STYLE.  HEADING-PREFIX supplies
+the stars a `field-headings' child heading needs, one level below
+whatever level the note itself renders at; IMPORT-MODE is the resolved
+overlap mode for `ovcloze'/`overlapper'/`lpcg'.
+
+Shared by `emacs-anki--org-import-render-note' (a brand new note, or a
+full subtree replacement) and the update path's field-content merge
+(`emacs-anki--org-import-process-next', C3 round 6), which needs only
+this part re-rendered -- not a whole fresh heading, drawer, or any
+org-authored content the user wrote around the existing note's fields."
+  (pcase style
+    ('field-headings
+     (mapconcat
+      (lambda (pair)
+        ;; One level below the note, whatever the note's level: a
+        ;; hard-coded `**' made a nested note's fields its siblings.
+        (format "%s* %s\n%s"
+                heading-prefix
+                (car pair)
+                (emacs-anki--org-import-escape-leading-stars (cdr pair))))
+      fields
+      "\n"))
+    ('remnote
+     (emacs-anki--org-import-remnote-body
+      (or (alist-get "Back" fields nil nil #'equal)
+          (alist-get "Text" fields nil nil #'equal)
+          "")))
+    ((or 'ovcloze 'overlapper 'lpcg)
+     (emacs-anki--org-import-ovcloze-body
+      (emacs-anki--org-import-ovcloze-source-text fields style)
+      import-mode))
+    (_
+     (emacs-anki--org-import-escape-leading-stars
+      (or (alist-get "Back" fields nil nil #'equal)
+          (alist-get "Text" fields nil nil #'equal)
+          "")))))
+
+(defun emacs-anki--org-import-note-plan (card style &optional media-target-dir heading-level)
+  "Compute everything needed to render or update-merge an imported note
+from CARD/STYLE, as a plist: :deck :note-type :note-id :tags :style (the
+STYLE given, possibly downgraded per MAJOR-D) :overlap-settings :fields
+:heading-prefix :heading :body :style-extra-properties.
+
+Shared by `emacs-anki--org-import-render-note' (a brand new note, or a
+full subtree replacement -- force-import, or a note in any style other
+than `field-headings') and the update path's per-field merge
+(`emacs-anki--org-import-merge-field-headings-at-marker', C3 round 6),
+so both compute the exact same heading, fields, and body from the same
+card."
   (let* ((note-id (or (alist-get 'noteId card nil nil #'equal) 0))
          (deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
@@ -5981,45 +6065,32 @@ builder (CRITICAL-A, C2 round 6)."
                               (emacs-anki--org-import-ovcloze-source-text fields style))))
                   (or base-heading (car items) fallback-heading))
               (or base-heading fallback-heading))))
-           (body
-             (pcase style
-            ('field-headings
-             (mapconcat
-              (lambda (pair)
-                ;; One level below the note, whatever the note's level: a
-                ;; hard-coded `**' made a nested note's fields its siblings.
-                (format "%s* %s\n%s"
-                        heading-prefix
-                        (car pair)
-                        (emacs-anki--org-import-escape-leading-stars (cdr pair))))
-              fields
-              "\n"))
-            ('remnote
-             (emacs-anki--org-import-remnote-body
-              (or (alist-get "Back" fields nil nil #'equal)
-                  (alist-get "Text" fields nil nil #'equal)
-                  "")))
-             ((or 'ovcloze 'overlapper 'lpcg)
-               (emacs-anki--org-import-ovcloze-body
-                (emacs-anki--org-import-ovcloze-source-text fields style)
-                import-mode))
-             (_
-              (emacs-anki--org-import-escape-leading-stars
-               (or (alist-get "Back" fields nil nil #'equal)
-                   (alist-get "Text" fields nil nil #'equal)
-                   ""))))))
-    (concat heading-prefix " " heading "\n"
+          (body (emacs-anki--org-import-render-note-body fields style heading-prefix import-mode)))
+    (list :deck deck :note-type note-type :note-id note-id :tags tags
+          :style style :overlap-settings overlap-settings :fields fields
+          :heading-prefix heading-prefix :heading heading :body body
+          :style-extra-properties style-extra-properties)))
+
+(defun emacs-anki--org-import-render-note-from-plan (plan)
+  "Render PLAN (`emacs-anki--org-import-note-plan''s return value) as a
+brand new note's full text -- heading, drawer, and body."
+  (let ((heading-prefix (plist-get plan :heading-prefix)))
+    (concat heading-prefix " " (plist-get plan :heading) "\n"
             (emacs-anki--org-import-note-properties
-             deck
-             note-type
-             note-id
-             tags
-             style
-             overlap-settings
-             style-extra-properties)
+             (plist-get plan :deck)
+             (plist-get plan :note-type)
+             (plist-get plan :note-id)
+             (plist-get plan :tags)
+             (plist-get plan :style)
+             (plist-get plan :overlap-settings)
+             (plist-get plan :style-extra-properties))
             "\n"
-            (or body "")
+            (or (plist-get plan :body) "")
             "\n\n")))
+
+(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level)
+  (emacs-anki--org-import-render-note-from-plan
+   (emacs-anki--org-import-note-plan card style media-target-dir heading-level)))
 
 (defun emacs-anki--org-import-note-hash (card style &optional media-target-dir)
   (let* ((deck (alist-get 'deck card nil nil #'equal))
@@ -6207,6 +6278,172 @@ that plain text comparison alone would wrongly treat as safe to delete."
                   (push line foreign))))
             (nreverse foreign)))))))
 
+(defun emacs-anki--org-import-field-heading-nested-headings (marker fields)
+  "Return the headings nested under one of FIELDS' matching child headings
+in the `field-headings' subtree at MARKER: what
+`emacs-anki--org-import-merge-field-headings-at-marker' would delete by
+overwriting that field's body.  FIELDS is an alist of field name ->
+value, as `emacs-anki--org-import-note-plan' returns it.
+
+C3 (round 6): the merge only ever touches a child heading whose title
+matches a field FIELDS supplies -- headings the merge does not recognize
+(a private sibling heading, or one nested more than one level under the
+note that is not itself a field) are never visited at all, so unlike
+`emacs-anki--org-import-foreign-headings' this checks only the
+sub-content of a MATCHED field heading, not the whole subtree.
+
+A MATCHED heading that itself owns an `ANKI_NOTE_ID' is foreign too, the
+same as `emacs-anki--org-import-foreign-headings' already treats it:
+a nested note's own heading can happen to read the same as a field name
+(reviewer S8), and the merge must never silently absorb it just because
+the title matches."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (let ((case-fold-search nil)
+                (base-level (org-outline-level))
+                nested)
+            (org-map-entries
+             (lambda ()
+               (when (and (= (org-outline-level) (1+ base-level))
+                          (assoc (string-trim (org-get-heading t t t t)) fields))
+                 (if (org-entry-get (point) "ANKI_NOTE_ID")
+                     (push (string-trim-right
+                            (buffer-substring-no-properties
+                             (line-beginning-position) (line-end-position)))
+                           nested)
+                   (let ((field-end (save-excursion (org-end-of-subtree t t) (point))))
+                     (save-excursion
+                       (org-end-of-meta-data t)
+                       (while (re-search-forward "^\\*+ " field-end t)
+                         (push (string-trim-right
+                                (buffer-substring-no-properties
+                                 (line-beginning-position) (line-end-position)))
+                               nested)))))))
+             nil 'tree)
+            (nreverse nested)))))))
+
+(defun emacs-anki--org-import-body-region-nested-headings (marker)
+  "Return the headings anywhere in the note at MARKER's own body -- after
+its `:PROPERTIES:' drawer and planning line, to the end of its subtree.
+
+Used for every style except `field-headings' (which has its own,
+narrower `emacs-anki--org-import-field-heading-nested-headings'): none
+of those styles' bodies are supposed to hold a heading of their own, so
+any that exist would be silently deleted by
+`emacs-anki--org-import-replace-body-at-marker' overwriting the whole
+body region (C3, round 6)."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-end-of-meta-data t)
+          (let ((start (point))
+                (end (save-excursion (org-end-of-subtree t t) (point)))
+                nested)
+            (goto-char start)
+            (while (re-search-forward "^\\*+ " end t)
+              (push (string-trim-right
+                     (buffer-substring-no-properties
+                      (line-beginning-position) (line-end-position)))
+                    nested))
+            (nreverse nested)))))))
+
+(defun emacs-anki--org-import-merge-field-headings-at-marker (marker fields heading-prefix)
+  "Update FIELDS (field name -> raw, not-yet-escaped value, as
+`emacs-anki--org-import-note-plan' returns it) onto the existing
+`field-headings' subtree at MARKER: a child heading whose title exactly
+matches a field's name has only its own body replaced -- the heading
+line, its own properties, and (once
+`emacs-anki--org-import-field-heading-nested-headings' has confirmed
+none exist) any content nested under it are never touched.  A field
+with no matching child heading gets a fresh one appended at the end of
+the subtree instead, the same rendering `emacs-anki--org-import-render-note'
+would use for a brand new note (MINOR S2: this resurrects a field
+heading the user deleted, matching this code's behavior before this
+fix; documented, not solved, in
+docs/specs/2026-09-15-org-anki-sync-state-design.md).  Each value is
+escaped with `emacs-anki--org-import-escape-leading-stars' right before
+it is written, the same as `emacs-anki--org-import-render-note-body'
+does for a brand new note -- a field body that itself starts with `*'
+must not be read as a heading on the very next buffer walk (M2).
+
+Everything else already in the subtree -- its heading line (title,
+TODO state, priority, headline tags), planning line, every property
+this update does not itself manage, and any org-authored content above
+the first field heading -- is left exactly as it was (C3, round 6):
+the whole point of merging field by field instead of replacing the
+whole subtree, per the design doc's decision table."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (let* ((case-fold-search nil)
+                 (base-level (org-outline-level))
+                 ;; A marker, not a plain integer: replacing an earlier
+                 ;; field's body in the loop below shifts every later
+                 ;; buffer position by the length delta, and a raw
+                 ;; integer captured before that would then point at the
+                 ;; wrong place once every matched field has been
+                 ;; visited, landing an appended field heading mid-way
+                 ;; through whatever text now sits at that stale offset.
+                 (subtree-end (save-excursion (org-end-of-subtree t t) (point-marker)))
+                 (remaining fields))
+            (save-excursion
+              (org-map-entries
+               (lambda ()
+                 (when (and remaining (= (org-outline-level) (1+ base-level)))
+                   (let* ((title (string-trim (org-get-heading t t t t)))
+                          (hit (assoc title remaining)))
+                     (when hit
+                       (setq remaining (delq hit remaining))
+                       (org-end-of-meta-data t)
+                       (let ((start (point))
+                             (end (save-excursion (org-end-of-subtree t t) (point))))
+                         (delete-region start end)
+                         (goto-char start)
+                         (insert (emacs-anki--org-import-escape-leading-stars (cdr hit)) "\n"))))))
+               nil 'tree))
+            (when remaining
+              (goto-char subtree-end)
+              (unless (bolp) (insert "\n"))
+              (dolist (pair remaining)
+                (insert (format "%s* %s\n%s\n" heading-prefix (car pair)
+                                (emacs-anki--org-import-escape-leading-stars (cdr pair))))))))))))
+
+(defun emacs-anki--org-import-replace-body-at-marker (marker body)
+  "Replace the note at MARKER's own body -- after its `:PROPERTIES:'
+drawer and planning line, to the end of its subtree -- with BODY,
+leaving the heading line, planning line, and drawer untouched (C3,
+round 6).  Used for every style except `field-headings', which has its
+own `emacs-anki--org-import-merge-field-headings-at-marker'; the caller
+has already confirmed via
+`emacs-anki--org-import-body-region-nested-headings' that this region
+holds no heading of its own to lose."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-end-of-meta-data t)
+          (let* ((start (point))
+                 (end (save-excursion (org-end-of-subtree t t) (point))))
+            (delete-region start end)
+            (goto-char start)
+            (insert (or body "") "\n")))))))
+
 (defun emacs-anki--org-outline-level-at-marker (marker)
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
@@ -6217,6 +6454,28 @@ that plain text comparison alone would wrongly treat as safe to delete."
           (if (ignore-errors (org-back-to-heading t) t)
               (org-outline-level)
             1))))))
+
+(defun emacs-anki--org-import-existing-marker-style (marker)
+  "Return the `ANKI_STYLE' the heading at MARKER currently holds on disk,
+or nil when MARKER is invalid.
+
+Used to decide, on an update, whether the freshly planned style
+(`emacs-anki--org-import-note-plan''s possibly MAJOR-D-downgraded
+`:style') still matches the shape the existing subtree is already in: a
+field-by-field merge (C3, round 6) only makes sense when it does --
+otherwise the existing subtree's body is not even organized the way the
+merge expects (a `heading-body' note has no child field headings to
+match against at all), and the update falls back to a full subtree
+replace, the same as before this fix, exactly as it already does the
+first time MAJOR-D itself downgrades a note."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (emacs-anki--org-style-from-entry)))))))
 
 (defun emacs-anki--org-import-cancel-timer ()
   (when (timerp emacs-anki--org-import-timer)
@@ -6350,8 +6609,20 @@ a trailing count.  Returns nil for an empty REASONS."
                                   (progn (remhash note-id existing-index) nil)))
                             candidate)))
                        (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
-                       (text (unless palace
-                               (emacs-anki--org-import-render-note card style target-dir heading-level))))
+                       (plan (unless palace
+                               (emacs-anki--org-import-note-plan card style target-dir heading-level)))
+                       ;; A field-by-field merge (C3) only makes sense when
+                       ;; the existing subtree is already organized the way
+                       ;; the plan renders it; a style transition (MAJOR-D
+                       ;; downgrading `heading-body' to `field-headings' the
+                       ;; first time it applies to this note, in particular)
+                       ;; falls back to a full subtree replace instead, same
+                       ;; as before this fix.
+                       (mergeable
+                        (and existing-marker plan
+                             (eq (plist-get plan :style) 'field-headings)
+                             (eq (emacs-anki--org-import-existing-marker-style existing-marker)
+                                 'field-headings))))
                   ;; Import has no palace layout.  Written in another style, a
                   ;; locus synced back would carry HTML in its index and name,
                   ;; and the palace could no longer be opened.
@@ -6378,8 +6649,13 @@ a trailing count.  Returns nil for an empty REASONS."
                       (setq skipped (1+ skipped)))
                    (t
                     (if existing-marker
-                        (let ((foreign (emacs-anki--org-import-foreign-headings
-                                        existing-marker text)))
+                        (let ((foreign
+                               (if mergeable
+                                   (emacs-anki--org-import-field-heading-nested-headings
+                                    existing-marker (plist-get plan :fields))
+                                 (emacs-anki--org-import-foreign-headings
+                                  existing-marker
+                                  (emacs-anki--org-import-render-note-from-plan plan)))))
                           (when foreign
                             (user-error "Note %s holds headings import would delete: %s"
                                         note-id (string-join foreign ", ")))
@@ -6387,7 +6663,22 @@ a trailing count.  Returns nil for an empty REASONS."
                                  existing-marker)
                             (user-error "Note %s has local org changes since it was last synced; import left it alone.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
                                         note-id))
-                          (emacs-anki--org-replace-subtree-at-marker existing-marker text)
+                          ;; C3: only the fields (or, off the merge path,
+                          ;; only the body) and the Anki-managed properties
+                          ;; are updated -- the heading's own title, TODO
+                          ;; state, tags, planning line, every other
+                          ;; property, and (on the merge path) any
+                          ;; org-authored text above the first field are
+                          ;; left exactly as the user wrote them.
+                          (emacs-anki--org-import-merge-tracked-properties-at-marker
+                           existing-marker (plist-get plan :deck) (plist-get plan :note-type)
+                           (plist-get plan :tags) (plist-get plan :style)
+                           (plist-get plan :overlap-settings) (plist-get plan :style-extra-properties))
+                          (if mergeable
+                              (emacs-anki--org-import-merge-field-headings-at-marker
+                               existing-marker (plist-get plan :fields) (plist-get plan :heading-prefix))
+                            (emacs-anki--org-import-replace-body-at-marker
+                             existing-marker (plist-get plan :body)))
                           (emacs-anki--org-set-fingerprint-at-marker existing-marker)
                           (emacs-anki--org-set-import-hash-at-marker existing-marker note-hash)
                           (setq updated (1+ updated)))
@@ -6436,7 +6727,7 @@ a trailing count.  Returns nil for an empty REASONS."
                                                  (push m found)))
                                              existing-index)
                                     found)))
-                            (insert text)
+                            (insert (emacs-anki--org-import-render-note-from-plan plan))
                             (dolist (m following) (set-marker m (point)))
                             (set-marker marker (point))
                             (save-excursion
