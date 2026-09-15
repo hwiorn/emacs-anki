@@ -564,10 +564,15 @@ error ahead of it."
 
 Unvalidated on purpose beyond the field-name normalization below: both
 `addNote' and `addNotes' ask `notes_can_add' about a note before this is
-ever called on it, so what reaches here has already passed that check;
-`notes_create_batch's own `continueOnError' remains the guard against
-whatever `notes_can_add' does not check (a backend error on write),
-without one such note aborting the rest of an `addNotes' batch."
+ever called on it, so what reaches here has already passed that check.
+`addNotes' no longer sends this through `notes_create_batch' (round two
+review, MAJOR-2 -- it now calls `note_create' directly, one note at a
+time, so an earlier note in the same batch is a real duplicate by the
+time an identical later one is checked); the guard against whatever
+`notes_can_add' does not itself catch (a backend error on write) is now
+`emacs-anki-connect--add-notes' own per-note `condition-case', not
+`notes_create_batch's `continueOnError' (MINOR-6, round 3 review: this
+docstring had not been updated to say so)."
   (let ((model (alist-get 'modelName note)))
     `((deck . ,(alist-get 'deckName note))
       (noteType . ,model)
@@ -644,8 +649,17 @@ object signals `wrong-type-argument' while its `notes_can_add' payload
 is being built, and answering null for only that element -- rather than
 letting the error escape and turn the whole batch into a refusal -- is
 what AnkiConnect's own per-note `addNote' catch already gets for it
-too."
-  (let ((notes (append (alist-get 'notes params) nil)))
+too.
+
+`notes' itself must be an array (or absent, meaning none), checked before
+any of this runs: unlike `cardsInfo's `cards' and `multi's `actions', this
+had no such check at all, so a string value (`\"notes\":\"ab\"') used to be
+iterated by `append' as its own character codes -- the identical bug
+class those two were already guarded against (MINOR-6, round 3 review)."
+  (let ((notes (alist-get 'notes params)))
+    (unless (or (null notes) (vectorp notes))
+      (user-error "addNotes needs an array of notes"))
+    (setq notes (append notes nil))
     (vconcat
      (mapcar
       (lambda (note)

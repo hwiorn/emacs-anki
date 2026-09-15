@@ -726,6 +726,22 @@ with an empty list."
           (should (equal (alist-get 'result reply) []))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-add-notes-rejects-a-non-array-notes-param ()
+  "`addNotes' with a string `notes' is refused outright, not iterated as
+character codes.
+
+MINOR-6, round 3 review: unlike `cardsInfo's `cards' and `multi's
+`actions', `addNotes's `notes' had no type check at all before
+`(append (alist-get \\='notes params) nil)' -- the identical
+string-iterates-as-character-codes bug class those two were already
+guarded against."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc) (lambda (&rest _) (should nil))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"addNotes\",\"version\":6,\"params\":{\"notes\":\"ab\"}}")))
+        (should (equal (alist-get 'error reply) "addNotes needs an array of notes"))))))
+
 (ert-deftest emacs-anki-connect-test-can-add-notes-with-error-detail-passes-error-through ()
   "`canAddNotesWithErrorDetail' keeps the error string, unlike `canAddNotes'."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
