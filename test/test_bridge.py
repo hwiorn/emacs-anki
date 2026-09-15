@@ -2493,6 +2493,32 @@ class BridgeLocaleRegressionInteropTests(unittest.TestCase):
         self.assertEqual(en["not_found"], ja["not_found"])
 
 
+class BridgeErrorTextTests(unittest.TestCase):
+    """MINOR-4, round 3 review: an answered error keeps its exception class.
+
+    `main()`'s dispatch loop used to answer `str(exc) or
+    exc.__class__.__name__` -- the class name only when the message itself
+    was empty. Mutation testing (the reviewer's own script) found this
+    survives every test in the suite: replacing it with plain `str(exc)`
+    changes nothing any existing assertion checks, because no existing
+    scenario raises an exception with an empty message. `_error_text`
+    isolates the actual formatting rule so it can be tested directly,
+    without needing a subprocess or the bundled `anki` package.
+    """
+
+    def test_a_message_carrying_exception_is_prefixed_with_its_class_name(self):
+        self.assertEqual(
+            emacs_anki_bridge_module._error_text(ValueError("boom")),
+            "ValueError: boom",
+        )
+
+    def test_an_empty_message_exception_answers_only_its_class_name(self):
+        self.assertEqual(
+            emacs_anki_bridge_module._error_text(AssertionError()),
+            "AssertionError",
+        )
+
+
 class BridgeErrorSanitizationInteropTests(unittest.TestCase):
     """MINOR-4: an RPC error must not leak a Python traceback or a path.
 
@@ -2550,6 +2576,12 @@ class BridgeErrorSanitizationInteropTests(unittest.TestCase):
         self.assertNotIn(self.repo_root, response["error"])
         self.assertNotIn(".py", response["error"])
         self.assertIn("Unknown fields for note type", response["error"])
+        # MINOR-4/MINOR-5, round 3 review: the wire reply is sanitized, but
+        # the full traceback must still reach stderr for whoever is
+        # debugging this process (mutation testing found no existing
+        # assertion caught `traceback.print_exc' being removed entirely).
+        self.assertIn("Traceback", result.stderr)
+        self.assertIn("ValueError: Unknown fields for note type", response["error"])
 
 
 if __name__ == "__main__":

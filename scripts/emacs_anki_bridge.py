@@ -42,6 +42,27 @@ def _json_response(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _error_text(exc: BaseException) -> str:
+    """Return the text `main()`'s dispatch loop answers over the wire for EXC.
+
+    MINOR-4, round 3 review: the previous form, `str(exc) or
+    exc.__class__.__name__`, named the class only when the message was
+    itself empty -- so a caller could not tell, say, a `ValueError` from a
+    `RuntimeError` carrying the same message, and mutation testing found no
+    existing test catches dropping that fallback entirely (nothing in the
+    suite raises a message-less exception). The class name is prefixed
+    whenever there is a message to prefix it to, and answered alone only
+    when there is not -- never a dangling "ClassName: " with nothing after
+    it. Existing callers that substring-match a message (`error-message-
+    string' checks in `lisp/emacs-anki-connect.el', assertions in this
+    test suite) still find it: the class name is a prefix, not a
+    replacement.
+    """
+    message = str(exc)
+    class_name = exc.__class__.__name__
+    return f"{class_name}: {message}" if message else class_name
+
+
 def _log_bridge_noise(stdout_text: str, stderr_text: str) -> None:
     if stdout_text.strip():
         sys.stderr.write("[emacs-anki bridge captured stdout]\n")
@@ -2479,7 +2500,7 @@ def main() -> int:
                     {
                         "id": req_id,
                         "ok": False,
-                        "error": str(exc) or exc.__class__.__name__,
+                        "error": _error_text(exc),
                     }
                 )
     finally:
