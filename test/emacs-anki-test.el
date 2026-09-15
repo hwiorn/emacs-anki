@@ -3212,6 +3212,46 @@ onto the next heading, and the created note's id replaced that heading's own
         (should (= 0 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 101")))
         (should (seq-some (lambda (line) (string-search "101" line)) said))))))
 
+(ert-deftest emacs-anki-org-set-note-id-at-marker-works-in-a-narrowed-buffer ()
+  "Writing a note id to a marker outside the current narrowing lands on
+that marker's own heading, not on the edge of the narrowing (m1)."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ1\n"
+            "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ2\n")
+    (org-mode)
+    (let ((marker (copy-marker (point-min) t)))
+      (goto-char (point-max))
+      (org-back-to-heading t)
+      (org-narrow-to-subtree)
+      (emacs-anki--org-set-note-id-at-marker marker 55)
+      (widen)
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should (equal (org-entry-get (point) "ANKI_NOTE_ID") "55"))
+      (goto-char (point-max))
+      (org-back-to-heading t)
+      (should (null (org-entry-get (point) "ANKI_NOTE_ID"))))))
+
+(ert-deftest emacs-anki-org-set-content-hash-at-marker-works-in-a-narrowed-buffer ()
+  "Writing a content hash to a marker outside the current narrowing lands
+on that marker's own heading, not on the edge of the narrowing (m1)."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ1\n"
+            "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ2\n")
+    (org-mode)
+    (let ((marker (copy-marker (point-min) t)))
+      (goto-char (point-max))
+      (org-back-to-heading t)
+      (org-narrow-to-subtree)
+      (emacs-anki--org-set-content-hash-at-marker marker "h1")
+      (widen)
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should (equal (org-entry-get (point) "ANKI_CONTENT_HASH") "h1"))
+      (goto-char (point-max))
+      (org-back-to-heading t)
+      (should (null (org-entry-get (point) "ANKI_CONTENT_HASH"))))))
+
 (ert-deftest emacs-anki-org-sync-buffer-skips-unchanged-hash-matches ()
   (with-temp-buffer
     (insert "* Existing\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 777\n:END:\n** Front\nQ1\n** Back\nA1\n")
