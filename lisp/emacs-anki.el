@@ -6160,6 +6160,17 @@ brand new note's full text -- heading, drawer, and body."
    (emacs-anki--org-import-note-plan card style media-target-dir heading-level)))
 
 (defun emacs-anki--org-import-note-hash (card style &optional media-target-dir)
+  "Compute the `ANKI_IMPORT_HASH' value for CARD under STYLE.
+
+Applies the same MAJOR-D `heading-body' -> `field-headings' downgrade
+`emacs-anki--org-import-note-plan' does when a card's Front value
+contains an embedded newline, BEFORE hashing (M3, round 6): hashing
+under the style as requested, unadjusted, baked a style label into the
+hash that the actually-rendered text (and a later sync push) never
+agreed with, so a downgraded note's stamped hash and a later re-fetch's
+freshly computed one disagreed purely from that label mismatch --
+looping update/skip every cycle even when the note's fields never
+changed."
   (let* ((deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
          (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
@@ -6168,6 +6179,12 @@ brand new note's full text -- heading, drawer, and body."
          (fields (emacs-anki--org-import-normalize-fields
                   (alist-get 'fields card nil nil #'equal)
                   media-target-dir))
+         (base-heading (emacs-anki--org-import-heading-candidate fields style))
+         (style (if (and (eq style 'heading-body)
+                         base-heading
+                         (string-match-p "[\n\r]" base-heading))
+                    'field-headings
+                  style))
          (spec `((deck . ,(or deck emacs-anki-org-default-deck))
                   (fields . ,fields)
                   (style . ,(emacs-anki--org-style-name style))))

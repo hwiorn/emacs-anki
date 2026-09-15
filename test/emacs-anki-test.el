@@ -6961,6 +6961,25 @@ being stripped the way round 4's own code would have."
     (let ((fields (emacs-anki--org-subtree-fields-field-headings)))
       (should (equal (alist-get "Back" fields nil nil #'equal) "* item")))))
 
+(ert-deftest emacs-anki-org-import-note-hash-shares-major-d-downgrade-with-render ()
+  "M3 (round 6): `emacs-anki--org-import-note-hash' must compute its
+hash under the SAME style `emacs-anki--org-import-note-plan'/
+`emacs-anki--org-import-render-note' would actually render a card in,
+including MAJOR-D's `heading-body' -> `field-headings' downgrade when
+the Front value contains an embedded newline. Before this fix, the
+hash was always computed under the style as REQUESTED, unadjusted, so
+a downgraded note's stamped `ANKI_IMPORT_HASH' and a later re-fetch's
+freshly computed note-hash disagreed purely because of the style LABEL
+baked into the hash input, even when nothing about the note's fields
+had actually changed -- looping update/skip every cycle (reviewer
+r6-scen1.el, scenario P5)."
+  (let ((card '((noteId . 7) (deck . "Default") (noteType . "Basic")
+                (fields . (("Front" . "L1<br>L2") ("Back" . "A"))))))
+    (should (eq (plist-get (emacs-anki--org-import-note-plan card 'heading-body) :style)
+                'field-headings))
+    (should (equal (emacs-anki--org-import-note-hash card 'heading-body)
+                    (emacs-anki--org-import-note-hash card 'field-headings)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
