@@ -1270,6 +1270,26 @@ this (MAJOR-1)."
     (process-put proc 'emacs-anki-connect-post-p
                  (string-prefix-p "POST " head))))
 
+(defun emacs-anki-connect--ensure-header-parsed (proc buffer)
+  "Return PROC's cached header end in BUFFER, parsing it once if not cached.
+
+Memoized on `emacs-anki-connect-header-end' (MAJOR-1): a second call once
+that is already set is a plain read, not a second parse.  Called from
+`emacs-anki-connect--filter', before `emacs-anki-connect--reset-idle-
+timer', so a chunk that completes the headers has already updated
+`emacs-anki-connect-header-end' by the time the timer's cap is chosen --
+see `emacs-anki-connect--max-seconds-for' -- rather than that call still
+finding it unset and applying the far shorter header-phase cap's
+remaining time to a connection whose headers had, in fact, just finished
+(MINOR-2, round 4 review).  `emacs-anki-connect--maybe-answer' calls this
+again afterward, purely as the memoized read."
+  (let ((header-end (process-get proc 'emacs-anki-connect-header-end)))
+    (unless header-end
+      (setq header-end (emacs-anki-connect--find-header-end proc buffer))
+      (when header-end
+        (emacs-anki-connect--parse-head proc buffer header-end)))
+    header-end))
+
 (defun emacs-anki-connect--maybe-answer (proc)
   "Answer PROC's request once enough of it has arrived to decide.
 
@@ -1279,11 +1299,7 @@ its origin -- is decided from the headers alone, so a refused request is
 never read to the end and nothing it asks for ever runs."
   (let* ((buffer (emacs-anki-connect--buffer proc))
          (limit emacs-anki-connect-max-request-bytes)
-         (header-end (process-get proc 'emacs-anki-connect-header-end)))
-    (unless header-end
-      (setq header-end (emacs-anki-connect--find-header-end proc buffer))
-      (when header-end
-        (emacs-anki-connect--parse-head proc buffer header-end)))
+         (header-end (emacs-anki-connect--ensure-header-parsed proc buffer)))
     (cond
      ((null header-end)
       (when (> (buffer-size buffer) emacs-anki-connect-max-header-bytes)
@@ -1349,11 +1365,21 @@ already forgotten PROC's buffer.  `emacs-anki-connect--maybe-answer' must
 not be called after that: it would ask `emacs-anki-connect--buffer' for
 one, find none, and create a fresh one for a process that is already
 dead -- one nothing will ever kill again (MINOR-1, round 3 review;
-reproduces the reviewer's own leak.el)."
+reproduces the reviewer's own leak.el).
+
+Headers are parsed -- via `emacs-anki-connect--ensure-header-parsed' --
+before the idle timer is reset, not after: `emacs-anki-connect--reset-
+idle-timer' consults `emacs-anki-connect-header-end' (through
+`emacs-anki-connect--max-seconds-for') to decide which absolute cap
+applies, and the chunk that completes the headers must have that
+decided correctly for *this* call, not merely by the next one (MINOR-2,
+round 4 review; reproduces the reviewer's own edge.py)."
   (unless (process-get proc 'emacs-anki-connect-responding)
-    (with-current-buffer (emacs-anki-connect--buffer proc)
-      (goto-char (point-max))
-      (insert chunk))
+    (let ((buffer (emacs-anki-connect--buffer proc)))
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (insert chunk))
+      (emacs-anki-connect--ensure-header-parsed proc buffer))
     (emacs-anki-connect--reset-idle-timer proc)
     (when (process-live-p proc)
       (emacs-anki-connect--maybe-answer proc))))

@@ -1734,6 +1734,59 @@ that is already dead -- nothing ever kills it again."
       (when proc (delete-process proc))
       (should-not proc))))
 
+;;; Round 4 review: the header-completing chunk's own idle-timer cap
+
+(ert-deftest emacs-anki-connect-test-header-completing-chunk-uses-the-body-cap-not-a-stale-header-cap ()
+  "A chunk that completes the headers schedules its idle timer against the
+body-phase cap, not a stale header-phase remaining time.
+
+MINOR-2, round 4 review: `emacs-anki-connect--filter' called
+`emacs-anki-connect--reset-idle-timer' before parsing the headers, so
+the very chunk that completes them found `emacs-anki-connect-header-end'
+still unset at the moment `emacs-anki-connect--max-seconds-for' chose
+which cap applies to it -- picking the far shorter header-phase cap's
+*remaining* time for a connection whose headers had, in fact, just
+finished, and scheduling a close against that (reviewer's own edge.py:
+an 8s header cap, headers landing at 8s, body arriving 3s later, closed
+with no reply ever sent).  Fixed by parsing the headers -- and setting
+`emacs-anki-connect-header-end' -- before the timer is (re)scheduled, so
+this chunk's own timer already sees them complete."
+  (let ((emacs-anki-connect-idle-seconds 5.0)
+        (emacs-anki-connect-max-header-seconds 0.5)
+        (emacs-anki-connect-max-request-seconds 5.0))
+    (emacs-anki-connect-test--with-shim
+      (let ((client (make-network-process
+                     :name "emacs-anki-connect-test-header-cap-reorder-client"
+                     :host "127.0.0.1" :service port :family 'ipv4
+                     :coding 'binary :noquery t)))
+        (unwind-protect
+            (progn
+              (process-send-string client "POST / HTTP/1.1\r\n")
+              (let ((deadline (+ (float-time) 3.0)))
+                (while (and (null emacs-anki-connect--connections)
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (let ((srv (car emacs-anki-connect--connections)))
+                (should srv)
+                ;; Pretend this connection was accepted 0.3s ago: past most
+                ;; of the 0.5s header cap (0.2s of it left), comfortably
+                ;; inside the 5.0s body cap (4.7s left).
+                (process-put srv 'emacs-anki-connect-started (- (float-time) 0.3))
+                ;; This chunk completes the headers -- the exact chunk
+                ;; MINOR-2 is about -- declaring a body that has not
+                ;; arrived yet.
+                (process-send-string
+                 client "Host: 127.0.0.1\r\nContent-Length: 100\r\n\r\n")
+                (let ((wait-until (+ (float-time) 0.4)))
+                  (while (< (float-time) wait-until)
+                    (accept-process-output nil 0.02)))
+                ;; 0.4s later is past the header cap's 0.2s-remaining
+                ;; entirely, but nowhere near the body cap's 4.7s-remaining:
+                ;; still alive only if this chunk's own timer used the body
+                ;; cap, not the header cap's stale remaining time.
+                (should (process-live-p srv))))
+          (when (process-live-p client) (delete-process client)))))))
+
 ;;; The queue itself: append not overwrite, FIFO, the cap, dead skips, reset
 
 (ert-deftest emacs-anki-connect-test-enqueue-or-serve-appends-rather-than-overwrites ()
