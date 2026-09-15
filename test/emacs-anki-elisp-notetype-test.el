@@ -118,7 +118,7 @@ case -- measured: `basic' and `BASIC' both find `Basic'."
                              (setf (alist-get 'usn row) 5)
                              (cons (car entry) row)))
                          (emacs-anki-elisp-db--col-json db "models" 'array)))
-    (let ((changed (copy-tree emacs-anki-elisp-notetype-test--palace)))
+    (let ((changed (copy-tree emacs-anki-elisp-notetype-test--palace t)))
       (setf (alist-get 'qfmt (aref (alist-get 'templates changed) 0)) "{{PalaceName}}")
       (setf (alist-get 'css changed) ".changed {}")
       (should (plist-get (emacs-anki-elisp-notetype-ensure db changed :now 2000) :updated))
@@ -140,7 +140,7 @@ case -- measured: `basic' and `BASIC' both find `Basic'."
   (emacs-anki-elisp-notetype-test--with db
     (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
     (let ((before (emacs-anki-elisp-db--col-json db "models"))
-          (wider (copy-tree emacs-anki-elisp-notetype-test--palace)))
+          (wider (copy-tree emacs-anki-elisp-notetype-test--palace t)))
       (setf (alist-get 'fields wider) ["LocusName" "PalaceName" "Concept" "Symbol"])
       (let ((err (should-error (emacs-anki-elisp-notetype-ensure db wider :now 2000)
                                :type 'user-error)))
@@ -222,6 +222,93 @@ rather than the name (and the template) silently vanishing."
                         (templates . [((name . "\"\"") (qfmt . "{{Front}}") (afmt . "{{Back}}"))])))
                   :type 'user-error)
     (should-not (emacs-anki-elisp-notetype-test--model db "Quote Only"))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-refusal-names-only-what-actually-changed ()
+  "\"its kind\" is named only when the kind actually differs -- repeating the
+note type's own `type' alongside a missing field must not add it."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((wider (copy-tree emacs-anki-elisp-notetype-test--palace t)))
+      (setf (alist-get 'fields wider) ["LocusName" "PalaceName" "Concept" "Symbol"])
+      (setf (alist-get 'type wider) "basic")
+      (let ((err (should-error (emacs-anki-elisp-notetype-ensure db wider :now 2000)
+                               :type 'user-error)))
+        (should (string-search "Symbol" (error-message-string err)))
+        (should-not (string-search "its kind" (error-message-string err)))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-kind-change-is-refused ()
+  "Turning Basic into Cloze is a schema change; refused, naming it."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((clozed (copy-tree emacs-anki-elisp-notetype-test--palace t)))
+      (setf (alist-get 'type clozed) "cloze")
+      (let ((err (should-error (emacs-anki-elisp-notetype-ensure db clozed :now 2000)
+                               :type 'user-error)))
+        (should (string-search "its kind" (error-message-string err)))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-afmt-updates-too ()
+  "The update loop brings both `qfmt' and `afmt' up to the spec."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((changed (copy-tree emacs-anki-elisp-notetype-test--palace t)))
+      (setf (alist-get 'afmt (aref (alist-get 'templates changed) 0)) "{{PalaceName}}")
+      (should (plist-get (emacs-anki-elisp-notetype-ensure db changed :now 2000) :updated))
+      (should (equal (alist-get 'afmt (car (alist-get 'tmpls (emacs-anki-elisp-notetype-test--model
+                                                              db "Memory Palace"))))
+                     "{{PalaceName}}")))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-an-invalid-update-writes-nothing ()
+  "The updated text is checked before it is written, and the refusal leaves
+the stored note type exactly as it was."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+    (let ((before (emacs-anki-elisp-db--col-json db "models"))
+          (bad (copy-tree emacs-anki-elisp-notetype-test--palace t)))
+      (setf (alist-get 'qfmt (aref (alist-get 'templates bad) 0)) "no field here")
+      (should-error (emacs-anki-elisp-notetype-ensure db bad :now 2000) :type 'user-error)
+      (should (equal (emacs-anki-elisp-db--col-json db "models") before)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-duplicate-fronts-with-the-card-tag-are-allowed ()
+  "`{{Card}}' in the question is `ensure_template_fronts_unique''s one
+exception: two cards may share it even with an identical `qfmt'."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db `((name . "Card Tag") (fields . ["Front" "Back"])
+                        (templates . [((name . "Card 1") (qfmt . "{{Front}}{{Card}}") (afmt . "x"))
+                                      ((name . "Card 2") (qfmt . "{{Front}}{{Card}}") (afmt . "y"))])))))
+      (should (equal (plist-get answer :template-count) 2)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-creating-or-updating-touches-the-collection ()
+  "A written note type advances `col.mod', the change Anki watches for."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((mod0 (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select mod from col"))))
+      (emacs-anki-elisp-notetype-ensure db emacs-anki-elisp-notetype-test--palace :now 1000)
+      (let ((mod1 (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select mod from col"))))
+        (should (> mod1 mod0))
+        (let ((changed (copy-tree emacs-anki-elisp-notetype-test--palace t)))
+          (setf (alist-get 'css changed) ".touch-again {}")
+          (emacs-anki-elisp-notetype-ensure db changed :now 2000)
+          (let ((mod2 (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select mod from col"))))
+            (should (> mod2 mod1))))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-defaults-match-anki-s-measured-values ()
+  "The constants a new note type is written with, measured from Anki
+26.08.1's `models.new'/`add_dict': default css verbatim, `sortf' 0,
+`originalStockKind' 1, and ids in the signed 64-bit range Anki draws from."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "Plain New") (fields . ["Front" "Back"])) :now 1000)
+    (let* ((model (emacs-anki-elisp-notetype-test--model db "Plain New"))
+           (field (car (alist-get 'flds model)))
+           (template (car (alist-get 'tmpls model))))
+      (should (equal (alist-get 'css model)
+                     ".card {\n    font-family: arial;\n    font-size: 20px;\n\
+    line-height: 1.5;\n    text-align: center;\n    color: black;\n\
+    background-color: white;\n}\n"))
+      (should (equal (alist-get 'sortf model) 0))
+      (should (equal (alist-get 'originalStockKind model) 1))
+      (should (<= (- (expt 2 63)) (alist-get 'id field) (1- (expt 2 63))))
+      (should (<= (- (expt 2 63)) (alist-get 'id template) (1- (expt 2 63)))))))
 
 (ert-deftest emacs-anki-elisp-notetype-test-validates-the-spec-as-the-bridge-does ()
   (emacs-anki-elisp-notetype-test--with db

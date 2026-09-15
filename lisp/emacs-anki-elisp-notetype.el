@@ -246,15 +246,16 @@ type's later cards may reference fields with no `cloze:' filter."
                                                                         (plist-get tp :name)))
                                                     tmpls))
                              (plist-get parsed :templates)))
+         (kind-changed (and (plist-get parsed :type)
+                           (not (eql (plist-get parsed :type) (alist-get 'type row)))))
          (changed nil))
-    (when (or missing-fields missing-templates
-              (and (plist-get parsed :type) (not (eql (plist-get parsed :type) (alist-get 'type row)))))
+    (when (or missing-fields missing-templates kind-changed)
       (user-error "Note type %s lacks %s; changing its fields, cards or kind would force a \
 full sync, which the pure Emacs backend does not do -- make the change in Anki"
                   name (string-join (append missing-fields
                                             (mapcar (lambda (tp) (plist-get tp :name))
                                                     missing-templates)
-                                            (and (plist-get parsed :type) '("its kind")))
+                                            (and kind-changed '("its kind")))
                                     ", ")))
     (when update-templates
       (dolist (template (plist-get parsed :templates))
