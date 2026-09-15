@@ -245,10 +245,33 @@ both arrived at, not a published SuperMemo formula.
 `b` binds an item to the locus at point; binding onto an occupied locus names
 what is already there and asks before replacing it.
 
+Create one from org. A heading whose own drawer says `ANKI_STYLE: palace` is
+the palace; its body is the setting, and its direct children are the loci in
+walk order. A locus body is the item placed there, and `ANKI_SYMBOL` its
+mnemonic. Pushing the buffer creates the "Memory Palace" note type if it is
+missing and one note per locus.
+
+```org
+* Childhood home
+:PROPERTIES:
+:ANKI_STYLE: palace
+:ANKI_DECK: Palaces
+:END:
+The house on Elm Street.
+** Front gate
+** Hallway
+Mitochondria
+```
+
+Reordering the headings and pushing again renumbers the walk. A locus with an
+empty body sends no item, so pushing never erases one bound with `b`. A palace
+with no loci, two loci of the same name, a locus with headings under it, or a
+palace name containing `"` is refused by name.
+
 Limits, stated plainly: it needs the Python bridge backend (`anki-native`) —
-the pure Emacs backend cannot yet run the note-type query or fetch the card
-it uses — and there is no command to create a palace yet. The "Memory Palace"
-note type and its locus notes have to exist already.
+the pure Emacs backend cannot yet create notes, run the note-type query or
+fetch the card it uses. A palace name containing `*` or `_` is created but
+opens together with any palace those wildcards match.
 
 ## Enhanced Cloze: uncover deletions one at a time
 

@@ -320,6 +320,7 @@ there, and the study renderer still falls back to it."
     ('overlapper "overlap")
     ('lpcg "lpcg")
     ('mchoice "mchoice")
+    ('palace "palace")
     (_ "heading-body")))
 
 (defun emacs-anki--org-overlap-derived-style-p (style)

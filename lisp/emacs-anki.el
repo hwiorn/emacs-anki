@@ -60,6 +60,9 @@
 (declare-function emacs-anki-io-note-type-spec "emacs-anki-image-occlusion" (&optional format name))
 (declare-function emacs-anki-io--org-subtree-fields "emacs-anki-image-occlusion" (&optional settings))
 (defvar emacs-anki-io-default-format)
+(declare-function emacs-anki-palace-note-type-spec "emacs-anki-palace" (&optional note-type-name))
+(declare-function emacs-anki-palace--org-subtree-fields "emacs-anki-palace" ())
+(defvar emacs-anki-palace-note-type)
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
        (vendor-dir (and base-dir (expand-file-name "vendor" base-dir))))
@@ -6486,6 +6489,7 @@ When QUERY is non-nil, set the browser query before refreshing."
       ((or "lpcg") 'lpcg)
       ((or "mchoice" "mc" "multiple-choice") 'mchoice)
       ((or "image-occlusion" "io") 'image-occlusion)
+      ("palace" 'palace)
       (_ (user-error "Unknown ANKI_STYLE: %s" raw)))))
 
 (defun emacs-anki--org-field-format-enabled-p ()
@@ -6888,6 +6892,7 @@ When QUERY is non-nil, set the browser query before refreshing."
     ('image-occlusion (if (eq emacs-anki-io-default-format 'ioe)
                           "Image Occlusion Enhanced"
                         "Image Occlusion"))
+    ('palace emacs-anki-palace-note-type)
     (_ "")))
 
 (defun emacs-anki--org-note-type-spec-for-style (style note-type)
@@ -6902,6 +6907,8 @@ When QUERY is non-nil, set the browser query before refreshing."
      (emacs-anki-mchoice-note-type-spec note-type))
     ('image-occlusion
      (emacs-anki-io-note-type-spec emacs-anki-io-default-format note-type))
+    ('palace
+     (emacs-anki-palace-note-type-spec note-type))
     (_ nil)))
 
 (defun emacs-anki--org-subtree-note-spec (&optional allow-empty)
@@ -6918,7 +6925,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                            default-note-type
                          note-type-entry))
             (export-html (and (emacs-anki--org-field-format-enabled-p)
-                              (not (memq style '(ovcloze mchoice image-occlusion)))))
+                              (not (memq style '(ovcloze mchoice image-occlusion palace)))))
             (source-dir (file-name-directory (or (buffer-file-name) default-directory)))
             (overlap-settings (and (memq style '(ovcloze overlapper lpcg))
                                    (emacs-anki--org-overlap-settings-from-entry)))
@@ -6931,6 +6938,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                ('image-occlusion
                 (require 'emacs-anki-image-occlusion)
                 (emacs-anki-io--org-subtree-fields))
+               ('palace (emacs-anki-palace--org-subtree-fields))
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))
@@ -6943,8 +6951,9 @@ When QUERY is non-nil, set the browser query before refreshing."
                 ('lpcg (plist-get style-result :fields))
                 ('mchoice (plist-get style-result :fields))
                 ('image-occlusion (plist-get style-result :fields))
+                ('palace (plist-get style-result :fields))
                 (_ (user-error "Unsupported org note style: %s" style))))
-             (note-type-spec (and (memq style '(ovcloze overlapper lpcg mchoice image-occlusion))
+             (note-type-spec (and (memq style '(ovcloze overlapper lpcg mchoice image-occlusion palace))
                                   (emacs-anki--org-note-type-spec-for-style style note-type)))
              (spec nil))
       (when (and fields
@@ -7220,13 +7229,14 @@ With prefix ASYNC, process notes in async chunk batches."
 (defun emacs-anki-org-set-style (style)
   "Set `ANKI_STYLE` property on current org subtree.
 STYLE must be one of:
-`field-headings`, `heading-body`, `ovcloze`, `overlapper`, or `lpcg`."
+`field-headings`, `heading-body`, `ovcloze`, `overlapper`, `lpcg`,
+`mchoice`, or `palace`."
   (interactive
    (list
     (intern
      (completing-read
       "Org note style: "
-      '("field-headings" "heading-body" "ovcloze" "overlapper" "lpcg" "mchoice")
+      '("field-headings" "heading-body" "ovcloze" "overlapper" "lpcg" "mchoice" "palace")
       nil t nil nil (symbol-name emacs-anki-org-note-style)))))
   (emacs-anki--org-ensure-context)
   (save-excursion
@@ -7234,7 +7244,7 @@ STYLE must be one of:
     (org-entry-put
      (point)
      "ANKI_STYLE"
-     (if (memq style '(field-headings heading-body ovcloze overlapper lpcg mchoice))
+     (if (memq style '(field-headings heading-body ovcloze overlapper lpcg mchoice palace))
           (emacs-anki--org-style-name style)
         (user-error "Unsupported style: %s" style))))
   (message "Set ANKI_STYLE=%s" (symbol-name style)))

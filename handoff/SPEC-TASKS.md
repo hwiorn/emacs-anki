@@ -104,8 +104,11 @@ back to the parent so "built but unreachable" could be checked in one place.
   cross-card record. `v`/`V` uncover inside one card; option
   `emacs-anki-study-enhanced-cloze` hides every deletion on the front
   (`2ec5526` contract, `9f7d4d8` implementation; 9 tests, 4 mutations caught).
-- ⏳ **ABSORB-PALACE-CREATE** User chose the creation path first: org `palace`
-  style and note type provisioning, then pure-Emacs support after note_create.
+- 🏗 **ABSORB-PALACE-CREATE** Org `palace` style creates the note type and one
+  ordered locus note per child heading; empty locus bodies are not sent so a
+  push never erases a binding. 13 tests, 3 mutations caught, full gate 862/0/0.
+  Review pending. Pure-Emacs support waits on NOTE-CREATE-1-IMPLEMENT; names
+  with `*`/`_` open together with wildcard matches (fix belongs in palace-open).
 - ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.
 - ⏳ **IO-OCR-1** Local tesseract bbox masking (Auto Image Occlusion does this;
   built-in IO and IOE do not). Not started; precedes the LLM strategy.

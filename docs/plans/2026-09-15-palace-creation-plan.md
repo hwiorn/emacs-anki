@@ -21,8 +21,8 @@
 
 ## Tasks
 
-- [ ] Task 1 RED: tests for mapping, indices, omission, noteTypeSpec, style parse, whole-buffer collection.
-- [ ] Task 2 GREEN: dispatch + extraction.
-- [ ] Task 3 RED/GREEN: the five refusals.
-- [ ] Task 4: mutation checks (index from property, empty Concept sent, palace heading emitted).
-- [ ] Task 5: README, byte-compile, full suite, commit with pathspec, ledger.
+- [x] Task 1 RED: tests for mapping, indices, omission, noteTypeSpec, style parse, whole-buffer collection.
+- [x] Task 2 GREEN: dispatch + extraction.
+- [x] Task 3 RED/GREEN: the five refusals.
+- [x] Task 4: mutation checks (index from property, empty Concept sent, palace heading emitted).
+- [x] Task 5: README, byte-compile, full suite, commit with pathspec, ledger.

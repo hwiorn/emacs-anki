@@ -123,6 +123,106 @@ NOTE-TYPE-NAME overrides `emacs-anki-palace-note-type'."
                      (afmt . ,emacs-anki-palace--back-template))))
       (css . ,emacs-anki-palace--css))))
 
+;;; Creating a palace from org
+;;
+;; Contract: docs/requirements/2026-09-15-palace-creation.allium
+;;
+;; A palace is a heading whose own drawer says ANKI_STYLE palace; its direct
+;; children are the loci, and their order is the walk.
+
+(declare-function org-back-to-heading "org" (&optional invisible-ok))
+(declare-function org-get-heading "org" (&optional no-tags no-todo no-priority no-comment))
+(declare-function org-entry-get "org" (epom property &optional inherit literal-nil))
+(declare-function org-end-of-meta-data "org" (&optional full))
+(declare-function org-up-heading-safe "org" ())
+(declare-function org-goto-first-child "org" (&optional element))
+(declare-function org-get-next-sibling "org" ())
+(declare-function outline-next-heading "outline" ())
+
+(defun emacs-anki-palace--org-palace-heading-p ()
+  "Return non-nil when the heading at point is itself a palace.
+Only its own drawer counts: every locus inherits the style, and a locus is
+not a palace."
+  (equal (downcase (string-trim (or (org-entry-get (point) "ANKI_STYLE") "")))
+         "palace"))
+
+(defun emacs-anki-palace--org-title ()
+  "Return the title of the heading at point, trimmed."
+  (string-trim (org-get-heading t t t t)))
+
+(defun emacs-anki-palace--org-body ()
+  "Return the text of the heading at point up to its first child, trimmed."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (outline-next-heading) (point))))
+      (org-end-of-meta-data t)
+      (string-trim (buffer-substring-no-properties (min (point) end) end)))))
+
+(defun emacs-anki-palace--org-children ()
+  "Return (TITLE . POSITION) for each direct child of the heading at point."
+  (save-excursion
+    (org-back-to-heading t)
+    (let (children)
+      (when (org-goto-first-child)
+        (push (cons (emacs-anki-palace--org-title) (point)) children)
+        (while (org-get-next-sibling)
+          (push (cons (emacs-anki-palace--org-title) (point)) children)))
+      (nreverse children))))
+
+(defun emacs-anki-palace--org-check-distinct-names (palace-name children)
+  "Signal when two of CHILDREN of the palace PALACE-NAME share a title."
+  (let ((seen (make-hash-table :test 'equal)))
+    (dolist (child children)
+      (when (gethash (car child) seen)
+        (user-error "Palace %S has two loci called %S" palace-name (car child)))
+      (puthash (car child) t seen))))
+
+(defun emacs-anki-palace--org-subtree-fields ()
+  "Return plist (:fields ALIST) for the locus heading at point.
+An empty body sends no Concept and a missing ANKI_SYMBOL sends no Symbol:
+`emacs-anki-palace-bind-at-point' writes both to the collection, not to the
+file, and a push must not erase what was bound there."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((locus-name (emacs-anki-palace--org-title))
+          (locus-start (point))
+          (concept (emacs-anki-palace--org-body))
+          (symbol (string-trim (or (org-entry-get (point) "ANKI_SYMBOL") "")))
+          (grandchildren (emacs-anki-palace--org-children)))
+      (when (emacs-anki-palace--org-palace-heading-p)
+        (if grandchildren
+            (user-error "%S is the palace, not a locus; push the buffer to create its loci"
+                        locus-name)
+          (user-error "Palace %S has no loci; add one child heading per place"
+                      locus-name)))
+      (unless (and (org-up-heading-safe)
+                   (emacs-anki-palace--org-palace-heading-p))
+        (user-error "%S is not a locus: its parent heading is not a palace"
+                    locus-name))
+      (let* ((palace-name (emacs-anki-palace--org-title))
+             (setting (emacs-anki-palace--org-body))
+             (children (emacs-anki-palace--org-children))
+             (index (1+ (cl-position locus-start children
+                                     :key #'cdr :test #'=))))
+        (when (string-match-p "\"" palace-name)
+          ;; %s, not %S: the name is the quote, and escaping it hides it.
+          (user-error "Palace %s: its name contains a double quote, which no query can carry"
+                      palace-name))
+        (emacs-anki-palace--org-check-distinct-names palace-name children)
+        (when grandchildren
+          (user-error "Locus %S has headings under it (%s); put its item in the body"
+                      locus-name (mapconcat #'car grandchildren ", ")))
+        (list :fields
+              (append
+               `(("LocusName" . ,locus-name)
+                 ("PalaceName" . ,palace-name)
+                 ("Setting" . ,setting)
+                 ("LocusIndex" . ,(number-to-string index)))
+               (unless (string-empty-p concept)
+                 `(("Concept" . ,concept)))
+               (unless (string-empty-p symbol)
+                 `(("Symbol" . ,symbol)))))))))
+
 ;;; Reading a palace back out of notes
 
 (defun emacs-anki-palace--field (name note)
