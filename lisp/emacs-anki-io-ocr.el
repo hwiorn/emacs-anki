@@ -231,17 +231,52 @@ default pass `emacs-anki-io-ocr-merge-multiline' explicitly; see
         (push line result)))
     (nreverse result)))
 
-(defun emacs-anki-io-ocr--add-margin (box margin &optional img-width img-height)
-  "Return BOX grown by MARGIN pixels on every side.
-Clamped to [0, IMG-WIDTH] / [0, IMG-HEIGHT] when those are given."
-  (let* ((left (max 0 (- (plist-get box :left) margin)))
-         (top (max 0 (- (plist-get box :top) margin)))
-         (right (+ (plist-get box :left) (plist-get box :width) margin))
-         (bottom (+ (plist-get box :top) (plist-get box :height) margin))
-         (right (if img-width (min right img-width) right))
-         (bottom (if img-height (min bottom img-height) bottom)))
-    (list :left left :top top :width (max 0 (- right left)) :height (max 0 (- bottom top))
-          :text (plist-get box :text))))
+(defun emacs-anki-io-ocr--side-margins (box others margin)
+  "Return BOX's (LEFT TOP RIGHT BOTTOM) padding among OTHERS, each up to MARGIN.
+
+A side gets the full MARGIN unless another box lies on that side within
+twice MARGIN and close enough across -- its own padding would reach this
+one's -- and then only half the gap between them, rounded down, so the two
+padded boxes meet at most.  Both stay whole: each covers its own text."
+  (let* ((l (plist-get box :left)) (tp (plist-get box :top))
+         (r (+ l (plist-get box :width))) (b (+ tp (plist-get box :height)))
+         (reach (* 2 margin))
+         (sides (list margin margin margin margin)))
+    (dolist (o others sides)
+      (let* ((ol (plist-get o :left)) (ot (plist-get o :top))
+             (or* (+ ol (plist-get o :width))) (ob (+ ot (plist-get o :height)))
+             ;; Gaps along each axis; negative when the spans overlap.
+             (x-gap (max (- ol r) (- l or*)))
+             (y-gap (max (- ot b) (- tp ob))))
+        (when (and (< x-gap reach) (< y-gap reach))
+          (when (>= x-gap 0)
+            (let ((half (/ x-gap 2)))
+              (if (>= ol r)
+                  (setf (nth 2 sides) (min (nth 2 sides) half))
+                (setf (nth 0 sides) (min (nth 0 sides) half)))))
+          (when (>= y-gap 0)
+            (let ((half (/ y-gap 2)))
+              (if (>= ot b)
+                  (setf (nth 3 sides) (min (nth 3 sides) half))
+                (setf (nth 1 sides) (min (nth 1 sides) half))))))))))
+
+(defun emacs-anki-io-ocr--add-margins (boxes margin &optional img-width img-height)
+  "Return BOXES each padded by up to MARGIN, without padding into a neighbour.
+See `emacs-anki-io-ocr--side-margins'; clamped to the image when
+IMG-WIDTH and IMG-HEIGHT are given."
+  (mapcar
+   (lambda (box)
+     (pcase-let* ((`(,ml ,mt ,mr ,mb)
+                   (emacs-anki-io-ocr--side-margins box (remq box boxes) margin))
+                  (left (max 0 (- (plist-get box :left) ml)))
+                  (top (max 0 (- (plist-get box :top) mt)))
+                  (right (+ (plist-get box :left) (plist-get box :width) mr))
+                  (bottom (+ (plist-get box :top) (plist-get box :height) mb))
+                  (right (if img-width (min right img-width) right))
+                  (bottom (if img-height (min bottom img-height) bottom)))
+       (list :left left :top top :width (max 0 (- right left))
+             :height (max 0 (- bottom top)) :text (plist-get box :text))))
+   boxes))
 
 (defun emacs-anki-io-ocr--boxes-overlap-p (a b)
   "Return non-nil when boxes A and B are not disjoint on either axis.
@@ -287,7 +322,7 @@ positive area of its own, so a standalone one is caught afterward by
 
 (defun emacs-anki-io-ocr--drop-zero-area (boxes)
   "Drop a BOXES entry whose width or height is not positive.
-A wrong or unknown image size clamps `emacs-anki-io-ocr--add-margin's
+A wrong or unknown image size clamps `emacs-anki-io-ocr--add-margins'
 output down to nothing for every box on that image; returning those
 zero-area masks and reporting success would hide the failure instead of
 surfacing it, so they are dropped here and a `message' names how many."
@@ -329,11 +364,13 @@ not clamp at all rather than guessing a size and clamping against it."
          (words (emacs-anki-io-ocr--filter-words words))
          (lines (emacs-anki-io-ocr--group-lines words))
          (merged (emacs-anki-io-ocr--merge-multiline lines emacs-anki-io-ocr-merge-multiline))
-         (padded (mapcar (lambda (b) (emacs-anki-io-ocr--add-margin b emacs-anki-io-ocr-margin img-width img-height))
-                          merged))
-         (kept (emacs-anki-io-ocr--remove-overlaps padded))
-         (kept (emacs-anki-io-ocr--drop-zero-area kept)))
-    (emacs-anki-io-ocr--boxes-to-masks kept)))
+         ;; Text that overlaps is one mask; text that is merely close
+         ;; stays two, padded only up to the middle of the gap between.
+         (kept (emacs-anki-io-ocr--remove-overlaps merged))
+         (padded (emacs-anki-io-ocr--add-margins
+                  kept emacs-anki-io-ocr-margin img-width img-height))
+         (padded (emacs-anki-io-ocr--drop-zero-area padded)))
+    (emacs-anki-io-ocr--boxes-to-masks padded)))
 
 ;;; Task 4 -- running tesseract
 

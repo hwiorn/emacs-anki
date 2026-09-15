@@ -223,7 +223,7 @@ close, same-block, horizontally overlapping lowercase-led line still merges."
 
 (ert-deftest emacs-anki-io-ocr-test-pads-with-margin ()
   (let ((box (list :left 10 :top 10 :width 20 :height 20 :text "x")))
-    (let ((padded (emacs-anki-io-ocr--add-margin box 4)))
+    (let ((padded (car (emacs-anki-io-ocr--add-margins (list box) 4))))
       (should (equal (plist-get padded :left) 6))
       (should (equal (plist-get padded :top) 6))
       (should (equal (plist-get padded :width) 28))
@@ -231,11 +231,11 @@ close, same-block, horizontally overlapping lowercase-led line still merges."
 
 (ert-deftest emacs-anki-io-ocr-test-margin-clamps-to-image-bounds ()
   (let ((box (list :left 1 :top 1 :width 20 :height 20 :text "x")))
-    (let ((padded (emacs-anki-io-ocr--add-margin box 4 100 100)))
+    (let ((padded (car (emacs-anki-io-ocr--add-margins (list box) 4 100 100))))
       (should (equal (plist-get padded :left) 0))
       (should (equal (plist-get padded :top) 0))))
   (let ((box (list :left 90 :top 90 :width 8 :height 8 :text "x")))
-    (let ((padded (emacs-anki-io-ocr--add-margin box 4 100 100)))
+    (let ((padded (car (emacs-anki-io-ocr--add-margins (list box) 4 100 100))))
       ;; right edge must not cross the 100px bound: 90+8+4=102 -> clamp to 100
       (should (equal (+ (plist-get padded :left) (plist-get padded :width)) 100))
       (should (equal (+ (plist-get padded :top) (plist-get padded :height)) 100)))))
@@ -258,24 +258,63 @@ box stays its own, untouched mask."
         (should (equal (+ (plist-get merged :top) (plist-get merged :height)) 70))
         (should (equal (plist-get separate :text) "C"))))))
 
-(ert-deftest emacs-anki-io-ocr-test-narrow-line-spacing-does-not-expose-text ()
-  "Two labels close enough that padding by the margin makes their boxes
-overlap still end up with every original pixel covered by some mask --
-reproducing the review's M2 finding, where the later box's own text was
-left unmasked because the overlap step dropped it instead of merging it."
-  (let* ((tsv (emacs-anki-io-ocr-test--tsv
+(defun emacs-anki-io-ocr-test--covers-p (mask left top right bottom)
+  "Return non-nil when MASK covers the box from LEFT, TOP to RIGHT, BOTTOM."
+  (and (<= (plist-get mask :x) left) (<= (plist-get mask :y) top)
+       (>= (+ (plist-get mask :x) (plist-get mask :width)) right)
+       (>= (+ (plist-get mask :y) (plist-get mask :height)) bottom)))
+
+(ert-deftest emacs-anki-io-ocr-test-narrow-line-spacing-keeps-two-labels-apart ()
+  "Two labels closer than twice the margin stay two masks, each covering its
+own text, the padding between them split at the middle of the gap.
+
+Unioning them whenever their padded boxes overlapped made one card of two
+answers -- round three measured six such pairs in a four-by-five table.
+Dropping the second, as before that, exposed its text."
+  (let* ((emacs-anki-io-ocr-merge-multiline nil)
+         (tsv (emacs-anki-io-ocr-test--tsv
                (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 16 90.0 "First")
-               (emacs-anki-io-ocr-test--row 5 1 2 1 1 10 28 60 16 90.0 "SECOND")))
+               (emacs-anki-io-ocr-test--row 5 1 2 1 1 10 28 60 16 90.0 "Second")))
          (masks (emacs-anki-io-ocr--tsv-to-masks tsv)))
-    ;; Padded by the default margin, "First" (top 10-26) and "Second"
-    ;; (top 28-44) are 2px apart before margin but overlap once each is
-    ;; grown by 4px on every side -- so they must end up as one mask
-    ;; whose bounds cover both original boxes, not two masks where one
-    ;; silently disappeared.
+    (should (equal (length masks) 2))
+    (should (emacs-anki-io-ocr-test--covers-p (nth 0 masks) 10 10 70 26))
+    (should (emacs-anki-io-ocr-test--covers-p (nth 1 masks) 10 28 70 44))
+    (should-not (emacs-anki-io-ocr--boxes-overlap-p
+                 (list :left (plist-get (nth 0 masks) :x) :top (plist-get (nth 0 masks) :y)
+                       :width (plist-get (nth 0 masks) :width)
+                       :height (plist-get (nth 0 masks) :height))
+                 (list :left (plist-get (nth 1 masks) :x) :top (plist-get (nth 1 masks) :y)
+                       :width (plist-get (nth 1 masks) :width)
+                       :height (plist-get (nth 1 masks) :height))))
+    ;; The full margin still applies on the sides with nothing near.
+    (should (equal (plist-get (nth 0 masks) :x) 6))
+    (should (equal (plist-get (nth 0 masks) :y) 6))
+    (should (equal (+ (plist-get (nth 1 masks) :y) (plist-get (nth 1 masks) :height)) 48))))
+
+(ert-deftest emacs-anki-io-ocr-test-diagonal-neighbours-are-trimmed-too ()
+  "Boxes near each other on both axes do not end up overlapping once padded."
+  (let* ((emacs-anki-io-ocr-merge-multiline nil)
+         (tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 20 16 90.0 "First")
+               (emacs-anki-io-ocr-test--row 5 1 2 1 1 33 29 20 16 90.0 "Second")))
+         (masks (emacs-anki-io-ocr--tsv-to-masks tsv))
+         (as-box (lambda (m) (list :left (plist-get m :x) :top (plist-get m :y)
+                                   :width (plist-get m :width) :height (plist-get m :height)))))
+    (should (equal (length masks) 2))
+    (should-not (emacs-anki-io-ocr--boxes-overlap-p (funcall as-box (nth 0 masks))
+                                                    (funcall as-box (nth 1 masks))))
+    (should (emacs-anki-io-ocr-test--covers-p (nth 0 masks) 10 10 30 26))
+    (should (emacs-anki-io-ocr-test--covers-p (nth 1 masks) 33 29 53 45))))
+
+(ert-deftest emacs-anki-io-ocr-test-overlapping-text-is-still-one-mask ()
+  "Recognised boxes that overlap before any padding are one mask."
+  (let* ((emacs-anki-io-ocr-merge-multiline nil)
+         (tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 20 90.0 "First")
+               (emacs-anki-io-ocr-test--row 5 1 2 1 1 40 25 60 20 90.0 "Second")))
+         (masks (emacs-anki-io-ocr--tsv-to-masks tsv)))
     (should (equal (length masks) 1))
-    (let ((mask (car masks)))
-      (should (<= (plist-get mask :y) 10))
-      (should (>= (+ (plist-get mask :y) (plist-get mask :height)) 44)))))
+    (should (emacs-anki-io-ocr-test--covers-p (car masks) 10 10 100 45))))
 
 (ert-deftest emacs-anki-io-ocr-test-boxes-overlap-p-touching-edges-do-not-overlap ()
   "Two boxes that merely share an edge (one's right equals the other's
