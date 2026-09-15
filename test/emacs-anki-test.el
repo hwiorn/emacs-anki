@@ -4009,7 +4009,13 @@ note) must not have anything stamped onto it."
                         :content-hash-computed "unrelated-hash"
                         :org-fingerprint-computed "unrelated-fingerprint")))
       (emacs-anki--org-sync-apply-update-results (list entry) '(((index . 0))))
+      ;; M4 (round 6): ENTRY's marker sits on "* Two", not "* One" --
+      ;; checking "* One" here made this test pass even with the
+      ;; ownership guard removed entirely, since nothing ever wrote to
+      ;; "* One" either way.  The heading actually at risk is the one
+      ;; the marker points at.
       (goto-char (point-min))
+      (search-forward "* Two")
       (org-back-to-heading t)
       (should-not (equal (org-entry-get (point) "ANKI_CONTENT_HASH") "unrelated-hash"))
       (should-not (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "unrelated-fingerprint")))))
