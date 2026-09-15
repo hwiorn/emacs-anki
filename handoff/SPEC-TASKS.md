@@ -10,8 +10,9 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
 > Plan: `docs/plans/2026-09-14-note-editing-plan.md` ·
 > Measurement: `docs/research/2026-09-14-editing-a-note.md`
 
-- 🏗 **NOTE-EDIT-1** Implementation complete and remediated; **not done** until
-  re-reviewed. Six planned tasks delivered across
+- ✅ **NOTE-EDIT-1** Implementation complete and remediated; **approved** in
+  round nine on `5197103` (job `eb06a2c4`), with the round-nine MINOR (larger
+  small sides for the three no-`>` timing shapes) followed up after approval. Six planned tasks delivered across
   `1985c67..a639f49`: `emacs-anki-elisp-html.el` (Anki's own stripping, 49/49
   against a captured corpus), the shared sort-field and checksum derivation
   with the sync path corrected to use it, `note-wanted-ordinals` (`req` plus
