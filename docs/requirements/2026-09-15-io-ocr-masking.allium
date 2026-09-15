@@ -8,8 +8,8 @@ entity OcrMasking groups-words-into-lines: surviving tsv word rows share (page_n
 entity OcrMasking drops-low-confidence: a word's confidence is below emacs-anki-io-ocr-min-confidence → it is excluded before its line's box is unioned
 entity OcrMasking drops-short-words: a word's height is below emacs-anki-io-ocr-min-height → it is excluded before its line's box is unioned
 entity OcrMasking drops-leader-line-noise: a word's text has no alphanumeric character (matches emacs-anki-io-ocr-leader-line-regexp) → it is excluded before its line's box is unioned
-entity OcrMasking merges-continuation-lines: emacs-anki-io-ocr-merge-multiline is non-nil, a line's text starts with a lowercase letter, `(`, or `-`, it is in the same tesseract block as the box above it, its top edge is no farther below that box's bottom edge than emacs-anki-io-ocr-merge-max-gap-ratio times that box's height, and its left/right span overlaps that box's → its box is unioned into the previous surviving line's box and its text appended to it, rather than becoming a mask of its own
-entity OcrMasking does-not-merge-new-labels: a line's text starts with anything other than a lowercase letter, `(`, or `-`, or it fails the same-block / gap / horizontal-overlap conditions above → it starts a new box rather than merging into the previous one
+entity OcrMasking merges-continuation-lines: emacs-anki-io-ocr-merge-multiline is non-nil, a line's text starts with a lowercase letter, `(`, or `-`, its top edge is no farther below the box above than emacs-anki-io-ocr-merge-max-gap-ratio times the height of that box's last line, its left/right span overlaps that box's, and its height is within 1.5 times that last line's → its box is unioned into the previous surviving line's box and its text appended to it; tesseract's block numbers are not consulted, because at the default --psm 12 (and 11) every line is its own block (round three: merging never fired)
+entity OcrMasking does-not-merge-new-labels: a line's text starts with anything other than a lowercase letter, `(`, or `-`, or it fails the gap / horizontal-overlap / similar-height conditions above → it starts a new box rather than merging into the previous one; stacked table cells are not merged because tesseract emits a table row by row (measured at psm 12, 11 and 6), so a cell is compared with its left neighbour
 entity OcrMasking pads-with-margin: a finished box is grown by emacs-anki-io-ocr-margin pixels on every side, clamped so no side crosses the image bounds when the image size is known, and not clamped at all when it is not
 entity OcrMasking merges-overlapping-text: two recognized boxes intersect before any padding → the later one in reading order is unioned into the earlier one, rather than being dropped and its own covered text left unmasked
 entity OcrMasking pads-without-joining-neighbours: a box's padding would reach a neighbour's (the two lie within twice emacs-anki-io-ocr-margin on both axes) → that side is padded only to the middle of the gap, so two nearby labels -- stacked table cells among them -- stay two masks that do not overlap and each still covers its own text (round three measured six table cell pairs joined when padded overlap was unioned)
@@ -24,3 +24,12 @@ entity OcrFillCommand keeps-existing-when-ocr-finds-nothing: OCR produces zero m
 entity OcrFillCommand asks-before-overwrite: OCR produces one or more masks and the org heading's #+begin_io_masks block already holds one or more masks → the user is asked, naming how many OCR found, before it is replaced, and answering no leaves the block exactly as it was
 entity OcrFillCommand writes-into-org: OCR produces one or more masks, and the block was empty or the user confirmed replacing it → the block is rewritten with the OCR masks, in the same s-expression format emacs-anki-io--parse-org-masks-block already reads, with its previous contents fully deleted first
 entity OcrFillCommand works-without-a-frame: emacs-anki-io-ocr-fill-masks is run in a frame that cannot display images → it completes the same way, because nothing in the command touches display-graphic-p or an image widget
+
+# Round three (2026-09-15) REQUEST CHANGES, fixed: image size read from the
+# file's own header (BMP resolution was taken as its size), exports refuse an
+# unknown size, continuation merging no longer needs one tesseract block,
+# nearby labels keep separate masks with padding trimmed at the gap's middle.
+# Verified with real tesseract 5.3.4 on round three's wrapped-label and table
+# fixtures. Known gap: tesseract itself joins words of columns closer than a
+# word space into one line (round three's tight-columns fixture), before any
+# of this runs.

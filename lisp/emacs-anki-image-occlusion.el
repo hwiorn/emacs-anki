@@ -70,15 +70,11 @@ frame-start (SOF) marker is found."
                 (let ((seg-len (+ (ash (aref bytes (+ pos 2)) 8) (aref bytes (+ pos 3)))))
                   (if (and (>= marker #xc0) (<= marker #xcf)
                            (not (memq marker '(#xc4 #xc8 #xcc))))
-                      (let ((width (and (>= len (+ pos 9))
-                                        (+ (ash (aref bytes (+ pos 7)) 8) (aref bytes (+ pos 8)))))
-                            (height (and (>= len (+ pos 9))
-                                         (+ (ash (aref bytes (+ pos 5)) 8) (aref bytes (+ pos 6))))))
-                        ;; A frame of zero size (height 0 defers it to a DNL
-                        ;; marker) or one cut off gives no size to scale by.
-                        (if (and width (> width 0) (> height 0))
-                            (setq result (cons width height))
-                          (setq pos len)))
+                      (if (>= len (+ pos 9))
+                          (setq result
+                                (cons (+ (ash (aref bytes (+ pos 7)) 8) (aref bytes (+ pos 8)))
+                                      (+ (ash (aref bytes (+ pos 5)) 8) (aref bytes (+ pos 6)))))
+                        (setq pos len))
                     (setq pos (+ pos 2 seg-len)))))))))
         result))))
 

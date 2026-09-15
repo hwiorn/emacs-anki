@@ -73,10 +73,9 @@ the way a diagram's dashed pointer line or a printed rule is misread as a
 (defcustom emacs-anki-io-ocr-merge-multiline t
   "Non-nil merges a wrapped label's continuation line into the box above it.
 A line merges when its text starts with a lowercase letter, `(', or `-',
-it is in the same tesseract block as the box above it, its top edge is no
-farther below that box's bottom edge than
-`emacs-anki-io-ocr-merge-max-gap-ratio' times that box's height, and its
-left/right span overlaps that box's."
+it sits close beneath the box above and overlaps it horizontally, and it
+is about as tall as that box's last line; see
+`emacs-anki-io-ocr--continuation-of-p'."
   :type 'boolean :group 'emacs-anki)
 
 (defcustom emacs-anki-io-ocr-merge-max-gap-ratio 1.5
@@ -140,14 +139,11 @@ MIN-CONFIDENCE, MIN-HEIGHT, and LEADER-LINE-REGEXP default to the
 (defun emacs-anki-io-ocr--group-lines (words)
   "Group WORDS sharing (:page :block :par :line) into line boxes.
 
-Each returned plist is \(:block :left :top :width :height :text\), the
-bounds the union of its words' boxes and the text its words joined by a
-space in the order WORDS were given.  `:block' is carried through from the
-words so a later continuation-line merge can require it to match.  `:page'
-is part of the grouping key but not carried into the result -- it only
-needs to keep two pages' identically-numbered blocks/pars/lines from being
-unioned into one box that spans both pages' unrelated positions.  Group
-order follows each key's first appearance."
+Each returned plist is \(:left :top :width :height :text\), the bounds
+the union of its words' boxes and the text its words joined by a space in
+the order WORDS were given.  `:page' is part of the grouping key so two
+pages' identically-numbered blocks/pars/lines are never unioned into one
+box.  Group order follows each key's first appearance."
   (let (keys (table (make-hash-table :test #'equal)))
     (dolist (word words)
       (let ((key (list (plist-get word :page) (plist-get word :block)
@@ -166,8 +162,7 @@ order follows each key's first appearance."
               (top (apply #'min tops))
               (right (apply #'max rights))
               (bottom (apply #'max bottoms)))
-         (list :block (plist-get (car group-words) :block)
-               :left left :top top
+         (list :left left :top top
                :width (- right left) :height (- bottom top)
                :text (mapconcat (lambda (w) (plist-get w :text)) group-words " "))))
      (nreverse keys))))
@@ -185,15 +180,14 @@ new label into the one above it instead of only a real continuation."
 
 (defun emacs-anki-io-ocr--union-box (a b)
   "Return the bounding box union of boxes A and B, with A's text first.
-Keeps A's `:block', since A is the box a caller merges a continuation
-line into, not the continuation line itself."
+`:line-height' is B's last line's, the one a further continuation follows."
   (let* ((left (min (plist-get a :left) (plist-get b :left)))
          (top (min (plist-get a :top) (plist-get b :top)))
          (right (max (+ (plist-get a :left) (plist-get a :width))
                       (+ (plist-get b :left) (plist-get b :width))))
          (bottom (max (+ (plist-get a :top) (plist-get a :height))
                        (+ (plist-get b :top) (plist-get b :height)))))
-    (list :block (plist-get a :block)
+    (list :line-height (or (plist-get b :line-height) (plist-get b :height))
           :left left :top top :width (- right left) :height (- bottom top)
           :text (string-trim (concat (plist-get a :text) " " (plist-get b :text))))))
 
@@ -202,19 +196,29 @@ line into, not the continuation line itself."
   (and (< (plist-get a :left) (+ (plist-get b :left) (plist-get b :width)))
        (< (plist-get b :left) (+ (plist-get a :left) (plist-get a :width)))))
 
+(defconst emacs-anki-io-ocr--merge-max-height-ratio 1.5
+  "How much taller one of two lines may be than the other and still merge.
+A wrapped label's lines are set in one size; a caption under a title is not
+their continuation.")
+
 (defun emacs-anki-io-ocr--continuation-of-p (prev line)
   "Return non-nil when LINE is PREV's wrapped continuation, not just a
 line whose text happens to start with a lowercase letter, `(', or `-'.
-Also requires: the same tesseract `:block' as PREV; LINE's top no farther
-below PREV's bottom than `emacs-anki-io-ocr-merge-max-gap-ratio' times
-PREV's height; and a horizontal overlap between the two boxes.  Without
-these, a distant or unrelated lowercase-led label would merge into
-whatever box happened to be kept most recently (the review's M1 finding)."
-  (and (emacs-anki-io-ocr--continuation-line-p (plist-get line :text))
-       (equal (plist-get prev :block) (plist-get line :block))
-       (<= (- (plist-get line :top) (+ (plist-get prev :top) (plist-get prev :height)))
-           (* (plist-get prev :height) emacs-anki-io-ocr-merge-max-gap-ratio))
-       (emacs-anki-io-ocr--horizontal-overlap-p prev line)))
+Also requires LINE's top to be no farther below PREV's bottom than
+`emacs-anki-io-ocr-merge-max-gap-ratio' times the height of PREV's last
+line, the two to overlap horizontally, and that last line and LINE to be
+of similar height (`emacs-anki-io-ocr--merge-max-height-ratio').
+
+Nothing about tesseract's block numbers: at the default `--psm 12' every
+line is its own block, so requiring one block turned merging off."
+  (let ((prev-line-height (or (plist-get prev :line-height) (plist-get prev :height)))
+        (height (plist-get line :height)))
+    (and (emacs-anki-io-ocr--continuation-line-p (plist-get line :text))
+         (<= (- (plist-get line :top) (+ (plist-get prev :top) (plist-get prev :height)))
+             (* prev-line-height emacs-anki-io-ocr-merge-max-gap-ratio))
+         (<= (max prev-line-height height)
+             (* emacs-anki-io-ocr--merge-max-height-ratio (min prev-line-height height)))
+         (emacs-anki-io-ocr--horizontal-overlap-p prev line))))
 
 (defun emacs-anki-io-ocr--merge-multiline (lines &optional merge-p)
   "Merge a continuation LINE box into the one before it.
