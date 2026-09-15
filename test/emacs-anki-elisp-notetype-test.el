@@ -343,5 +343,20 @@ exception: two cards may share it even with an identical `qfmt'."
         ;; No templates given: one {{Front}} card, as the bridge defaults.
         (should (equal (alist-get 'qfmt (car (alist-get 'tmpls model))) "{{Front}}"))))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-an-exact-duplicate-field-name-is-dropped ()
+  "The bridge's own field loop keeps a Python `set' of names already added
+and skips a name already in it (`field_name not in known_fields'), so a
+byte-for-byte repeated name in the spec's `fields' never reaches Anki's own
+`ensure_names_unique' at all -- it is dropped, not `+'-suffixed.  Only a
+same-fold-case, differently-spelled repeat (already covered above) reaches
+Anki and earns the `+'."
+  (emacs-anki-elisp-notetype-test--with db
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db '((name . "Exact Dup") (fields . ["Front" "Back" "Front"])))))
+      (should (equal (plist-get answer :field-count) 2))
+      (let ((model (emacs-anki-elisp-notetype-test--model db "Exact Dup")))
+        (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                       '("Front" "Back")))))))
+
 (provide 'emacs-anki-elisp-notetype-test)
 ;;; emacs-anki-elisp-notetype-test.el ends here

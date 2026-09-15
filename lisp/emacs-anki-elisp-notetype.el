@@ -149,7 +149,12 @@ over template names as it does over field names, in its own namespace."
     (unless fields
       (user-error "note type spec requires non-empty 'fields' list"))
     (list :name name
-          :fields (emacs-anki-elisp-notetype--unique fields)
+          ;; The bridge's field loop keeps a Python `set' of names already
+          ;; added and skips a byte-for-byte repeat before it ever reaches
+          ;; Anki -- so an exact duplicate is dropped, not `+'-suffixed;
+          ;; `--unique' still `+'-suffixes a same-fold-case, differently
+          ;; spelled repeat, the one Anki's own `ensure_names_unique' sees.
+          :fields (emacs-anki-elisp-notetype--unique (seq-uniq fields #'equal))
           :type (and (not (string-empty-p type-raw))
                      (if (member type-raw '("cloze" "1" "model_cloze")) 1 0))
           :templates (emacs-anki-elisp-notetype--unique-templates
