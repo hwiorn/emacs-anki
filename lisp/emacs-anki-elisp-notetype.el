@@ -195,6 +195,9 @@ nothing is skipped, as the bridge's own `if not name: continue' skips it.
 A row that is not an object at all (a bare string, say) is skipped too, the
 way the bridge's own `if not isinstance(row, dict): continue' skips it --
 not a crash, which `alist-get' on anything but a proper alist would be.
+`qfmt'/`afmt' are read the way Python `or' reads them -- `str(row.get(k) or
+\"\")' -- so a row's `afmt: 0' or `afmt: false' becomes `\"\"', the same as
+an absent `afmt', rather than the literal string `\"0\"'.
 
 Trimmed with the bridge's own Python whitespace set, not Anki's Rust one;
 see `emacs-anki-elisp-notetype--python-whitespace'."
@@ -204,8 +207,10 @@ see `emacs-anki-elisp-notetype--python-whitespace'."
         (let ((raw-name (emacs-anki-elisp-notetype--python-trim
                          (format "%s" (or (alist-get 'name row) "")))))
           (unless (string-empty-p raw-name)
-            (let ((qfmt (format "%s" (or (alist-get 'qfmt row) "")))
-                  (afmt (format "%s" (or (alist-get 'afmt row) "")))
+            (let ((qfmt (format "%s" (or (emacs-anki-elisp-notetype--py-or
+                                          (alist-get 'qfmt row)) "")))
+                  (afmt (format "%s" (or (emacs-anki-elisp-notetype--py-or
+                                          (alist-get 'afmt row)) "")))
                   (existing (gethash raw-name table)))
               (if existing
                   (when update-templates
@@ -256,6 +261,16 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
                                        (alist-get 'type spec) (alist-get 'modelType spec)
                                        (alist-get 'model_type spec))
                                       "")))))
+         ;; The bridge only reads `templates' when `isinstance(raw_templates,
+         ;; list)'; any other shape -- a JSON object among them -- is
+         ;; silently ignored and the default `Card 1' template used, same as
+         ;; an absent `templates' key.  A JSON array parses (with
+         ;; `:array-type \\='array', the shape every real caller uses) to a
+         ;; vector, and a JSON object to an alist, so `vectorp' alone tells
+         ;; the two apart -- unlike `fields-value' above, `listp' must not
+         ;; also pass here: an object's alist rows are bare (key . value)
+         ;; conses, not the name/qfmt/afmt rows `--raw-templates' expects.
+         (templates-value (alist-get 'templates spec))
          (templates (emacs-anki-elisp-notetype--unique-templates
                      (or (delq nil
                                (mapcar (lambda (raw)
@@ -265,7 +280,8 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
                                              (list :name tname :raw-name (nth 0 raw)
                                                    :qfmt (nth 1 raw) :afmt (nth 2 raw)))))
                                        (emacs-anki-elisp-notetype--raw-templates
-                                        (append (alist-get 'templates spec) nil) update-templates)))
+                                        (and (vectorp templates-value) (append templates-value nil))
+                                        update-templates)))
                          (list (list :name "Card 1" :raw-name "Card 1" :qfmt "{{Front}}"
                                      :afmt "{{FrontSide}}<hr id=answer>{{Back}}"))))))
     (unless fields

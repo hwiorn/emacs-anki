@@ -875,6 +875,39 @@ not a refusal."
       (should-not (plist-get answer :created))
       (should-not (plist-get answer :updated)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-a-non-list-templates-value-is-ignored ()
+  "MINOR-2 (review round 4). The bridge only reads `templates' when
+`isinstance(raw_templates, list)'; any other shape, a JSON object among
+them, is silently ignored and the default `Card 1' template used instead.
+`--raw-templates' had no such guard: a JSON object such as `{\"qfmt\":
+\"x\"}' parses (with `:array-type \\='array') to a one-entry alist whose
+sole element is a bare `(qfmt . \"x\")' cons, not a list of rows, and
+`alist-get' on that single cons signalled `wrong-type-argument listp'
+instead of the row being skipped."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N-T3") (fields . ["Front" "Back"])
+                         (templates . ((qfmt . "x"))))))
+           (model (emacs-anki-elisp-notetype-test--model db "N-T3")))
+      (should (plist-get answer :created))
+      (should (equal (mapcar (lambda (row) (alist-get 'name row)) (alist-get 'tmpls model))
+                     '("Card 1"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-falsy-qfmt-or-afmt-becomes-empty-like-python ()
+  "MINOR-2 (review round 4). The bridge builds each template's `qfmt'/`afmt'
+with Python `or': `str(row.get(\"qfmt\") or \"\")' -- so a row's `afmt: 0'
+(or `false') is exactly as falsy as an absent `afmt' and becomes `\"\"'.
+`--raw-templates' read them with plain Lisp `or', under which `0' is
+truthy, so `afmt: 0' came out the string `\"0\"' instead of `\"\"'."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N-T4") (fields . ["Front" "Back"])
+                         (templates . [((name . "C") (qfmt . "{{Front}}")
+                                        (afmt . 0))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N-T4")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'afmt (car (alist-get 'tmpls model))) "")))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-field-name-trims-unicode-whitespace ()
   "MINOR-5/N03. `--fix-field-name' trims with
 `emacs-anki-elisp-template-trim', the Unicode-whitespace-aware trim
