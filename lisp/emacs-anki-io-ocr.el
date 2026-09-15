@@ -26,6 +26,8 @@
 (declare-function emacs-anki-io--read-org-masks-block "emacs-anki-image-occlusion" ())
 (declare-function emacs-anki-io--parse-org-masks-block "emacs-anki-image-occlusion" (block-text))
 (declare-function emacs-anki-io--image-dimensions "emacs-anki-image-occlusion" (path))
+(declare-function emacs-anki-io--replace-masks-block "emacs-anki-image-occlusion" (masks))
+(declare-function emacs-anki--org-image-extension-p "emacs-anki" (path))
 (declare-function org-back-to-heading "org" (&optional invisible-ok))
 (declare-function org-entry-get "org" (pom property &optional inherit literal-nil))
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
@@ -70,8 +72,19 @@ the way a diagram's dashed pointer line or a printed rule is misread as a
 
 (defcustom emacs-anki-io-ocr-merge-multiline t
   "Non-nil merges a wrapped label's continuation line into the box above it.
-A line merges when its text starts with a lowercase letter, `(', or `-'."
+A line merges when its text starts with a lowercase letter, `(', or `-',
+it is in the same tesseract block as the box above it, its top edge is no
+farther below that box's bottom edge than
+`emacs-anki-io-ocr-merge-max-gap-ratio' times that box's height, and its
+left/right span overlaps that box's."
   :type 'boolean :group 'emacs-anki)
+
+(defcustom emacs-anki-io-ocr-merge-max-gap-ratio 1.5
+  "How many multiples of a box's own height its continuation line may sit
+below it and still merge.  A wrapped label's second line sits close beneath
+the first, at ordinary text line-spacing; a much larger gap means the
+lowercase-led line below is an unrelated label, not a continuation."
+  :type 'number :group 'emacs-anki)
 
 (defcustom emacs-anki-io-ocr-margin 4
   "Pixels of padding added to every side of each finished box."
@@ -83,16 +96,19 @@ A line merges when its text starts with a lowercase letter, `(', or `-'."
   "Parse tesseract TSV output into a list of word plists.
 
 Only level-5 (word) rows are returned, each
-\(:block N :par N :line N :word N :left N :top N :width N :height N
+\(:page N :block N :par N :line N :word N :left N :top N :width N :height N
  :conf F :text STRING\).  A row whose text is empty after trimming is
-dropped."
+dropped.  `:page' is the tsv's own page_num column, carried through so a
+multi-page run's block/par/line numbering -- which tesseract restarts on
+every page -- cannot be mistaken for the same physical line across pages."
   (let (words)
     (dolist (line (split-string tsv "\n"))
       (let ((fields (split-string line "\t")))
         (when (and (>= (length fields) 12) (equal (nth 0 fields) "5"))
           (let ((text (string-trim (nth 11 fields))))
             (unless (string-empty-p text)
-              (push (list :block (string-to-number (nth 2 fields))
+              (push (list :page (string-to-number (nth 1 fields))
+                          :block (string-to-number (nth 2 fields))
                           :par (string-to-number (nth 3 fields))
                           :line (string-to-number (nth 4 fields))
                           :word (string-to-number (nth 5 fields))
@@ -122,14 +138,20 @@ MIN-CONFIDENCE, MIN-HEIGHT, and LEADER-LINE-REGEXP default to the
      words)))
 
 (defun emacs-anki-io-ocr--group-lines (words)
-  "Group WORDS sharing (:block :par :line) into line boxes.
+  "Group WORDS sharing (:page :block :par :line) into line boxes.
 
-Each returned plist is \(:left :top :width :height :text\), the bounds the
-union of its words' boxes and the text its words joined by a space in the
-order WORDS were given.  Group order follows each key's first appearance."
+Each returned plist is \(:block :left :top :width :height :text\), the
+bounds the union of its words' boxes and the text its words joined by a
+space in the order WORDS were given.  `:block' is carried through from the
+words so a later continuation-line merge can require it to match.  `:page'
+is part of the grouping key but not carried into the result -- it only
+needs to keep two pages' identically-numbered blocks/pars/lines from being
+unioned into one box that spans both pages' unrelated positions.  Group
+order follows each key's first appearance."
   (let (keys (table (make-hash-table :test #'equal)))
     (dolist (word words)
-      (let ((key (list (plist-get word :block) (plist-get word :par) (plist-get word :line))))
+      (let ((key (list (plist-get word :page) (plist-get word :block)
+                        (plist-get word :par) (plist-get word :line))))
         (unless (gethash key table)
           (push key keys))
         (push word (gethash key table))))
@@ -144,7 +166,8 @@ order WORDS were given.  Group order follows each key's first appearance."
               (top (apply #'min tops))
               (right (apply #'max rights))
               (bottom (apply #'max bottoms)))
-         (list :left left :top top
+         (list :block (plist-get (car group-words) :block)
+               :left left :top top
                :width (- right left) :height (- bottom top)
                :text (mapconcat (lambda (w) (plist-get w :text)) group-words " "))))
      (nreverse keys))))
@@ -161,26 +184,49 @@ new label into the one above it instead of only a real continuation."
     (string-match-p "\\`\\(?:[[:lower:]]\\|(\\|-\\)" text)))
 
 (defun emacs-anki-io-ocr--union-box (a b)
-  "Return the bounding box union of boxes A and B, with A's text first."
+  "Return the bounding box union of boxes A and B, with A's text first.
+Keeps A's `:block', since A is the box a caller merges a continuation
+line into, not the continuation line itself."
   (let* ((left (min (plist-get a :left) (plist-get b :left)))
          (top (min (plist-get a :top) (plist-get b :top)))
          (right (max (+ (plist-get a :left) (plist-get a :width))
                       (+ (plist-get b :left) (plist-get b :width))))
          (bottom (max (+ (plist-get a :top) (plist-get a :height))
                        (+ (plist-get b :top) (plist-get b :height)))))
-    (list :left left :top top :width (- right left) :height (- bottom top)
+    (list :block (plist-get a :block)
+          :left left :top top :width (- right left) :height (- bottom top)
           :text (string-trim (concat (plist-get a :text) " " (plist-get b :text))))))
+
+(defun emacs-anki-io-ocr--horizontal-overlap-p (a b)
+  "Return non-nil when boxes A and B's left/right spans overlap at all."
+  (and (< (plist-get a :left) (+ (plist-get b :left) (plist-get b :width)))
+       (< (plist-get b :left) (+ (plist-get a :left) (plist-get a :width)))))
+
+(defun emacs-anki-io-ocr--continuation-of-p (prev line)
+  "Return non-nil when LINE is PREV's wrapped continuation, not just a
+line whose text happens to start with a lowercase letter, `(', or `-'.
+Also requires: the same tesseract `:block' as PREV; LINE's top no farther
+below PREV's bottom than `emacs-anki-io-ocr-merge-max-gap-ratio' times
+PREV's height; and a horizontal overlap between the two boxes.  Without
+these, a distant or unrelated lowercase-led label would merge into
+whatever box happened to be kept most recently (the review's M1 finding)."
+  (and (emacs-anki-io-ocr--continuation-line-p (plist-get line :text))
+       (equal (plist-get prev :block) (plist-get line :block))
+       (<= (- (plist-get line :top) (+ (plist-get prev :top) (plist-get prev :height)))
+           (* (plist-get prev :height) emacs-anki-io-ocr-merge-max-gap-ratio))
+       (emacs-anki-io-ocr--horizontal-overlap-p prev line)))
 
 (defun emacs-anki-io-ocr--merge-multiline (lines &optional merge-p)
   "Merge a continuation LINE box into the one before it.
 MERGE-P is honored literally -- nil means every line stays its own box,
 never a stand-in for \"unset\" -- so callers that want the customized
 default pass `emacs-anki-io-ocr-merge-multiline' explicitly; see
-`emacs-anki-io-ocr--tsv-to-masks'."
+`emacs-anki-io-ocr--tsv-to-masks'.  See
+`emacs-anki-io-ocr--continuation-of-p' for what counts as a continuation."
   (let (result)
     (dolist (line lines)
       (if (and merge-p result
-               (emacs-anki-io-ocr--continuation-line-p (plist-get line :text)))
+               (emacs-anki-io-ocr--continuation-of-p (car result) line))
           (setcar result (emacs-anki-io-ocr--union-box (car result) line))
         (push line result)))
     (nreverse result)))
@@ -198,7 +244,16 @@ Clamped to [0, IMG-WIDTH] / [0, IMG-HEIGHT] when those are given."
           :text (plist-get box :text))))
 
 (defun emacs-anki-io-ocr--boxes-overlap-p (a b)
-  "Return non-nil when boxes A and B share a positive-area intersection."
+  "Return non-nil when boxes A and B are not disjoint on either axis.
+Two ordinary (positive-width, positive-height) boxes satisfy this exactly
+when they share a positive-area intersection, which is the common case
+this exists for.  A degenerate zero-width or zero-height box is a special
+case, though: it registers as overlapping whenever it sits inside, or on
+the boundary of, the other box, because none of the four edge checks
+below -- each testing whether one box lies entirely to one side of the
+other -- come out true for it.  `emacs-anki-io-ocr--drop-zero-area' is
+this pipeline's actual, explicit cleanup for a degenerate box; this
+function is not relied on to filter one out."
   (let ((a-right (+ (plist-get a :left) (plist-get a :width)))
         (a-bottom (+ (plist-get a :top) (plist-get a :height)))
         (b-right (+ (plist-get b :left) (plist-get b :width)))
@@ -209,17 +264,52 @@ Clamped to [0, IMG-WIDTH] / [0, IMG-HEIGHT] when those are given."
              (<= b-bottom (plist-get a :top))))))
 
 (defun emacs-anki-io-ocr--remove-overlaps (boxes)
-  "Drop a later BOXES entry that overlaps one already kept."
+  "Merge a later BOXES entry into an already-kept one it overlaps.
+Dropping the later box outright, as this once did, leaves whatever text it
+covered unmasked -- exposing it, the way two labels close enough that
+margin padding makes their boxes touch would leak the second label's word
+(the review's M2 finding).  Unioning them instead guarantees the result
+still covers everything either original box covered.
+
+A zero-area box (width or height 0) may or may not overlap something else
+here, depending on whether anything else is near it (see
+`emacs-anki-io-ocr--boxes-overlap-p'); either way it ends up with no
+positive area of its own, so a standalone one is caught afterward by
+`emacs-anki-io-ocr--drop-zero-area', not relied on to be filtered here."
   (let (kept)
     (dolist (box boxes)
-      (unless (cl-some (lambda (k) (emacs-anki-io-ocr--boxes-overlap-p box k)) kept)
-        (push box kept)))
+      (let ((hit (cl-find-if (lambda (k) (emacs-anki-io-ocr--boxes-overlap-p box k)) kept)))
+        (setq kept
+              (if hit
+                  (cons (emacs-anki-io-ocr--union-box hit box) (delq hit kept))
+                (cons box kept)))))
+    (nreverse kept)))
+
+(defun emacs-anki-io-ocr--drop-zero-area (boxes)
+  "Drop a BOXES entry whose width or height is not positive.
+A wrong or unknown image size clamps `emacs-anki-io-ocr--add-margin's
+output down to nothing for every box on that image; returning those
+zero-area masks and reporting success would hide the failure instead of
+surfacing it, so they are dropped here and a `message' names how many."
+  (let (kept (dropped 0))
+    (dolist (box boxes)
+      (if (and (> (plist-get box :width) 0) (> (plist-get box :height) 0))
+          (push box kept)
+        (cl-incf dropped)))
+    (when (> dropped 0)
+      (message "[emacs-anki-io-ocr] dropped %d zero-area mask(s); check the image's dimensions" dropped))
     (nreverse kept)))
 
 (defun emacs-anki-io-ocr--boxes-to-masks (boxes)
   "Convert BOXES to `:type rect' mask plists, absolute image pixels.
-Ids are assigned in order starting at 1; each mask's `:label' is the box's
-recognized text."
+Ids are assigned in order starting at 1; each mask's `:ocr-text' is the
+box's recognized text, kept for a reviewer reading the org source.
+
+This is deliberately not `:label' -- `emacs-anki-io--mask-to-svg-element-
+with-label' draws `:label' as a `<text>' element on top of the mask itself
+in the generated IOE SVG (Question and Original images included), so
+putting OCR's own recognized text there would print the answer directly
+onto the occlusion it is supposed to hide."
   (let ((id 0))
     (mapcar
      (lambda (box)
@@ -227,19 +317,22 @@ recognized text."
        (list :id id :type 'rect
              :x (plist-get box :left) :y (plist-get box :top)
              :width (plist-get box :width) :height (plist-get box :height)
-             :label (plist-get box :text)))
+             :ocr-text (plist-get box :text)))
      boxes)))
 
 (defun emacs-anki-io-ocr--tsv-to-masks (tsv &optional img-width img-height)
   "Run the full pure pipeline from tesseract TSV to mask plists.
-IMG-WIDTH and IMG-HEIGHT, when given, clamp the margin step to the image."
+IMG-WIDTH and IMG-HEIGHT, when given, clamp the margin step to the image.
+When nil (the image's size could not be determined), the margin step does
+not clamp at all rather than guessing a size and clamping against it."
   (let* ((words (emacs-anki-io-ocr--parse-tsv tsv))
          (words (emacs-anki-io-ocr--filter-words words))
          (lines (emacs-anki-io-ocr--group-lines words))
          (merged (emacs-anki-io-ocr--merge-multiline lines emacs-anki-io-ocr-merge-multiline))
          (padded (mapcar (lambda (b) (emacs-anki-io-ocr--add-margin b emacs-anki-io-ocr-margin img-width img-height))
                           merged))
-         (kept (emacs-anki-io-ocr--remove-overlaps padded)))
+         (kept (emacs-anki-io-ocr--remove-overlaps padded))
+         (kept (emacs-anki-io-ocr--drop-zero-area kept)))
     (emacs-anki-io-ocr--boxes-to-masks kept)))
 
 ;;; Task 4 -- running tesseract
@@ -264,16 +357,30 @@ IMG-WIDTH and IMG-HEIGHT, when given, clamp the margin step to the image."
 
 (defun emacs-anki-io-ocr--run (image-path &optional lang psm command)
   "Run tesseract on IMAGE-PATH and return its tsv output as a string.
-LANG, PSM, and COMMAND default to the `emacs-anki-io-ocr-*' customizations."
+LANG, PSM, and COMMAND default to the `emacs-anki-io-ocr-*' customizations.
+tesseract's stderr is redirected to its own temp file, separate from its
+tsv stdout -- a progress or warning line on stderr can then never land
+inside the tsv buffer and get misparsed as one of its rows.  (`call-
+process' only accepts a file name, not a buffer, as the error-destination
+element of its DESTINATION list.)  A nonzero exit signals a `user-error'
+\(not a raw `error'\) naming what tesseract wrote to stderr, so callers and
+tests can tell \"tesseract itself failed\" apart from a bug here by the
+error type."
   (let ((command (or command emacs-anki-io-ocr-command))
         (lang (or lang emacs-anki-io-ocr-lang))
-        (psm (or psm emacs-anki-io-ocr-psm)))
-    (with-temp-buffer
-      (let ((status (call-process command nil t nil
-                                  image-path "stdout" "-l" lang "--psm" (number-to-string psm) "tsv")))
-        (unless (equal status 0)
-          (error "tesseract exited %s: %s" status (buffer-string))))
-      (buffer-string))))
+        (psm (or psm emacs-anki-io-ocr-psm))
+        (stderr-file (make-temp-file "emacs-anki-io-ocr-stderr")))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((status (call-process command nil (list t stderr-file) nil
+                                      image-path "stdout" "-l" lang "--psm" (number-to-string psm) "tsv")))
+            (unless (equal status 0)
+              (user-error "tesseract exited %s: %s" status
+                          (string-trim (with-temp-buffer
+                                         (insert-file-contents stderr-file)
+                                         (buffer-string))))))
+          (buffer-string))
+      (ignore-errors (delete-file stderr-file)))))
 
 ;;; The org-facing command
 
@@ -281,10 +388,13 @@ LANG, PSM, and COMMAND default to the `emacs-anki-io-ocr-*' customizations."
 (cl-defun emacs-anki-io-ocr-fill-masks ()
   "Fill the current Image Occlusion heading's masks block from OCR.
 
-Reads ANKI_IO_IMAGE, runs tesseract, and replaces the #+begin_io_masks
-block with the resulting masks.  Asks before replacing a block that already
-holds one or more masks; a non-empty block left untouched when declined.
-Needs no image to be shown and no graphical frame."
+Reads ANKI_IO_IMAGE and runs tesseract *before* deciding whether to ask:
+if OCR finds nothing, the existing block is left exactly as it was and
+nothing is written, rather than asking to replace it and then overwriting
+it with an empty result.  When OCR does find masks and the block already
+holds one or more, asks before replacing them, naming how many OCR found;
+a non-empty block left untouched when declined.  Needs no image to be
+shown and no graphical frame."
   (interactive)
   (require 'org)
   (unless (derived-mode-p 'org-mode)
@@ -296,6 +406,8 @@ Needs no image to be shown and no graphical frame."
     (setq image-path (expand-file-name image-path))
     (unless (file-exists-p image-path)
       (user-error "Image not found: %s" image-path))
+    (unless (emacs-anki--org-image-extension-p image-path)
+      (user-error "Not an image file: %s" image-path))
     (unless (emacs-anki-io-ocr--tesseract-available-p)
       (user-error "tesseract not found (%s); install it and set emacs-anki-io-ocr-command if needed"
                   emacs-anki-io-ocr-command))
@@ -305,26 +417,24 @@ Needs no image to be shown and no graphical frame."
     (let* ((block-text (emacs-anki-io--read-org-masks-block)))
       (when (null block-text)
         (user-error "No #+begin_io_masks block on this heading"))
-      (let ((existing (emacs-anki-io--parse-org-masks-block block-text)))
-        (when (and existing (not (yes-or-no-p (format "Replace %d existing mask(s) with OCR results? " (length existing)))))
+      (let* ((existing (condition-case err
+                            (emacs-anki-io--parse-org-masks-block block-text)
+                          (error
+                           (user-error "Existing #+begin_io_masks block could not be read (%s); fix or clear it before running OCR"
+                                       (error-message-string err)))))
+             (tsv (emacs-anki-io-ocr--run image-path))
+             (dims (ignore-errors (emacs-anki-io--image-dimensions image-path)))
+             (masks (emacs-anki-io-ocr--tsv-to-masks tsv (car-safe dims) (cdr-safe dims))))
+        (when (null masks)
+          (message "OCR found no masks; existing masks kept")
+          (cl-return-from emacs-anki-io-ocr-fill-masks nil))
+        (when (and existing
+                   (not (yes-or-no-p (format "OCR found %d mask(s); replace %d existing mask(s) with them? "
+                                              (length masks) (length existing)))))
           (message "OCR masks not written; existing masks kept")
-          (cl-return-from emacs-anki-io-ocr-fill-masks nil))))
-    (let* ((tsv (emacs-anki-io-ocr--run image-path))
-           (dims (ignore-errors (emacs-anki-io--image-dimensions image-path)))
-           (masks (emacs-anki-io-ocr--tsv-to-masks tsv (car-safe dims) (cdr-safe dims))))
-      (save-excursion
-        (let ((end (save-excursion (org-end-of-subtree t t) (point))))
-          (when (re-search-forward "#\\+begin_io_masks" end t)
-            (let ((block-start (line-beginning-position)))
-              (when (re-search-forward "#\\+end_io_masks" end t)
-                (let ((block-end (1+ (line-end-position))))
-                  (delete-region block-start block-end)
-                  (goto-char block-start)
-                  (insert "#+begin_io_masks\n")
-                  (insert (format "%s\n"
-                                  (mapconcat (lambda (m) (format "%S" m)) masks "\n ")))
-                  (insert "#+end_io_masks\n")))))))
-      (message "OCR proposed %d mask(s)" (length masks)))))
+          (cl-return-from emacs-anki-io-ocr-fill-masks nil))
+        (emacs-anki-io--replace-masks-block masks)
+        (message "OCR proposed %d mask(s)" (length masks))))))
 
 (provide 'emacs-anki-io-ocr)
 ;;; emacs-anki-io-ocr.el ends here

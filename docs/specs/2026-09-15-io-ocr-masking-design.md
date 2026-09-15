@@ -44,7 +44,10 @@ gap, not despite it.
 
 1. Run `tesseract IMAGE stdout -l LANG --psm PSM tsv` and parse its TSV.
 2. Turn word-level rows into line-level candidate boxes: group by
-   `(block_num, par_num, line_num)`, union the surviving words' boxes.
+   `(page_num, block_num, par_num, line_num)`, union the surviving words'
+   boxes.  `page_num` is part of the key (not just `block_num, par_num,
+   line_num`) so a multi-page run's numbering, which tesseract restarts on
+   every page, cannot union two different pages' unrelated boxes together.
 3. Filter before grouping: drop a word below
    `emacs-anki-io-ocr-min-confidence`, below `emacs-anki-io-ocr-min-height`,
    or matching `emacs-anki-io-ocr-leader-line-regexp` (a word with no
@@ -52,22 +55,48 @@ gap, not despite it.
    mis-reads as text shows up).
 4. Merge a continuation line into the previous box when its text starts
    with a lowercase letter, `(`, or `-` — the same three-way rule the ADR's
-   source add-on uses for a wrapped label.
+   source add-on uses for a wrapped label — **and** the line is in the same
+   tesseract block as the box above it, its top edge is no farther below
+   that box's bottom edge than `emacs-anki-io-ocr-merge-max-gap-ratio`
+   times that box's height, and its left/right span overlaps that box's.
+   Text shape alone is not enough: a distant, unrelated label that happens
+   to start lowercase is not a wrapped continuation of whatever box was
+   kept most recently.
 5. Pad every finished box by `emacs-anki-io-ocr-margin` pixels, clamped to
-   the image.
-6. Drop a later box that overlaps an already-kept one.
+   the image when its size is known (never clamped to a guessed size when
+   it is not — see "Image size" below).
+6. Merge a later box into an already-kept one it overlaps, rather than
+   dropping the later box outright: two labels close enough that margin
+   padding makes their boxes touch must not lose the second label's word
+   to an unmasked gap.  A box with zero width or height afterward — from a
+   wrong or unknown image size clamping every box down to nothing — is
+   dropped, with a warning naming how many were dropped, rather than kept
+   and reported as a success.
 7. Emit `:type rect` masks in this project's own coordinate convention —
    absolute image pixels, the same numbers `emacs-anki-io--mask-bounding-box`
-   and `emacs-anki-io--generate-builtin-cloze` already expect — with `:label`
-   set to the recognized text, so a reviewer sees what each box covers
-   without opening the image.
+   and `emacs-anki-io--generate-builtin-cloze` already expect — with
+   `:ocr-text` (not `:label`) set to the recognized text, so a reviewer
+   sees what each box covers without opening the image.  This is
+   deliberately not `:label`: that key is drawn as visible `<text>` on top
+   of a mask in the IOE SVG renderer (Question and Original images
+   included), so writing OCR's own recognized text there would print the
+   answer directly onto the occlusion meant to hide it.
 8. One interactive command, `emacs-anki-io-ocr-fill-masks`, run at an
-   Image Occlusion org heading: OCR the heading's `ANKI_IO_IMAGE`, confirm
-   before replacing a non-empty `#+begin_io_masks` block, write the result
-   in the same s-expression format the block already reads. No image needs
-   to be shown to run it.
+   Image Occlusion org heading: OCR the heading's `ANKI_IO_IMAGE` *first*,
+   then decide whether to write. If OCR finds nothing, the existing block
+   is left exactly as it was and nothing is written — running the
+   overwrite confirmation before OCR, based only on whether masks already
+   existed, could replace a real block with an empty one when a run found
+   nothing. If OCR does find masks and the block already holds one or
+   more, asks before replacing them, naming how many OCR found. Writes the
+   result in the same s-expression format the block already reads,
+   through a `#+begin_io_masks` block-replace helper shared with
+   `emacs-anki-image-occlusion-edit`. No image needs to be shown to run it.
 9. `emacs-anki-io-ocr-fill-masks` refuses by name — not an internal error —
-   when tesseract or the configured language is missing.
+   when tesseract or the configured language is missing, when
+   `ANKI_IO_IMAGE` does not have a recognized image extension, or when an
+   existing `#+begin_io_masks` block cannot be read as masks (a distinct
+   refusal from "no block at all").
 
 **Out:** the LLM strategies (`ocr+llm`, `llm`) from the ADR — those need the
 provider backend, the review buffer and the opt-in/confirm machinery the ADR
@@ -103,15 +132,60 @@ because it has to survive a downscale before it reaches a model, OCR reads
 the on-disk image directly, so there is no normalize/denormalize round trip
 and nothing to invert.
 
+## Image size
+
+`emacs-anki-io--image-dimensions` (in `emacs-anki-image-occlusion.el`,
+shared with the builtin/IOE exporters) reads a PNG's own IHDR chunk and,
+for a JPEG, its own SOF0/SOF2 marker directly — not a decoder's or
+`file`'s text summary. `file -b` on a JPEG typically prints a JFIF/EXIF
+density (e.g. "density 1x1") ahead of the real dimensions; reading it with
+a naive "first `NxN` in the text" regex reads the density as the size.
+Reading the SOF marker's own width/height bytes cannot be confused by that
+metadata. When nothing can determine the size, the function returns nil
+rather than a guessed fallback — a wrong guess (this function used to
+return 800x600 unconditionally as a last resort) would silently clamp
+every OCR mask on the image to a size that has nothing to do with the real
+one; `emacs-anki-io-ocr--tsv-to-masks` does not clamp the margin step at
+all when it is not given a size. A box that still ends up with zero width
+or height (a wrong-but-plausible size, or a value already at the image's
+edge before padding) is dropped, with a warning, rather than kept and
+counted toward "OCR proposed N mask(s)".
+
 ## Error handling
 
 `emacs-anki-io-ocr--tesseract-available-p` and the language check run
 *before* `call-process`, the same "ask before touching the API" shape the
 terminal-design ADR used for `image-size` — so a missing binary or language
 pack is a named `user-error`, not a raw process failure surfacing as the
-user's answer. `emacs-anki-io-ocr-fill-masks` signals `user-error` (not
-`error`) for both: caller code and tests can tell "you need to install
-something" apart from a real bug by the error type.
+user's answer. `ANKI_IO_IMAGE` is also checked against the project's
+existing image-extension list before OCR runs, refusing a file that could
+never be an image by name rather than by tesseract's own opaque failure.
+An existing `#+begin_io_masks` block that cannot be read as masks (a
+malformed s-expression, for instance) is caught and re-signaled as a named
+`user-error`, distinct from "no block at all" — the two are different
+problems and should not share a message. `emacs-anki-io-ocr--run` redirects
+tesseract's stderr to its own temp file rather than mixing it into the tsv
+stdout buffer (`call-process` only accepts a file name, not a buffer, as
+the error-destination element of its `DESTINATION` list); a nonzero exit
+signals a `user-error` naming a summary of what tesseract wrote to stderr.
+`emacs-anki-io-ocr-fill-masks` signals `user-error` (not `error`) in every
+one of these cases: caller code and tests can tell "you need to install or
+fix something" apart from a real bug by the error type.
+
+`emacs-anki-io-ocr--run` is synchronous — `call-process` blocks Emacs for
+however long tesseract takes.  Measured against a large (6000x6000, the
+review's own fixture) synthetic image on this machine: 1.82s, not fast
+enough to treat as free.  This is accepted for now, not fixed: an async
+rewrite (`make-process` plus a callback) is optional future work, not
+required by this task's scope.
+
+`EMACS_ANKI_REQUIRE_TESSERACT` is checked the same way
+`EMACS_ANKI_REQUIRE_INTEROP` is elsewhere in this project: with `getenv`,
+so any non-nil string value -- including the string `"0"` -- counts as
+"required" and fails the one real-tesseract test instead of skipping it
+when `tesseract`/`rsvg-convert` are missing. This is a known quirk of the
+existing pattern, not something this task changes; setting the variable to
+turn the gate off means unsetting it, not setting it to `0`.
 
 ## Testing
 
@@ -125,3 +199,9 @@ either `tesseract` or `rsvg-convert` is missing, and fails instead of
 skipping when `EMACS_ANKI_REQUIRE_TESSERACT=1` — the same pattern
 `EMACS_ANKI_REQUIRE_INTEROP` already uses, so the review gate cannot pass by
 skipping the one test that proves the OCR call itself works.
+
+`emacs-anki-io-ocr-psm` defaults to `12`, "sparse text with OSD"
+(orientation and script detection) — tesseract needs `osd.traineddata`
+installed alongside the language pack for this mode; without it, tesseract
+itself fails at run time (a `user-error` naming tesseract's own stderr, per
+"Error handling" above), not this project's own code.

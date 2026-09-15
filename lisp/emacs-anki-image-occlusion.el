@@ -5,6 +5,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'dom)
+(require 'xml)
 
 (declare-function emacs-anki--media-dir "emacs-anki" ())
 (declare-function emacs-anki--media-file-path "emacs-anki" (filename))
@@ -40,13 +41,65 @@
   "Mask stroke width in pixels."
   :type 'integer :group 'emacs-anki)
 
+(defun emacs-anki-io--jpeg-dimensions-from-bytes (bytes)
+  "Return (WIDTH . HEIGHT) read from a JPEG's SOF0/SOF2 marker in BYTES.
+Walks the marker segments directly instead of trusting a decoder's or
+`file's text summary, so a JFIF/EXIF density field -- which has nothing to
+do with pixel dimensions, and is not always \"1x1\" -- is never mistaken
+for the image size the way a naive \"first NxN in the text\" regex can be.
+Returns nil when BYTES does not start with a JPEG SOI marker, or no
+frame-start (SOF) marker is found."
+  (let ((len (length bytes)))
+    (when (and (>= len 4) (eq (aref bytes 0) #xff) (eq (aref bytes 1) #xd8))
+      (let ((pos 2) result)
+        (while (and (not result) (< (1+ pos) len))
+          (if (/= (aref bytes pos) #xff)
+              (cl-incf pos)
+            (let ((marker (aref bytes (1+ pos))))
+              (cond
+               ;; Markers with no length field of their own.
+               ((or (memq marker '(#xd8 #xd9 #x01))
+                    (and (>= marker #xd0) (<= marker #xd7)))
+                (cl-incf pos 2))
+               ((> (+ pos 4) len)
+                (setq pos len))
+               (t
+                (let ((seg-len (+ (ash (aref bytes (+ pos 2)) 8) (aref bytes (+ pos 3)))))
+                  (if (and (>= marker #xc0) (<= marker #xcf)
+                           (not (memq marker '(#xc4 #xc8 #xcc))))
+                      (if (>= len (+ pos 9))
+                          (setq result
+                                (cons (+ (ash (aref bytes (+ pos 7)) 8) (aref bytes (+ pos 8)))
+                                      (+ (ash (aref bytes (+ pos 5)) 8) (aref bytes (+ pos 6)))))
+                        (setq pos len))
+                    (setq pos (+ pos 2 seg-len)))))))))
+        result))))
+
+(defun emacs-anki-io--jpeg-dimensions (path)
+  "Return (WIDTH . HEIGHT) for the JPEG at PATH, or nil when it cannot be
+read as one."
+  (ignore-errors
+    (emacs-anki-io--jpeg-dimensions-from-bytes
+     (with-temp-buffer
+       (set-buffer-multibyte nil)
+       (insert-file-contents-literally path)
+       (buffer-string)))))
+
 ;;; Image Dimensions
 
 (defun emacs-anki-io--image-dimensions (path)
-  "Get image dimensions (width . height) from file at PATH.
-Works in headless mode by reading file headers or using external tools."
+  "Get image dimensions (width . height) from file at PATH, or nil when no
+reader can determine it.
+Works in headless mode by reading file headers or using external tools.
+Never guesses a fixed size when every reader fails -- a caller that clamps
+or scales coordinates against a guessed size (this function used to return
+800x600 as a last resort) would silently clamp against the wrong image
+instead of visibly having no size to work with."
   (or
-   ;; Try Emacs image-size first (works in GUI)
+   ;; Try Emacs image-size first.  In a GUI frame this decodes the image;
+   ;; in a batch/terminal Emacs with no display it reliably returns nil
+   ;; rather than erroring, so `ignore-errors' here is a backstop, not the
+   ;; normal path in that case.
    (ignore-errors
      (let ((size (image-size (create-image path nil nil) t)))
        (when (and size (> (car size) 0) (> (cdr size) 0))
@@ -68,22 +121,34 @@ Works in headless mode by reading file headers or using external tools."
                        (char-after 24))))
              (when (and (> w 0) (> h 0) (< w 100000) (< h 100000))
                (cons w h)))))))
-   ;; Try `file` command as fallback
+   ;; Try reading a JPEG's own SOF marker directly -- see
+   ;; `emacs-anki-io--jpeg-dimensions-from-bytes' for why this exists
+   ;; instead of relying on the `file' fallback below for JPEGs.
+   (when (string-match-p "\\.jpe?g\\'" (downcase path))
+     (emacs-anki-io--jpeg-dimensions path))
+   ;; Try `file` command as fallback, for formats not handled above.  Takes
+   ;; the *last* NxN-shaped match in the output rather than the first: a
+   ;; decoder's text summary often lists a density or aspect-ratio pair
+   ;; ahead of the real dimensions (e.g. ImageMagick-less environments'
+   ;; `file' on a JPEG prints "density 1x1, ..., precision 8, 800x600, ...").
    (ignore-errors
      (let ((output (shell-command-to-string
-                    (format "file -b %s" (shell-quote-argument path)))))
-       (when (string-match "\\([0-9]+\\) *x *\\([0-9]+\\)" output)
-         (cons (string-to-number (match-string 1 output))
-               (string-to-number (match-string 2 output))))))
+                    (format "file -b %s" (shell-quote-argument path))))
+           (last-match nil))
+       (save-match-data
+         (let ((start 0))
+           (while (string-match "\\([0-9]+\\) *x *\\([0-9]+\\)" output start)
+             (setq last-match (cons (string-to-number (match-string 1 output))
+                                     (string-to-number (match-string 2 output))))
+             (setq start (match-end 0)))))
+       last-match))
    ;; Try `identify` (ImageMagick)
    (ignore-errors
      (let ((output (shell-command-to-string
                     (format "identify -format '%%wx%%h' %s" (shell-quote-argument path)))))
        (when (string-match "\\([0-9]+\\)x\\([0-9]+\\)" output)
          (cons (string-to-number (match-string 1 output))
-               (string-to-number (match-string 2 output))))))
-   ;; Final fallback
-   (cons 800 600)))
+               (string-to-number (match-string 2 output))))))))
 
 ;;; UUID Generation
 
@@ -401,7 +466,10 @@ the note hides the inactive masks, and omits the key entirely otherwise."
       (_ nil))))
 
 (defun emacs-anki-io--mask-to-svg-element-with-label (mask uuid mode idx &optional fill)
-  "Generate SVG for MASK, including label text if present."
+  "Generate SVG for MASK, including label text if present.
+The label is XML-escaped before being written into the `<text>' element --
+an unescaped `&', `<', or `>' in a user-set `:label' (e.g. \"R&D\", \"<T>\")
+would otherwise break the surrounding SVG's XML."
   (let ((svg (emacs-anki-io--mask-to-svg-element mask uuid mode idx fill))
         (label (plist-get mask :label)))
     (if (and svg label (not (string-empty-p label)))
@@ -410,7 +478,7 @@ the note hides the inactive masks, and omits the key entirely otherwise."
                (ty (/ (+ (nth 1 bounds) (nth 3 bounds)) 2.0)))
           (concat svg
                   (format "\n  <text x=\"%s\" y=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Arial\" font-size=\"24\" fill=\"#000\">%s</text>"
-                          tx ty label)))
+                          tx ty (xml-escape-string label))))
       svg)))
 
 (defun emacs-anki-io--wrap-svg (width height body)
@@ -1156,6 +1224,33 @@ Opens the mask editor.  On finish, creates cards or org heading."
          (emacs-anki--rpc "notes_create_batch" `((notes . ,(vconcat (nreverse notes)))))
          (message "Created %d Image Occlusion cards (IOE format)" (length svgs)))))))
 
+(defun emacs-anki-io--replace-masks-block (masks)
+  "Replace the #+begin_io_masks block in the subtree at point with MASKS.
+Point must already be on the heading (e.g. after `org-back-to-heading').
+Deletes the whole existing block -- its #+begin_io_masks and #+end_io_masks
+lines included -- before inserting the new one; a caller that skipped the
+delete would leave the old s-expressions sitting above the new block
+instead of being replaced by it.  Returns non-nil when a block was found
+and replaced; nil, touching nothing, when the subtree has no
+#+begin_io_masks block at all.
+
+Shared by `emacs-anki-io-ocr-fill-masks' and
+`emacs-anki-image-occlusion-edit', which used to each carry their own copy
+of this logic."
+  (save-excursion
+    (let ((end (save-excursion (org-end-of-subtree t t) (point))))
+      (when (re-search-forward "#\\+begin_io_masks" end t)
+        (let ((block-start (line-beginning-position)))
+          (when (re-search-forward "#\\+end_io_masks" end t)
+            (let ((block-end (1+ (line-end-position))))
+              (delete-region block-start block-end)
+              (goto-char block-start)
+              (insert "#+begin_io_masks\n")
+              (insert (format "%s\n"
+                              (mapconcat (lambda (m) (format "%S" m)) masks "\n ")))
+              (insert "#+end_io_masks\n")
+              t)))))))
+
 ;;;###autoload
 (defun emacs-anki-image-occlusion-edit ()
   "Re-edit masks for the IO heading at point.
@@ -1191,20 +1286,7 @@ Reads ANKI_IO_IMAGE and #+begin_io_masks block, opens editor."
        (with-current-buffer (marker-buffer heading-marker)
          (goto-char heading-marker)
          (org-entry-put (point) "ANKI_IO_MODE" new-mode)
-         ;; Replace the #+begin_io_masks block
-         (save-excursion
-           (let ((end (save-excursion (org-end-of-subtree t t) (point))))
-             (when (re-search-forward "#\\+begin_io_masks" end t)
-               (let ((block-start (line-beginning-position)))
-                 (when (re-search-forward "#\\+end_io_masks" end t)
-                   (let ((block-end (1+ (line-end-position))))
-                     (delete-region block-start block-end)
-                     (goto-char block-start)
-                     (insert "#+begin_io_masks\n")
-                     (insert (format "%s\n"
-                                     (mapconcat (lambda (m) (format "%S" m))
-                                                new-masks "\n ")))
-                     (insert "#+end_io_masks\n")))))))
+         (emacs-anki-io--replace-masks-block new-masks)
          (message "Updated IO masks: %d masks, mode=%s" (length new-masks) new-mode))))))
 
 (provide 'emacs-anki-image-occlusion)

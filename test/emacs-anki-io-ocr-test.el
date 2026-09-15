@@ -81,6 +81,27 @@
     (should (equal (length words) 1))
     (should (equal (plist-get (car words) :text) "Real"))))
 
+(ert-deftest emacs-anki-io-ocr-test-rejects-non-word-level-rows-even-with-text ()
+  "A summary row (level 1-4) is never a word candidate, even when it
+happens to carry non-empty text -- distinct from `-parses-word-level-rows-
+only' above, whose summary rows all have blank text and so would still be
+filtered out by the blank-text rule alone with the level check removed."
+  (let* ((tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 4 1 1 1 0 80 45 300 60 -1 "block-summary-text")
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 80 45 60 20 95.5 "Real")))
+         (words (emacs-anki-io-ocr--parse-tsv tsv)))
+    (should (equal (length words) 1))
+    (should (equal (plist-get (car words) :text) "Real"))))
+
+(ert-deftest emacs-anki-io-ocr-test-parse-tsv-includes-page ()
+  "The tsv's own page_num column is carried into each word plist, so
+`--group-lines' can tell apart two pages whose block/par/line numbering
+happens to restart at the same values."
+  (let* ((tsv (concat emacs-anki-io-ocr-test--header "\n"
+                       "5\t2\t1\t1\t1\t1\t80\t45\t60\t20\t95.5\tHello"))
+         (word (car (emacs-anki-io-ocr--parse-tsv tsv))))
+    (should (equal (plist-get word :page) 2))))
+
 ;;; Task 2 -- filters and line grouping
 
 (ert-deftest emacs-anki-io-ocr-test-drops-low-confidence ()
@@ -125,6 +146,14 @@ stays its own box."
         (should (equal (plist-get first :text) "Hello World")))
       (should (equal (plist-get (cadr lines) :text) "Second")))))
 
+(ert-deftest emacs-anki-io-ocr-test-does-not-merge-same-block-across-pages ()
+  "Two different pages sharing the same (block, par, line) numbering --
+tesseract restarts that numbering on every page -- must not be unioned
+into one box spanning both pages' unrelated positions."
+  (let ((words (list (list :page 1 :block 1 :par 1 :line 1 :left 10 :top 10 :width 40 :height 20 :text "PageOne")
+                      (list :page 2 :block 1 :par 1 :line 1 :left 300 :top 300 :width 40 :height 20 :text "PageTwo"))))
+    (should (equal (length (emacs-anki-io-ocr--group-lines words)) 2))))
+
 ;;; Task 3 -- continuation-line merge, margin, overlap, mask emission
 
 (ert-deftest emacs-anki-io-ocr-test-merges-continuation-lines ()
@@ -159,6 +188,39 @@ stays its own box."
                       (list :left 10 :top 30 :width 40 :height 15 :text "continues"))))
     (should (equal (length (emacs-anki-io-ocr--merge-multiline lines nil)) 2))))
 
+(ert-deftest emacs-anki-io-ocr-test-does-not-merge-a-distant-lowercase-line ()
+  "A lowercase-led line far below a label is a different, unrelated label
+that happens to start lowercase -- not that label's wrapped continuation.
+Reproduces the review's M1 finding, where \"Tom Jerry\" 336x119 merged with
+an \"aorta\" label far down the diagram purely because \"aorta\" starts
+lowercase."
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Tom Jerry")
+                      (list :block 1 :left 10 :top 400 :width 40 :height 15 :text "aorta"))))
+    (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
+
+(ert-deftest emacs-anki-io-ocr-test-does-not-merge-across-blocks ()
+  "A lowercase-led line close enough vertically still does not merge when
+it belongs to a different tesseract block -- two unrelated labels that
+happen to sit near each other are not one wrapped label."
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 2 :left 10 :top 27 :width 50 :height 15 :text "continues"))))
+    (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
+
+(ert-deftest emacs-anki-io-ocr-test-does-not-merge-without-horizontal-overlap ()
+  "A lowercase-led line close vertically and in the same block still does
+not merge when it does not sit under the label at all -- horizontally
+disjoint boxes are not a wrapped continuation."
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 400 :top 27 :width 50 :height 15 :text "continues"))))
+    (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 2))))
+
+(ert-deftest emacs-anki-io-ocr-test-still-merges-a-close-same-block-continuation ()
+  "The positive case survives the new gap/block/overlap conditions: a
+close, same-block, horizontally overlapping lowercase-led line still merges."
+  (let ((lines (list (list :block 1 :left 10 :top 10 :width 50 :height 15 :text "Label")
+                      (list :block 1 :left 10 :top 27 :width 40 :height 15 :text "continues"))))
+    (should (equal (length (emacs-anki-io-ocr--merge-multiline lines t)) 1))))
+
 (ert-deftest emacs-anki-io-ocr-test-pads-with-margin ()
   (let ((box (list :left 10 :top 10 :width 20 :height 20 :text "x")))
     (let ((padded (emacs-anki-io-ocr--add-margin box 4)))
@@ -178,13 +240,105 @@ stays its own box."
       (should (equal (+ (plist-get padded :left) (plist-get padded :width)) 100))
       (should (equal (+ (plist-get padded :top) (plist-get padded :height)) 100)))))
 
-(ert-deftest emacs-anki-io-ocr-test-drops-later-overlaps ()
+(ert-deftest emacs-anki-io-ocr-test-merges-later-overlaps ()
+  "An overlapping later box is unioned into the one it overlaps, not
+dropped outright -- dropping it left whatever text or leader line it
+covered unmasked, exposing it (the review's M2 finding).  The separate
+box stays its own, untouched mask."
   (let ((boxes (list (list :left 0 :top 0 :width 50 :height 50 :text "A")
                       (list :left 20 :top 20 :width 50 :height 50 :text "B")  ; overlaps A
                       (list :left 200 :top 200 :width 50 :height 50 :text "C"))))  ; separate
     (let ((kept (emacs-anki-io-ocr--remove-overlaps boxes)))
       (should (equal (length kept) 2))
-      (should (equal (mapcar (lambda (b) (plist-get b :text)) kept) '("A" "C"))))))
+      (let ((merged (car kept)) (separate (cadr kept)))
+        ;; The union covers both A's and B's original areas completely.
+        (should (equal (plist-get merged :left) 0))
+        (should (equal (plist-get merged :top) 0))
+        (should (equal (+ (plist-get merged :left) (plist-get merged :width)) 70))
+        (should (equal (+ (plist-get merged :top) (plist-get merged :height)) 70))
+        (should (equal (plist-get separate :text) "C"))))))
+
+(ert-deftest emacs-anki-io-ocr-test-narrow-line-spacing-does-not-expose-text ()
+  "Two labels close enough that padding by the margin makes their boxes
+overlap still end up with every original pixel covered by some mask --
+reproducing the review's M2 finding, where the later box's own text was
+left unmasked because the overlap step dropped it instead of merging it."
+  (let* ((tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 16 90.0 "First")
+               (emacs-anki-io-ocr-test--row 5 1 2 1 1 10 28 60 16 90.0 "SECOND")))
+         (masks (emacs-anki-io-ocr--tsv-to-masks tsv)))
+    ;; Padded by the default margin, "First" (top 10-26) and "Second"
+    ;; (top 28-44) are 2px apart before margin but overlap once each is
+    ;; grown by 4px on every side -- so they must end up as one mask
+    ;; whose bounds cover both original boxes, not two masks where one
+    ;; silently disappeared.
+    (should (equal (length masks) 1))
+    (let ((mask (car masks)))
+      (should (<= (plist-get mask :y) 10))
+      (should (>= (+ (plist-get mask :y) (plist-get mask :height)) 44)))))
+
+(ert-deftest emacs-anki-io-ocr-test-boxes-overlap-p-touching-edges-do-not-overlap ()
+  "Two boxes that merely share an edge (one's right equals the other's
+left) have zero-area intersection, not a positive one -- `<=', not `<', is
+the boundary this check needs."
+  (should-not (emacs-anki-io-ocr--boxes-overlap-p
+               (list :left 0 :top 0 :width 10 :height 10)
+               (list :left 10 :top 0 :width 10 :height 10))))
+
+(ert-deftest emacs-anki-io-ocr-test-boxes-overlap-p-identical-boxes-overlap ()
+  "Two identical boxes have a fully positive-area intersection."
+  (should (emacs-anki-io-ocr--boxes-overlap-p
+           (list :left 0 :top 0 :width 10 :height 10)
+           (list :left 0 :top 0 :width 10 :height 10))))
+
+(ert-deftest emacs-anki-io-ocr-test-boxes-overlap-p-zero-area-box-inside-another-overlaps ()
+  "A zero-area box positioned inside another box still registers as
+overlapping it -- none of the four disjoint-edge conditions this check
+tests for become true just because one side has no width or height, so a
+degenerate box is not disjoint from the box around it.  This is why
+`emacs-anki-io-ocr--drop-zero-area' exists as its own step afterward,
+rather than the overlap check being relied on to filter zero-area boxes
+out: a zero-area box with nothing else near it never triggers this check
+at all."
+  (should (emacs-anki-io-ocr--boxes-overlap-p
+           (list :left 0 :top 0 :width 10 :height 10)
+           (list :left 5 :top 5 :width 0 :height 0))))
+
+(ert-deftest emacs-anki-io-ocr-test-tsv-to-masks-honors-merge-multiline-off ()
+  "The full pipeline forwards `emacs-anki-io-ocr-merge-multiline' into the
+continuation-merge step rather than always merging -- letting it stay nil
+must keep two lines that would otherwise merge as two separate masks.  The
+gap between them (15px, under a 20px-tall line) is close enough to pass
+the continuation-merge gap check but, after margin padding, still too far
+apart to trigger the *overlap* merge from M2 -- isolating this test to
+`emacs-anki-io-ocr-merge-multiline' alone."
+  (let* ((tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 100 100 80 20 90.0 "Hippocampus")
+               (emacs-anki-io-ocr-test--row 5 1 1 2 1 100 135 60 20 90.0 "region")))
+         (emacs-anki-io-ocr-merge-multiline nil))
+    (should (equal (length (emacs-anki-io-ocr--tsv-to-masks tsv)) 2))))
+
+(ert-deftest emacs-anki-io-ocr-test-fill-masks-forwards-image-dimensions ()
+  "`emacs-anki-io-ocr-fill-masks' actually passes the measured image size
+into the masking pipeline, clamping the written mask to it -- a call site
+that dropped those arguments would silently stop clamping against the
+real image at all."
+  (emacs-anki-io-ocr-test--with-heading
+    (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+              ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+              ((symbol-function 'emacs-anki-io--image-dimensions) (lambda (&rest _) '(40 . 40)))
+              ((symbol-function 'emacs-anki-io-ocr--run)
+               (lambda (&rest _)
+                 (emacs-anki-io-ocr-test--tsv
+                  (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 60 90.0 "Big")))))
+      (emacs-anki-io-ocr-fill-masks)
+      (let* ((masks (emacs-anki-io--parse-org-masks-block
+                     (emacs-anki-io--read-org-masks-block)))
+             (mask (car masks)))
+        ;; Unclamped, the right/bottom edge would be 10+60+4=74; clamped
+        ;; to the stubbed 40x40 image it must not exceed 40.
+        (should (<= (+ (plist-get mask :x) (plist-get mask :width)) 40))
+        (should (<= (+ (plist-get mask :y) (plist-get mask :height)) 40))))))
 
 (ert-deftest emacs-anki-io-ocr-test-emits-pixel-rects ()
   (let ((boxes (list (list :left 10 :top 20 :width 30 :height 40 :text "One")
@@ -198,8 +352,18 @@ stays its own box."
         (should (equal (plist-get first :y) 20))
         (should (equal (plist-get first :width) 30))
         (should (equal (plist-get first :height) 40))
-        (should (equal (plist-get first :label) "One")))
+        (should (equal (plist-get first :ocr-text) "One")))
       (should (equal (plist-get (cadr masks) :id) 2)))))
+
+(ert-deftest emacs-anki-io-ocr-test-recognized-text-does-not-become-a-rendered-label ()
+  "OCR text lands in `:ocr-text', a key IOE SVG rendering never reads.
+`:label' is the key `emacs-anki-io--mask-to-svg-element-with-label' draws as
+a `<text>' on top of the mask; writing recognized text there would print
+the answer directly onto the question image (the review's C1 finding)."
+  (let* ((boxes (list (list :left 10 :top 20 :width 30 :height 40 :text "HIPPOCAMPUS")))
+         (mask (car (emacs-anki-io-ocr--boxes-to-masks boxes))))
+    (should (equal (plist-get mask :ocr-text) "HIPPOCAMPUS"))
+    (should (null (plist-get mask :label)))))
 
 ;;; The full pure pipeline
 
@@ -214,10 +378,116 @@ order and produce the expected final masks."
     (should (equal (length masks) 1))
     (let ((mask (car masks)))
       (should (eq (plist-get mask :type) 'rect))
-      (should (equal (plist-get mask :label) "Hippocampus region"))
+      (should (equal (plist-get mask :ocr-text) "Hippocampus region"))
+      (should (null (plist-get mask :label)))
       ;; padded by the default margin on every side
       (should (equal (plist-get mask :x) (- 100 emacs-anki-io-ocr-margin)))
       (should (equal (plist-get mask :y) (- 100 emacs-anki-io-ocr-margin))))))
+
+;;; Task 5 -- image dimensions and zero-area masks (review finding C2)
+
+(defun emacs-anki-io-ocr-test--fake-jpeg-bytes (width height)
+  "Build minimal JPEG marker bytes: SOI, an APP0/JFIF segment whose density
+is 1x1 (the misleading value the C2 finding's `file -b' output led with),
+and a real SOF0 segment carrying WIDTH/HEIGHT."
+  (apply #'unibyte-string
+         (append
+          (list #xff #xd8)                        ; SOI
+          (list #xff #xe0 #x00 #x10                ; APP0/JFIF, density 1x1
+                ?J ?F ?I ?F #x00 #x01 #x01 #x01
+                #x00 #x01 #x00 #x01 #x00 #x00)
+          (list #xff #xc0 #x00 #x11 #x08            ; SOF0, precision 8
+                (ash height -8) (logand height #xff)
+                (ash width -8) (logand width #xff)
+                #x03
+                #x01 #x11 #x00
+                #x02 #x11 #x01
+                #x03 #x11 #x01)
+          (list #xff #xd9))))                       ; EOI
+
+(ert-deftest emacs-anki-io-ocr-test-jpeg-dimensions-ignore-density-metadata ()
+  "A JPEG's real size comes from its own SOF0 marker, not from scraping a
+decoder's text summary -- reproducing the C2 finding, where `file -b'
+reports the JFIF density (\"1x1\") as an NxN-shaped substring in its
+output, well before the real \"800x600\", so a naive first-match regex
+reads the density as the size and clamps every OCR mask on the image down
+to nothing while still reporting success.  `shell-command-to-string' is
+stubbed out here so this isolates the direct SOF-marker reader: a real
+`file' on this fixture would also produce the right answer once the
+fallback below takes the *last* NxN match instead of the first, and that
+alone must not be what makes this test pass."
+  (let ((path (make-temp-file "emacs-anki-io-ocr-test-jpeg" nil ".jpg")))
+    (unwind-protect
+        (progn
+          (with-temp-file path
+            (set-buffer-multibyte nil)
+            (insert (emacs-anki-io-ocr-test--fake-jpeg-bytes 800 600)))
+          (cl-letf (((symbol-function 'shell-command-to-string) (lambda (&rest _) "")))
+            (should (equal (emacs-anki-io--image-dimensions path) '(800 . 600)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-io-ocr-test-image-dimensions-nil-when-truly-unknown ()
+  "When nothing can determine an image's size, `--image-dimensions' returns
+nil instead of a guessed 800x600 -- a wrong guess silently clamps every OCR
+mask to bounds that have nothing to do with the real image, which was the
+other half of the C2 finding."
+  (let ((path (make-temp-file "emacs-anki-io-ocr-test-unknown" nil ".bin")))
+    (unwind-protect
+        (progn
+          (with-temp-file path (insert "not an image, just bytes"))
+          (should (null (emacs-anki-io--image-dimensions path))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-io-ocr-test-drops-zero-area-masks-and-warns ()
+  "A wrong (or unknown, then guessed) image size clamps every box down to
+zero width or height; those masks are dropped rather than silently kept
+and reported as a success, and a warning names how many were dropped."
+  (let* ((tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 40 20 90.0 "A")
+               (emacs-anki-io-ocr-test--row 5 1 2 1 1 100 100 40 20 90.0 "B")))
+         (messages nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      ;; img-width/img-height of 1x1 clamps every box's margin to nothing.
+      (let ((masks (emacs-anki-io-ocr--tsv-to-masks tsv 1 1)))
+        (should (equal masks nil))
+        (should (cl-some (lambda (m) (string-match-p "zero-area" m)) messages))))))
+
+(ert-deftest emacs-anki-io-ocr-test-keeps-positive-area-masks-without-warning ()
+  "With real dimensions, masks keep positive area and no warning fires."
+  (let* ((tsv (emacs-anki-io-ocr-test--tsv
+               (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 40 20 90.0 "A")))
+         (messages nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      (let ((masks (emacs-anki-io-ocr--tsv-to-masks tsv 1000 800)))
+        (should (equal (length masks) 1))
+        (should (null messages))))))
+
+(ert-deftest emacs-anki-io-ocr-test-ioe-question-svg-never-shows-ocr-text ()
+  "A mask built by the OCR pipeline, rendered through the IOE SVG path, does
+not print its recognized text on the question mask -- reproducing the
+review's run3.el finding that `:label' leaked the answer onto the image."
+  (let* ((masks (emacs-anki-io-ocr--tsv-to-masks
+                 (emacs-anki-io-ocr-test--tsv
+                  (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 20 30 40 90.0 "HIPPOCAMPUS"))))
+         (svgs (emacs-anki-io--generate-mask-svgs masks "ao" "uuid" 800 600))
+         (question (plist-get (cdr (car svgs)) :question))
+         (original (plist-get (cdr (car svgs)) :original)))
+    (should-not (string-search "HIPPOCAMPUS" question))
+    (should-not (string-search "HIPPOCAMPUS" original))))
+
+(ert-deftest emacs-anki-io-ocr-test-svg-label-escapes-xml-special-characters ()
+  "A user-set label containing XML-significant characters must not corrupt
+the generated SVG -- reproducing run5.el's \"R&D\"/\"<T>\" finding.  This
+exercises `emacs-anki-io--mask-to-svg-element-with-label' directly with a
+hand-set `:label', which is unaffected by the `:ocr-text' change above."
+  (let* ((mask (list :id 1 :type 'rect :x 0 :y 0 :width 40 :height 20 :label "R&D <T>"))
+         (svg (emacs-anki-io--mask-to-svg-element-with-label mask "uuid" "ao" 1)))
+    (should (string-search "R&amp;D &lt;T&gt;" svg))
+    (with-temp-buffer
+      (insert (emacs-anki-io--wrap-svg 800 600 svg))
+      (should (libxml-parse-xml-region (point-min) (point-max))))))
 
 ;;; Task 4 -- running tesseract
 
@@ -241,6 +511,38 @@ order and produce the expected final masks."
                  (insert "List of available languages in \"/usr/share/tesseract/tessdata/\" (2):\neng\nosd\n"))
                0)))
     (should (equal (emacs-anki-io-ocr--available-langs) '("eng" "osd")))))
+
+(ert-deftest emacs-anki-io-ocr-test-run-separates-stderr-from-tsv-stdout ()
+  "tesseract's stderr is captured apart from its tsv stdout, so a warning
+line on stderr can never land inside the tsv buffer and get misparsed as
+one of its rows.  `call-process' takes the error-destination as a file
+name, not a buffer, so the mock below writes to the file `--run' passes."
+  (cl-letf (((symbol-function 'call-process)
+             (lambda (_cmd _infile destination _display &rest _args)
+               (let ((stdout-buffer (if (consp destination) (car destination) destination))
+                     (stderr-file (and (consp destination) (cadr destination))))
+                 (with-current-buffer (if (eq stdout-buffer t) (current-buffer) stdout-buffer)
+                   (insert (emacs-anki-io-ocr-test--tsv
+                            (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 20 20 90.0 "Word"))))
+                 (when (stringp stderr-file)
+                   (with-temp-file stderr-file (insert "Warning: some tesseract progress line\n"))))
+               0)))
+    (let ((tsv (emacs-anki-io-ocr--run "/tmp/whatever.png")))
+      (should-not (string-search "Warning" tsv))
+      (should (string-search "Word" tsv)))))
+
+(ert-deftest emacs-anki-io-ocr-test-run-signals-user-error-with-stderr-summary ()
+  "A nonzero tesseract exit is a named `user-error', not a raw `error' --
+callers and tests can tell \"tesseract itself failed\" apart from an
+emacs-anki bug by the error type -- and its message summarizes what
+tesseract wrote to stderr."
+  (cl-letf (((symbol-function 'call-process)
+             (lambda (_cmd _infile destination _display &rest _args)
+               (when (and (consp destination) (stringp (cadr destination)))
+                 (with-temp-file (cadr destination) (insert "Error: could not decode image\n")))
+               1)))
+    (let ((err (should-error (emacs-anki-io-ocr--run "/tmp/whatever.png") :type 'user-error)))
+      (should (string-search "could not decode image" (error-message-string err))))))
 
 ;;; The org-facing command
 
@@ -272,6 +574,51 @@ order and produce the expected final masks."
               ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) nil)))
       (let ((err (should-error (emacs-anki-io-ocr-fill-masks) :type 'user-error)))
         (should (string-search emacs-anki-io-ocr-lang (error-message-string err)))))))
+
+(ert-deftest emacs-anki-io-ocr-test-refuses-non-image-file ()
+  "ANKI_IO_IMAGE pointing at a file that is not a recognized image
+extension is refused by name *before* tesseract ever runs on it -- `--run'
+is stubbed to signal a plain `error' if called at all, so this fails
+loudly instead of accidentally passing on a coincidentally similar-looking
+message if the real tesseract binary is ever invoked here and itself
+fails to read the file."
+  (let ((dir (make-temp-file "emacs-anki-io-ocr-test-nonimage" t)))
+    (unwind-protect
+        (let ((path (expand-file-name "notes.txt" dir)))
+          (with-temp-file path (insert "just text"))
+          (with-temp-buffer
+            (org-mode)
+            (insert (format "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: %s\n:END:\n#+begin_io_masks\n#+end_io_masks\n" path))
+            (goto-char (point-min))
+            (re-search-forward "^\\* ")
+            (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+                      ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+                      ((symbol-function 'emacs-anki-io-ocr--run)
+                       (lambda (&rest _) (error "tesseract must not run on a non-image file"))))
+              (let ((err (should-error (emacs-anki-io-ocr-fill-masks) :type 'user-error)))
+                (should (string-search "Not an image file" (error-message-string err)))))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-io-ocr-test-malformed-existing-block-gives-a-clear-error ()
+  "A #+begin_io_masks block that exists but cannot be read as masks (here,
+an unbalanced s-expression) signals a clear `user-error' naming the
+problem, not a raw Lisp reader error and not the unrelated \"No
+#+begin_io_masks block\" message -- a block IS there, it just cannot be
+parsed."
+  (let ((dir (make-temp-file "emacs-anki-io-ocr-test-malformed" t)))
+    (unwind-protect
+        (let ((image (expand-file-name "io.png" dir)))
+          (with-temp-file image (insert "not a real png, path only"))
+          (with-temp-buffer
+            (org-mode)
+            (insert (format "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: %s\n:END:\n#+begin_io_masks\n(:id 1 :type rect\n#+end_io_masks\n" image))
+            (goto-char (point-min))
+            (re-search-forward "^\\* ")
+            (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+                      ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t)))
+              (let ((err (should-error (emacs-anki-io-ocr-fill-masks) :type 'user-error)))
+                (should-not (string-search "No #+begin_io_masks block" (error-message-string err)))))))
+      (delete-directory dir t))))
 
 (ert-deftest emacs-anki-io-ocr-test-fills-an-empty-block ()
   (emacs-anki-io-ocr-test--with-heading
@@ -305,7 +652,7 @@ order and produce the expected final masks."
         (emacs-anki-io-ocr-fill-masks)
         (let ((masks (emacs-anki-io--parse-org-masks-block
                       (emacs-anki-io--read-org-masks-block))))
-          (should (equal (plist-get (car masks) :label) "First"))))
+          (should (equal (plist-get (car masks) :ocr-text) "First"))))
       (cl-letf (((symbol-function 'emacs-anki-io-ocr--run)
                  (lambda (&rest _)
                    (emacs-anki-io-ocr-test--tsv
@@ -314,7 +661,120 @@ order and produce the expected final masks."
         (emacs-anki-io-ocr-fill-masks)
         (let ((masks (emacs-anki-io--parse-org-masks-block
                       (emacs-anki-io--read-org-masks-block))))
-          (should (equal (plist-get (car masks) :label) "Second")))))))
+          (should (equal (plist-get (car masks) :ocr-text) "Second")))))))
+
+(ert-deftest emacs-anki-io-ocr-test-does-not-lose-existing-masks-when-ocr-finds-nothing ()
+  "OCR runs before the overwrite question is asked, and when it finds
+nothing, the existing block is left exactly as it was and nothing is
+written -- reproducing the review's M3 finding, where confirming the
+overwrite (because existing masks were present) happened before OCR ran,
+so a zero-result run still replaced the block with an empty one.  The
+confirmation prompt is never even shown, since there is nothing to offer
+in its place."
+  (emacs-anki-io-ocr-test--with-heading
+    (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+              ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+              ((symbol-function 'emacs-anki-io-ocr--run)
+               (lambda (&rest _)
+                 (emacs-anki-io-ocr-test--tsv
+                  (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 20 30 40 90.0 "First")))))
+      ;; Seed the block with one manual mask first.
+      (emacs-anki-io-ocr-fill-masks))
+    (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+              ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+              ((symbol-function 'emacs-anki-io-ocr--run) (lambda (&rest _) emacs-anki-io-ocr-test--header))
+              ((symbol-function 'yes-or-no-p)
+               (lambda (_prompt) (error "yes-or-no-p must not be asked when OCR found nothing"))))
+      (emacs-anki-io-ocr-fill-masks)
+      (let ((masks (emacs-anki-io--parse-org-masks-block
+                    (emacs-anki-io--read-org-masks-block))))
+        (should (equal (length masks) 1))
+        (should (equal (plist-get (car masks) :ocr-text) "First"))))))
+
+(ert-deftest emacs-anki-io-ocr-test-confirm-prompt-names-the-new-count ()
+  "The overwrite prompt names how many masks OCR actually found, not the
+count of masks already there."
+  (emacs-anki-io-ocr-test--with-heading
+    (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+              ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+              ((symbol-function 'emacs-anki-io-ocr--run)
+               (lambda (&rest _)
+                 (emacs-anki-io-ocr-test--tsv
+                  (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 20 30 40 90.0 "First")
+                  (emacs-anki-io-ocr-test--row 5 1 2 1 1 90 90 30 40 90.0 "Second")))))
+      (emacs-anki-io-ocr-fill-masks))
+    (let (prompt)
+      (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+                ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+                ((symbol-function 'emacs-anki-io-ocr--run)
+                 (lambda (&rest _)
+                   (emacs-anki-io-ocr-test--tsv
+                    (emacs-anki-io-ocr-test--row 5 1 1 1 1 5 5 30 40 90.0 "Only"))))
+                ((symbol-function 'yes-or-no-p) (lambda (p) (setq prompt p) nil)))
+        (emacs-anki-io-ocr-fill-masks))
+      (should (string-match-p "\\b1\\b" prompt))
+      (should (string-match-p "\\b2\\b" prompt)))))
+
+;;; The shared block-replace helper (review finding: duplicated block-
+;;; replace code in `emacs-anki-io-ocr-fill-masks' and
+;;; `emacs-anki-image-occlusion-edit', neither test proving the old block
+;;; is actually deleted rather than left behind alongside the new one)
+
+(ert-deftest emacs-anki-io-ocr-test-replace-masks-block-removes-old-content ()
+  "Replacing the block deletes the old s-expressions -- a `delete-region'
+skipped, whether by a slip or a future refactor, would leave them sitting
+above the new block instead of gone."
+  (emacs-anki-io-ocr-test--with-heading
+    (emacs-anki-io--replace-masks-block
+     (list (list :id 1 :type 'rect :x 1 :y 1 :width 5 :height 5 :ocr-text "Stale")))
+    (goto-char (point-min))
+    (emacs-anki-io--replace-masks-block
+     (list (list :id 1 :type 'rect :x 9 :y 9 :width 9 :height 9 :ocr-text "Fresh")))
+    (should-not (string-search "Stale" (buffer-string)))
+    (should (string-search "Fresh" (buffer-string)))
+    (let ((masks (emacs-anki-io--parse-org-masks-block
+                  (emacs-anki-io--read-org-masks-block))))
+      (should (equal (length masks) 1))
+      (should (equal (plist-get (car masks) :ocr-text) "Fresh")))))
+
+(ert-deftest emacs-anki-io-ocr-test-replace-masks-block-nil-without-a-block ()
+  "Returns nil and touches nothing when the subtree has no masks block."
+  (emacs-anki-io-ocr-test--with-heading
+    ;; `--with-heading' always creates an empty masks block; strip it so
+    ;; this exercises the true no-block case.
+    (goto-char (point-min))
+    (let ((block-start (progn (re-search-forward "#\\+begin_io_masks")
+                               (line-beginning-position)))
+          (block-end (progn (re-search-forward "#\\+end_io_masks")
+                             (1+ (line-end-position)))))
+      (delete-region block-start block-end))
+    (goto-char (point-min))
+    (re-search-forward "^\\* ")
+    (let ((before (buffer-string)))
+      (should (null (emacs-anki-io--replace-masks-block
+                     (list (list :id 1 :type 'rect :x 1 :y 1 :width 5 :height 5)))))
+      (should (equal (buffer-string) before)))))
+
+(ert-deftest emacs-anki-io-ocr-test-edit-flow-also-deletes-the-old-block ()
+  "`emacs-anki-image-occlusion-edit' shares the same replace helper, so its
+callback also deletes stale masks instead of leaving them behind -- the
+second of the review's two duplicated block-replace call sites."
+  (require 'emacs-anki-image-occlusion)
+  (emacs-anki-io-ocr-test--with-heading
+    (emacs-anki-io--replace-masks-block
+     (list (list :id 1 :type 'rect :x 1 :y 1 :width 5 :height 5 :ocr-text "Stale")))
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki-io-editor-open)
+               (lambda (_image-path _masks _mode callback)
+                 (funcall callback
+                          (list (list :id 1 :type 'rect :x 9 :y 9 :width 9 :height 9 :label "Fresh"))
+                          "ao"))))
+      (emacs-anki-image-occlusion-edit))
+    (should-not (string-search "Stale" (buffer-string)))
+    (should (string-search "Fresh" (buffer-string)))
+    (let ((masks (emacs-anki-io--parse-org-masks-block
+                  (emacs-anki-io--read-org-masks-block))))
+      (should (equal (length masks) 1)))))
 
 (ert-deftest emacs-anki-io-ocr-test-works-without-a-frame ()
   (emacs-anki-io-ocr-test--with-heading
@@ -362,7 +822,7 @@ is, so the fixture is an SVG label rasterized through it instead."
                    (masks (emacs-anki-io-ocr--tsv-to-masks tsv)))
               (should masks)
               (should (cl-some (lambda (m)
-                                 (string-search "HIPPOCAMPUS" (upcase (or (plist-get m :label) ""))))
+                                 (string-search "HIPPOCAMPUS" (upcase (or (plist-get m :ocr-text) ""))))
                                masks))))
         (delete-directory dir t)))))
 

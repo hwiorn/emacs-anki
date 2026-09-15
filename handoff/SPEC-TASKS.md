@@ -161,23 +161,102 @@ back to the parent so "built but unreachable" could be checked in one place.
   fields and a note-info read, and base64 media writes.
 - 🏗 **IO-OCR-1** Local tesseract bbox masking implemented; **not done**
   until reviewed. `lisp/emacs-anki-io-ocr.el`: tsv parse, confidence/height/
-  leader-line filters, block/par/line grouping, continuation-line merge,
-  margin, overlap removal, `:type rect` mask emission — pure end to end
-  except `--tesseract-available-p`/`--run`. `emacs-anki-io-ocr-fill-masks`
-  fills an org heading's `#+begin_io_masks` block, confirming before it
-  replaces existing masks, needing no graphical frame. Design:
+  leader-line filters, page/block/par/line grouping, continuation-line
+  merge, margin, overlap merge, zero-area drop, `:type rect` mask emission
+  — pure end to end except `--tesseract-available-p`/`--run`.
+  `emacs-anki-io-ocr-fill-masks` runs OCR before deciding whether to
+  write, confirming before it replaces existing masks only when OCR itself
+  found something, needing no graphical frame. Design:
   `docs/specs/2026-09-15-io-ocr-masking-design.md` · Allium:
   `docs/requirements/2026-09-15-io-ocr-masking.allium` · Plan:
-  `docs/plans/2026-09-15-io-ocr-masking-plan.md`. Merged `3bbd462`. Gate
-  measured on its branch: 902/0/0, 12 skipped (interop/live-sync only); the new suite's real-tesseract
-  test ran (not skipped) against a label rasterized with `rsvg-convert`
-  (ImageMagick absent on this machine) and passed, and still passes under
-  `EMACS_ANKI_REQUIRE_TESSERACT=1`. Byte-compile clean. Three mutations
-  (margin, overlap check, confidence filter each removed) each failed a
-  test before being reverted. Known gaps: only `eng` installed here, so no
-  language beyond it is recognized regardless of configuration; rotated/
-  vertical text undetected (tesseract tsv is axis-aligned only); the
-  `ocr+llm`/`llm` strategies from the ADR remain designed but not built.
+  `docs/plans/2026-09-15-io-ocr-masking-plan.md`. Merged `3bbd462`.
+
+  **R2 review round (2026-09-15):** an independent review reproduced two
+  CRITICAL and four MAJOR defects in the merged implementation via ERT
+  fixture reproductions and mutation testing (scripts under
+  `/tmp/.../scratchpad/ocr-review/`, not committed). Fixed, TDD (RED
+  confirmed against the reproduction before each fix, then GREEN):
+  - **C1** OCR text was written to `:label`, which
+    `emacs-anki-io--mask-to-svg-element-with-label` draws as visible
+    `<text>` on top of the mask in IOE's Question/Original SVGs — printing
+    the answer on the occlusion meant to hide it; unescaped, it could also
+    break the SVG's XML (`R&D`, `<T>`). Fixed: OCR text now goes to
+    `:ocr-text`, a key nothing renders; `:label` (the user-facing field,
+    unaffected otherwise) is now XML-escaped.
+  - **C2** Terminal image-size detection read a JPEG's dimensions from the
+    first `NxN`-shaped substring in `file -b`'s text output, which is
+    typically a JFIF/EXIF density (e.g. "1x1") printed ahead of the real
+    size — clamping every OCR mask to nothing while still reporting
+    success; the `(800 . 600)` last-resort guess had the same clamp risk
+    for a genuinely undetected size. Fixed: JPEG size now comes from its
+    own SOF0/SOF2 marker, read directly; `emacs-anki-io--image-dimensions`
+    returns nil (no clamp) rather than a guess when detection fails; a box
+    that still ends up zero-area is dropped with a warning instead of kept
+    silently.
+  - **M1** A continuation-line merge required only that the next line's
+    text start with a lowercase letter/`(`/`-`, with no distance check —
+    a distant, unrelated lowercase-led label could merge into whatever box
+    was kept most recently. Fixed: merging now also requires the same
+    tesseract block, a vertical gap within
+    `emacs-anki-io-ocr-merge-max-gap-ratio` (default 1.5) times the
+    previous box's height, and a horizontal-span overlap.
+  - **M2** An overlapping later box was dropped outright, which could
+    leave its own word unmasked when two labels' margin-padded boxes
+    touched. Fixed: overlapping boxes are now unioned instead of dropped.
+  - **M3** The overwrite confirmation ran before OCR, based only on
+    whether masks already existed — a zero-result run still replaced a
+    real block with an empty one. Fixed: OCR runs first; a zero-result run
+    leaves the existing block untouched and unasked-about; the
+    confirmation, when it does fire, names how many OCR actually found.
+  - **M4** Several of the above had no test that would have caught a
+    mutation removing them (verified with an adapted mutation-testing
+    script against the fixed code, kept under scratchpad, not committed):
+    level-of-row check, image-size forwarding into the pipeline,
+    `merge-multiline` customization being honored, the shared block-
+    replace helper's `delete-region` (both its callers), and touching-
+    edge boundary handling in the overlap check. Tests were added for
+    each; all mutations attempted against the fixed code were caught.
+  - Also fixed (MINOR, from the same review): tesseract's stderr is now
+    captured to its own temp file instead of being mixed into the tsv
+    stdout buffer, and a nonzero exit is a named `user-error` summarizing
+    it; `ANKI_IO_IMAGE` is refused by name before OCR runs if it is not a
+    recognized image extension; an existing `#+begin_io_masks` block that
+    cannot be parsed now signals a clear, distinct `user-error` instead of
+    a raw reader error or the unrelated "no block" message; `page_num` is
+    now part of the line-grouping key, so two pages' identically-numbered
+    blocks/pars/lines cannot be unioned together; `emacs-anki-io--replace-
+    masks-block`, extracted from duplicated code in
+    `emacs-anki-io-ocr-fill-masks` and `emacs-anki-image-occlusion-edit`,
+    is now the one place that block-replacement happens.
+    `emacs-anki-io-ocr--boxes-overlap-p`'s docstring is corrected: a
+    zero-width/zero-height box positioned inside another box does
+    register as overlapping it (none of the four disjoint-edge conditions
+    become true for it), which is why `--drop-zero-area` is its own
+    separate step rather than something the overlap check is relied on
+    for. Documented, not changed: `emacs-anki-io-ocr--run` is synchronous
+    (measured 1.82s against a 6000x6000 fixture); `emacs-anki-io-ocr-psm`
+    defaults to 12 ("sparse text with OSD"), which needs
+    `osd.traineddata` installed alongside the language pack or tesseract
+    itself fails; `EMACS_ANKI_REQUIRE_TESSERACT` follows the same
+    `getenv`-truthiness convention as `EMACS_ANKI_REQUIRE_INTEROP`
+    elsewhere, so `=0` still counts as "required," not "off."
+
+  Verification after the fixes: full suite 984 tests, 971 as expected, 0
+  unexpected, 13 skipped (interop/live-sync only, unrelated to this file)
+  — same shape as the pre-fix baseline (955/942/0/13) plus this round's 29
+  new/strengthened `emacs-anki-io-ocr-test-*` cases. Byte-compile with
+  warnings as errors: `lisp/emacs-anki-io-ocr.el` clean; `lisp/emacs-anki-
+  image-occlusion.el` has two pre-existing warnings, both in functions
+  this round did not touch (`emacs-anki-io--generate-builtin-cloze`,
+  `emacs-anki-io--mask-fill-for`), confirmed present in the pre-fix
+  baseline too, so not a regression from this round. The real-tesseract
+  test still runs (not skipped) and passes under
+  `EMACS_ANKI_REQUIRE_TESSERACT=1`. Known gaps, unchanged from before this
+  round: only `eng` installed here, so no language beyond it is recognized
+  regardless of configuration; rotated/vertical text undetected
+  (tesseract's tsv is axis-aligned only); the `ocr+llm`/`llm` strategies
+  from the ADR remain designed but not built; `--run` stays synchronous
+  (documented above, not fixed).
 
 **Concurrency hazard, recorded because it cost real work:** four agents
 committing in one worktree reverted each other twice — each built its commit
