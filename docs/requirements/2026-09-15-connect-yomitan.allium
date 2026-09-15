@@ -83,3 +83,83 @@ entity HeaderPhase capped-far-below-the-body-phase: a connection that never comp
 entity HeaderPhase byte-limit-far-below-the-body-limit: a connection sending only header bytes, never completing them, is refused with 431 once it exceeds `emacs-anki-connect-max-header-bytes`, never accumulating anywhere near `emacs-anki-connect-max-request-bytes` of pending data
 entity StaleCapClose does-not-recreate-a-forgotten-buffer: a chunk that arrives after the absolute cap has already elapsed closes its own connection, synchronously, inside the filter that received it, and no further processing of that chunk (in particular, no new request buffer) happens afterward
 entity BridgeError names-its-exception-class: a backend RPC raises an exception with a non-empty message → the error text answered to the caller is prefixed with that exception's class name (e.g. `"ValueError: Unknown fields for note type: Foo"`), never the message alone
+
+# Round 4 remediation (review 2026-09-16, fourth pass): CRITICAL-1, MAJOR-1, MINOR-1..4.
+# Everything above is unchanged; these add to it.
+# `lisp/emacs-anki.el` was out of scope for this round (owned by a peer agent's
+# concurrent work); CRITICAL-1 is closed from the bridge process alone, so it
+# holds regardless of that file's own `make-process' call.
+
+rule bridge-response-stream-carries-only-its-own-json: the bridge process's file
+  descriptor 1 (as the caller who spawned it sees it) never carries anything
+  but the bridge's own `_json_response' lines; when its own descriptor 2 is
+  found to already alias descriptor 1 (the shape a `make-process' call with no
+  `:stderr' produces), descriptor 2 is redirected away from that shared pipe
+  too, before any other code -- including a library imported at module load --
+  can write to either
+rule cards-info-bounded-per-call: `cardsInfo`'s own `cards` array names at
+  most `emacs-anki-connect-cards-info-max-ids' ids; more is refused before
+  any `browser_card' call runs
+rule multi-bounded-by-total-element-cost: a `multi' request's own `actions'
+  may not together cost more than `emacs-anki-connect-multi-max-elements',
+  where a `cardsInfo'/`addNotes' action costs the length of its own
+  `cards'/`notes' array and every other action costs 1; more is refused
+  before any of `actions' runs, independent of the existing action-count cap
+rule dead-connections-queued-entry-is-dropped-immediately: once a connection
+  is noticed no longer live (`emacs-anki-connect--sentinel'), any entry for
+  it still in `emacs-anki-connect--queue' is removed at that same moment,
+  not left until its turn to be (silently) skipped
+rule header-completing-chunk-sees-its-own-header-state: the chunk that
+  completes a connection's headers has `emacs-anki-connect-header-end' set
+  before `emacs-anki-connect--reset-idle-timer' runs for that same chunk, so
+  the timer it schedules is bounded by the body-phase cap it has just earned,
+  not a stale header-phase remaining time
+rule enqueue-or-serve-never-drops-a-queued-entry: `emacs-anki-connect--
+  enqueue-or-serve' appends to `emacs-anki-connect--queue' in every branch;
+  no branch ever replaces the queue's existing contents
+rule cards-info-rejects-non-integer-elements: `cardsInfo`'s `cards' array,
+  once confirmed to be a real JSON array, is further checked element by
+  element; a non-integer element (a nested array, an object, `null') is
+  refused in this module's own wording before any `browser_card' call runs
+
+entity BridgeStdout forges-nothing-even-when-stderr-is-merged: a value that
+  reaches an exception message verbatim (a `modelName' that does not match
+  any note type, for instance) contains a literal newline followed by
+  attacker-chosen text shaped like a reply object → nothing on the bridge
+  process's own response stream, read as the caller reads it (one JSON
+  object per line), ever parses as that attacker-chosen object; the caller
+  sees the genuine error as one ordinary reply, whatever raw text the
+  exception's message happened to contain
+entity CardsInfo rejects-past-its-id-limit: `cardsInfo` is called with more
+  card ids than `emacs-anki-connect-cards-info-max-ids' allows → the reply
+  carries a non-null `error' and no `browser_card' call is made for any of them
+entity Multi rejects-past-its-total-element-budget: `multi' is called with
+  actions whose combined `cardsInfo'/`addNotes' array lengths (plus 1 for
+  every other action) exceed `emacs-anki-connect-multi-max-elements' → the
+  reply carries a non-null `error' and none of `actions' runs, even though
+  each action alone, and the number of actions itself, is within its own
+  separate limit
+entity DeadQueuedConnection is-dropped-from-the-queue-on-sentinel: a
+  connection whose request is still waiting in `emacs-anki-connect--queue'
+  is closed by its remote peer before its turn → its queue entry (including
+  its body) is gone as soon as `emacs-anki-connect--sentinel' notices,
+  without waiting for `emacs-anki-connect--serve-one' to reach and skip it
+entity HeaderCompletingChunk is-bounded-by-the-body-cap-not-a-stale-header-cap:
+  a chunk that completes a connection's headers arrives after most of
+  `emacs-anki-connect-max-header-seconds' has already elapsed, but the body
+  then arrives within `emacs-anki-connect-max-request-seconds' of accept →
+  the connection is answered, not closed for having exceeded a stale
+  header-phase remaining time that no longer applies once headers are
+  complete
+entity EnqueueOrServe appends-rather-than-overwrites: a request finishes
+  arriving while `emacs-anki-connect--serving' is nil and
+  `emacs-anki-connect--queue' is already non-empty (a non-local exit having
+  left it that way) → the new request is appended to the existing queue,
+  and every entry already in it is still served
+entity CardsInfo rejects-a-json-object-for-cards: `cardsInfo`'s `cards'
+  param is a JSON object rather than an array or absent → the reply carries
+  a non-null `error' and no `browser_card' call is made
+entity CardsInfo rejects-a-non-integer-element: `cardsInfo`'s `cards' array
+  contains an element that is not an integer (a nested array, an object, or
+  `null') → the reply carries a non-null `error' naming what was wrong, and
+  no `browser_card' call is made for any element of the array

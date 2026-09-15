@@ -21,6 +21,95 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 
+
+def _fds_share_the_same_pipe(fd_a: int, fd_b: int) -> bool:
+    """Return whether FD_A and FD_B are two descriptors for one open file.
+
+    True exactly when `emacs-anki.el's bridge `make-process' call omits
+    `:stderr' the way it does today: the Emacs Lisp Reference Manual
+    documents that omitting it "merges" the child's standard error into
+    its standard output, which in practice means both descriptors are
+    made to reference the very same pipe before this process ever runs.
+    `st_dev'/`st_ino' together identify that shared pipe the same way
+    they identify a shared regular file; two independent pipes (the shape
+    `subprocess.run(capture_output=True)' gives this process in tests)
+    never collide on both.
+    """
+    try:
+        a, b = os.fstat(fd_a), os.fstat(fd_b)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _install_stdout_guard() -> Any:
+    """Sever this process's real output pipe from every other writer to
+    file descriptors 1 and 2, and return the file object `_json_response'
+    must use instead of `sys.stdout'.
+
+    CRITICAL-1, round 4 review: this bridge's contract with whoever reads
+    its stdout (`emacs-anki.el's `emacs-anki--process-filter', parsing it
+    one line at a time as JSON) is that every line on it is one of this
+    process's own `_json_response' replies. `traceback.print_exc(file=
+    sys.stderr)' broke that contract not by writing bad JSON -- `_json_
+    response' itself always escapes correctly -- but by writing raw,
+    un-escaped text to a *different* stream that, absent `:stderr' in the
+    caller's `make-process', is the very same pipe: an exception message
+    built from caller-controlled input (`note_type_fields's `f"Note type
+    not found: {name}"', for instance) can embed a literal newline
+    followed by a hand-crafted `{"id":...,"ok":true,"result":...}' line,
+    which then lands as its own line on the stream the caller is parsing
+    line-by-line -- indistinguishable from a real reply to whatever other
+    request happened to be waiting on that id (confirmed directly against
+    the reviewer's own `inj3.el', which does exactly this to forge the
+    result of a *different*, concurrently in-flight RPC call).
+
+    `lisp/emacs-anki.el' is out of scope for this fix -- a peer agent owns
+    it -- so this closes the hole from the bridge side alone, in a way
+    that does not depend on the caller ever adding `:stderr': this
+    process's own file descriptor 1 is first duplicated (preserving a
+    private handle to whatever pipe the caller actually gave it, however
+    it was spawned), then descriptor 1 -- and, only when `_fds_share_the_
+    same_pipe' finds descriptor 2 is the very same pipe today, descriptor
+    2 as well -- are pointed at `os.devnull'.  Every future write through
+    the low-level fd (a C extension writing directly, `os.write(1, ...)')
+    or through `sys.stdout'/`sys.stderr' (rebound below to wrap the now-
+    redirected descriptors) lands on `os.devnull', not on the caller's
+    pipe; only the returned file object, wrapping the preserved private
+    duplicate, still reaches it, and only `_json_response' writes to
+    that.  A caller that already keeps stderr on a genuinely separate
+    descriptor (`subprocess.run(capture_output=True)', as this file's own
+    `BridgeErrorSanitizationInteropTests' does) is left untouched: only a
+    descriptor 2 actually found to alias descriptor 1 is redirected, so
+    that existing, legitimate diagnostic channel still carries the full
+    traceback exactly as before.
+    """
+    real_stdout_fd = os.dup(1)
+    merged = _fds_share_the_same_pipe(1, 2)
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull_fd, 1)
+        if merged:
+            os.dup2(devnull_fd, 2)
+    finally:
+        os.close(devnull_fd)
+    sys.stdout = os.fdopen(1, "w", encoding="utf-8")
+    if merged:
+        sys.stderr = os.fdopen(2, "w", encoding="utf-8")
+    return os.fdopen(real_stdout_fd, "w", encoding="utf-8", buffering=1)
+
+
+# Installed only when this file runs as the bridge process itself, never on
+# a plain `import` (`test_bridge.py' imports this module in-process to unit
+# test `Bridge' directly; redirecting *that* process's own file descriptor
+# 1 would swallow the test runner's own output instead of the bridge's).
+# Still ahead of the `anki'/`google.protobuf' imports just below, so a
+# warning either could print on import never reaches the caller's pipe
+# either, the same as everything from a running request.
+_REAL_STDOUT = sys.stdout
+if __name__ == "__main__":
+    _REAL_STDOUT = _install_stdout_guard()
+
 try:
     from google.protobuf.json_format import MessageToDict
 except Exception:
@@ -38,8 +127,8 @@ except Exception:
 
 
 def _json_response(payload: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    _REAL_STDOUT.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    _REAL_STDOUT.flush()
 
 
 def _error_text(exc: BaseException) -> str:

@@ -2584,5 +2584,114 @@ class BridgeErrorSanitizationInteropTests(unittest.TestCase):
         self.assertIn("ValueError: Unknown fields for note type", response["error"])
 
 
+class BridgeStdoutIsolationTests(unittest.TestCase):
+    """CRITICAL-1, round 4 review: a raw traceback must never share the
+    response stream with the bridge's own JSON, even when the parent
+    process merges the child's stderr into its stdout the way
+    `emacs-anki.el's bridge `make-process' call does today (no `:stderr'
+    keyword given, so Emacs answers both through the same pipe/filter --
+    confirmed against the Emacs Lisp Reference Manual's `make-process').
+
+    `lisp/emacs-anki.el' is out of scope for this fix (a peer agent owns
+    it), so this closes the hole from the bridge side alone, in a way that
+    holds regardless of how the caller spawns the process: `subprocess.
+    STDOUT' below is the OS-level equivalent of that missing `:stderr' --
+    both file descriptors are made to point at the very same pipe before
+    the bridge ever runs -- so a test passing here is a test that would
+    also hold against the real `emacs-anki.el' spawn.
+
+    Reproduces `inj3.el's own exact mechanism (see
+    docs/requirements/2026-09-15-connect-yomitan.allium's round 4 note and
+    the reviewer's own scratchpad copy): a value the caller controls
+    (`modelName') reaches an exception message verbatim
+    (`note_type_fields's `f"Note type not found: {name}"'), and the
+    previous code's `traceback.print_exc(file=sys.stderr)' wrote that
+    message's embedded, un-escaped newline straight through -- turning the
+    attacker's `{\"id\":...,\"ok\":true,\"result\":\"FORGED\"}' suffix into
+    its own standalone line on the merged stream, indistinguishable from a
+    real reply to whatever other request happened to be waiting on that id
+    at the time.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import anki  # noqa: F401
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cls.bridge_script = os.path.join(
+            cls.repo_root, "scripts", "emacs_anki_bridge.py"
+        )
+
+    def _run_merged(self, request: dict) -> str:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        env = dict(os.environ)
+        env["EMACS_ANKI_COLLECTION_PATH"] = os.path.join(
+            tmpdir.name, "collection.anki2"
+        )
+        proc = subprocess.run(
+            [sys.executable, self.bridge_script],
+            input=json.dumps(request) + "\n",
+            cwd=self.repo_root,
+            env=env,
+            stdout=subprocess.PIPE,
+            # The OS-level equivalent of the missing `:stderr' in
+            # `emacs-anki.el's `make-process' call: both descriptors point
+            # at the same pipe, exactly as they do for the real bridge
+            # subprocess today.
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+        )
+        return proc.stdout
+
+    def test_a_forged_reply_embedded_in_an_exception_message_never_lands_a_line(self):
+        forged_id = 999999
+        malicious_model_name = (
+            f'x\n{{"id":{forged_id},"ok":true,"result":"FORGED"}}'
+        )
+        merged = self._run_merged(
+            {
+                "id": 1,
+                "api": "note_type_fields",
+                "args": {"modelName": malicious_model_name},
+            }
+        )
+        lines = [line for line in merged.splitlines() if line.strip()]
+        parsed_ids = []
+        for line in lines:
+            try:
+                parsed_ids.append(json.loads(line).get("id"))
+            except json.JSONDecodeError:
+                continue
+        self.assertNotIn(
+            forged_id,
+            parsed_ids,
+            f"a forged reply for id {forged_id} appeared as its own line: {merged!r}",
+        )
+
+    def test_the_merged_stream_carries_exactly_one_reply_line(self):
+        malicious_model_name = 'x\n{"id":999999,"ok":true,"result":"FORGED"}'
+        merged = self._run_merged(
+            {
+                "id": 1,
+                "api": "note_type_fields",
+                "args": {"modelName": malicious_model_name},
+            }
+        )
+        lines = [line for line in merged.splitlines() if line.strip()]
+        self.assertEqual(
+            len(lines),
+            1,
+            f"expected exactly one reply line on the response stream, got: {lines!r}",
+        )
+        response = json.loads(lines[0])
+        self.assertEqual(response["id"], 1)
+        self.assertFalse(response["ok"])
+        self.assertIn("Note type not found", response["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

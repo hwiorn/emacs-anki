@@ -553,6 +553,51 @@ malformed request."
           (should (stringp (alist-get 'error reply)))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-a-json-object-for-cards ()
+  "A `cards' param that is a JSON object is refused, not treated as a list.
+
+MINOR-4, round 4 review: the previous check, `(and (listp cards) (not
+(stringp cards)))', also accepted a JSON object -- an alist, once
+decoded, which is `listp' and not `stringp' just like a real array is --
+the identical bug class `multi's `actions' and `addNotes's `notes' were
+already fixed for (MINOR-6, round 3 review).  `{\"a\":1}' used to survive
+this check and reach `(append cards nil)', which returns the alist's own
+cons cells unchanged, so `browser_card' was then asked about a cons cell
+instead of a card id.  Now only `nil' or a real JSON array (`vectorp')
+passes, matching `multi'/`addNotes's own checks exactly."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _) (push a asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"cardsInfo\",\"version\":6,\"params\":{\"cards\":{\"a\":1}}}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-a-non-integer-element ()
+  "An element of `cards' that is not an integer is refused before any RPC.
+
+MINOR-4, round 4 review (reviewer's own edge.py probe): a nested array
+(`[[1,2]]'), an object (`[{\"x\":1}]'), or `null' (`[null]') as an
+element used to reach `browser_card' as a malformed `cardId' and fail
+only with whatever error the bridge happened to raise for it -- this
+module's own wording is used instead, mirroring `multi's per-element
+`consp' check on its own `actions'."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _) (push a asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port "{\"action\":\"cardsInfo\",\"version\":6,\"params\":{\"cards\":[101,null]}}")))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-multi-runs-each-action-and-shapes-its-reply ()
   "`multi' answers one reply per action, each shaped by its own `version'.
 
@@ -636,6 +681,111 @@ whatever else it is doing for as long as that takes."
                                       ((action . "version"))]))))))))
           (should (equal (alist-get 'result reply) [6 6]))
           (should (eq (alist-get 'error reply) :null)))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-rejects-past-its-id-limit ()
+  "`cardsInfo' naming more card ids than the configured limit runs nothing.
+
+MAJOR-1, round 4 review: unbounded, a single `cardsInfo' call is one
+`browser_card' RPC -- rendering both sides' HTML and resolving audio
+tags -- per id named, with nothing else to bound how many that is; the
+reviewer's own queue.py measured a single request naming 30,000 ids (via
+`multi', see `emacs-anki-connect-test-multi-rejects-past-its-total-
+element-budget' below) taking 65.9 seconds, blocking every other request
+Emacs is single-threaded enough to be running for that long. Yomitan's
+own real usage (the reviewer's sim.js) never names more than a handful
+of ids in one call -- one note's own cards."
+  (let ((emacs-anki-connect-cards-info-max-ids 3) (calls 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (setq calls (1+ calls)) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "cardsInfo") (version . 6)
+                              (params . ((cards . [1 2 3 4]))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          ;; `emacs-anki--rpc' answering nil (rather than erroring) for any
+          ;; call proves the refusal, since a genuine per-card error would
+          ;; also leave `result' `:null' here -- the same false-positive
+          ;; this test would otherwise have if it could not tell "refused
+          ;; before running" from "ran and every call happened to fail".
+          (should (= calls 0)))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-admits-exactly-its-id-limit ()
+  "`cardsInfo' naming exactly the limit's worth of ids still runs."
+  (let ((emacs-anki-connect-cards-info-max-ids 2)
+        asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (push (alist-get 'cardId a) asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "cardsInfo") (version . 6)
+                              (params . ((cards . [1 2]))))))))
+          (should (eq (alist-get 'error reply) :null))
+          (should (equal (nreverse asked) '(1 2))))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-past-its-total-element-budget ()
+  "A `multi' whose actions together name more elements than the configured
+total budget runs nothing, even though each action alone -- and the
+number of actions itself -- is within its own separate limit.
+
+MAJOR-1, round 4 review: `emacs-anki-connect-multi-max-actions' bounds
+only how many actions one `multi' names, and (after this fix)
+`emacs-anki-connect-cards-info-max-ids' bounds only one `cardsInfo'
+call's own `cards' array -- neither alone stops `multi' naming many
+actions each with an array just under its own per-call cap (reviewer's
+own queue.py: `multi[1000 x cardsInfo(30 ids)]', 30,000 `browser_card'
+calls total, 65.9 seconds serving that one request while a second,
+concurrent request waited 74.8 seconds behind it). This is refused
+before any of `actions' runs, the same as the action-count cap."
+  (let ((emacs-anki-connect-multi-max-elements 5)
+        (emacs-anki-connect-cards-info-max-ids 10))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "no RPC should run"))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "multi") (version . 6)
+                              (params
+                               . ((actions
+                                   . [((action . "cardsInfo")
+                                       (params . ((cards . [1 2 3]))))
+                                      ((action . "cardsInfo")
+                                       (params . ((cards . [4 5 6]))))]))))))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply))))))))
+
+(ert-deftest emacs-anki-connect-test-multi-admits-exactly-its-total-element-budget ()
+  "A `multi' whose actions together name exactly the budget's worth of
+elements still runs every one of them."
+  (let ((emacs-anki-connect-multi-max-elements 6)
+        (emacs-anki-connect-cards-info-max-ids 10)
+        asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (push (alist-get 'cardId a) asked) nil)))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "multi") (version . 6)
+                              (params
+                               . ((actions
+                                   . [((action . "cardsInfo")
+                                       (params . ((cards . [1 2 3]))))
+                                      ((action . "cardsInfo")
+                                       (params . ((cards . [4 5 6]))))]))))))))
+          (should (eq (alist-get 'error reply) :null))
+          (should (equal (sort (copy-sequence asked) #'<) '(1 2 3 4 5 6))))))))
 
 (ert-deftest emacs-anki-connect-test-find-cards-does-not-fold-onto-notes ()
   "`findCards' answers card ids, not the notes they belong to."
@@ -1688,6 +1838,212 @@ that is already dead -- nothing ever kills it again."
                    :coding 'binary :noquery t))))
       (when proc (delete-process proc))
       (should-not proc))))
+
+;;; Round 4 review: the header-completing chunk's own idle-timer cap
+
+(ert-deftest emacs-anki-connect-test-header-completing-chunk-uses-the-body-cap-not-a-stale-header-cap ()
+  "A chunk that completes the headers schedules its idle timer against the
+body-phase cap, not a stale header-phase remaining time.
+
+MINOR-2, round 4 review: `emacs-anki-connect--filter' called
+`emacs-anki-connect--reset-idle-timer' before parsing the headers, so
+the very chunk that completes them found `emacs-anki-connect-header-end'
+still unset at the moment `emacs-anki-connect--max-seconds-for' chose
+which cap applies to it -- picking the far shorter header-phase cap's
+*remaining* time for a connection whose headers had, in fact, just
+finished, and scheduling a close against that (reviewer's own edge.py:
+an 8s header cap, headers landing at 8s, body arriving 3s later, closed
+with no reply ever sent).  Fixed by parsing the headers -- and setting
+`emacs-anki-connect-header-end' -- before the timer is (re)scheduled, so
+this chunk's own timer already sees them complete."
+  (let ((emacs-anki-connect-idle-seconds 5.0)
+        (emacs-anki-connect-max-header-seconds 0.5)
+        (emacs-anki-connect-max-request-seconds 5.0))
+    (emacs-anki-connect-test--with-shim
+      (let ((client (make-network-process
+                     :name "emacs-anki-connect-test-header-cap-reorder-client"
+                     :host "127.0.0.1" :service port :family 'ipv4
+                     :coding 'binary :noquery t)))
+        (unwind-protect
+            (progn
+              (process-send-string client "POST / HTTP/1.1\r\n")
+              (let ((deadline (+ (float-time) 3.0)))
+                (while (and (null emacs-anki-connect--connections)
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (let ((srv (car emacs-anki-connect--connections)))
+                (should srv)
+                ;; Pretend this connection was accepted 0.3s ago: past most
+                ;; of the 0.5s header cap (0.2s of it left), comfortably
+                ;; inside the 5.0s body cap (4.7s left).
+                (process-put srv 'emacs-anki-connect-started (- (float-time) 0.3))
+                ;; This chunk completes the headers -- the exact chunk
+                ;; MINOR-2 is about -- declaring a body that has not
+                ;; arrived yet.
+                (process-send-string
+                 client "Host: 127.0.0.1\r\nContent-Length: 100\r\n\r\n")
+                (let ((wait-until (+ (float-time) 0.4)))
+                  (while (< (float-time) wait-until)
+                    (accept-process-output nil 0.02)))
+                ;; 0.4s later is past the header cap's 0.2s-remaining
+                ;; entirely, but nowhere near the body cap's 4.7s-remaining:
+                ;; still alive only if this chunk's own timer used the body
+                ;; cap, not the header cap's stale remaining time.
+                (should (process-live-p srv))))
+          (when (process-live-p client) (delete-process client)))))))
+
+;;; The queue itself: append not overwrite, FIFO, the cap, dead skips, reset
+
+(ert-deftest emacs-anki-connect-test-enqueue-or-serve-appends-rather-than-overwrites ()
+  "A request that arrives while `--serving' is nil never drops what is
+already queued.
+
+MINOR-3, round 4 review: `emacs-anki-connect--enqueue-or-serve's `else'
+branch (taken when nothing is currently being served) used to do `(setq
+emacs-anki-connect--queue (list (list proc body origin)))', overwriting
+whatever was already in the queue rather than appending to it. Normally
+the queue is empty whenever `--serving' is nil -- `--drain-queue's
+`while' only exits once it is -- but a non-local exit out of that loop
+\(an interrupt, a throw unwinding through `--serve-one') can leave entries
+still queued with `--serving' already reset to nil by its own
+`unwind-protect', and the next request to arrive used to silently drop
+every one of them: held open forever, with nothing left that would ever
+serve them."
+  (let (served)
+    (cl-letf (((symbol-function 'emacs-anki-connect--serve-one)
+               (lambda (proc body origin) (push (list proc body origin) served))))
+      (let ((emacs-anki-connect--queue (list (list 'stale-proc "stale body" nil)))
+            (emacs-anki-connect--serving nil))
+        (emacs-anki-connect--enqueue-or-serve 'new-proc "new body" nil)
+        (should (equal (nreverse served)
+                       '((stale-proc "stale body" nil)
+                         (new-proc "new body" nil))))))))
+
+(ert-deftest emacs-anki-connect-test-drain-queue-serves-in-fifo-arrival-order ()
+  "Queued requests are served in the order their requests finished
+arriving, not last-in-first-out.
+
+MINOR-3, round 4 review (mutation testing survivor): swapping
+`--queue's append-at-tail/pop-from-head (FIFO) for a push-at-head (LIFO)
+order survives every existing test that exercises the queue through
+real, timed sockets -- none of them assert on serve order precisely
+enough to distinguish the two once more than two requests are ever
+queued together."
+  (let (served)
+    (cl-letf (((symbol-function 'emacs-anki-connect--serve-one)
+               (lambda (proc &rest _) (push proc served))))
+      (let ((emacs-anki-connect--queue (list (list 'proc-1 "b1" nil)
+                                             (list 'proc-2 "b2" nil)
+                                             (list 'proc-3 "b3" nil)))
+            (emacs-anki-connect--serving nil))
+        (emacs-anki-connect--drain-queue)
+        (should (equal (nreverse served) '(proc-1 proc-2 proc-3)))))))
+
+(ert-deftest emacs-anki-connect-test-enqueue-or-serve-refuses-past-the-queue-cap ()
+  "A request past `emacs-anki-connect-max-queued-requests' is refused with
+503 at once, rather than queued.
+
+MINOR-3, round 4 review (mutation testing survivor): no existing test
+fails when this cap check is removed entirely -- every existing
+queue-depth test drives the queue through real sockets and a slow fake
+RPC, which exercises the busy flag and FIFO order but never actually
+fills the queue past its configured limit far enough to reach the
+refusal branch."
+  (let ((emacs-anki-connect-max-queued-requests 2)
+        refused)
+    (cl-letf (((symbol-function 'emacs-anki-connect--serve-one) (lambda (&rest _) nil))
+              ((symbol-function 'emacs-anki-connect--refuse-request)
+               (lambda (proc status reason) (push (list proc status reason) refused))))
+      (let ((emacs-anki-connect--queue nil)
+            (emacs-anki-connect--serving t))
+        (emacs-anki-connect--enqueue-or-serve 'proc-1 "b1" nil)
+        (emacs-anki-connect--enqueue-or-serve 'proc-2 "b2" nil)
+        (emacs-anki-connect--enqueue-or-serve 'proc-3 "b3" nil)
+        (should (= (length emacs-anki-connect--queue) 2))
+        (should (equal refused
+                       (list (list 'proc-3 "503 Service Unavailable"
+                                   "too many requests already queued"))))))))
+
+(ert-deftest emacs-anki-connect-test-serve-one-skips-a-dead-queued-process ()
+  "`--serve-one' does nothing for a PROC that already died before its turn.
+
+MINOR-3, round 4 review (mutation testing survivor): removing the
+`process-live-p' guard in `emacs-anki-connect--serve-one' has no
+existing test catching it -- answering an already-dead process would
+just signal from `process-send-string', caught by `--send's own
+`condition-case', so nothing short of asserting `--respond' was never
+called distinguishes 'skipped a dead process' from 'tried and the send
+merely failed'."
+  (let (responded)
+    (cl-letf (((symbol-function 'emacs-anki-connect--respond)
+               (lambda (&rest args) (push args responded))))
+      (let ((proc (make-network-process
+                   :name "emacs-anki-connect-test-dead-queued"
+                   :host "127.0.0.1" :service t :family 'ipv4
+                   :coding 'binary :noquery t :server t)))
+        (delete-process proc)
+        (should-not (process-live-p proc))
+        (emacs-anki-connect--serve-one proc "body" nil)
+        (should-not responded)))))
+
+(ert-deftest emacs-anki-connect-test-stop-resets-the-queue-and-serving-flag ()
+  "`emacs-anki-connect-stop' clears the queue and the busy flag too, not
+just the connection list.
+
+MINOR-3, round 4 review (mutation testing survivor): a stale `--queue'
+or a `--serving' flag stuck on `t' -- from an earlier bug, or simply an
+earlier session -- would otherwise be inherited by the next
+`emacs-anki-connect-start', silently queuing every future request behind
+entries whose connections are already gone and will never be served."
+  (let ((emacs-anki-connect-port t))
+    (unwind-protect
+        (progn
+          (emacs-anki-connect-start)
+          (setq emacs-anki-connect--queue (list (list 'stale-proc "stale" nil)))
+          (setq emacs-anki-connect--serving t)
+          (emacs-anki-connect-stop)
+          (should (null emacs-anki-connect--queue))
+          (should (null emacs-anki-connect--serving)))
+      (when (emacs-anki-connect-running-p) (emacs-anki-connect-stop)))))
+
+(ert-deftest emacs-anki-connect-test-sentinel-drops-a-dead-connections-queued-entry ()
+  "A connection that hangs up while still queued is dropped from the queue
+too, not just from `--connections', as soon as it is noticed dead.
+
+MINOR-1, round 4 review: a queued request's PROC dying before its turn
+was already skipped by `emacs-anki-connect--serve-one' -- see
+`emacs-anki-connect-test-serve-one-skips-a-dead-queued-process' -- but
+its entry, body and all, stayed in `emacs-anki-connect--queue' until
+every request queued ahead of it had been drained that far, holding up
+to `emacs-anki-connect-max-request-bytes' of memory for a connection
+already gone (reviewer's own queue.py: RSS climbing from 804 to
+2143 MiB, and the queue filling to its cap, from nothing but abandoned
+connections).  `emacs-anki-connect--sentinel' now removes the dead
+PROC's own entry from the queue the moment it notices the connection is
+no longer live, freeing that body right away instead of waiting for its
+turn."
+  (let* ((live (make-network-process
+                :name "emacs-anki-connect-test-sentinel-live"
+                :host "127.0.0.1" :service t :family 'ipv4
+                :coding 'binary :noquery t :server t))
+         (dead (make-network-process
+                :name "emacs-anki-connect-test-sentinel-dead"
+                :host "127.0.0.1" :service t :family 'ipv4
+                :coding 'binary :noquery t :server t)))
+    (unwind-protect
+        (progn
+          (delete-process dead)
+          (should-not (process-live-p dead))
+          (should (process-live-p live))
+          (let ((emacs-anki-connect--queue
+                 (list (list live "live body" nil)
+                       (list dead "dead body" nil)))
+                (emacs-anki-connect--connections (list live dead)))
+            (emacs-anki-connect--sentinel dead "connection broken by remote peer\n")
+            (should (equal emacs-anki-connect--queue
+                           (list (list live "live body" nil))))
+            (should (equal emacs-anki-connect--connections (list live)))))
+      (when (process-live-p live) (delete-process live)))))
 
 ;;; end-to-end-against-a-real-bridge
 

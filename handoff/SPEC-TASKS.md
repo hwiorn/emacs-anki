@@ -634,6 +634,84 @@ back to the parent so "built but unreachable" could be checked in one place.
   `probe.py multi` re-run against a real bridge subprocess through this
   worktree's own `refs/anki-linux`, all clean; `memrecv_header_only`-style
   reproduction of MINOR-3 confirmed RSS-flat refusal.
+- ✅ **CONNECT-YOMITAN-1-REMEDIATION-4** Round 4 review (2026-09-16) REQUEST
+  CHANGES, all findings fixed via TDD, one commit per finding, on top of the
+  state above. `docs/specs/2026-09-15-connect-yomitan-design.md` has a full
+  "Round 4 remediation" section (and corrects round 3's stale "stderr
+  merging is cosmetic" conclusion); `docs/requirements/2026-09-15-connect-
+  yomitan.allium` has a matching addendum. `lisp/emacs-anki.el` was out of
+  scope (owned by concurrent work); every fix holds regardless of that
+  file's own behavior — see the design doc for the one place
+  (CRITICAL-1) where a complete fix would also touch it, and what is
+  deferred there for whoever next touches `emacs-anki-start`.
+  CRITICAL-1 `5f6c6a9`: round 3's MINOR-4 concluded stderr merging into
+  the bridge's response stream (no `:stderr` in `emacs-anki.el`'s
+  `make-process`) was cosmetic, since `emacs-anki--process-filter` catches
+  every non-JSON line. Wrong for a caller-controlled value: `modelName`
+  reaching `note_type_fields`'s `f"Note type not found: {name}"` verbatim
+  lets a caller embed a newline plus hand-built
+  `{"id":N,"ok":true,"result":"FORGED"}` text, which *does* parse, forging
+  a reply to whatever other request is waiting on id N. Reviewer's
+  `inj3.el`: 40/40 forged. Fixed from the bridge side alone (out-of-scope
+  `emacs-anki.el`): `_install_stdout_guard` duplicates fd 1 before
+  anything else runs, then redirects fd 1 — and fd 2 only when found to
+  already alias it (`_fds_share_the_same_pipe`) — to `os.devnull`; only
+  the preserved duplicate, written by `_json_response`, still reaches the
+  caller. A caller keeping stderr genuinely separate (this suite's own
+  `capture_output=True` spawn) is untouched. Confirmed against `inj3.el`
+  again: 0/40 forged.
+  MAJOR-1 `447586b`: `multi[1000 x cardsInfo(30 ids)]` — within the
+  existing action-count cap, no cap at all on `cardsInfo`'s own `cards` —
+  made 30,000 `browser_card` calls in one request: reviewer's `queue.py`
+  measured 65.9s to answer, a second concurrent request waiting 74.8s
+  behind it. New `emacs-anki-connect-cards-info-max-ids` (200) bounds one
+  `cardsInfo` call directly; new `emacs-anki-connect-multi-max-elements`
+  (2000) bounds `multi`'s own actions' total cost
+  (`emacs-anki-connect--action-element-cost`, computed without running
+  them) — neither alone stops the reproduction, both are needed. Sized
+  against reviewer's own `sim.js` (real Yomitan usage: a handful of ids
+  per `cardsInfo`, two actions per `multi`). Confirmed against `queue.py`:
+  the same request now refused in 0.0s.
+  MINOR-1 `6ea0450`: a queued request's PROC dying before its turn was
+  already skipped by `--serve-one` (round 3), but its body — up to
+  `emacs-anki-connect-max-request-bytes` — stayed queued until then.
+  Reviewer's `queue.py`: 20 abandoned 30 MiB bodies, RSS 804→2143 MiB.
+  `--sentinel` now also drops the dead PROC's own queue entry immediately.
+  MINOR-2 `b04e491`: `--filter` called `--reset-idle-timer` before parsing
+  headers, so the chunk completing them found `header-end` still unset —
+  applying the shorter header-phase cap's stale remaining time instead of
+  the body-phase cap the request had just earned. Reviewer's `edge.py`: 8s
+  headers, body 3s later, closed with no reply (well inside the 180s body
+  cap). New `--ensure-header-parsed` extracted and called before
+  `--reset-idle-timer`. Confirmed against `edge.py`: same case now 200 OK.
+  MINOR-3 `eb3621c`: `--enqueue-or-serve`'s idle branch did `(setq queue
+  (list new))`, overwriting rather than appending — harmless while the
+  queue is always empty when idle, but a non-local exit out of
+  `--drain-queue` can leave it non-empty with `--serving` already reset,
+  and the next request would then drop everything queued. Both branches
+  now `nconc`. Reviewer's own mutation script found four further gaps with
+  no test catching their removal (queue cap, `serve-one`'s
+  `process-live-p` skip, FIFO-vs-LIFO order, `stop`'s queue/flag reset);
+  four new tests close them, each verified against its mutation by hand.
+  MINOR-4 `201951a`: `cardsInfo`'s `cards` check, `(and (listp cards) (not
+  (stringp cards)))`, also accepted a JSON object (an alist is `listp`
+  too) — the same bug class round 3's MINOR-6 already fixed for
+  `multi`/`addNotes`. Now only `nil` or `vectorp`, matching them exactly,
+  plus a per-element `integerp` check (mirrors `multi`'s per-element
+  `consp`) refusing a nested array/object/`null` element in this module's
+  own wording. Confirmed against reviewer's `edge.py` probe: every
+  malformed shape now refused by name.
+  Verification: full ERT suite (all `test/*-test.el`, not just connect)
+  1246/1246, 0 unexpected, 11 expected skips (AnkiWeb sync-live, no
+  credentials used); bridge unittest 128/128 under both `en_US.utf8` and
+  `ja_JP.utf8`; byte-compile clean, warnings as errors; this project's
+  adaptation of reviewer's mutation script — every mutation (round 3's and
+  round 4's) killed, against this worktree; reviewer's `inj3.el`, `inj.el`,
+  `inj2.el`, `queue.py`, `edge.py` all re-run against a real
+  `emacs-anki-connect` + bridge chain through this worktree's own
+  `refs/anki-linux`; `yomi/sim.js` (via `bun`) re-run against the same
+  chain, real usage unaffected by the new bounds. Not merged — reported
+  back for review.
 - ✅ **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
   word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
   (every mask zero-size), merge ignores distance, overlaps dropped instead of

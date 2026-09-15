@@ -438,24 +438,41 @@ design -- see round 2's MINOR-4) is not given its own pipe:
 `emacs-anki-start`'s `make-process` call in `lisp/emacs-anki.el` has no
 `:stderr` argument, so Emacs merges the subprocess's stderr into the
 same stream as its stdout, landing traceback lines in
-`emacs-anki--proc-buffer` alongside the JSON-lines protocol. This is
-real, but `lisp/emacs-anki.el` was out of scope for this remediation
-(owned by concurrent work) and, on inspection, does not need to
-change for correctness: `emacs-anki--process-filter` already splits
-the buffer strictly by line and wraps each line's `json-parse-string`
-in its own `condition-case`
-(`emacs-anki--consume-line`), so every non-JSON traceback line is
-individually caught and logged as `"[emacs-anki ignored non-JSON
-line]"` rather than corrupting the stream or any subsequent reply.
-Confirmed directly: triggering a real backend error (an unknown note
-type) through a live bridge subprocess produces exactly that -- seven
-`"[emacs-anki ignored non-JSON line]"` entries for the traceback's
-seven lines, interleaved with nothing else -- and a second, unrelated
-RPC sent immediately afterward on the same connection still answers
-correctly. The gap is cosmetic (noisier debug-buffer contents while an
-error is in flight), not functional; fixing it properly would mean
-adding a `:stderr` buffer to that `make-process` call, deferred to
-whichever change next touches `emacs-anki-start`.
+`emacs-anki--proc-buffer` alongside the JSON-lines protocol. At the
+time, this was judged cosmetic rather than functional:
+`emacs-anki--process-filter` splits the buffer strictly by line and
+wraps each line's `json-parse-string` in its own `condition-case`
+(`emacs-anki--consume-line`), so a non-JSON traceback line is caught
+and logged rather than corrupting the stream -- confirmed directly
+against a *naturally occurring* backend error (an unknown note type),
+whose message contains nothing an attacker chose.
+
+**This conclusion was wrong for a caller-controlled message, and round
+4 review found the exploit MINOR-4's own fix (round 2) made possible.**
+`emacs-anki--consume-line`'s per-line `condition-case` only protects
+against a line that fails to parse as JSON at all; it cannot tell a
+genuine reply from a line an attacker *deliberately shaped to parse
+successfully*. A value that reaches an exception message verbatim --
+`note_type_fields`'s `f"Note type not found: {name}"`, `modelName`
+under Yomitan's own `modelFieldNames` -- lets a caller embed a literal
+newline followed by hand-built `{"id":N,"ok":true,"result":"..."}`
+text; `traceback.print_exc(file=sys.stderr)` (MINOR-4's own choice,
+made to keep a traceback out of the wire reply) then writes that text,
+newline and all, onto the pipe the caller reads as the JSON-lines
+protocol -- and this line *does* parse, as a normal-looking reply
+matching whatever other request happens to be waiting on the id the
+attacker chose. Reproduced directly against this round's own `inj3.el`
+(CRITICAL-1): 40 forged replies out of 40 attempts, cross-request,
+against the code as this document previously described it.
+`lisp/emacs-anki.el` remained out of scope for this round (owned by
+concurrent work), so the fix is on the bridge process's own side (see
+CRITICAL-1 below) rather than the `:stderr` addition this section used
+to defer to a future `emacs-anki-start` change -- that addition would
+still be worthwhile as defense in depth (a caller that keeps stderr on
+its own descriptor sees a real, undegraded diagnostic channel instead
+of the bridge silently swallowing it to `os.devnull`), and is left for
+whoever next touches `emacs-anki-start` to weigh, now with an accurate
+account of what it is and is not defending against.
 
 **MINOR-5, round 3 mutation-testing survivors.** Four mutations from
 the reviewer's own script survived the whole suite even after the
@@ -493,3 +510,177 @@ backend error on write -- stale since round two's MAJOR-2 moved
 `addNotes` off `notes_create_batch` entirely; corrected to describe
 `emacs-anki-connect--add-notes`'s own per-note `condition-case`, which
 is the actual guard today.
+
+## Round 4 remediation (review 2026-09-16, fourth pass)
+
+`lisp/emacs-anki.el` is out of scope for this round -- a peer agent
+owns it, concurrently -- so every fix below is contained to
+`scripts/emacs_anki_bridge.py`, `lisp/emacs-anki-connect.el`, and
+tests. Where a complete fix would also touch `emacs-anki.el`
+(CRITICAL-1), the fix taken instead holds regardless of that file's
+own behaviour, and the deferred `emacs-anki.el` change is named for
+whoever picks it up next.
+
+**CRITICAL-1, a caller-controlled value forges a concurrent request's
+reply.** See the corrected account above, in round 3's MINOR-4
+section, for the mechanism and why the round-3 conclusion that stderr
+merging is merely cosmetic was wrong. The fix: `scripts/emacs_anki_
+bridge.py`'s `_install_stdout_guard`, run as the very first thing
+`main()` does (before even the `anki`/`google.protobuf` imports that
+follow it, in case either prints something on load), duplicates file
+descriptor 1 to a private handle before touching anything else, then
+redirects descriptor 1 -- and, only when `_fds_share_the_same_pipe`
+finds descriptor 2 already aliasing it (the exact shape the missing
+`:stderr` produces, checked via `st_dev`/`st_ino`, the same way two
+descriptors of one open file are ever told apart) -- descriptor 2 as
+well, to `os.devnull`. `_json_response` writes only through the
+preserved private duplicate; every other writer (`traceback.print_exc`
+included) now reaches `os.devnull`, not the caller's pipe. A caller
+that already keeps stderr on a genuinely separate descriptor (this
+project's own `BridgeErrorSanitizationInteropTests`, spawning the
+bridge with `subprocess.run(capture_output=True)`) is untouched, so
+that traceback-on-stderr diagnostic contract still holds exactly as
+round 2 designed it -- only a stderr actually found merged with the
+response stream is severed. Regression test
+(`BridgeStdoutIsolationTests`) spawns the real bridge subprocess with
+`stderr=subprocess.STDOUT` -- the OS-level equivalent of the missing
+`:stderr` -- and reproduces the exploit's mechanism directly; verified
+additionally against the reviewer's own `inj3.el` through a real
+`emacs-anki-connect` + bridge chain: 40/40 forged before this fix, 0/40
+after.
+
+**MAJOR-1, `cardsInfo`/`multi` had no bound on total backend RPC
+calls.** `multi[1000 x cardsInfo(30 ids)]` -- 1000 actions, itself
+within `emacs-anki-connect-multi-max-actions`, each `cardsInfo` action
+naming 30 ids, no cap existing on that array at all -- made 30,000
+`browser_card` RPC calls (each rendering both sides' HTML and
+resolving audio tags) in one request: 65.9 seconds to answer, with a
+second, concurrent request measured waiting 74.8 seconds behind it,
+since every connection's action is serialized behind one busy flag
+(round 3's MAJOR-A). Two new options close this together, since
+neither alone would have stopped the reproduction above (1000 actions
+is within the action-count cap; 30 ids is well within a generous
+per-call cap): `emacs-anki-connect-cards-info-max-ids` (200) bounds a
+single `cardsInfo` call's own `cards` array directly, and
+`emacs-anki-connect-multi-max-elements` (2000) bounds the total cost
+`multi`'s own `actions` would use if they ran, computed without
+running them (`emacs-anki-connect--action-element-cost`: a
+`cardsInfo`/`addNotes` action costs its own array's length, everything
+else costs 1, matching how the action-count cap already counts it).
+Both refuse before anything runs, the same as the existing
+action-count and nested-`multi` checks. Sizing: Yomitan's own real
+usage (`ext/js/comm/anki-connect.js`, exercised directly against a
+live bridge with the reviewer's own `sim.js`) never sends more than a
+handful of ids to `cardsInfo` in one call (a single note's own cards)
+or more than two actions to one `multi` call (`findNoteIds`'s two
+queries); both defaults are two to three orders of magnitude above
+that real usage while still bounding the worst case to a few seconds
+of blocking rather than a minute -- confirmed directly: the
+reviewer's own `queue.py` reproduction, replayed against the fixed
+code, answers the identical `multi[1000 x cardsInfo(30 ids)]` request
+with an immediate refusal (0.0s) instead of 65.9s, and `sim.js`'s real
+usage against the fixed endpoint is unaffected.
+
+**MINOR-1, a queued request's body outlived its own connection.** A
+connection that hung up while its completed request was still waiting
+its turn in `emacs-anki-connect--queue` was already skipped, silently,
+by `emacs-anki-connect--serve-one` when its turn came (round 3's own
+`process-live-p` guard) -- but its entry, body and all (up to
+`emacs-anki-connect-max-request-bytes` each), stayed queued until then,
+holding that memory for a connection that would never be served. The
+reviewer's own `queue.py` sent 20 requests with 30 MiB bodies each and
+closed every connection immediately after sending, without reading a
+reply, and measured RSS climbing from 804 to 2143 MiB from those
+abandoned bodies alone. `emacs-anki-connect--sentinel` now also removes
+the dead connection's own entry from the queue the moment it notices
+the connection is no longer live, rather than waiting for its skipped
+turn. (Replaying `queue.py`'s own large-body scenario against the
+fixed code still shows a high RSS figure -- Emacs's own allocator does
+not return freed heap pages to the OS promptly, so RSS alone does not
+distinguish "logically freed, not yet reclaimed by the allocator" from
+"still referenced"; the fix here is verified at the logic level instead,
+directly: a dedicated ERT test constructs a queue with a live and a
+dead entry, calls `emacs-anki-connect--sentinel` on the dead one, and
+asserts only its entry is gone from `emacs-anki-connect--queue`
+immediately afterward.)
+
+**MINOR-2, the header-completing chunk's own idle timer used a stale
+cap.** `emacs-anki-connect--filter` called `emacs-anki-connect--reset-
+idle-timer` before parsing the chunk's headers, so the very chunk that
+completed them found `emacs-anki-connect-header-end` still unset at
+the moment `emacs-anki-connect--max-seconds-for` chose which absolute
+cap applies -- picking the far shorter header-phase cap's *remaining*
+time for a connection whose headers had, in fact, just finished, and
+scheduling a close against that stale remaining time instead of the
+much longer body-phase cap the request had actually earned. The
+reviewer's own `edge.py`: an (effectively, at its default) 10-second
+header cap, headers landing at 8 seconds, body arriving 3 seconds
+later -- closed with no reply ever sent, even though the connection
+was, by then, well inside its 180-second body-phase cap. Fixed by
+extracting the existing header-detection-and-parse logic (already
+memoized on `emacs-anki-connect-header-end`, for round 3's MAJOR-1
+quadratic-parsing fix) into `emacs-anki-connect--ensure-header-parsed`,
+and calling it from `--filter` before `--reset-idle-timer`, so that
+call already sees the headers as complete when this chunk made them
+so. Verified directly against `edge.py`, replayed against the fixed
+code: `headers at t=8s, body 3s later -> HTTP/1.1 200 OK` (previously
+no reply at all).
+
+**MINOR-3, a request arriving while idle could overwrite the queue.**
+`emacs-anki-connect--enqueue-or-serve`'s branch for "nothing is
+currently being served" used to do `(setq emacs-anki-connect--queue
+(list (list proc body origin)))` -- replacing the queue's contents
+rather than appending to them. The queue is empty whenever
+`emacs-anki-connect--serving` is nil in the ordinary case (`--drain-
+queue`'s `while` only exits once it is), but a non-local exit out of
+that loop can leave entries still queued with `--serving` already
+reset to nil by its own `unwind-protect`; the next request to arrive
+would then silently drop every one of them. Both branches now append
+via `nconc`, matching the already-correct busy branch. The reviewer's
+own mutation-testing script additionally found four existing
+behaviours with no test able to catch their removal: the queue cap
+being removed entirely, `--serve-one`'s `process-live-p` skip for an
+already-dead queued connection being removed, `--drain-queue`'s FIFO
+order (append-at-tail, pop-from-head) being swapped for LIFO, and
+`emacs-anki-connect-stop` no longer resetting the queue and the busy
+flag. Four new tests close these gaps; each was verified, by hand, to
+fail against the specific mutation it targets and pass once reverted.
+Replaying this project's own adaptation of the reviewer's mutation
+script (all round 3 and round 4 mutations together, against this
+worktree) now kills every one of them; previously, exactly these four
+survived.
+
+**MINOR-4, `cardsInfo`'s `cards` accepted a JSON object and any
+element type.** The container check, `(and (listp cards) (not
+(stringp cards)))`, also accepted a JSON object -- an alist, once
+decoded, is `listp` and not `stringp` the same as a real array is --
+the identical bug class `multi`'s `actions` and `addNotes`'s `notes`
+were already fixed for in round 3 (that round's own MINOR-6). `{"a":
+1}` used to survive the check and reach `(append cards nil)`, handing
+`browser_card` a bare cons cell instead of a card id. Only `nil` or a
+real JSON array (`vectorp`) is accepted now, matching `multi`/
+`addNotes` exactly, and every element of `cards` must additionally be
+an integer -- mirroring `multi`'s own per-element `consp` check --
+refusing a nested array, an object, or `null` as an element in this
+module's own wording rather than reaching the backend to fail however
+it happens to. Verified directly against the reviewer's own `edge.py`
+probe (`{"a":1}`, `{"123":"x"}`, `[[1,2]]`, `[{"x":1}]`, `[None]`,
+`["1789"]`), replayed against the fixed code: every one is now refused
+by name, none silently mishandled.
+
+**Verification summary.** Full ERT suite (all `test/*-test.el` files):
+1246 tests, 0 unexpected, 11 skipped (AnkiWeb sync-live tests, which
+require live credentials this remediation does not have and must not
+acquire). Bridge unit tests (`test.test_bridge`): 128 tests, under both
+`LANG=en_US.utf8` and `LANG=ja_JP.utf8`. This project's adaptation of
+the reviewer's mutation-testing script: every mutation killed (one
+round-3 "queue LIFO" mutation could not be applied verbatim -- its
+single-occurrence anchor now matches twice, since MINOR-3's own fix
+made both `enqueue-or-serve` branches identical -- covered instead by
+this round's own dedicated FIFO-order test, itself verified against
+the same LIFO mutation by hand). Reviewer's own reproduction scripts
+(`inj3.el`, `inj.el`, `inj2.el`, `queue.py`, `edge.py`) replayed
+directly against a real `emacs-anki-connect` + bridge chain built from
+this worktree; `yomi/sim.js` (the reviewer's Yomitan usage simulation,
+via `bun`) replayed against the same chain and unaffected by any of
+the new bounds.
