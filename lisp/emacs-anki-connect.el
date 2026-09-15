@@ -175,24 +175,29 @@ sending `\"key\":\"\"', which is a key requirement in name only."
     ("notesInfo"                  "notes_info"         emacs-anki-connect--notes-info)
     ("canAddNotes"                "notes_can_add"      emacs-anki-connect--can-add-notes)
     ("canAddNotesWithErrorDetail" "notes_can_add"      emacs-anki-connect--can-add-notes-with-error-detail)
-    ("storeMediaFile"             "media_write_file"   emacs-anki-connect--store-media-file))
+    ("storeMediaFile"             "media_write_file"   emacs-anki-connect--store-media-file)
+    ("cardsInfo"                  "browser_card"       emacs-anki-connect--cards-info)
+    ("multi"                      nil                  emacs-anki-connect--multi))
   "Each action served, the RPC API it needs, and the function answering it.
 
-Thirteen of AnkiConnect's forty-seven. The original four are the
+Fifteen of AnkiConnect's forty-seven. The original four are the
 conversation a dictionary add-on has just to add one note by hand: ask what
 the endpoint is, list the decks to offer, look for a note that already
-holds the term, and add one when there is none. The other nine are what
+holds the term, and add one when there is none. Nine more are what
 Yomitan's popup needs beyond that: pick a note type and see its fields
 before adding anything (`modelNames', `modelFieldNames'), show the
 duplicate badge before the user commits
 (`canAddNotes'/`canAddNotesWithErrorDetail'), read back what it already
 added (`notesInfo'), attach audio or a screenshot (`storeMediaFile'), and
 the batch/search surface Yomitan also calls (`addNotes',
-`updateNoteFields', `findCards'). An API of nil means the action is about
-this shim rather than about a collection, so no backend is consulted.
-`canAddNotes' and `canAddNotesWithErrorDetail' share one API and one
-duplicate-check implementation on the backend; only how the two answers
-are shaped differs.
+`updateNoteFields', `findCards'). The last two are what Yomitan's own
+`_invokeMulti' and `cardsInfo' calls need (`multi', `cardsInfo').  An API
+of nil means the action is about this shim rather than about a collection,
+so no backend is consulted -- true of `version' and, in a different way, of
+`multi', which consults a backend once per action inside it rather than
+itself.  `canAddNotes' and `canAddNotesWithErrorDetail' share one API and
+one duplicate-check implementation on the backend; only how the two
+answers are shaped differs.
 
 Growing this list means adding an action whose API the contract in
 `emacs-anki-backend--api-names' already carries.  Anything else would be a
@@ -242,6 +247,50 @@ notes than exist is bad; never answering at all is worse."
               (push note-id ids))))
         (setq offset (if rows (+ offset (length rows)) total))))
     (vconcat (nreverse ids))))
+
+(defun emacs-anki-connect--cards-info (params)
+  "Answer `cardsInfo' with per-card details for PARAMS' card ids.
+
+Built from `browser_card', one request per id, because that is the API
+this endpoint already has for a single card's full detail -- unlike
+`notesInfo', `notes_info' has no per-card equivalent to batch this over. A
+requested id `browser_card' cannot find answers `{}', matching AnkiConnect's
+own `cardsInfo', which appends `{}' on a `NotFoundError' rather than
+dropping the slot, so the reply still lines up positionally with the ids
+that were asked for.
+
+Not every field AnkiConnect's own `cardsInfo' answers is here -- `fields',
+`css', `factor', `interval', and the rest `browser_card' has no equivalent
+for are left out -- but `cardId', `note', `queue', and `flags' are, which is
+what Yomitan's own normalizer (`ext/anki-connect.js's
+`_normalizeCardInfoArray') reads: the first two are required, or the card is
+dropped as unrecognised; the other two are read with a default when absent."
+  (vconcat
+   (mapcar (lambda (card-id)
+             (condition-case nil
+                 (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)))))
+                   `((cardId . ,(alist-get 'cardId card))
+                     (note . ,(alist-get 'noteId card))
+                     (deckName . ,(alist-get 'deck card))
+                     (modelName . ,(alist-get 'noteType card))
+                     (question . ,(alist-get 'front card))
+                     (answer . ,(alist-get 'back card))
+                     (queue . ,(alist-get 'queue card))
+                     (flags . ,(or (alist-get 'flag card) 0))))
+               (error nil)))
+           (append (alist-get 'cards params) nil))))
+
+(defun emacs-anki-connect--multi (params)
+  "Answer `multi' by running each of PARAMS' `actions' as its own request.
+
+AnkiConnect's own `multi' maps its per-request handler over the list, so
+each element of `actions' is answered exactly the way a top-level request
+would be: its own `key' (not the outer request's) is what its own key check
+consults, and its own `version' (not the outer request's) decides whether
+its reply is enveloped -- see `emacs-anki-connect--answer' and
+`emacs-anki-connect--envelope-p'."
+  (vconcat (mapcar #'emacs-anki-connect--answer
+                   (append (alist-get 'actions params) nil))))
 
 (defun emacs-anki-connect--find-cards (params)
   "Answer `findCards' with the card ids matching the query in PARAMS.

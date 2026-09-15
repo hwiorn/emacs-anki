@@ -474,6 +474,7 @@ class BridgeBrowserCardTests(unittest.TestCase):
                 self.nid = 202
                 self.did = 303
                 self.ord = 1
+                self.queue = 2
                 self._note = _FakeNote()
 
             @staticmethod

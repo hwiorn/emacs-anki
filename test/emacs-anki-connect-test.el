@@ -274,6 +274,82 @@ object with a `result' of `null' and an `error' string, not a bare string."
             (should (equal (alist-get 'tags row) ["animal"]))
             (should (equal (alist-get 'cards row) [9001]))))))))
 
+(ert-deftest emacs-anki-connect-test-cards-info-answers-anki-connect-shape ()
+  "`cardsInfo' answers per-card details built from `browser_card'.
+
+The keys Yomitan's own normalizer reads (`ext/anki-connect.js's
+`_normalizeCardInfoArray') are `cardId' and `note' -- both required to be
+numbers, or the whole card is dropped as unrecognised -- plus the optional
+`flags' and `queue'."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api &optional a &rest _)
+                 (push (alist-get 'cardId a) asked)
+                 '((cardId . 101) (noteId . 202) (deck . "Default")
+                   (front . "<div>front</div>") (back . "<div>back</div>")
+                   (noteType . "Basic") (queue . 2) (flag . 1)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (json-serialize
+                            '((action . "cardsInfo") (version . 6)
+                              (params . ((cards . [101]))))))))
+          (should (equal (nreverse asked) '(101)))
+          (let ((row (aref (alist-get 'result reply) 0)))
+            (should (equal (alist-get 'cardId row) 101))
+            (should (equal (alist-get 'note row) 202))
+            (should (equal (alist-get 'deckName row) "Default"))
+            (should (equal (alist-get 'modelName row) "Basic"))
+            (should (equal (alist-get 'question row) "<div>front</div>"))
+            (should (equal (alist-get 'answer row) "<div>back</div>"))
+            (should (equal (alist-get 'queue row) 2))
+            (should (equal (alist-get 'flags row) 1))))))))
+
+(ert-deftest emacs-anki-connect-test-cards-info-answers-empty-object-for-missing-card ()
+  "A card id `browser_card' cannot find answers `{}', not a dropped slot.
+
+Matches AnkiConnect's own `cardsInfo', which appends `{}' on a
+`NotFoundError' so the reply's ids still line up positionally with the
+request's."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) (user-error "Card not found"))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "cardsInfo") (version . 6)
+                            (params . ((cards . [999]))))))))
+        (should (equal (aref (alist-get 'result reply) 0) '()))))))
+
+(ert-deftest emacs-anki-connect-test-multi-runs-each-action-and-shapes-its-reply ()
+  "`multi' answers one reply per action, each shaped by its own `version'.
+
+AnkiConnect's own `multi' maps its per-request handler over the list, so a
+sub-action missing a `version' defaults to four -- the bare result -- the
+same as a top-level request would; it is not the outer request's version
+that decides."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+             (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (if (equal api "deck_tree_flat")
+                   '(((fullname . "Default")))
+                 (error "Unexpected API %s" api)))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port (json-serialize
+                          '((action . "multi") (version . 2)
+                            (params
+                             . ((actions
+                                 . [((action . "deckNames"))
+                                    ((action . "version") (version . 6))]))))))))
+        ;; The outer request's own version (2) makes this reply bare too.
+        (should (equal (aref reply 0) ["Default"]))
+        (should (equal (alist-get 'result (aref reply 1)) 6))
+        (should (eq (alist-get 'error (aref reply 1)) :null))))))
+
 (ert-deftest emacs-anki-connect-test-find-cards-does-not-fold-onto-notes ()
   "`findCards' answers card ids, not the notes they belong to."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
@@ -429,7 +505,8 @@ object with a `result' of `null' and an `error' string, not a bare string."
                   ("storeMediaFile" . "media_write_file")
                   ("addNotes" . "notes_create_batch")
                   ("updateNoteFields" . "note_update")
-                  ("findCards" . "browser_search")))
+                  ("findCards" . "browser_search")
+                  ("cardsInfo" . "browser_card")))
     (let ((action (car case)) (api (cdr case)) asked)
       (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                  (lambda (candidate &rest _) (not (equal candidate api))))

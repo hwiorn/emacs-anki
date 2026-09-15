@@ -1186,6 +1186,7 @@ class Bridge:
             "cardId": int(card.id),
             "noteId": int(note.id),
             "deck": col.decks.name(card.did),
+            "queue": int(card.queue),
             "cardType": card_type,
             "clozeIndex": cloze_index,
             "noteType": note_type_name,
