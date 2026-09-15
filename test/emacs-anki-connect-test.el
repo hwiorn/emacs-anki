@@ -1473,6 +1473,61 @@ building would."
           (should (equal (car (emacs-anki-connect-address)) "127.0.0.1")))
       (emacs-anki-connect-stop))))
 
+;;; A stale absolute cap closed mid-filter must not leak a buffer
+
+(defun emacs-anki-connect-test--request-buffer-count ()
+  "Return how many of the endpoint's own request accumulator buffers exist."
+  (length (seq-filter
+           (lambda (b) (string-prefix-p " *emacs-anki-connect-request*" (buffer-name b)))
+           (buffer-list))))
+
+(ert-deftest emacs-anki-connect-test-stale-cap-close-inside-the-filter-does-not-leak-a-buffer ()
+  "A chunk that closes its own connection, from inside the filter, for having
+already passed the absolute request-time cap must not have
+`emacs-anki-connect--maybe-answer' go on to recreate a buffer for it
+afterward (MINOR-1, round 3 review).
+
+`emacs-anki-connect--filter' calls `emacs-anki-connect--reset-idle-timer'
+on every chunk before calling `emacs-anki-connect--maybe-answer'; when the
+absolute cap has already elapsed by the time a chunk arrives,
+`emacs-anki-connect--reset-idle-timer' closes the connection -- forgetting
+its buffer -- synchronously, inside that same call.  Without a
+`process-live-p' check afterward, `--filter' still went on to call
+`--maybe-answer', which asked `emacs-anki-connect--buffer' for a buffer,
+found none (the just-forgotten one), and created a fresh one for a process
+that is already dead -- nothing ever kills it again."
+  (emacs-anki-connect-test--with-shim
+    (let ((before (emacs-anki-connect-test--request-buffer-count))
+          (client (make-network-process
+                   :name "emacs-anki-connect-test-stale-cap-client"
+                   :host "127.0.0.1" :service port :family 'ipv4
+                   :coding 'binary :noquery t)))
+      (unwind-protect
+          (progn
+            ;; Declares a body but sends only part of the headers plus one
+            ;; extra byte, so the headers finish parsing (registering this
+            ;; as an accepted connection) while the request itself stays
+            ;; incomplete -- leak.el's own reproduction shape.
+            (process-send-string
+             client "POST / HTTP/1.1\r\nContent-Length: 50\r\n\r\n{")
+            (let ((deadline (+ (float-time) 3.0)))
+              (while (and (null emacs-anki-connect--connections)
+                          (< (float-time) deadline))
+                (accept-process-output nil 0.05)))
+            (let ((srv (car emacs-anki-connect--connections)))
+              (should srv)
+              ;; As if the absolute cap had already elapsed long before this
+              ;; next chunk arrived, but the previously scheduled timer had
+              ;; not yet fired.
+              (process-put srv 'emacs-anki-connect-started (- (float-time) 100000))
+              (process-send-string client "x")
+              (let ((deadline (+ (float-time) 3.0)))
+                (while (and emacs-anki-connect--connections (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should-not (process-live-p srv)))
+            (should (= (emacs-anki-connect-test--request-buffer-count) before)))
+        (when (process-live-p client) (delete-process client))))))
+
 ;;; Cleaning up after itself
 
 (ert-deftest emacs-anki-connect-test-stop-releases-the-port ()

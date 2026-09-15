@@ -1247,13 +1247,23 @@ never read to the end and nothing it asks for ever runs."
 Nothing is collected once PROC is already answering a completed request --
 see `emacs-anki-connect--maybe-answer' -- because a byte that arrives during
 that wait belongs to whatever comes after this request, if anything, and
-this connection closes as soon as the answer is sent regardless."
+this connection closes as soon as the answer is sent regardless.
+
+`emacs-anki-connect--reset-idle-timer' can close PROC synchronously, right
+here, when this chunk arrives after the absolute request-time cap has
+already elapsed -- and once it does, `emacs-anki-connect--close' has
+already forgotten PROC's buffer.  `emacs-anki-connect--maybe-answer' must
+not be called after that: it would ask `emacs-anki-connect--buffer' for
+one, find none, and create a fresh one for a process that is already
+dead -- one nothing will ever kill again (MINOR-1, round 3 review;
+reproduces the reviewer's own leak.el)."
   (unless (process-get proc 'emacs-anki-connect-responding)
     (with-current-buffer (emacs-anki-connect--buffer proc)
       (goto-char (point-max))
       (insert chunk))
     (emacs-anki-connect--reset-idle-timer proc)
-    (emacs-anki-connect--maybe-answer proc)))
+    (when (process-live-p proc)
+      (emacs-anki-connect--maybe-answer proc))))
 
 (defun emacs-anki-connect--log (_server client _message)
   "Remember CLIENT, so stopping the endpoint closes it too.
