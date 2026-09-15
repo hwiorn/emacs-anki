@@ -654,13 +654,30 @@ and answering null for it."
           ;; Only the surviving note was ever sent to be created.
           (should (equal (length (alist-get 'notes batch-args)) 1)))))))
 
+(defconst emacs-anki-connect-test--update-note-fields-info
+  '((noteId . 501) (modelName . "Basic")
+    (tags . nil)
+    (fields . ((Front . ((value . "old front") (order . 0)))
+               (Back . ((value . "old back") (order . 1)))))
+    (cards . (9001)))
+  "A `notesInfo' row for note 501, whose only fields are Front and Back.
+
+Reused by the `updateNoteFields' tests below, which need to mock
+`notes_info' since `emacs-anki-connect--update-note-fields' now asks it
+for the note's real field names before sending anything to `note_update'.")
+
 (ert-deftest emacs-anki-connect-test-update-note-fields-maps-id-and-drops-tags ()
   "`updateNoteFields' maps `id' to `noteId' and never sends `tags'."
   (let (args)
     (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
                (lambda (&rest _) t))
               ((symbol-function 'emacs-anki--rpc)
-               (lambda (_api &optional a &rest _) (setq args a) t)))
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_info")
+                   (list emacs-anki-connect-test--update-note-fields-info))
+                  ((equal api "note_update") (setq args a) t)
+                  (t (error "Unexpected API %s" api))))))
       (emacs-anki-connect-test--with-shim
         (let* ((note `((id . 501)
                        (fields . ((Front . "new front")))
@@ -673,6 +690,59 @@ and answering null for it."
           (should (equal (alist-get 'noteId args) 501))
           (should (equal (alist-get 'fields args) '(("Front" . "new front"))))
           (should-not (alist-get 'tags args)))))))
+
+(ert-deftest emacs-anki-connect-test-update-note-fields-skips-unknown-field-names ()
+  "A field name the note type does not have is dropped, not sent onward.
+
+AnkiConnect's own `updateNoteFields' checks `if name in ankiNote:' and
+skips a field absent from the note before writing anything, rather than
+letting the whole call fail the way `note_update's own `note[key] = ...'
+would for an unknown key -- see `_note_update' in
+`scripts/emacs_anki_bridge.py', unchanged here on purpose."
+  (let (args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_info")
+                   (list emacs-anki-connect-test--update-note-fields-info))
+                  ((equal api "note_update") (setq args a) t)
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((note `((id . 501)
+                       (fields . ((Front . "new front")
+                                  (Ghost . "should be dropped")))))
+               (document (json-serialize
+                         `((action . "updateNoteFields") (version . 6)
+                           (params . ((note . ,note))))))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (eq (alist-get 'result reply) :null))
+          (should (equal (alist-get 'fields args) '(("Front" . "new front")))))))))
+
+(ert-deftest emacs-anki-connect-test-update-note-fields-turns-null-into-empty-string ()
+  "A `null' field value is sent as `\"\"', never the four-letter text
+\"None\" `str()'-ing Python's `None' would answer -- see `_note_update'
+in `scripts/emacs_anki_bridge.py', unchanged here on purpose."
+  (let (args)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional a &rest _)
+                 (cond
+                  ((equal api "notes_info")
+                   (list emacs-anki-connect-test--update-note-fields-info))
+                  ((equal api "note_update") (setq args a) t)
+                  (t (error "Unexpected API %s" api))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((note `((id . 501) (fields . ((Front . nil)))))
+               (document (json-serialize
+                         `((action . "updateNoteFields") (version . 6)
+                           (params . ((note . ,note))))
+                         :null-object nil))
+               (reply (emacs-anki-connect-test--post port document)))
+          (should (eq (alist-get 'result reply) :null))
+          (should (equal (alist-get 'fields args) '(("Front" . "")))))))))
 
 (ert-deftest emacs-anki-connect-test-yomitan-actions-refused-without-backend-support ()
   "Every new action is refused, and never asked, when its RPC is unsupported."

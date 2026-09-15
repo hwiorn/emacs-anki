@@ -33,6 +33,8 @@ entity AddNotes skips-what-notes-can-add-refuses: `addNotes` is called with N no
 
 entity UpdateNoteFields writes-fields-by-note-id: `updateNoteFields` is called with `note.id` naming an existing note and `note.fields` → those fields are written to that note and the reply's `result` is null
 entity UpdateNoteFields leaves-tags-untouched: `updateNoteFields` is called → that note's tags are not changed, whether or not the request carries a `tags` member
+entity UpdateNoteFields skips-unknown-field-names: `note.fields` names a field the note's own note type does not have → that field is dropped before the write, and every other field in the same request is still written, rather than the whole call failing
+entity UpdateNoteFields turns-null-into-empty-string: a member of `note.fields` is JSON `null` → that field is written as an empty string, never the text `"None"`
 
 entity FindCards answers-card-ids-not-folded-onto-notes: `findCards` is called with a `query` matching three cards across two notes → the reply's `result` has three card ids, not two note ids
 

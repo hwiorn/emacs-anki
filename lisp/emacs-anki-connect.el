@@ -430,8 +430,29 @@ write) does not abort the rest of the batch either."
               (aset final (nth index original-indices) note-id))))))
     final))
 
+(defun emacs-anki-connect--note-field-names (note-id)
+  "Return NOTE-ID's own field names, as strings, from `notes_info'.
+
+A nonexistent NOTE-ID answers no names at all here -- `note_update' itself
+still signals for that case once it is asked to write to it, from its own
+`col.get_note' call, so nothing is lost by not checking it twice."
+  (let ((row (car (emacs-anki--rpc "notes_info" `((notes . ,(list note-id)))))))
+    (mapcar (lambda (field) (symbol-name (car field)))
+            (alist-get 'fields row))))
+
 (defun emacs-anki-connect--update-note-fields (params)
   "Answer `updateNoteFields' by writing PARAMS' note's fields onto it.
+
+`note_update' itself is unchanged and still does exactly what it always
+did (`note[key] = str(value)`, signalling for an unknown key rather than
+skipping it) -- other callers of it must keep seeing that. AnkiConnect's
+own `updateNoteFields' behaves differently from that, so this asks
+`notes_info' for the note's real field names first and adapts the
+request to match before it ever reaches `note_update': a field name the
+note does not have is dropped rather than sent through to fail the whole
+call (upstream's own `if name in ankiNote:' skips it the same way), and a
+`null' value is sent as `\"\"' rather than the four-letter text
+`str()'-ing Python's `None' would answer.
 
 Tags are never sent to the backend: AnkiConnect's own `updateNoteFields'
 does not touch them either -- tag changes are a separate action,
@@ -440,12 +461,16 @@ does not touch them either -- tag changes are a separate action,
 does not read them."
   (let* ((note (alist-get 'note params))
          (note-id (alist-get 'id note))
-         (fields (alist-get 'fields note)))
+         (fields (emacs-anki-connect--stringify-field-keys (alist-get 'fields note))))
     (unless note-id
       (user-error "updateNoteFields needs a note id"))
-    (emacs-anki--rpc "note_update"
-                      `((noteId . ,note-id)
-                        (fields . ,(emacs-anki-connect--stringify-field-keys fields))))
+    (let* ((valid-names (emacs-anki-connect--note-field-names note-id))
+           (safe-fields
+            (mapcar (lambda (field) (cons (car field) (or (cdr field) "")))
+                    (seq-filter (lambda (field) (member (car field) valid-names))
+                                fields))))
+      (emacs-anki--rpc "note_update"
+                        `((noteId . ,note-id) (fields . ,safe-fields))))
     :null))
 
 (defun emacs-anki-connect--model-names (_params)
