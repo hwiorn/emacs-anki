@@ -38,7 +38,13 @@ Rust's `[[:space:]]' is the ASCII class, so a no-break space is content.")
   (let ((table (make-syntax-table)))
     (modify-syntax-entry ?_ "w" table)
     table)
-  "Syntax under which `\\b' agrees with Rust's: `_' is a word character.")
+  "Syntax where `\\b' agrees with Rust's on ASCII: `_' is a word character.
+
+Not beyond it.  Emacs puts a word boundary where the script changes and
+counts digits and marks by its own tables, Rust by Unicode's word property,
+and Rust's `(?i)' also folds `ſ' to `s': the seventh review measured `<img가
+src=a.png>' and `<img ²src=a.png>' stripped differently.  Such tags are rare
+enough in notes that matching Rust's tables is left undone.")
 
 (defconst emacs-anki-elisp-html--entities
   (let ((table (make-hash-table :test #'equal)))
@@ -295,9 +301,12 @@ following each to the end before the one before it."
                               from (1+ (car candidate)))
                       (setq from gt))))
                 (unless found
+                  ;; Only this stretch: a search for the next quote would run
+                  ;; to the end of the field from every tag start.
                   (let ((q p))
-                    (while (and (setq q (string-match "[\"']" text q)) (< q gt))
-                      (push q quotes)
+                    (while (< q gt)
+                      (when (memq (aref text q) '(?\" ?'))
+                        (push q quotes))
                       (setq q (1+ q))))
                   (push (list p gt quotes) stack))))
             ;; Nothing left to try in the stretch on top: follow its deepest

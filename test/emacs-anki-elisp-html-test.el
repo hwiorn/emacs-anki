@@ -148,23 +148,37 @@ square of the length shows as seconds."
       (should (equal (list (substring shape 0 12) (< (- (float-time) start) 0.5))
                      (list (substring shape 0 12) t))))))
 
-(ert-deftest emacs-anki-elisp-html-test-ordinary-tags-strip-in-linear-time ()
-  "Stripping time grows with the field, not its square, for ordinary tags.
-
-The sixth review measured `<p>t</p><img alt=x src=a.png>' repeated: 116KB in
-0.34s, 464KB in 5s, 928KB in 19.5s, because every tag start searched for a
-quote to the end of the field.  Anki's sort field of a large pasted note
-goes through this on every sync."
+(defun emacs-anki-elisp-html-test--growth (unit tail small)
+  "Return how many times longer stripping UNIT repeated 8 x SMALL times,
+followed by TAIL, takes than SMALL times.  The fastest of three runs of
+each counts, so a busy machine slows both sides rather than one."
   (let ((time (lambda (n)
-                (let ((text (apply #'concat (make-list n "<p>t</p><img alt=x src=a.png>")))
-                      (start (float-time)))
-                  (emacs-anki-elisp-html-to-sort-text text)
-                  (- (float-time) start)))))
-    (funcall time 1000)
-    (let ((small (funcall time 4000))
-          (large (funcall time 16000)))
-      (should (< large 1.0))
-      (should (< large (max 0.05 (* 8 small)))))))
+                (let ((text (concat (apply #'concat (make-list n unit)) tail))
+                      (best nil))
+                  (dotimes (_ 3 best)
+                    (let ((start (float-time)))
+                      (emacs-anki-elisp-html-to-sort-text text)
+                      (setq best (min (or best most-positive-fixnum)
+                                      (- (float-time) start)))))))))
+    (funcall time small)
+    (/ (funcall time (* 8 small)) (max (funcall time small) 0.002))))
+
+(ert-deftest emacs-anki-elisp-html-test-ordinary-tags-strip-in-linear-time ()
+  "Stripping time grows with the field, not its square.
+
+An eightfold field takes about eight times as long when linear and about
+sixty-four times when quadratic, so the test asks for under twenty.  The
+sixth review measured ordinary tags quadratic (928KB in 19.5s) and the
+seventh a tag without a file followed, far on, by a quote (760KB in 20s,
+39.5s through sync-apply): each tag start searched for a quote to the end
+of the field.  Every large pasted note's sort field goes through this."
+  (dolist (shape '(("<p>t</p><img alt=x src=a.png>" "" 2000)
+                   ("<p>t</p><img alt=x>" "<p>don't</p>" 2000)
+                   ("<video controls></video>" "<a href=\"x\">" 2000)
+                   ("<img>" "'" 2000)))
+    (should (equal (cons (car shape)
+                         (< (apply #'emacs-anki-elisp-html-test--growth shape) 20))
+                   (cons (car shape) t)))))
 
 (ert-deftest emacs-anki-elisp-html-test-media-tags-match-ignoring-case-anywhere ()
   "An upper-case media tag is found whatever the caller's `case-fold-search'.
