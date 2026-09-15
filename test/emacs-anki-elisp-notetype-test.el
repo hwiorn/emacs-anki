@@ -535,5 +535,94 @@ keeps the quotes (`Café \"X\"'), this backend's does not (`Café X')."
       (should (equal (plist-get second :name) "Café X"))
       (should (= (length (emacs-anki-elisp-db--col-json db "models")) 2)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-an-explicit-type-0-is-falsy-like-python ()
+  "MINOR-5/N04. The bridge builds `type' with Python `or': `spec.get(\"type\")
+or spec.get(\"modelType\") or ...' -- Python treats `0' as falsy, so an
+explicit `type: 0' falls through to `modelType' exactly as if `type' were
+absent, rather than pinning the note type to \"not cloze\"."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N04") (type . 0) (modelType . "cloze")
+                         (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N04")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-model-type-key-is-read-like-modeltype ()
+  "MINOR-5/N17. The bridge's `type' is `spec.get(\"type\") or
+spec.get(\"modelType\") or spec.get(\"model_type\") or \"\"' -- a spec that
+only carries the snake_case `model_type' key still sets the note type's
+kind, the same as `modelType' would."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N17") (model_type . "cloze") (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N17")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-json-false-symbol-is-falsy-in-py-or ()
+  "MINOR-5/N05. `--truthy-p' treats both `:false' and `:json-false' as the
+falsy JSON `false' -- some callers in this codebase parse JSON with
+`:false-object :json-false' by convention, and a `type' read from one of
+those must fall through to `modelType' the same as Python's falsy `False'
+would, not be read as a truthy value that pins the note type to \"cloze\"."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db '((name . "N05") (type . :json-false) (modelType . "cloze")
+                         (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N05")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-a-field-name-trims-unicode-whitespace ()
+  "MINOR-5/N03. `--fix-field-name' trims with
+`emacs-anki-elisp-template-trim', the Unicode-whitespace-aware trim
+(rslib's `char::is_whitespace'), not just ASCII space/tab/newline -- an
+ideographic space (U+3000) around a field name is trimmed the same way."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "N03") (fields . [,(concat "　Front　") "Back"]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N03")))
+      (should (plist-get answer :created))
+      (should (equal (mapcar (lambda (f) (alist-get 'name f)) (alist-get 'flds model))
+                     '("Front" "Back"))))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-the-note-types-own-name-is-nfc-normalized ()
+  "MINOR-5/N11. `--fix-notetype-name' NFCs the name via
+`ucs-normalize-NFC-string', mirroring Anki's own `normalize_names' -- an
+NFD-decomposed spelling (`e' + combining acute) is stored as the single
+NFC `é' codepoint, matching a plain NFC name given to a later call."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((nfd-name (concat "Caf" (string ?e #x301)))
+           (nfc-name (concat "Caf" (string #xE9)))
+           (answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . ,nfd-name) (fields . ["Front" "Back"])))))
+      (should (equal (plist-get answer :name) nfc-name))
+      (should (emacs-anki-elisp-notetype-test--model db nfc-name))
+      ;; A later call spelled in plain NFC finds the same note type.
+      (should-not (plist-get (emacs-anki-elisp-notetype-ensure
+                              db `((name . ,nfc-name) (fields . ["Front" "Back"])))
+                             :created)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-field-ids-are-drawn-fresh-not-constant ()
+  "MINOR-5/M32. Each field row's `id' comes from
+`--random-id', drawn fresh per field -- two fields in the same note type
+never share an id, the way a constant placeholder id would collide."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((model (emacs-anki-elisp-notetype-test--model
+                   (progn (emacs-anki-elisp-notetype-ensure
+                           db '((name . "M32") (fields . ["Front" "Back"])))
+                          db)
+                   "M32"))
+           (ids (mapcar (lambda (f) (alist-get 'id f)) (alist-get 'flds model))))
+      (should (= (length ids) 2))
+      (should (= (length (delete-dups (copy-sequence ids))) 2)))))
+
 (provide 'emacs-anki-elisp-notetype-test)
 ;;; emacs-anki-elisp-notetype-test.el ends here
