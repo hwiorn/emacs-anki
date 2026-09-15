@@ -197,8 +197,68 @@ back to the parent so "built but unreachable" could be checked in one place.
   re-review and reproduced: re-importing replaced a note, then the next note's
   card overwrote it, because deleting the old subtree first dragged the next
   note's index marker onto the replacement. Fixed by inserting before
-  deleting; regression test fails on the old code. Gate 879/0/0. Review
-  pending.
+  deleting; regression test fails on the old code. Gate 879/0/0.
+  Round four: REQUEST CHANGES — three criticals and four majors, all
+  reproduced against a mutation harness before being fixed. CRITICAL-1: sync
+  wrote ANKI_CONTENT_HASH from HTML-exported fields, import compared it
+  against a raw-field hash, so the two never matched once a note had been
+  synced even once — every later import of it was refused as "has local
+  changes" forever. CRITICAL-2: pushing an already-imported field whose
+  value began with `*` unescaped the comma before handing it to Org's HTML
+  exporter, which then read the unescaped `*` as a real headline (`* a<br>*
+  b'` pushed as two `<h2>`s), and the same blanket unescape mangled a
+  `#+begin_src org` block's own, unrelated leading comma on every push.
+  CRITICAL-3: `emacs-anki--org-sync-entry-still-there-p` re-derived its
+  structural check from an HTML export; Org attaches a fresh random
+  `id="org..."` to a block's anchor on every export call, so an untouched
+  `#+begin_example' note's re-derived hash differed from the one taken at
+  collection purely by chance, and its ANKI_NOTE_ID was never written —
+  every later sync created it again. MAJOR-1/2: the local-edit check
+  compared field-value hashes only, so it both false-positived (any Anki
+  field-representation difference, not just a real edit) and
+  false-negatived (a title, tag, TODO/SCHEDULED, or drawer-property edit
+  went undetected and was silently discarded). MAJOR-3: a note moved
+  between two chunks of the same import (cut/paste, demote, drag) was
+  reimported as a duplicate instead of being found and updated. MAJOR-4:
+  two foreign-heading regression tests were vacuous — their fixture's
+  placeholder `ANKI_CONTENT_HASH: stale` made the (then-buggy) local-edit
+  check refuse the import for its own, unrelated reason before the
+  foreign-heading check the test meant to exercise was ever reached.
+  Fixed in this round: a new `ANKI_ORG_FINGERPRINT` property (a
+  deterministic hash of a note's own raw org text, excluding the property
+  lines import/sync rewrite themselves) replaces ANKI_CONTENT_HASH for the
+  local-edit check and for sync's still-there-p, decoupling both from
+  Org's HTML-export pipeline and its nondeterminism; ANKI_CONTENT_HASH
+  keeps its original meaning (push change detection) unchanged. The
+  leading-`*` field-body escape now uses a zero-width space instead of a
+  comma, so it can never collide with a user's or Org's own comma-quoted
+  text, and pushing an escaped field re-escapes it (not unescapes) just
+  for the HTML-export call, then strips the marker back out of the
+  result. A note-id ownership mismatch now re-scans the widened buffer for
+  the heading that actually owns that id before falling back to importing
+  it as new. The two vacuous fixtures were given a matching content hash.
+  Also fixed: a field value with an embedded newline (from `<br>`)
+  corrupted a note's headline into two physical lines; import's finish
+  message combined its summary and failure list into one `message` call
+  (a second call had been overwriting the first in the echo area) and caps
+  the failure list at 5 with a trailing count. 18 new/updated org-import
+  and org-sync tests (some direct unit tests of internal functions);
+  mutation-checked against 15 targeted mutants (13 caught; 2 equivalent —
+  see below); full suite 1127/0/0, 15 skipped (pre-existing live/interop
+  gate); byte-compiles clean with `byte-compile-error-on-warn`. Two
+  reviewer-identified survivors from an unrelated earlier mutant
+  (`ML`, dropping the note's own heading line from
+  `emacs-anki--org-import-foreign-headings`'s "written" list) remain
+  survivors: that line is never itself scanned as a foreign-heading
+  candidate (the scan starts one line past it), so no buffer state makes
+  the mutation observable — an apparent equivalent mutant, not a live
+  defect; left undocumented-by-test rather than forcing an artificial
+  check. Demoting an already-imported note under a new parent (changing
+  its own heading's star count) is now also treated as a local edit and
+  blocks a later replace; not called out by round four, but a direct
+  consequence of comparing raw subtree text, and left as-is on the
+  reasoning that silently undoing a user's manual reorganization would be
+  worse. Review pending.
   Known gaps: deleting a locus heading leaves its note; org markup sent as text;
   names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from

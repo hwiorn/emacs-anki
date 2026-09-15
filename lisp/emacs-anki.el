@@ -683,6 +683,25 @@ back to vertical for that render."
 
 (defconst emacs-anki--org-content-hash-property "ANKI_CONTENT_HASH")
 
+(defconst emacs-anki--org-fingerprint-property "ANKI_ORG_FINGERPRINT"
+  "Property holding a note subtree's deterministic org-text fingerprint.
+
+Distinct from `emacs-anki--org-content-hash-property', which hashes a
+note's Anki-facing field values (raw or HTML-exported, depending on the
+push pipeline) and is used to detect when those values need pushing.
+This property instead hashes the subtree's own literal org text --
+heading, drawer, and body -- and exists only to answer \"did the user
+edit this heading's org text since import or sync last touched it\".
+
+The two cannot substitute for each other: once a note is pushed, its
+ANKI_CONTENT_HASH reflects the HTML-exported form of its fields, but a
+later import computes a fresh hash from the raw (unexported) fields to
+compare against -- the two pipelines represent the same text
+differently, so that comparison never matches and a synced note's next
+import always reported (wrongly) that it had local edits.  Comparing
+raw org text against a raw org text snapshot instead needs no shared
+representation with either push pipeline.")
+
 (add-hook 'window-size-change-functions #'emacs-anki--study-window-size-change)
 
 (defconst emacs-anki--sync-spinner-frames ["-" "\\" "|" "/"])
@@ -5435,6 +5454,79 @@ Search runs asynchronously over known org files."
           (org-back-to-heading t)
           (org-entry-put (point) emacs-anki--org-content-hash-property content-hash))))))
 
+(defconst emacs-anki--org-fingerprint-excluded-properties
+  (list "ANKI_NOTE_ID" emacs-anki--org-content-hash-property
+        emacs-anki--org-fingerprint-property)
+  "Property lines import and sync rewrite themselves on every run.
+
+Excluded from `emacs-anki--org-subtree-fingerprint' so stamping one of
+them does not itself change the fingerprint, and so a fingerprint taken
+before a property was stamped still matches one taken after.")
+
+(defun emacs-anki--org-fingerprint-strip-dynamic-properties (text)
+  "Remove TEXT's property lines named in
+`emacs-anki--org-fingerprint-excluded-properties'."
+  (let ((result (or text "")))
+    (dolist (prop emacs-anki--org-fingerprint-excluded-properties)
+      (setq result
+            (replace-regexp-in-string
+             (format "^[ \t]*:%s:.*\n?" (regexp-quote prop))
+             ""
+             result)))
+    result))
+
+(defun emacs-anki--org-subtree-raw-text ()
+  "Return the subtree at point verbatim, its heading line through its end."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((start (point))
+          (end (save-excursion (org-end-of-subtree t t) (point))))
+      (buffer-substring-no-properties start end))))
+
+(defun emacs-anki--org-subtree-fingerprint ()
+  "Compute a deterministic fingerprint of the subtree at point.
+
+Hashes the subtree's literal org text -- heading line, drawer, and body,
+whatever style wrote it -- after stripping the property lines import and
+sync rewrite themselves (see
+`emacs-anki--org-fingerprint-excluded-properties') and trimming trailing
+whitespace, so re-stamping a property or an insignificant trailing blank
+line never changes the result.
+
+Unlike `emacs-anki--org-spec-content-hash' (which hashes Anki-facing
+field values, raw or HTML-exported depending on the push pipeline) this
+never runs org's exporter, so it carries none of that pipeline's
+nondeterminism: org-html export attaches a fresh random id=\"org...\"
+to a headline or block's anchor on every call, so the same subtree's
+HTML-exported hash differs from one export to the next (CRITICAL-3) --
+a raw-text hash of the same subtree does not."
+  (emacs-anki--org-content-hash
+   (string-trim-right
+    (emacs-anki--org-fingerprint-strip-dynamic-properties
+     (emacs-anki--org-subtree-raw-text)))))
+
+(defun emacs-anki--org-entry-fingerprint (&optional point)
+  (let ((raw (org-entry-get (or point (point)) emacs-anki--org-fingerprint-property)))
+    (let ((value (string-trim (or raw ""))))
+      (unless (string-empty-p value)
+        value))))
+
+(defun emacs-anki--org-set-fingerprint-at-marker (marker)
+  "Stamp the heading at MARKER with its current
+`emacs-anki--org-subtree-fingerprint'."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          ;; A marker outside a narrowing would land on its edge, and the
+          ;; fingerprint would be computed for, and written onto, whichever
+          ;; heading is there.
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (org-entry-put (point) emacs-anki--org-fingerprint-property
+                            (emacs-anki--org-subtree-fingerprint))))))))
+
 (defun emacs-anki--org-import-media-filename (target)
   (let* ((raw (string-trim (or target "")))
          (value (car (split-string raw "[?#]" t))))
@@ -5529,22 +5621,57 @@ Search runs asynchronously over known org files."
       (setq text (replace-regexp-in-string (regexp-quote (car pair)) (cdr pair) text t t)))
     (string-trim-right text)))
 
+(defconst emacs-anki--org-import-leading-star-marker (string ?​)
+  "Zero-width space prefixed to a field line that begins with `*'.
+
+Not Org's own comma-quoting convention (a literal `,' before the `*'):
+that collides with commas a user or Org itself already writes for
+unrelated reasons -- Org's own nested-org src-block fontification
+strips one level of leading comma, and a user documenting Org syntax
+inside a `#+begin_src org' block may write a literal `,*' of their own
+-- and a blanket unescape then could not tell an import-written comma
+from either of those apart from a user's, mangling both on push
+(CRITICAL-2).  A zero-width space is invisible once rendered, never
+written by Org's own machinery, and -- because it is not the character
+`,' -- can never collide with a user's own comma-escaped text, so
+stripping it back out on push only ever touches text this module wrote
+in the first place.")
+
 (defun emacs-anki--org-import-escape-leading-stars (text)
-  "Escape a leading `*' on any line of TEXT, Org's own convention for a
-line that must not be read as a heading.
+  "Escape a leading `*' on any line of TEXT so it is not read as a heading.
 
 A field's body is plain Anki text, not Org markup, and can contain a line
 that begins with a literal `*'.  Left as-is, that line matches Org's
 headline syntax the next time anything walks headings by scanning the
 buffer -- which the import machinery itself does, to find where a note's
-fields end -- and reads as a new headline; each re-import then wrote
+fields end, and does so with a plain regexp that does not know about
+`#+begin_...' blocks, so a line inside one is not protected just by
+being there -- and reads as a new headline; each re-import then wrote
 another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
-`emacs-anki--org-subtree-fields-field-headings' undo this on push."
-  (replace-regexp-in-string "^\\*" ",*" (or text "")))
+`emacs-anki--org-subtree-fields-field-headings' undo this when reading a
+field back for a raw (org-text) push; `emacs-anki--org-normalize-fields'
+re-applies it, transiently, around an HTML-exporting push (CRITICAL-2:
+Org's own exporter reads an unescaped leading `*' as a real headline too,
+turning plain field text into a heading in the pushed HTML) and strips
+the marker back out of the exported HTML afterward."
+  (replace-regexp-in-string
+   "^\\*" (concat emacs-anki--org-import-leading-star-marker "*") (or text "")))
 
 (defun emacs-anki--org-import-unescape-leading-stars (text)
   "Undo `emacs-anki--org-import-escape-leading-stars' on TEXT."
-  (replace-regexp-in-string "^,\\*" "*" (or text "")))
+  (replace-regexp-in-string
+   (concat "^" (regexp-quote emacs-anki--org-import-leading-star-marker) "\\*")
+   "*" (or text "")))
+
+(defun emacs-anki--org-import-strip-leading-star-marker (text)
+  "Remove any stray `emacs-anki--org-import-leading-star-marker' from TEXT.
+
+Used after HTML-exporting a transiently re-escaped field value (see
+`emacs-anki--org-import-escape-leading-stars'): the marker is invisible
+but survives export as an ordinary character, so it is stripped from the
+result rather than left to leak into the pushed HTML."
+  (replace-regexp-in-string
+   (regexp-quote emacs-anki--org-import-leading-star-marker) "" (or text "")))
 
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
@@ -5582,6 +5709,21 @@ another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
 (defun emacs-anki--org-import-heading (fields note-id &optional style)
   (or (emacs-anki--org-import-heading-candidate fields style)
       (format "Imported note %d" note-id)))
+
+(defun emacs-anki--org-import-heading-line (text)
+  "Collapse TEXT to a single Org headline-safe line.
+
+A note's headline text comes from a field value, which -- once
+`<br>' has become a real newline (`emacs-anki--org-import-html-to-org')
+-- can itself contain one.  Left in, a headline written as `PREFIX
+TEXT-WITH-A-NEWLINE' becomes two physical lines on disk, and the second
+one, if it happens to start with `*', is a phantom headline of its own
+the next time anything walks the buffer's outline (r4-front.el F1).  A
+literal `*' that ends up elsewhere on the single collapsed line is not
+itself a problem: Org's headline regexp only reads the leading run of
+`*'s the render always supplies before this text, so `* * literal'
+parses as one heading titled `* literal', not two."
+  (string-trim (replace-regexp-in-string "[ \t]*[\n\r]+[ \t]*" " " (or text ""))))
 
 (defun emacs-anki--org-import-remnote-body (answer)
   (let* ((raw (replace-regexp-in-string "<br\\s-*/?>" "\n" (or answer "") t t))
@@ -5689,11 +5831,12 @@ another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
              (_ nil)))
           (import-mode (and overlap-settings (alist-get 'mode overlap-settings nil nil #'equal)))
           (heading
-           (if (emacs-anki--org-overlap-derived-style-p style)
-               (let ((items (emacs-anki--org-import-ovcloze-items
-                             (emacs-anki--org-import-ovcloze-source-text fields style))))
-                (or base-heading (car items) fallback-heading))
-            (or base-heading fallback-heading)))
+           (emacs-anki--org-import-heading-line
+            (if (emacs-anki--org-overlap-derived-style-p style)
+                (let ((items (emacs-anki--org-import-ovcloze-items
+                              (emacs-anki--org-import-ovcloze-source-text fields style))))
+                  (or base-heading (car items) fallback-heading))
+              (or base-heading fallback-heading))))
            (body
              (pcase style
             ('field-headings
@@ -5806,16 +5949,24 @@ way."
          ,@(when tags `((tags . ,tags))))))))
 
 (defun emacs-anki--org-import-existing-heading-locally-edited-p (marker)
-  "Return non-nil when the heading at MARKER no longer matches its own
-stored ANKI_CONTENT_HASH.
+  "Return non-nil when the heading at MARKER was edited since it was last
+stamped with `emacs-anki--org-set-fingerprint-at-marker'.
 
-The hash import last wrote there is a snapshot of the fields it wrote; a
-mismatch against what the same computation yields now means the org text
+The fingerprint import and sync stamp is a snapshot of the subtree's own
+literal org text -- heading, drawer, and body -- taken right after they
+wrote it; a mismatch against a fresh one computed now means the org text
 changed since -- a local edit the user has not pushed -- and replacing
-the subtree would silently discard it (M3).  A heading with no stored
-hash at all, or whose current hash cannot be computed (see
-`emacs-anki--org-import-current-content-hash'), gives no such signal
-either way and is not treated as locally edited."
+the subtree would silently discard it (M3, and MAJOR-2: unlike the old
+ANKI_CONTENT_HASH-based check this compares raw text to raw text, so a
+title, tag, TODO/SCHEDULED, drawer property, or body edit above the
+first field all change it too, not only a field value).
+
+A heading with no stored fingerprint falls back to the older
+ANKI_CONTENT_HASH-based comparison, so a note imported or synced before
+this fingerprint existed keeps behaving exactly as it did before (an
+imperfect signal -- see CRITICAL-1 -- but not a new regression for a
+note this run has not touched) until it is next imported or synced,
+which stamps one going forward."
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
@@ -5823,9 +5974,13 @@ either way and is not treated as locally edited."
           (widen)
           (goto-char marker)
           (when (ignore-errors (org-back-to-heading t) t)
-            (let ((stored (emacs-anki--org-entry-content-hash (point)))
-                  (current (ignore-errors (emacs-anki--org-import-current-content-hash))))
-              (and stored current (not (equal stored current))))))))))
+            (let ((stored-fingerprint (emacs-anki--org-entry-fingerprint (point))))
+              (if stored-fingerprint
+                  (not (equal stored-fingerprint
+                              (ignore-errors (emacs-anki--org-subtree-fingerprint))))
+                (let ((stored (emacs-anki--org-entry-content-hash (point)))
+                      (current (ignore-errors (emacs-anki--org-import-current-content-hash))))
+                  (and stored current (not (equal stored current))))))))))))
 
 (defun emacs-anki--org-import-existing-heading-owns-note-p (marker note-id)
   "Return non-nil when the heading at MARKER's own ANKI_NOTE_ID is NOTE-ID.
@@ -5846,6 +6001,33 @@ heading a stale marker lands on."
                (equal (emacs-anki--org-entry-note-id
                        (org-entry-get (point) "ANKI_NOTE_ID"))
                       note-id)))))))
+
+(defun emacs-anki--org-import-find-note-owner (note-id buffer)
+  "Scan BUFFER for the heading that owns NOTE-ID, or nil if none does.
+
+Called when the index's marker for NOTE-ID no longer does (see
+`emacs-anki--org-import-existing-heading-owns-note-p'): the user can move
+a tracked note's subtree -- cut and paste it elsewhere, demote it under
+another note, drag it past a chunk boundary -- between two chunks of the
+same import run, without deleting it.  The stale marker then reads as
+\"this note is gone\", and importing NOTE-ID's card as new duplicated a
+note that had only moved (MAJOR-3).  A fresh, widened scan finds it
+again wherever it now sits; only when it genuinely is not in the buffer
+any more does the caller fall through to importing it as new."
+  (let (found)
+    (with-current-buffer buffer
+      (save-excursion
+        (save-restriction
+          (widen)
+          (org-map-entries
+           (lambda ()
+             (unless found
+               (when (equal (emacs-anki--org-entry-note-id
+                             (org-entry-get (point) "ANKI_NOTE_ID"))
+                            note-id)
+                 (setq found (point-marker)))))
+           nil nil))))
+    found))
 
 (defun emacs-anki--org-replace-subtree-at-marker (marker text)
   (when (and (markerp marker) (marker-buffer marker))
@@ -5930,6 +6112,22 @@ that plain text comparison alone would wrongly treat as safe to delete."
   (setq emacs-anki--org-import-timer
         (run-at-time 0 nil #'emacs-anki--org-import-process-next)))
 
+(defconst emacs-anki--org-import-failure-reasons-shown 5
+  "How many failure reasons `emacs-anki--org-import-finish' lists by name
+before summarizing the rest as a count, so a large batch's worth of
+refusals cannot grow the message without bound.")
+
+(defun emacs-anki--org-import-failure-reasons-summary (reasons)
+  "Format REASONS, one per line, capped at
+`emacs-anki--org-import-failure-reasons-shown' with the rest folded into
+a trailing count.  Returns nil for an empty REASONS."
+  (when reasons
+    (let* ((total (length reasons))
+           (shown (seq-take reasons emacs-anki--org-import-failure-reasons-shown))
+           (more (- total (length shown))))
+      (concat (string-join shown "\n")
+              (when (> more 0) (format "\n...and %d more" more))))))
+
 (defun emacs-anki--org-import-finish ()
   (let* ((job emacs-anki--org-import-job)
          (imported (or (plist-get job :imported) 0))
@@ -5942,20 +6140,23 @@ that plain text comparison alone would wrongly treat as safe to delete."
          (failure-reasons (reverse (plist-get job :failure-reasons))))
     (emacs-anki--org-import-cancel-timer)
     (setq emacs-anki--org-import-job nil)
-    (message "Org import done: imported %d, updated %d, skipped %d, failed %d%s"
-             imported updated skipped failed
-             (if (> palaces 0)
-                 (format "; left %d palace note%s in Anki (open with `emacs-anki-palace-open')"
-                         palaces (if (= palaces 1) "" "s"))
-               ""))
     ;; A refusal's reason (a `user-error', most often: it names the exact
     ;; heading or condition that stopped it) was previously caught by the
     ;; same handler as any other error and folded into the bare `failed'
     ;; count above, leaving no way to tell why without re-running the
     ;; import (M4).  Shown here instead, once import is done with the
-    ;; whole batch.
-    (when failure-reasons
-      (message "Org import failures:\n%s" (string-join failure-reasons "\n")))))
+    ;; whole batch -- in the SAME `message' call as the summary: two
+    ;; separate calls left only the second (the failures list) visible in
+    ;; the echo area, since a later `message' call overwrites an earlier
+    ;; one there, so the summary counts were never actually seen.
+    (message "Org import done: imported %d, updated %d, skipped %d, failed %d%s%s"
+             imported updated skipped failed
+             (if (> palaces 0)
+                 (format "; left %d palace note%s in Anki (open with `emacs-anki-palace-open')"
+                         palaces (if (= palaces 1) "" "s"))
+               "")
+             (let ((summary (emacs-anki--org-import-failure-reasons-summary failure-reasons)))
+               (if summary (format "\nOrg import failures:\n%s" summary) "")))))
 
 (defun emacs-anki--org-import-process-next ()
   (let* ((job emacs-anki--org-import-job)
@@ -5999,10 +6200,27 @@ that plain text comparison alone would wrongly treat as safe to delete."
                           ;; as new instead: nothing in the buffer holds
                           ;; this note id any more, so that is not a
                           ;; duplicate, and no existing content is touched.
+                          ;; A mismatch does not always mean the note is
+                          ;; gone, though: the user can move its subtree --
+                          ;; cut and paste it, demote it under another note,
+                          ;; drag it past a chunk boundary -- without
+                          ;; deleting it, and the stale marker then just
+                          ;; sits on whatever heading now follows it.
+                          ;; Re-scanning the (widened) buffer for the
+                          ;; heading that owns this note id finds it again
+                          ;; wherever it moved to, instead of importing its
+                          ;; card as a duplicate new note (MAJOR-3).  Only
+                          ;; when no heading owns it any more -- genuinely
+                          ;; deleted -- does the entry get dropped and the
+                          ;; card fall through to the new-note path.
                           (if (and candidate
                                    (not (emacs-anki--org-import-existing-heading-owns-note-p
                                          candidate note-id)))
-                              (progn (remhash note-id existing-index) nil)
+                              (let ((relocated (emacs-anki--org-import-find-note-owner
+                                                note-id (marker-buffer marker))))
+                                (if relocated
+                                    (progn (puthash note-id relocated existing-index) relocated)
+                                  (progn (remhash note-id existing-index) nil)))
                             candidate)))
                        (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
                        (text (unless palace
@@ -6028,6 +6246,7 @@ that plain text comparison alone would wrongly treat as safe to delete."
                             (user-error "Note %s has local changes not pushed to Anki; import left it alone"
                                         note-id))
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
+                          (emacs-anki--org-set-fingerprint-at-marker existing-marker)
                           (setq updated (1+ updated)))
                       (with-current-buffer (marker-buffer marker)
                         (save-excursion
@@ -6077,10 +6296,12 @@ that plain text comparison alone would wrongly treat as safe to delete."
                             (insert text)
                             (dolist (m following) (set-marker m (point)))
                             (set-marker marker (point))
-                            (when (and (numberp note-id) (> note-id 0))
-                              (save-excursion
-                                (goto-char insert-start)
-                                (org-back-to-heading t)
+                            (save-excursion
+                              (goto-char insert-start)
+                              (org-back-to-heading t)
+                              (org-entry-put (point) emacs-anki--org-fingerprint-property
+                                             (emacs-anki--org-subtree-fingerprint))
+                              (when (and (numberp note-id) (> note-id 0))
                                 (puthash note-id (point-marker) existing-index)))))))
                       (setq imported (1+ imported))))))
               (error
@@ -7139,8 +7360,20 @@ When QUERY is non-nil, set the browser query before refreshing."
                 value))
              (value
               (if export-html
+                  ;; VALUE here is plain field text (any escape import wrote
+                  ;; for a leading `*' was already undone reading it back,
+                  ;; see `emacs-anki--org-subtree-fields-field-headings').
+                  ;; Org's own HTML exporter reads an unescaped leading `*'
+                  ;; as a real headline the same way the buffer's own
+                  ;; outline scan does, turning plain field text into a
+                  ;; heading in the pushed HTML (CRITICAL-2); re-escaping
+                  ;; just for the export call, then stripping the marker
+                  ;; back out of the result, keeps the exported HTML a
+                  ;; faithful rendering of the plain text instead.
                   (emacs-anki--org-rewrite-html-media
-                   (emacs-anki--org-export-string-html value)
+                   (emacs-anki--org-import-strip-leading-star-marker
+                    (emacs-anki--org-export-string-html
+                     (emacs-anki--org-import-escape-leading-stars value)))
                    source-dir)
                 value)))
         (push (cons name value) normalized)))
@@ -7565,6 +7798,14 @@ STYLE must be one of:
                                                    "palace"))))
               :content-hash-current (emacs-anki--org-entry-content-hash (point))
               :content-hash-computed (emacs-anki--org-spec-content-hash spec)
+              ;; A deterministic snapshot of this heading's own raw org
+              ;; text, for `emacs-anki--org-sync-entry-still-there-p' to
+              ;; compare against later: unlike :content-hash-computed (an
+              ;; HTML-exported hash for detecting when fields need
+              ;; pushing), this needs no re-export at apply time, so it is
+              ;; immune to org-html export's per-call nondeterminism
+              ;; (CRITICAL-3).
+              :org-fingerprint-computed (emacs-anki--org-subtree-fingerprint)
               :spec spec)))))
 
 (defun emacs-anki--org-collect-entries (&optional scope)
@@ -7659,7 +7900,11 @@ STYLE must be one of:
              (entry (nth entry-index entries))
              (content-hash (and entry (plist-get entry :content-hash-computed))))
         (when (and entry content-hash)
-          (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash))))))
+          (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash)
+          ;; Stamped after the content hash is in place, so a later import
+          ;; comparing against this fingerprint sees the org text exactly
+          ;; as sync left it (see `emacs-anki--org-subtree-fingerprint').
+          (emacs-anki--org-set-fingerprint-at-marker (plist-get entry :marker)))))))
 
 (defun emacs-anki--org-sync-apply-create-results (entries results)
   (let ((fallback-index 0))
@@ -7679,7 +7924,10 @@ STYLE must be one of:
                 (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id)
                 (when content-hash
                   (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
-                                                              content-hash)))
+                                                              content-hash))
+                ;; Stamped after the note id and content hash are in
+                ;; place, for the same reason as the update path above.
+                (emacs-anki--org-set-fingerprint-at-marker (plist-get entry :marker)))
             ;; The heading moved or went away while the sync ran, and its
             ;; marker now sits on another one.  Writing the id there would
             ;; replace that heading's own and cut it off from its note.
@@ -7693,11 +7941,20 @@ now, or a different title, means the marker fell onto another heading.
 
 Title and position alone do not always tell two headings apart: a sibling
 with the exact same title (the deleted heading's own marker then falls
-exactly on it) passes both checks too (m2, reviewer S10).  ENTRY's content
-hash, already computed when it was collected, is compared against a fresh
-one computed the same way at the marker now; reusing it here needs no new
-state and catches a same-titled neighbor, since the two hold different
-fields even when everything else about them reads identical."
+exactly on it) passes both checks too (m2, reviewer S10).  ENTRY's org
+fingerprint, already computed when it was collected, is compared against a
+fresh one computed the same way at the marker now; reusing it here needs
+no new state and catches a same-titled neighbor, since the two hold
+different fields even when everything else about them reads identical.
+
+This compares :org-fingerprint-computed (a raw-text hash), not
+:content-hash-computed (an HTML-exported one): org-html export attaches a
+fresh random id=\"org...\" to a headline or block's anchor on every call,
+so re-deriving :content-hash-computed here reads even an untouched
+subtree as changed whenever its export happens to need one -- a
+`#+begin_example' body, in particular -- and the note's id was then never
+written, so every later sync created it again as a duplicate
+(CRITICAL-3)."
   (let ((marker (plist-get entry :marker)))
     (and (markerp marker)
          (marker-buffer marker)
@@ -7710,10 +7967,8 @@ fields even when everything else about them reads identical."
                     (= (point) (marker-position marker))
                     (equal (org-get-heading t t t t) (plist-get entry :heading))
                     (null (org-entry-get (point) "ANKI_NOTE_ID"))
-                    (equal (ignore-errors
-                             (emacs-anki--org-spec-content-hash
-                              (emacs-anki--org-subtree-note-spec t)))
-                           (plist-get entry :content-hash-computed)))))))))
+                    (equal (ignore-errors (emacs-anki--org-subtree-fingerprint))
+                           (plist-get entry :org-fingerprint-computed)))))))))
 
 (defun emacs-anki--org-sync-run-entries (entries)
   (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
