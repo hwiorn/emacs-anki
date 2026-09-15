@@ -3212,6 +3212,33 @@ onto the next heading, and the created note's id replaced that heading's own
         (should (= 0 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 101")))
         (should (seq-some (lambda (line) (string-search "101" line)) said))))))
 
+(ert-deftest emacs-anki-org-sync-never-writes-a-new-id-onto-a-same-titled-neighbor ()
+  "A created note's id is written only to the heading it was collected
+from, even when a sibling heading has the exact same title (m2, reviewer
+S10).
+
+The user deleted the first of two identically titled headings between
+collecting entries and applying the sync result; its marker fell exactly
+on the second one, which -- title, no ANKI_NOTE_ID -- passed the same
+checks the first one would have.  Comparing content, not just title,
+tells them apart: the two headings hold different fields."
+  (with-temp-buffer
+    (insert "* Question\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ-A\n"
+            "* Question\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ-B\n")
+    (org-mode)
+    (let* ((entries (emacs-anki--org-collect-entries 'file))
+           (created (car entries)))
+      (goto-char (point-min))
+      (org-cut-subtree)
+      (let (said)
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+          (emacs-anki--org-sync-apply-create-results
+           (list created) '(((index . 0) (result . ((noteId . 101)))))))
+        (should (= 0 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 101")))
+        (should (string-search "Q-B" (buffer-string)))
+        (should (seq-some (lambda (line) (string-search "101" line)) said))))))
+
 (ert-deftest emacs-anki-org-set-note-id-at-marker-works-in-a-narrowed-buffer ()
   "Writing a note id to a marker outside the current narrowing lands on
 that marker's own heading, not on the edge of the narrowing (m1)."

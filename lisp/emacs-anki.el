@@ -7689,7 +7689,15 @@ ANKI_NOTE_ID was not written" note-id (plist-get entry :heading))))))))
 (defun emacs-anki--org-sync-entry-still-there-p (entry)
   "Return non-nil when ENTRY's marker is still on the heading it was read from.
 That heading had no note id of its own when it was collected; one that has
-now, or a different title, means the marker fell onto another heading."
+now, or a different title, means the marker fell onto another heading.
+
+Title and position alone do not always tell two headings apart: a sibling
+with the exact same title (the deleted heading's own marker then falls
+exactly on it) passes both checks too (m2, reviewer S10).  ENTRY's content
+hash, already computed when it was collected, is compared against a fresh
+one computed the same way at the marker now; reusing it here needs no new
+state and catches a same-titled neighbor, since the two hold different
+fields even when everything else about them reads identical."
   (let ((marker (plist-get entry :marker)))
     (and (markerp marker)
          (marker-buffer marker)
@@ -7701,7 +7709,11 @@ now, or a different title, means the marker fell onto another heading."
                (and (ignore-errors (org-back-to-heading t) t)
                     (= (point) (marker-position marker))
                     (equal (org-get-heading t t t t) (plist-get entry :heading))
-                    (null (org-entry-get (point) "ANKI_NOTE_ID")))))))))
+                    (null (org-entry-get (point) "ANKI_NOTE_ID"))
+                    (equal (ignore-errors
+                             (emacs-anki--org-spec-content-hash
+                              (emacs-anki--org-subtree-note-spec t)))
+                           (plist-get entry :content-hash-computed)))))))))
 
 (defun emacs-anki--org-sync-run-entries (entries)
   (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
