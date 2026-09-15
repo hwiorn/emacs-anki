@@ -931,6 +931,9 @@ shape schema 11 stores; an existing ancestor keeps its spelling."
       (should (equal (alist-get 'mod leaf) 1000))
       (should (equal (alist-get 'conf leaf) 1))
       (should (equal (alist-get 'dyn leaf) 0))
+      ;; Measured: Anki writes a new deck collapsed in both places.
+      (should (eq (alist-get 'collapsed leaf) t))
+      (should (eq (alist-get 'browserCollapsed leaf) t))
       (should (equal (alist-get 'newToday leaf) '(0 0)))
       (should (eq (alist-get 'reviewLimit leaf) :null))
       (should (= (caar (sqlite-select (emacs-anki-elisp-db-handle db)
@@ -1348,6 +1351,24 @@ reps,lapses,left,odue,odid,flags,data) values (101,200,2,1,11,5,0,0,7,0,0,0,0,0,
     (should (equal (caar (sqlite-select (emacs-anki-elisp-db-handle db)
                                         "select due from cards where nid = 200 and ord = 2"))
                    7))))
+
+(ert-deftest emacs-anki-elisp-note-test-a-filtered-sibling-lends-its-original-position ()
+  "A new sibling sitting in a filtered deck lends `odue', and its home deck.
+
+Its `due' there is the filtered deck's order, not a new-card position, and
+its `did' is the filtered deck, which cannot take a new card."
+  (emacs-anki-elisp-note-test--with db
+    (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
+                    (list (concat
+                           (substring (emacs-anki-elisp-note-test--placement-models nil nil) 0 -2)
+                           ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
+                           "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")))
+    (sqlite-execute (emacs-anki-elisp-db-handle db)
+                    "update cards set did = 5, odid = 3, due = -100000, odue = 33 where id = 100")
+    (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))
+    (should (equal (emacs-anki-elisp-note-test--row
+                    db "select did, due from cards where nid = 200 and ord = 2")
+                   '(3 33)))))
 
 (ert-deftest emacs-anki-elisp-note-test-two-cards-made-in-one-edit-share-a-position ()
   "With no new sibling to borrow from, one position is taken for the whole edit."
