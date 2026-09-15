@@ -251,7 +251,7 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
          (fields (emacs-anki-elisp-notetype--unique
                   (delq nil (mapcar #'emacs-anki-elisp-notetype--fix-field-name raw-fields))))
          (type-raw (downcase
-                    (emacs-anki-elisp-template-trim
+                    (emacs-anki-elisp-notetype--python-trim
                      (format "%s" (or (emacs-anki-elisp-notetype--py-or
                                        (alist-get 'type spec) (alist-get 'modelType spec)
                                        (alist-get 'model_type spec))

@@ -836,6 +836,45 @@ would, not be read as a truthy value that pins the note type to \"cloze\"."
       (should (plist-get answer :created))
       (should (equal (alist-get 'type model) 1)))))
 
+(ert-deftest emacs-anki-elisp-notetype-test-type-trims-python-whitespace ()
+  "MINOR-1 (review round 4). `type-raw' in `--parse-spec' trimmed with
+`emacs-anki-elisp-template-trim' -- Rust's narrower whitespace set --
+instead of the bridge's own Python `.strip()' set, which also treats
+U+001C-U+001F as whitespace; see
+`emacs-anki-elisp-notetype--python-whitespace'.  A spec `type:
+\"cloze\\x1f\"' left `cloze\\x1f' untrimmed, which does not equal `\"cloze\"',
+so a brand-new note type came out kind 0 (basic) instead of 1 (cloze)."
+  (emacs-anki-elisp-notetype-test--with db
+    (let* ((answer (emacs-anki-elisp-notetype-ensure
+                    db `((name . "N-T1") (type . ,(concat "cloze" (string #x1f)))
+                         (fields . ["Text"])
+                         (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                        (afmt . "{{cloze:Text}}"))]))))
+           (model (emacs-anki-elisp-notetype-test--model db "N-T1")))
+      (should (plist-get answer :created))
+      (should (equal (alist-get 'type model) 1)))))
+
+(ert-deftest emacs-anki-elisp-notetype-test-type-trims-python-whitespace-on-update ()
+  "MINOR-1 (review round 4). The untrimmed-U+001F symptom above also shows on
+an update to an already-cloze note type: a spec's `type: \"cloze\\x1f\"'
+computed kind 0 against the stored kind 1, tripping the schema-change
+refusal for a spec that, once trimmed the bridge's own way, asks for no
+kind change (or anything else) at all -- measured directly against the
+bridge's own `note_type_ensure': the second call answers `updated: false',
+not a refusal."
+  (emacs-anki-elisp-notetype-test--with db
+    (emacs-anki-elisp-notetype-ensure
+     db '((name . "N-T2") (type . "cloze") (fields . ["Text"])
+          (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                         (afmt . "{{cloze:Text}}"))])))
+    (let ((answer (emacs-anki-elisp-notetype-ensure
+                   db `((name . "N-T2") (type . ,(concat "cloze" (string #x1f)))
+                        (fields . ["Text"])
+                        (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                                       (afmt . "{{cloze:Text}}"))])))))
+      (should-not (plist-get answer :created))
+      (should-not (plist-get answer :updated)))))
+
 (ert-deftest emacs-anki-elisp-notetype-test-a-field-name-trims-unicode-whitespace ()
   "MINOR-5/N03. `--fix-field-name' trims with
 `emacs-anki-elisp-template-trim', the Unicode-whitespace-aware trim
