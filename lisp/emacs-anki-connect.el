@@ -165,7 +165,29 @@ took.  180 seconds is well above how long even a slow local transfer of
 reasonably take -- at a conservative 256 KiB/s that is 128 seconds --
 while still being a bound rather than none.  A connection open longer
 than this, whether or not it is still making token progress, is closed
-without an answer, the same as one that has gone idle."
+without an answer, the same as one that has gone idle.
+
+Applies only once a connection's headers are complete -- see
+`emacs-anki-connect-max-header-seconds' for the separate, much shorter
+cap on the phase before that."
+  :type 'number
+  :group 'emacs-anki-connect)
+
+(defcustom emacs-anki-connect-max-header-seconds 10
+  "Most seconds one connection may take to finish sending its headers.
+
+Separate from, and far shorter than, `emacs-anki-connect-max-request-seconds':
+that cap (180s by default) is sized for a large body already underway, and
+a connection that never gets that far -- one trickling only header bytes,
+never reaching the blank line that ends them -- used to be bound by it too,
+letting it hold one of `emacs-anki-connect-max-connections' slots for up to
+that long while never carrying a request the endpoint could even begin to
+read (MINOR-2, round 3 review; reviewer's own slowloris.py held 32 such
+connections open, refusing every legitimate request with 503, for the
+entire 180-second window).  10 seconds is generous for a header block --
+comparable to `emacs-anki-connect-idle-seconds' -- while bounding this
+phase far below the body-phase cap.  See
+`emacs-anki-connect--max-seconds-for', which selects between the two."
   :type 'number
   :group 'emacs-anki-connect)
 
@@ -1089,6 +1111,17 @@ reasons, so both call this rather than each cancelling it their own way."
     (when (timerp timer) (cancel-timer timer)))
   (process-put proc 'emacs-anki-connect-timer nil))
 
+(defun emacs-anki-connect--max-seconds-for (proc)
+  "Return the absolute time cap that currently applies to PROC.
+
+While PROC's headers are still incomplete, the far shorter
+`emacs-anki-connect-max-header-seconds' applies rather than
+`emacs-anki-connect-max-request-seconds' -- MINOR-2, round 3 review: see
+that option's docstring for why the two are not the same cap."
+  (if (process-get proc 'emacs-anki-connect-header-end)
+      emacs-anki-connect-max-request-seconds
+    emacs-anki-connect-max-header-seconds))
+
 (defun emacs-anki-connect--reset-idle-timer (proc)
   "Extend PROC's idle window, bounded by the overall request time cap.
 
@@ -1099,14 +1132,15 @@ PROC may go without sending any more (`emacs-anki-connect-idle-seconds')
 time and never move, which closed a connection sending a large body
 slower than that window even while bytes kept arriving (MAJOR-1).
 
-`emacs-anki-connect-max-request-seconds' still bounds the total,
-independent of how often PROC makes token progress: closed at once,
-with no further timer, once that many seconds have passed since accept,
-whether or not this call would otherwise have scheduled one."
+The absolute cap this call re-derives from `emacs-anki-connect--max-
+seconds-for' still bounds the total, independent of how often PROC makes
+token progress: closed at once, with no further timer, once that many
+seconds have passed since accept, whether or not this call would
+otherwise have scheduled one."
   (emacs-anki-connect--cancel-idle-timer proc)
   (let* ((started (or (process-get proc 'emacs-anki-connect-started)
                       (float-time)))
-         (remaining (- emacs-anki-connect-max-request-seconds
+         (remaining (- (emacs-anki-connect--max-seconds-for proc)
                       (- (float-time) started))))
     (if (<= remaining 0)
         (emacs-anki-connect--close proc)

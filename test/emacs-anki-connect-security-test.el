@@ -620,14 +620,19 @@ idle timer here, so the connection survives."
                          (- (float-time) started)))
             (when (process-live-p proc) (delete-process proc))))))))
 
-(ert-deftest emacs-anki-connect-security-test-closes-past-the-absolute-request-time-cap-despite-progress ()
-  "Continuous small progress does not exempt a connection from the absolute cap.
+(ert-deftest emacs-anki-connect-security-test-closes-past-the-absolute-header-time-cap-despite-progress ()
+  "Continuous small progress does not exempt a connection from the absolute
+header-phase cap.
 
-MAJOR-1's fix extends the idle timer on every byte, which by itself
-would let a connection that never quite goes idle stay open forever;
-`emacs-anki-connect-max-request-seconds' bounds the total regardless."
+MAJOR-1's fix extends the idle timer on every byte, which by itself would
+let a connection that never quite goes idle stay open forever; this
+connection never finishes its headers at all, so it is
+`emacs-anki-connect-max-header-seconds' -- not the far longer
+`emacs-anki-connect-max-request-seconds', meant for a body already
+underway -- that must bound it regardless (MINOR-2, round 3 review)."
   (let ((emacs-anki-connect-idle-seconds 5.0)
-        (emacs-anki-connect-max-request-seconds 0.6))
+        (emacs-anki-connect-max-header-seconds 0.6)
+        (emacs-anki-connect-max-request-seconds 30.0))
     (emacs-anki-connect-security-test--with-shim writes
       (let* ((closed nil)
              (proc (make-network-process
@@ -642,7 +647,45 @@ would let a connection that never quite goes idle stay open forever;
               (process-send-string proc "POST / HTTP/1.1\r\n")
               ;; Never idle for as long as `emacs-anki-connect-idle-seconds'
               ;; (5s): one byte every 0.1s, well inside that window, for
-              ;; longer than `emacs-anki-connect-max-request-seconds' (0.6s).
+              ;; longer than `emacs-anki-connect-max-header-seconds' (0.6s)
+              ;; -- and the headers this never finishes, so the far longer
+              ;; `emacs-anki-connect-max-request-seconds' (30s) must not be
+              ;; what ends up bounding it.
+              (while (and (not closed) (< (float-time) deadline))
+                (process-send-string proc "x")
+                (accept-process-output nil 0.1))
+              (should closed)
+              (should (> (- (float-time) started) 0.5))
+              (should (< (- (float-time) started) 3.0)))
+          (when (process-live-p proc) (delete-process proc)))))))
+
+(ert-deftest emacs-anki-connect-security-test-closes-past-the-absolute-body-time-cap-despite-progress ()
+  "Continuous small progress on an already-headered request does not exempt a
+connection from the absolute body-phase cap either.
+
+The header-phase cap above does not apply once headers are complete --
+`emacs-anki-connect-max-request-seconds' still must, the same MAJOR-1
+property this pins for the body phase specifically now that the two caps
+differ (MINOR-2, round 3 review)."
+  (let ((emacs-anki-connect-idle-seconds 5.0)
+        (emacs-anki-connect-max-header-seconds 30.0)
+        (emacs-anki-connect-max-request-seconds 0.6))
+    (emacs-anki-connect-security-test--with-shim writes
+      (let* ((closed nil)
+             (proc (make-network-process
+                    :name "emacs-anki-connect-body-trickle-client"
+                    :host "127.0.0.1" :service port :family 'ipv4
+                    :coding 'binary :noquery t
+                    :sentinel (lambda (_p _e) (setq closed t))))
+             (deadline (+ (float-time) 5.0))
+             (started (float-time)))
+        (unwind-protect
+            (progn
+              ;; Headers complete at once (so the header-phase cap above,
+              ;; 30s, cannot be what closes this), declaring a body far
+              ;; larger than what is ever actually sent.
+              (process-send-string
+               proc "POST / HTTP/1.1\r\nContent-Length: 100000\r\n\r\n")
               (while (and (not closed) (< (float-time) deadline))
                 (process-send-string proc "x")
                 (accept-process-output nil 0.1))
