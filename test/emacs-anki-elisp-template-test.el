@@ -72,5 +72,32 @@
   (should (emacs-anki-elisp-template-problem "{{A}}" "{{Nope}}" '("A") nil))
   (should-not (emacs-anki-elisp-template-problem "{{A}}" "{{Tags}} {{CardID}}" '("A") nil)))
 
+(ert-deftest emacs-anki-elisp-template-test-handle-trimming-is-unicode-aware ()
+  "A handle is trimmed with Rust's `char::is_whitespace', not just ASCII
+space/tab/newline/CR -- `classify_handle' in template.rs calls `str::trim',
+which strips the whole Unicode White_Space set (U+3000, NBSP, U+0085, ...)."
+  (should (equal (emacs-anki-elisp-template-requirements
+                  (concat "{{" (string #x3000) "AB" (string #x3000) "}}") '("AB"))
+                 '("any" (0))))
+  (should (equal (emacs-anki-elisp-template-parse
+                  (concat "{{#" (string #xA0) "A" (string #xA0) "}}x{{/A}}"))
+                 '((conditional "A" ((text . "x")))))))
+
+(ert-deftest emacs-anki-elisp-template-test-a-short-handle-is-never-a-conditional ()
+  "template.rs checks the handle's byte length before its prefix: under 2
+bytes, it is a field reference even when it starts with `#', `/' or `^'."
+  (should (equal (emacs-anki-elisp-template-parse "{{^}}") '((replacement "^" nil))))
+  (should (equal (emacs-anki-elisp-template-parse "{{^A}}x{{/A}}")
+                 '((negated "A" ((text . "x")))))))
+
+(ert-deftest emacs-anki-elisp-template-test-cloze-conditional-key-parses-as-u32 ()
+  "A card conditional's key is `c' plus what Rust's `str::parse::<u32>' takes:
+a leading `+' is fine, more digits than `u32::MAX' holds is not -- then it is
+an ordinary field name, refused when the note type has no such field."
+  (should-not (emacs-anki-elisp-template-problem
+               "{{#c+1}}{{Front}}{{/c+1}}" "{{Front}}" '("Front") nil))
+  (should (emacs-anki-elisp-template-problem
+           "{{#c99999999999}}{{Front}}{{/c99999999999}}" "{{Front}}" '("Front") nil)))
+
 (provide 'emacs-anki-elisp-template-test)
 ;;; emacs-anki-elisp-template-test.el ends here
