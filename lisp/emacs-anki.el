@@ -35,6 +35,7 @@
 (require 'dom)
 
 (declare-function org-back-to-heading "org" (&optional invisible-ok))
+(declare-function org-up-heading-safe "org" ())
 (declare-function org-entry-get "org" (pom property &optional inherit literal-nil))
 (declare-function org-map-entries "org" (func &optional match scope &rest skip))
 (declare-function org-outline-level "org" ())
@@ -5788,9 +5789,10 @@ heading a stale marker lands on."
         ;; this subtree ends; deleting first collapses it onto START, where
         ;; the replacement then lands, and that note's card would overwrite
         ;; this one.  Deleting the old text after the new keeps it at the end.
-        ;; Markers inside the old subtree end up there too, at the next
-        ;; heading, so the caller drops index entries for notes nested in it
-        ;; before replacing (see `emacs-anki--org-import-forget-nested').
+        ;; A note nested in this subtree would lose its own ANKI_NOTE_ID the
+        ;; same way, so the caller refuses to replace a subtree that holds
+        ;; one (see `emacs-anki--org-import-foreign-headings') rather than
+        ;; salvaging its index entry after the fact.
         (let* ((start (point))
                (end (save-excursion (org-end-of-subtree t t) (point)))
                (text-length (length text)))
@@ -5799,44 +5801,23 @@ heading a stale marker lands on."
           (set-marker marker start)
           marker))))))
 
-(defun emacs-anki--org-import-forget-nested (index marker)
-  "Drop from INDEX every note whose heading lies inside the subtree at MARKER.
-
-Replacing that subtree removes those headings with it, and their markers are
-left at the next heading -- a note this import may never have asked about.
-Forgotten, a nested note's card is imported as a new note instead of
-overwriting its neighbour."
-  (with-current-buffer (marker-buffer marker)
-    (save-excursion
-     (save-restriction
-      (widen)
-      (goto-char marker)
-      (org-back-to-heading t)
-      (let ((start (point))
-            (end (save-excursion (org-end-of-subtree t t) (point)))
-            (nested nil))
-        (maphash (lambda (note-id other)
-                   (when (and (markerp other)
-                              (eq (marker-buffer other) (current-buffer))
-                              (> (marker-position other) start)
-                              (< (marker-position other) end))
-                     (push note-id nested)))
-                 index)
-        (dolist (note-id nested)
-          (remhash note-id index)))))))
-
 (defun emacs-anki--org-import-foreign-headings (marker text)
   "Return the headings inside the subtree at MARKER that TEXT would not write.
 
 Replacing a subtree deletes everything under it.  A nested note, or headings
 the user keeps under a note, would go with it -- unrecoverably when they were
-never pushed -- so the caller refuses the replacement when any are found."
+never pushed -- so the caller refuses the replacement when any are found.
+
+A heading that owns its own ANKI_NOTE_ID is always foreign, even when its
+title happens to match a line TEXT writes: TEXT never writes a field
+heading with its own property drawer, so such a match is a nested note
+that plain text comparison alone would wrongly treat as safe to delete."
   (let ((case-fold-search nil)
         (written (let ((lines nil) (start 0))
                    (while (string-match "^\\(\\*+ .*\\)$" text start)
                      (push (string-trim-right (match-string 1 text)) lines)
                      (setq start (match-end 0)))
-                   (cdr (nreverse lines)))))
+                   (nreverse lines))))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
         (save-restriction
@@ -5847,10 +5828,12 @@ never pushed -- so the caller refuses the replacement when any are found."
                 (foreign nil))
             (forward-line 1)
             (while (re-search-forward "^\\*+ " end t)
-              (let ((line (string-trim-right
-                           (buffer-substring-no-properties
-                            (line-beginning-position) (line-end-position)))))
-                (unless (member line written)
+              (let* ((heading-start (line-beginning-position))
+                     (line (string-trim-right
+                            (buffer-substring-no-properties
+                             heading-start (line-end-position)))))
+                (when (or (org-entry-get heading-start "ANKI_NOTE_ID")
+                          (not (member line written)))
                   (push line foreign))))
             (nreverse foreign)))))))
 
@@ -5956,7 +5939,6 @@ never pushed -- so the caller refuses the replacement when any are found."
                           (when foreign
                             (user-error "Note %s holds headings import would delete: %s"
                                         note-id (string-join foreign ", ")))
-                          (emacs-anki--org-import-forget-nested existing-index existing-marker)
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
                           (setq updated (1+ updated)))
                       (with-current-buffer (marker-buffer marker)

@@ -2063,6 +2063,39 @@ failed instead, whichever order its cards arrive in."
       (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
       (should (string-search "OldQ1" (buffer-string))))))
 
+(ert-deftest emacs-anki-org-import-a-nested-note-named-like-a-field-heading-is-never-deleted ()
+  "A nested note is refused even when its own heading text matches a field
+heading the replacement writes (M1, reviewer S8).
+
+Foreign-heading detection compared heading text only: a nested note whose
+own heading happened to read `Back', the same as the field heading Anki's
+Back field is written under, was judged not foreign and deleted with the
+rest of the replaced subtree -- along with its own ANKI_NOTE_ID."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n"
+            "** Front\nOldQ1\n"
+            "** Back\n:PROPERTIES:\n:ANKI_NOTE_ID: 7\n:END:\nNOTE7 BODY\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(10) (point-max))
+    (should (string-search "NOTE7 BODY" (buffer-string)))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 7")))
+    (should (string-search "OldQ1" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-import-refuses-a-nested-note-in-a-narrowed-buffer ()
+  "A note holding a foreign heading is refused even while narrowed to a
+different note (m1, reviewer S11): the foreign-heading scan must widen."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n"
+            "** Front\nx\n** My heading\nKEEP-ME\n"
+            "* Two\n:PROPERTIES:\n:ANKI_NOTE_ID: 2\n:END:\ny\n")
+    (org-mode)
+    (goto-char (point-max))
+    (org-back-to-heading t)
+    (org-narrow-to-subtree)
+    (emacs-anki-test--org-import-run '(10) (point-max))
+    (widen)
+    (should (string-search "KEEP-ME" (buffer-string)))))
+
 (ert-deftest emacs-anki-org-import-a-target-mid-heading-line-does-not-split-the-drawer ()
   "A target mid a heading line inserts after that note, not into its drawer.
 
