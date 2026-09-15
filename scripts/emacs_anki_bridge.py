@@ -332,9 +332,21 @@ class Bridge:
         the first duplicate check needing a checksum (`duplicateScope`
         `"deck"`, or `checkAllModels`) crashed with `AttributeError:
         'NoneType' object has no attribute 'strip_html'`.
+
+        Always "en", not `anki.lang.get_def_lang()`'s own answer: that
+        reads the process locale (`LC_ALL`/`LANG`), and under a
+        non-English one it translated the collection's own default deck
+        name ("Default" -> "デフォルト" under `ja_JP`), its stock note
+        type names (`col.models.by_name("Basic")` then answered `None`),
+        and every error message this bridge raises -- while every RPC and
+        every caller of this endpoint, Yomitan included, is written
+        against the English names and text.  This bridge has never had a
+        way to configure a language of its own, so English is what it
+        must keep answering in regardless of the host process's own
+        locale.
         """
         if _anki_lang is not None and _anki_lang.current_i18n is None:
-            _anki_lang.set_lang(_anki_lang.get_def_lang()[1])
+            _anki_lang.set_lang("en")
 
     def _col_obj(self):
         if self._col is None:
