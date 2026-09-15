@@ -552,6 +552,88 @@ back to the parent so "built but unreachable" could be checked in one place.
   both re-run clean against the fixed code — `sim.js`'s two remaining
   "FAIL" lines are its own explicitly-expected-to-throw cases
   (disallowed-duplicate `addNote`, `sync`), not bugs.
+- ✅ **CONNECT-YOMITAN-1-REMEDIATION-3** Round 3 review (2026-09-15) REQUEST
+  CHANGES, all findings fixed via TDD, one commit per finding, on top of the
+  state above. `docs/specs/2026-09-15-connect-yomitan-design.md` has a full
+  "Round 3 remediation" section; `docs/requirements/2026-09-15-connect-
+  yomitan.allium` has a matching addendum.
+  MAJOR-A `d871f3a`: `emacs-anki--rpc` pumps Emacs's own process I/O while
+  waiting on the bridge, and that pump runs every accepted connection's
+  filter — a second connection's request completing mid-wait used to be
+  answered right then too, interleaved with the first: two identical
+  `addNote`/`addNotes` calls each ran `notes_can_add` before either's
+  `note_create` had landed, so both saw no duplicate and both wrote one.
+  Reviewer's `probe_r6.py`: 6 concurrent `addNote`s → 6 notes, 4 concurrent
+  `addNotes` → 4. Serialized behind `emacs-anki-connect--serving`; a
+  completed request that arrives mid-answer queues
+  (`emacs-anki-connect--queue`, drained by
+  `emacs-anki-connect--drain-queue`) instead of dispatching, capped by new
+  `emacs-anki-connect-max-queued-requests` (64, 503 past it). Confirmed
+  against `probe_r6.py`: both races now create exactly one note each.
+  MAJOR-B `acf32f8`: `emacs-anki-connect-multi-max-actions` bounds one
+  `multi`'s own `actions` length, and each nested `multi` inside it checks
+  the same cap independently — `multi` naming 1000 actions, each itself a
+  `multi` naming 1000, ran a million actions while neither check saw more
+  than 1000. Reviewer's `probe_r6.py`: 300x300 nested `deckNames` took
+  46.7s. A `multi` naming another `multi` among its own actions is now
+  refused outright (Yomitan's own `_invokeMulti` never nests); confirmed
+  against the same probe, now 0.12s. Bundled with MINOR-6's `multi` part:
+  `actions` as a JSON object (also `listp`/not `stringp`, so it passed the
+  old check) used to leak Lisp's own `wrong-type-argument` text; now only a
+  vector or absent is accepted, and every element must itself be an object.
+  MINOR-1 `205fb0e`: a chunk arriving after the absolute cap had already
+  elapsed closed its connection synchronously inside the filter (forgetting
+  its buffer), but `--filter` still called `--maybe-answer` afterward,
+  which recreated a buffer for the now-dead process — leaked forever.
+  Reproduces reviewer's `leak.el`. Fixed with a `process-live-p` check
+  between the two calls.
+  MINOR-2 `efcfda5`: the header-incomplete phase shared
+  `emacs-anki-connect-max-request-seconds` (180s, sized for a body already
+  underway); reviewer's `slowloris.py` held 32 header-only connections open
+  for the whole 180s, refusing legitimate requests with 503 throughout. New
+  `emacs-anki-connect-max-header-seconds` (10s) bounds that phase
+  specifically.
+  MINOR-3 `7b9bc9b`: the header-incomplete phase also shared
+  `emacs-anki-connect-max-request-bytes` (32 MiB); reviewer's `slowloris.py`
+  and `memrecv.py` measured memory climbing with several such connections
+  open. New `emacs-anki-connect-max-header-bytes` (64 KiB) bounds it,
+  refused with 431 rather than 413. Confirmed: 8 connections attempting 31
+  MiB of pending headers each now refused within a few KiB, RSS flat.
+  MINOR-4 `66b8d07`: the bridge's dispatch loop answered `str(exc) or
+  exc.__class__.__name__` — the class name only when the message was
+  empty, so different exception types with the same message answered
+  identically; mutation testing found this survives the whole suite. New
+  `_error_text(exc)` prefixes the class name whenever there is a message
+  (checked against every existing substring-matching caller first). The
+  same round noted the bridge's stderr (where the full traceback still
+  goes, by design) has no `:stderr` pipe of its own in `emacs-anki.el`'s
+  `make-process` call, out of scope here (owned by concurrent work);
+  confirmed on inspection and against a live bridge that this is cosmetic
+  only — `emacs-anki--process-filter` already catches each non-JSON line
+  per-line, so a traceback interleaved into the buffer does not corrupt
+  the protocol or any adjacent reply. Documented in the design doc rather
+  than fixed.
+  MINOR-5 `de0ea0a`: four more round-3 mutation-testing survivors, all
+  pure test-coverage gaps (behavior already correct) — the idle timer
+  closing synchronously past the cap, the `(min idle-seconds remaining)`
+  delay clamp, `--find-header-end` resuming from its cached position
+  rather than rescanning, and `--normalize-note-fields` dropping an
+  unmatched field name. Each new test verified against its mutation by
+  hand (applied, confirmed FAILED, reverted, confirmed PASSED).
+  MINOR-6 (remaining part) `8c4c3cb`: `addNotes`'s `notes` param had no
+  type check at all (unlike `cardsInfo`/`multi`) — a string value
+  iterated as character codes; now refused outright. Corrected
+  `--note-payload`'s stale docstring, which still credited
+  `notes_create_batch`'s `continueOnError` rather than `--add-notes`'s own
+  per-note `condition-case` (moved off `notes_create_batch` entirely by
+  round 2's MAJOR-2).
+  Verification: full connect ERT (95/95, connect-test.el +
+  connect-security-test.el) after every commit; full bridge unittest suite
+  126/126 under both `en_US.UTF-8` and `ja_JP.UTF-8`; byte-compile clean,
+  warnings as errors; reviewer's `probe_r6.py` (race, fanout) and
+  `probe.py multi` re-run against a real bridge subprocess through this
+  worktree's own `refs/anki-linux`, all clean; `memrecv_header_only`-style
+  reproduction of MINOR-3 confirmed RSS-flat refusal.
 - ✅ **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
   word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
   (every mask zero-size), merge ignores distance, overlaps dropped instead of

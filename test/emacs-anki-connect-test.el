@@ -726,6 +726,22 @@ with an empty list."
           (should (equal (alist-get 'result reply) []))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-add-notes-rejects-a-non-array-notes-param ()
+  "`addNotes' with a string `notes' is refused outright, not iterated as
+character codes.
+
+MINOR-6, round 3 review: unlike `cardsInfo's `cards' and `multi's
+`actions', `addNotes's `notes' had no type check at all before
+`(append (alist-get \\='notes params) nil)' -- the identical
+string-iterates-as-character-codes bug class those two were already
+guarded against."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc) (lambda (&rest _) (should nil))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"addNotes\",\"version\":6,\"params\":{\"notes\":\"ab\"}}")))
+        (should (equal (alist-get 'error reply) "addNotes needs an array of notes"))))))
+
 (ert-deftest emacs-anki-connect-test-can-add-notes-with-error-detail-passes-error-through ()
   "`canAddNotesWithErrorDetail' keeps the error string, unlike `canAddNotes'."
   (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
@@ -1115,6 +1131,131 @@ in `scripts/emacs_anki_bridge.py', unchanged here on purpose."
         (should (equal (alist-get 'result reply) 6))
         (should (eq (alist-get 'error reply) :null))))))
 
+;;; Round 3 mutation-testing survivors (MINOR-5)
+
+(ert-deftest emacs-anki-connect-test-reset-idle-timer-closes-synchronously-past-the-cap ()
+  "Once the absolute cap has already elapsed, `emacs-anki-connect--reset-
+idle-timer' closes PROC synchronously, inside the call itself, rather than
+merely scheduling a same-moment timer to do so later.
+
+Round 3 review, mutation testing: replacing the `(if (<= remaining 0)
+(emacs-anki-connect--close proc) ...)' branch with `(if nil ...)' survived
+every existing test, because nothing had pinned that this closes PROC
+*before this function returns* rather than via whatever the `else' branch
+would schedule instead (a `run-at-time' for a non-positive delay is not
+observably the same thing within a single call)."
+  (emacs-anki-connect-test--with-shim
+    (let ((client (make-network-process
+                   :name "emacs-anki-connect-test-sync-cap-client"
+                   :host "127.0.0.1" :service port :family 'ipv4
+                   :coding 'binary :noquery t)))
+      (unwind-protect
+          (progn
+            (process-send-string client "POST / HTTP/1.1\r\n")
+            (let ((deadline (+ (float-time) 3.0)))
+              (while (and (null emacs-anki-connect--connections)
+                          (< (float-time) deadline))
+                (accept-process-output nil 0.05)))
+            (let ((srv (car emacs-anki-connect--connections)))
+              (should srv)
+              (process-put srv 'emacs-anki-connect-started (- (float-time) 100000))
+              (emacs-anki-connect--reset-idle-timer srv)
+              (should-not (process-live-p srv))))
+        (when (process-live-p client) (delete-process client))))))
+
+(ert-deftest emacs-anki-connect-test-idle-timer-delay-is-clamped-by-the-remaining-cap ()
+  "The idle timer's own delay is bounded by how much of the absolute cap is
+left, not by the (far longer) idle window alone.
+
+Round 3 review, mutation testing: removing the `(min emacs-anki-connect-
+idle-seconds remaining)' clamp -- scheduling `emacs-anki-connect-idle-
+seconds' unconditionally instead -- survived every existing test, because
+none of them left a connection quiet (no further bytes ever arriving)
+with the cap's remaining time smaller than the idle window: a connection
+that keeps sending recomputes `remaining' fresh on every byte regardless
+of this clamp, so only a connection that goes quiet right after registers
+the difference."
+  (let ((emacs-anki-connect-idle-seconds 3.0)
+        (emacs-anki-connect-max-header-seconds 0.4))
+    (emacs-anki-connect-test--with-shim
+      (let ((client (make-network-process
+                     :name "emacs-anki-connect-test-clamp-client"
+                     :host "127.0.0.1" :service port :family 'ipv4
+                     :coding 'binary :noquery t))
+            (started (float-time)))
+        (unwind-protect
+            (progn
+              ;; One byte, then silence: the only timer left governing this
+              ;; connection's eventual close is the one scheduled right
+              ;; here, at accept -- nothing further ever resets it.
+              (process-send-string client "P")
+              ;; Wait for the connection to actually register first: an
+              ;; immediately-empty `emacs-anki-connect--connections' below
+              ;; would otherwise pass vacuously, having never observed a
+              ;; live connection at all, rather than having watched one
+              ;; close.
+              (let ((deadline (+ (float-time) 2.0)))
+                (while (and (null emacs-anki-connect--connections)
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should emacs-anki-connect--connections)
+              (let ((deadline (+ (float-time) 1.5)))
+                (while (and emacs-anki-connect--connections
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should-not emacs-anki-connect--connections)
+              ;; Well under the 3.0s idle window, close to the 0.4s cap.
+              (should (< (- (float-time) started) 1.2)))
+          (when (process-live-p client) (delete-process client)))))))
+
+(ert-deftest emacs-anki-connect-test-find-header-end-resumes-from-the-cached-position ()
+  "`emacs-anki-connect--find-header-end' resumes searching from where an
+earlier call left off, rather than rescanning the whole buffer every time.
+
+Round 3 review, mutation testing: replacing the resume position
+(`(- (or (process-get proc \\='emacs-anki-connect-search-from) (point-min))
+3)') with a plain `(point-min)' answers the identical eventual result for
+every existing test -- both find the same terminator, just after doing
+different amounts of work -- so nothing there catches it. Pinned directly
+here instead of by timing: a terminator placed *before* the cached resume
+point is not found, because a genuinely resumed scan starts past it; a
+mutant that always rescanned from the buffer's start would find it
+anyway."
+  (let ((buffer (generate-new-buffer " *emacs-anki-connect-test-header-buf*"))
+        (proc (start-process "emacs-anki-connect-test-dummy" nil "true")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (set-buffer-multibyte nil)
+            (insert "\r\n\r\n" (make-string 40 ?x)))
+          ;; As if an earlier call had already scanned all the way to the
+          ;; end of the buffer and found nothing there yet (the terminator
+          ;; had not arrived when that call ran).
+          (process-put proc 'emacs-anki-connect-search-from
+                       (with-current-buffer buffer (point-max)))
+          (should-not (emacs-anki-connect--find-header-end proc buffer)))
+      (when (process-live-p proc) (delete-process proc))
+      (kill-buffer buffer))))
+
+(ert-deftest emacs-anki-connect-test-normalize-note-fields-drops-unmatched-field-names ()
+  "A field name with no case-insensitive match on the note type's real field
+names is dropped entirely, not kept under its own original spelling.
+
+Round 3 review, mutation testing: replacing `(when match (cons match (cdr
+field)))' with `(cons (or match (car field)) (cdr field))' -- keeping an
+unmatched field instead of dropping it -- survived every existing test,
+because none of them asserted on the *absence* of an unmatched name from
+the result, only on a matched one's presence. Mirrors AnkiConnect's own
+`createNote' field loop, which does the identical silent drop."
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             (lambda (api &rest _)
+               (should (equal api "note_type_fields"))
+               ["Front" "Back"])))
+    (let ((result (emacs-anki-connect--normalize-note-fields
+                   "Basic" '(("Front" . "f") ("Nonexistent" . "n")))))
+      (should (equal result '(("Front" . "f"))))
+      (should-not (assoc "Nonexistent" result)))))
+
 ;;; answers-once-under-reentrant-input
 
 (defconst emacs-anki-connect-test--add-note-document
@@ -1184,6 +1325,140 @@ one does, or this reentrancy never has a chance to happen."
                   (accept-process-output proc 0.05))
                 (should (= calls 1)))
             (delete-process proc)))))))
+
+(ert-deftest emacs-anki-connect-test-two-connections-racing-addnote-create-only-one-note ()
+  "Two real sockets racing an identical `addNote' create at most one note.
+
+MAJOR-A, round 3 review: `emacs-anki--rpc' waits on the bridge by pumping
+Emacs's process I/O (`accept-process-output'), and that pump runs every
+process's filter, including a second connection's -- so a second,
+identical `addNote' completing its own HTTP request while the first is
+still inside its own `notes_can_add' wait used to be answered right then,
+racing the first: both duplicate checks ran before either's `note_create'
+had landed, both saw no duplicate yet, and both created a note. Fixed by
+serializing every connection's action behind a single busy flag in
+`emacs-anki-connect--enqueue-or-serve': a completed request that arrives
+while another is still being answered is queued instead of dispatched, so
+the second connection's `notes_can_add' now runs only after the first
+connection's `note_create' has already happened, and answers a real
+refusal.
+
+The fake `notes_can_add' below decides `canAdd' from the collection state
+at the moment it is *called* (mirroring a real backend evaluating the
+check synchronously against whatever has been written so far) and only
+then pumps I/O to simulate the wait for the bridge's reply -- which is
+exactly the window the race used to open."
+  (let ((created nil) (creates 0) (checks 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional _args &rest _)
+                 (cond
+                  ((equal api "notes_can_add")
+                   (setq checks (1+ checks))
+                   (let ((can (not created))
+                         (deadline (+ (float-time) 0.2)))
+                     (while (< (float-time) deadline)
+                       (accept-process-output nil 0.02))
+                     (list (if can '((canAdd . t) (error . nil))
+                             '((canAdd . nil) (error . "cannot create note: duplicate"))))))
+                  ((equal api "note_type_fields") ["Front" "Back"])
+                  (t
+                   (when (equal api "note_create")
+                     (setq creates (1+ creates) created t))
+                   '((noteId . 1) (deckId . 1)))))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((body (encode-coding-string
+                     emacs-anki-connect-test--add-note-document 'utf-8 t))
+               (head (concat "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                            (format "Content-Length: %d\r\n" (length body))
+                            "\r\n"))
+               (reply-a "") (reply-b "")
+               (proc-a (make-network-process
+                        :name "emacs-anki-connect-test-race-client-a"
+                        :host "127.0.0.1" :service port :family 'ipv4
+                        :coding 'binary :noquery t
+                        :filter (lambda (_p chunk) (setq reply-a (concat reply-a chunk)))))
+               (proc-b (make-network-process
+                        :name "emacs-anki-connect-test-race-client-b"
+                        :host "127.0.0.1" :service port :family 'ipv4
+                        :coding 'binary :noquery t
+                        :filter (lambda (_p chunk) (setq reply-b (concat reply-b chunk)))))
+               (deadline (+ (float-time) 5.0)))
+          (unwind-protect
+              (progn
+                (process-send-string proc-a (concat head body))
+                (process-send-string proc-b (concat head body))
+                (while (and (< (float-time) deadline)
+                            (or (not (string-match "\r\n\r\n" reply-a))
+                                (not (string-match "\r\n\r\n" reply-b))))
+                  (accept-process-output nil 0.05))
+                (should (string-match "\r\n\r\n" reply-a))
+                (should (string-match "\r\n\r\n" reply-b))
+                (should (= checks 2))
+                (should (= creates 1)))
+            (when (process-live-p proc-a) (delete-process proc-a))
+            (when (process-live-p proc-b) (delete-process proc-b))))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-a-nested-multi-action ()
+  "A `multi' whose own `actions' contains another `multi' is refused outright.
+
+MAJOR-B, round 3 review: `emacs-anki-connect-multi-max-actions' bounds
+only one `multi' request's own `actions' length, and each nested `multi'
+inside it checks its own `actions' against the same cap independently --
+so `multi' naming 1000 actions, each itself a `multi' naming 1000 actions,
+ran a million actions total while neither check ever saw more than 1000.
+Refused outright instead of threading a shared total-action budget through
+recursive `emacs-anki-connect--answer' calls: Yomitan's own `_invokeMulti'
+never nests one `multi' inside another, so no real caller is affected."
+  (let ((rpc-calls 0))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (setq rpc-calls (1+ rpc-calls)) [])))
+      (emacs-anki-connect-test--with-shim
+        (let* ((doc (json-serialize
+                    `((action . "multi") (version . 6)
+                      (params
+                       . ((actions
+                           . [((action . "multi")
+                               (params . ((actions . [((action . "deckNames"))]))))]))))))
+               (reply (emacs-anki-connect-test--post port doc)))
+          (should (stringp (alist-get 'error reply)))
+          (should (string-search "nest" (downcase (alist-get 'error reply))))
+          (should (= rpc-calls 0)))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-an-object-for-actions ()
+  "A JSON object for `actions' is refused in this function's own words.
+
+MINOR-6, round 3 review: `actions' being an alist (what a JSON object
+decodes to) is also `listp' and not `stringp', so the old check --
+`(and (listp actions) (not (stringp actions)))' -- accepted it as if it
+were an array.  Mapping `emacs-anki-connect--answer' over an alist's cons
+cells then raised Lisp's own `wrong-type-argument' text rather than this
+function's `user-error' wording.  A real JSON array always decodes to a
+vector (`emacs-anki-connect--answer-body's `:array-type \\='array'), so
+only a vector, or the key being absent, is accepted now."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc) (lambda (&rest _) (should nil))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"multi\",\"version\":6,\"params\":{\"actions\":{\"action\":\"version\"}}}")))
+        (should (equal (alist-get 'error reply) "multi needs an array of actions"))))))
+
+(ert-deftest emacs-anki-connect-test-multi-rejects-a-non-object-action-element ()
+  "An `actions' element that is not itself an object is refused by name.
+
+MINOR-6, round 3 review: a number, string, or other non-object element
+used to reach `emacs-anki-connect--answer' directly, which called
+`alist-get' on it and raised Lisp's own `wrong-type-argument' wording
+rather than a message naming what was actually wrong with the request."
+  (cl-letf (((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) t))
+            ((symbol-function 'emacs-anki--rpc) (lambda (&rest _) (should nil))))
+    (emacs-anki-connect-test--with-shim
+      (let ((reply (emacs-anki-connect-test--post
+                    port "{\"action\":\"multi\",\"version\":6,\"params\":{\"actions\":[1,\"x\"]}}")))
+        (should (equal (alist-get 'error reply) "multi needs an array of action objects"))))))
 
 (ert-deftest emacs-anki-connect-test-an-interrupted-answer-closes-its-connection ()
   "A non-local exit while answering -- `C-g' during the backend call -- closes
@@ -1338,6 +1613,61 @@ building would."
           ;; actually put it.  A listener on 0.0.0.0 fails here.
           (should (equal (car (emacs-anki-connect-address)) "127.0.0.1")))
       (emacs-anki-connect-stop))))
+
+;;; A stale absolute cap closed mid-filter must not leak a buffer
+
+(defun emacs-anki-connect-test--request-buffer-count ()
+  "Return how many of the endpoint's own request accumulator buffers exist."
+  (length (seq-filter
+           (lambda (b) (string-prefix-p " *emacs-anki-connect-request*" (buffer-name b)))
+           (buffer-list))))
+
+(ert-deftest emacs-anki-connect-test-stale-cap-close-inside-the-filter-does-not-leak-a-buffer ()
+  "A chunk that closes its own connection, from inside the filter, for having
+already passed the absolute request-time cap must not have
+`emacs-anki-connect--maybe-answer' go on to recreate a buffer for it
+afterward (MINOR-1, round 3 review).
+
+`emacs-anki-connect--filter' calls `emacs-anki-connect--reset-idle-timer'
+on every chunk before calling `emacs-anki-connect--maybe-answer'; when the
+absolute cap has already elapsed by the time a chunk arrives,
+`emacs-anki-connect--reset-idle-timer' closes the connection -- forgetting
+its buffer -- synchronously, inside that same call.  Without a
+`process-live-p' check afterward, `--filter' still went on to call
+`--maybe-answer', which asked `emacs-anki-connect--buffer' for a buffer,
+found none (the just-forgotten one), and created a fresh one for a process
+that is already dead -- nothing ever kills it again."
+  (emacs-anki-connect-test--with-shim
+    (let ((before (emacs-anki-connect-test--request-buffer-count))
+          (client (make-network-process
+                   :name "emacs-anki-connect-test-stale-cap-client"
+                   :host "127.0.0.1" :service port :family 'ipv4
+                   :coding 'binary :noquery t)))
+      (unwind-protect
+          (progn
+            ;; Declares a body but sends only part of the headers plus one
+            ;; extra byte, so the headers finish parsing (registering this
+            ;; as an accepted connection) while the request itself stays
+            ;; incomplete -- leak.el's own reproduction shape.
+            (process-send-string
+             client "POST / HTTP/1.1\r\nContent-Length: 50\r\n\r\n{")
+            (let ((deadline (+ (float-time) 3.0)))
+              (while (and (null emacs-anki-connect--connections)
+                          (< (float-time) deadline))
+                (accept-process-output nil 0.05)))
+            (let ((srv (car emacs-anki-connect--connections)))
+              (should srv)
+              ;; As if the absolute cap had already elapsed long before this
+              ;; next chunk arrived, but the previously scheduled timer had
+              ;; not yet fired.
+              (process-put srv 'emacs-anki-connect-started (- (float-time) 100000))
+              (process-send-string client "x")
+              (let ((deadline (+ (float-time) 3.0)))
+                (while (and emacs-anki-connect--connections (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should-not (process-live-p srv)))
+            (should (= (emacs-anki-connect-test--request-buffer-count) before)))
+        (when (process-live-p client) (delete-process client))))))
 
 ;;; Cleaning up after itself
 

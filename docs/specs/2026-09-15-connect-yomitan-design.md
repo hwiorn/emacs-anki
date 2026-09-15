@@ -339,3 +339,157 @@ Three more end-to-end scenarios were added through the same real
 bridge subprocess: `version:2` (bare reply, what Yomitan actually
 sends), `multi`, and the deck-scoped duplicate check described under
 MAJOR-3 above.
+
+## Round 3 remediation (review 2026-09-15, third pass)
+
+**MAJOR-A, cross-connection duplicate creation.** `emacs-anki--rpc`
+waits on the bridge by pumping Emacs's own process I/O
+(`accept-process-output`), and that pump runs every accepted
+connection's filter, not only the one it was called for. A second
+connection's request completing while the first was still being
+answered used to be answered right then too, interleaved with the
+first: two identical `addNote` calls (or `addNotes` batches of one
+identical note) each ran their own `notes_can_add` check before either
+connection's `note_create` had landed, so both saw no duplicate yet and
+both wrote one. Reviewer's `probe_r6.py` reproduced it directly: 6
+concurrent `addNote`s created 6 notes, 4 concurrent `addNotes` batches
+created 4. Fixed by serializing every connection's action behind a
+single `emacs-anki-connect--serving` flag: a request that finishes
+arriving while another is being answered is queued
+(`emacs-anki-connect--queue`) instead of dispatched, and
+`emacs-anki-connect--drain-queue` serves the queue in arrival order,
+clearing the flag again even on a non-local exit. A new
+`emacs-anki-connect-max-queued-requests` (64) bounds the queue,
+refusing with 503 past it. Confirmed against the reviewer's own
+`probe_r6.py`: the 6-way and 4-way races each now create exactly one
+note.
+
+**MAJOR-B, nested `multi` bypasses the action-count cap.**
+`emacs-anki-connect-multi-max-actions` bounds only one `multi`
+request's own `actions` length, and each nested `multi` inside it
+checks its own `actions` against the identical cap independently, so
+`multi` naming 1000 actions, each itself a `multi` naming 1000
+actions, ran a million actions total while neither single check ever
+saw more than 1000. Reviewer's `probe_r6.py` measured a 300x300 nested
+`deckNames` at 46.7 seconds. AnkiConnect's own `multi` does not bound
+action count at all, so nesting is not something upstream defends
+against either; the fix taken here is to refuse a `multi` outright
+when any of its own actions is itself `multi`, rather than threading a
+shared total-action budget through the recursive
+`emacs-anki-connect--answer` call. Yomitan's own `_invokeMulti`
+(`ext/js/comm/anki-connect.js`, the only real caller of `multi` this
+endpoint answers to) never nests one `multi` inside another, so no real
+caller is affected. Confirmed against the reviewer's probe: the
+300x300 case now answers a refusal in 0.12 seconds.
+
+**MINOR-1, a stale-cap close inside the filter leaks a buffer.**
+`emacs-anki-connect--reset-idle-timer` can close a connection
+synchronously -- forgetting its buffer -- when a chunk arrives after
+the absolute request-time cap has already elapsed but the previously
+scheduled timer had not yet fired.
+`emacs-anki-connect--filter` called `emacs-anki-connect--maybe-answer`
+unconditionally afterward, which asked `emacs-anki-connect--buffer` for
+one, found none, and created a fresh buffer for a process that is
+already dead; nothing ever kills that buffer again. Fixed with a
+`process-live-p` check between the two calls. Reproduces the
+reviewer's own `leak.el`.
+
+**MINOR-2, the header phase shares the body phase's absolute time
+cap.** `emacs-anki-connect-max-request-seconds` (180s) is sized for a
+large body already underway; a connection that never gets that far --
+one trickling only header bytes, never reaching the blank line that
+ends them -- was bound by it too, holding one of
+`emacs-anki-connect-max-connections` slots for up to that long.
+Reviewer's `slowloris.py` held 32 such connections open for the entire
+180-second window, refusing every legitimate request with 503 the
+whole time. New `emacs-anki-connect-max-header-seconds` (10s) now
+bounds the header-receiving phase specifically.
+
+**MINOR-3, the header phase shares the body phase's byte limit.**
+`emacs-anki-connect-max-request-bytes` (32 MiB, sized for
+`storeMediaFile`'s base64 payloads) also bounded the header-incomplete
+phase, letting a connection sending nothing but header-shaped bytes
+hold tens of MiB before being refused. Reviewer's `slowloris.py` and
+`memrecv.py` measured the editor's memory climbing with several such
+connections open at once. New `emacs-anki-connect-max-header-bytes`
+(64 KiB) now bounds the header-incomplete phase, refused with 431
+"Request Header Fields Too Large" (RFC 6585) rather than 413, which is
+for a body too large, not headers that never became one. Confirmed
+against the reviewer's `memrecv.py`-style reproduction: 8 connections
+each attempting 31 MiB of pending header bytes are now refused within
+a few KiB, RSS staying flat throughout.
+
+**MINOR-4, an answered error drops its exception class.** `main()`'s
+dispatch loop answered `str(exc) or exc.__class__.__name__` -- the
+class name only when the message itself was empty, so a `ValueError`
+and a `RuntimeError` carrying the same text answered identically. New
+`_error_text(exc)` in `scripts/emacs_anki_bridge.py` prefixes the class
+name whenever there is a message to prefix it to
+(`"ValueError: Unknown fields for note type: ..."`), and answers the
+class name alone only when there is not. Checked against every
+existing substring-matching caller before changing this
+(`emacs-anki-connect--card-not-found-error-p`'s `(string-search "No
+such card" ...)`, and this suite's own assertions): all still match,
+since the class name is a prefix, not a replacement.
+
+Separately, the same review round noted that the bridge's stderr
+(where `traceback.print_exc` still writes the full traceback, by
+design -- see round 2's MINOR-4) is not given its own pipe:
+`emacs-anki-start`'s `make-process` call in `lisp/emacs-anki.el` has no
+`:stderr` argument, so Emacs merges the subprocess's stderr into the
+same stream as its stdout, landing traceback lines in
+`emacs-anki--proc-buffer` alongside the JSON-lines protocol. This is
+real, but `lisp/emacs-anki.el` was out of scope for this remediation
+(owned by concurrent work) and, on inspection, does not need to
+change for correctness: `emacs-anki--process-filter` already splits
+the buffer strictly by line and wraps each line's `json-parse-string`
+in its own `condition-case`
+(`emacs-anki--consume-line`), so every non-JSON traceback line is
+individually caught and logged as `"[emacs-anki ignored non-JSON
+line]"` rather than corrupting the stream or any subsequent reply.
+Confirmed directly: triggering a real backend error (an unknown note
+type) through a live bridge subprocess produces exactly that -- seven
+`"[emacs-anki ignored non-JSON line]"` entries for the traceback's
+seven lines, interleaved with nothing else -- and a second, unrelated
+RPC sent immediately afterward on the same connection still answers
+correctly. The gap is cosmetic (noisier debug-buffer contents while an
+error is in flight), not functional; fixing it properly would mean
+adding a `:stderr` buffer to that `make-process` call, deferred to
+whichever change next touches `emacs-anki-start`.
+
+**MINOR-5, round 3 mutation-testing survivors.** Four mutations from
+the reviewer's own script survived the whole suite even after the
+above fixes, because the underlying behaviour was already correct --
+only test coverage was missing: the idle timer closing synchronously
+once the absolute cap has already elapsed (rather than merely
+scheduling a same-moment timer), the `(min
+emacs-anki-connect-idle-seconds remaining)` clamp on that timer's own
+delay, `emacs-anki-connect--find-header-end` resuming from its cached
+search position rather than rescanning from the buffer's start, and
+`emacs-anki-connect--normalize-note-fields` dropping an unmatched field
+name rather than keeping it under its own spelling. All four now have
+tests that kill the corresponding mutation (verified directly: each
+mutation applied by hand, the new test failing, then reverted). Two
+further round-3 survivors -- the bridge losing its stderr traceback
+entirely, and an empty-message exception losing its class name --
+are covered by MINOR-4's own new tests above.
+
+**MINOR-6, three related gaps.** (1) `multi`'s `actions` being a JSON
+object (an alist once decoded) was also `listp` and not `stringp`, so
+it passed the old array check meant to catch only a string; mapping
+`emacs-anki-connect--answer` over its cons cells then raised Lisp's own
+`wrong-type-argument` text instead of this function's own wording.
+Only a vector (what a real JSON array always decodes to) or an absent
+key is accepted now, and every element of `actions` must itself be an
+object, refused by name otherwise. (2) `addNotes`'s `notes` param had
+no type check at all, unlike `cardsInfo`'s `cards` and `multi`'s
+`actions` -- a string value (`"notes":"ab"`) was iterated by `append`
+as its own character codes, the identical bug class those two were
+already guarded against; `emacs-anki-connect--add-notes` now refuses a
+non-array, non-absent `notes` outright. (3)
+`emacs-anki-connect--note-payload`'s docstring still described
+`notes_create_batch`'s `continueOnError` as the guard against a
+backend error on write -- stale since round two's MAJOR-2 moved
+`addNotes` off `notes_create_batch` entirely; corrected to describe
+`emacs-anki-connect--add-notes`'s own per-note `condition-case`, which
+is the actual guard today.
