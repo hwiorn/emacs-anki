@@ -170,19 +170,27 @@ not a palace."
       (nreverse children))))
 
 (defun emacs-anki-palace--org-check-distinct-names (palace-name children)
-  "Signal when two of CHILDREN of the palace PALACE-NAME share a title."
+  "Signal when a child of the palace PALACE-NAME is untitled or shares a title.
+The palace buffer names loci in every message, so an untitled locus or two
+of one name would leave the user unable to tell which place is meant."
   (let ((seen (make-hash-table :test 'equal)))
     (dolist (child children)
+      (when (string-empty-p (car child))
+        (user-error "Palace %S has a locus with no title; name the place"
+                    palace-name))
       (when (gethash (car child) seen)
         (user-error "Palace %S has two loci called %S" palace-name (car child)))
       (puthash (car child) t seen))))
 
-(defun emacs-anki-palace--org-subtree-fields ()
+(defun emacs-anki-palace--org-subtree-fields (&optional allow-palace)
   "Return plist (:fields ALIST) for the locus heading at point.
+With ALLOW-PALACE, a palace heading that has loci returns nil rather than
+being refused, so walking a whole buffer passes over it.
 An empty body sends no Concept and a missing ANKI_SYMBOL sends no Symbol:
 `emacs-anki-palace-bind-at-point' writes both to the collection, not to the
-file, and a push must not erase what was bound there."
-  (save-excursion
+file, and a sync must not erase what was bound there."
+  (catch 'emacs-anki-palace--not-a-locus
+   (save-excursion
     (org-back-to-heading t)
     (let ((locus-name (emacs-anki-palace--org-title))
           (locus-start (point))
@@ -190,11 +198,15 @@ file, and a push must not erase what was bound there."
           (symbol (string-trim (or (org-entry-get (point) "ANKI_SYMBOL") "")))
           (grandchildren (emacs-anki-palace--org-children)))
       (when (emacs-anki-palace--org-palace-heading-p)
-        (if grandchildren
-            (user-error "%S is the palace, not a locus; push the buffer to create its loci"
-                        locus-name)
+        (cond
+         ((and grandchildren allow-palace)
+          (throw 'emacs-anki-palace--not-a-locus nil))
+         (grandchildren
+          (user-error "%S is the palace, not a locus; run `emacs-anki-org-sync-buffer' to create its loci"
+                      locus-name))
+         (t
           (user-error "Palace %S has no loci; add one child heading per place"
-                      locus-name)))
+                      locus-name))))
       (unless (and (org-up-heading-safe)
                    (emacs-anki-palace--org-palace-heading-p))
         (user-error "%S is not a locus: its parent heading is not a palace"
@@ -204,6 +216,9 @@ file, and a push must not erase what was bound there."
              (children (emacs-anki-palace--org-children))
              (index (1+ (cl-position locus-start children
                                      :key #'cdr :test #'=))))
+        (when (string-empty-p palace-name)
+          (user-error "The palace holding %S has no title; name the palace"
+                      locus-name))
         (when (string-match-p "\"" palace-name)
           ;; %s, not %S: the name is the quote, and escaping it hides it.
           (user-error "Palace %s: its name contains a double quote, which no query can carry"
@@ -221,7 +236,7 @@ file, and a push must not erase what was bound there."
                (unless (string-empty-p concept)
                  `(("Concept" . ,concept)))
                (unless (string-empty-p symbol)
-                 `(("Symbol" . ,symbol)))))))))
+                 `(("Symbol" . ,symbol))))))))))
 
 ;;; Reading a palace back out of notes
 
@@ -286,7 +301,7 @@ never chose."
       (let* ((index (plist-get locus :index))
              (earlier (gethash index seen)))
         (when earlier
-          (user-error "Loci %S and %S both claim position %d"
+          (user-error "Loci %S and %S both claim position %d; if one was deleted from the org file, delete its note in Anki"
                       earlier (plist-get locus :name) index))
         (puthash index (plist-get locus :name) seen)))))
 

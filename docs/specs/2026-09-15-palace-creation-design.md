@@ -45,48 +45,63 @@ Ribosome
 | `Concept`    | locus body — **omitted when empty**                      |
 | `Symbol`     | locus `ANKI_SYMBOL` property — **omitted when absent**   |
 
-The note type is `emacs-anki-palace-note-type` unless `ANKI_NOTE_TYPE`
-names another, and its spec is sent as `noteTypeSpec`, so the existing push
-path provisions it through `note_type_ensure` before the first note.
+The note type is always `emacs-anki-palace-note-type`, and its spec is sent as
+`noteTypeSpec`, so the sync path provisions it through `note_type_ensure`
+before the first note.
 
 ## Decisions
 
+**Created by sync, never by push.** `emacs-anki-org-push-buffer` only
+creates and records no note ids, so pushing twice makes every locus twice and
+`palace-open` refuses the result (two loci on each position). Push commands
+refuse a palace and name `emacs-anki-org-sync-buffer`, which records each id
+on its heading and updates on the next run. *(Review C1.)*
+
 **The order of headings is the walk.** An index property would let two loci
 claim one place and let the file disagree with itself about the route; the
-order of children cannot. Reordering headings and pushing again renumbers.
+order of children cannot. Reordering headings and syncing again renumbers.
 
 **Empty Concept is not sent.** Loci are laid out before anything is bound to
-them — that is how the technique is used — and `b` in the palace buffer
-writes `Concept` to the collection, not the file. `note_update` on both
-backends writes only the fields it is given, so leaving `Concept` out keeps
-an org push from erasing a binding made in the palace buffer. A locus body
-that says something is the file stating the item, and it is written.
+them, and `b` in the palace buffer writes `Concept` to the collection, not the
+file. `note_update` on both backends writes only the fields it is given, so
+leaving `Concept` out keeps a sync from erasing a binding. A locus body that
+says something is the file stating the item, and it is rewritten whenever the
+palace's content hash changes.
+
+**A locus owns its note id, and a palace owns its note type.** Org inherits
+`ANKI_NOTE_ID` and `ANKI_NOTE_TYPE`. Inherited, one id above a palace makes
+every locus update the same note, and a file-wide `ANKI_NOTE_TYPE Basic`
+adds the six palace fields to the user's Basic type. For palace style both
+are read without inheritance / ignored. *(Review M3, M4.)*
 
 **Fields are plain text, never exported to HTML.** `emacs-anki-palace-open`
-finds loci with `"PalaceName:<name>"`; a name wrapped in `<p>` would not match
-and the palace would be created and then be impossible to open.
+finds loci with `"PalaceName:<name>"`; a name wrapped in `<p>` would not match.
 
-**Refused, by name:**
+**Refused, by name, and never skipped:**
 - the palace heading itself as a note (it is the palace, not a locus);
 - a palace with no child headings;
-- a palace name containing `"` (the same refusal `palace-open` makes, so a
-  palace is never created that cannot be opened);
-- two loci of one palace with the same name (the palace buffer tells loci
-  apart by name in its messages);
-- a locus with child headings of its own (their text would silently not
-  reach `Concept`).
+- an untitled palace or locus;
+- a palace name containing `"` (the same refusal `palace-open` makes);
+- two loci of one palace with the same name;
+- a locus with child headings of its own.
 
-In whole-buffer push these refusals follow the existing rule that a heading
-which cannot become a note is skipped; pushing the subtree reports them.
+Walking a whole buffer normally passes over headings that cannot become
+notes. A palace is one walk, so leaving a refused locus out would create it
+with a place missing (review M1): inside a palace the refusal stops the sync
+before anything is written.
 
 ## Out of scope
 
 - Pure Emacs backend: needs `note_create` and `note_type_ensure` there
-  (NOTE-CREATE-1-IMPLEMENT). Until then the push fails with the backend's
+  (NOTE-CREATE-1-IMPLEMENT). Until then the sync fails with the backend's
   existing unsupported-API refusal.
 - Palace names containing Anki search wildcards `*` or `_`: open would match
   other palaces too. Recorded as a known gap; the fix belongs in `palace-open`
   (escaping), not in creation.
+- Deleting a locus heading does not delete its note; opening then reports two
+  loci on one position, and that refusal names deletion as the likely cause.
+  Detecting orphaned loci needs a search per palace during sync. *(Review M2.)*
+- Org markup in titles and bodies (links, comment lines) is sent as text.
 - Images, scene generation.
 
 ## Testing
@@ -95,5 +110,8 @@ ERT against `emacs-anki--org-subtree-note-spec` on temp org buffers: field
 mapping and indices for three loci; omission of empty Concept and absent
 Symbol; `noteTypeSpec` present and named; each refusal; whole-buffer
 collection yields exactly the loci (not the palace heading); `ANKI_STYLE`
-accepts `palace`. Mutations: index from a property instead of order, Concept
-sent empty, palace heading emitted as a note.
+accepts `palace`; push refused in both scopes; the update payload sync sends
+for an unbound locus; inherited `ANKI_NOTE_ID` and `ANKI_NOTE_TYPE` ignored;
+whole-buffer refusals signalled. Mutations: index from a property instead of
+order, Concept sent empty, palace heading emitted as a note, push allowed,
+refusals swallowed, note type inherited, note id inherited.

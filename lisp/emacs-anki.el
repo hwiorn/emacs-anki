@@ -61,7 +61,7 @@
 (declare-function emacs-anki-io--org-subtree-fields "emacs-anki-image-occlusion" (&optional settings))
 (defvar emacs-anki-io-default-format)
 (declare-function emacs-anki-palace-note-type-spec "emacs-anki-palace" (&optional note-type-name))
-(declare-function emacs-anki-palace--org-subtree-fields "emacs-anki-palace" ())
+(declare-function emacs-anki-palace--org-subtree-fields "emacs-anki-palace" (&optional allow-palace))
 (defvar emacs-anki-palace-note-type)
 (defvar org-html-htmlize-output-type)
 (let* ((base-dir (file-name-directory (or load-file-name buffer-file-name)))
@@ -6921,7 +6921,11 @@ When QUERY is non-nil, set the browser query before refreshing."
             (tags (emacs-anki--org-note-tags (org-entry-get (point) "ANKI_TAGS" t)))
             (style (emacs-anki--org-style-from-entry))
             (default-note-type (emacs-anki--org-default-note-type-for-style style))
-            (note-type (if (string-empty-p note-type-entry)
+            ;; A palace is always the palace note type: an inherited
+            ;; ANKI_NOTE_TYPE would add the palace fields to that type, and
+            ;; `emacs-anki-palace-open' searches this one only.
+            (note-type (if (or (eq style 'palace)
+                               (string-empty-p note-type-entry))
                            default-note-type
                          note-type-entry))
             (export-html (and (emacs-anki--org-field-format-enabled-p)
@@ -6938,7 +6942,7 @@ When QUERY is non-nil, set the browser query before refreshing."
                ('image-occlusion
                 (require 'emacs-anki-image-occlusion)
                 (emacs-anki-io--org-subtree-fields))
-               ('palace (emacs-anki-palace--org-subtree-fields))
+               ('palace (emacs-anki-palace--org-subtree-fields allow-empty))
                (_ nil)))
             (resolved-overlap-settings (and style-result
                                             (plist-get style-result :settings)))
@@ -7001,14 +7005,29 @@ When QUERY is non-nil, set the browser query before refreshing."
           (_
            (org-map-entries
             (lambda ()
-              (let ((spec (condition-case _
-                              (emacs-anki--org-subtree-note-spec t)
-                            (error nil))))
+              (let ((spec (emacs-anki--org-skipping-non-notes
+                           (lambda () (emacs-anki--org-subtree-note-spec t)))))
                 (when spec
                   (push spec notes))))
              nil
              nil)))))
+    (when (seq-find (lambda (spec)
+                      (equal (alist-get 'style spec nil nil #'equal) "palace"))
+                    notes)
+      (user-error "Palaces are created with `emacs-anki-org-sync-buffer', which records each locus's note id; pushing twice would duplicate every locus"))
     (nreverse notes)))
+
+(defun emacs-anki--org-skipping-non-notes (collect)
+  "Return what COLLECT returns for the heading at point, or nil on error.
+A heading that cannot become a note is passed over when walking a buffer,
+except inside a palace: a palace is one walk, so leaving out a refused locus
+would create it with a place missing, and the refusal is signalled instead."
+  (condition-case err
+      (funcall collect)
+    (error
+     (if (eq (ignore-errors (emacs-anki--org-style-from-entry)) 'palace)
+         (signal (car err) (cdr err))
+       nil))))
 
 (defun emacs-anki--org-strip-note-type-spec (spec)
   (assq-delete-all 'noteTypeSpec (copy-alist spec)))
@@ -7261,7 +7280,12 @@ STYLE must be one of:
     (let ((spec (emacs-anki--org-subtree-note-spec allow-empty)))
       (when spec
         (list :marker (point-marker)
-              :note-id (emacs-anki--org-entry-note-id (org-entry-get (point) "ANKI_NOTE_ID" t))
+              ;; A locus owns its note id: inherited, one id above a palace
+              ;; would make every locus overwrite the same note.
+              :note-id (emacs-anki--org-entry-note-id
+                        (org-entry-get (point) "ANKI_NOTE_ID"
+                                       (not (equal (alist-get 'style spec nil nil #'equal)
+                                                   "palace"))))
               :content-hash-current (emacs-anki--org-entry-content-hash (point))
               :content-hash-computed (emacs-anki--org-spec-content-hash spec)
               :spec spec)))))
@@ -7280,9 +7304,8 @@ STYLE must be one of:
           (_
            (org-map-entries
             (lambda ()
-              (let ((entry (condition-case _
-                               (emacs-anki--org-subtree-entry t)
-                             (error nil))))
+              (let ((entry (emacs-anki--org-skipping-non-notes
+                            (lambda () (emacs-anki--org-subtree-entry t)))))
                 (when entry
                   (push entry entries))))
             nil

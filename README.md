@@ -46,7 +46,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Org -> Anki create:
   - `M-x emacs-anki-org-push-subtree`: create one note from current subtree.
   - `M-x emacs-anki-org-push-buffer`: create all note-like subtrees in buffer.
-  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings`, `heading-body`, `ovcloze`, `overlapper`, or `lpcg`).
+  - `M-x emacs-anki-org-set-style`: set subtree `ANKI_STYLE` quickly (`field-headings`, `heading-body`, `ovcloze`, `overlapper`, `lpcg`, `mchoice`, or `palace`).
   - Use `C-u` prefix for async chunked creation (`notes_create_batch`) to keep UI responsive on large imports.
   - Upsert sync (`ANKI_NOTE_ID` aware):
     - `M-x emacs-anki-org-sync-subtree`
@@ -248,8 +248,9 @@ what is already there and asks before replacing it.
 Create one from org. A heading whose own drawer says `ANKI_STYLE: palace` is
 the palace; its body is the setting, and its direct children are the loci in
 walk order. A locus body is the item placed there, and `ANKI_SYMBOL` its
-mnemonic. Pushing the buffer creates the "Memory Palace" note type if it is
-missing and one note per locus.
+mnemonic. Run `M-x emacs-anki-org-sync-buffer`: it creates the "Memory Palace"
+note type if it is missing, one note per locus, and records each note's id on
+its heading so running it again updates rather than duplicates.
 
 ```org
 * Childhood home
@@ -263,15 +264,26 @@ The house on Elm Street.
 Mitochondria
 ```
 
-Reordering the headings and pushing again renumbers the walk. A locus with an
-empty body sends no item, so pushing never erases one bound with `b`. A palace
-with no loci, two loci of the same name, a locus with headings under it, or a
-palace name containing `"` is refused by name.
+`emacs-anki-org-push-buffer` refuses a palace: it records no note ids, so a
+second push would create every locus again and the palace could no longer be
+opened. A palace always uses the "Memory Palace" note type, whatever
+`ANKI_NOTE_TYPE` says around it.
+
+Reordering the headings and syncing again renumbers the walk. A locus with an
+empty body sends no item, so syncing never erases one bound with `b`; a locus
+whose body says something is rewritten from the file whenever its palace
+changes, replacing what `b` put there. A palace with no loci, an untitled
+palace or locus, two loci of the same name, a locus with headings under it, or
+a palace name containing `"` stops the sync by name, before anything is
+written.
 
 Limits, stated plainly: it needs the Python bridge backend (`anki-native`) —
 the pure Emacs backend cannot yet create notes, run the note-type query or
-fetch the card it uses. A palace name containing `*` or `_` is created but
-opens together with any palace those wildcards match.
+fetch the card it uses. Deleting a locus heading does not delete its note:
+delete it in Anki too, or opening reports two loci on one position. Bodies and
+titles are sent as written in org, so comment lines and link markup arrive as
+text. A palace name containing `*` or `_` opens together with any palace those
+wildcards match.
 
 ## Enhanced Cloze: uncover deletions one at a time
 

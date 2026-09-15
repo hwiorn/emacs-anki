@@ -105,10 +105,13 @@ back to the parent so "built but unreachable" could be checked in one place.
   `emacs-anki-study-enhanced-cloze` hides every deletion on the front
   (`2ec5526` contract, `9f7d4d8` implementation; 9 tests, 4 mutations caught).
 - 🏗 **ABSORB-PALACE-CREATE** Org `palace` style creates the note type and one
-  ordered locus note per child heading; empty locus bodies are not sent so a
-  push never erases a binding. 13 tests, 3 mutations caught, full gate 862/0/0.
-  Review pending. Pure-Emacs support waits on NOTE-CREATE-1-IMPLEMENT; names
-  with `*`/`_` open together with wildcard matches (fix belongs in palace-open).
+  ordered locus note per child heading (`df2c28a`). Review 1 REQUEST CHANGES
+  (push duplicated every locus; inherited note id/type; buffer refusals
+  swallowed) fixed: palaces are created by `emacs-anki-org-sync-buffer` only,
+  a locus reads only its own note id, the note type is fixed, refusals stop the
+  sync. 22 tests, 7 mutations caught, gate 871/0/0. Re-review pending.
+  Known gaps: deleting a locus heading leaves its note; org markup sent as text;
+  names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
 - ⏳ **ABSORB-OPEN** Which further AnkiConnect actions Yomitan actually needs.
 - ⏳ **IO-OCR-1** Local tesseract bbox masking (Auto Image Occlusion does this;
   built-in IO and IOE do not). Not started; precedes the LLM strategy.

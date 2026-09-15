@@ -9,6 +9,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'seq)
 (require 'org)
 (let ((root (file-name-directory (directory-file-name
                                   (file-name-directory
@@ -130,13 +131,127 @@
                    "palace"))))
 
 (ert-deftest emacs-anki-palace-org-test-buffer-collects-only-loci ()
-  "Pushing the buffer yields the three loci, in order, and not the palace."
+  "Syncing the buffer yields the three loci, in order, and not the palace."
   (emacs-anki-palace-org-test--in emacs-anki-palace-org-test--home
-    (let ((notes (emacs-anki--org-collect-note-specs 'file)))
-      (should (equal (mapcar (lambda (spec)
-                               (emacs-anki-palace-org-test--field "LocusName" spec))
-                             notes)
+    (let ((entries (emacs-anki--org-collect-entries 'file)))
+      (should (equal (mapcar (lambda (entry)
+                               (emacs-anki-palace-org-test--field
+                                "LocusName" (plist-get entry :spec)))
+                             entries)
                      '("Front gate" "Hallway" "Kitchen"))))))
+
+;;; created-by-sync-only
+
+(ert-deftest emacs-anki-palace-org-test-push-refuses-palace ()
+  "Push creates without recording note ids, so a second push would duplicate
+every locus and leave the palace unopenable.  It refuses and names sync."
+  (emacs-anki-palace-org-test--in emacs-anki-palace-org-test--home
+    (dolist (scope '(file subtree))
+      (goto-char (point-min))
+      (re-search-forward "^\\*\\* Hallway$")
+      (let ((err (should-error (emacs-anki--org-collect-note-specs scope)
+                               :type 'user-error)))
+        (should (string-search "emacs-anki-org-sync-buffer"
+                               (error-message-string err)))))))
+
+(ert-deftest emacs-anki-palace-org-test-push-still-serves-other-notes ()
+  "A buffer with no palace pushes as before."
+  (emacs-anki-palace-org-test--in
+      (concat "* Capital
+:PROPERTIES:
+:ANKI_STYLE: heading-body
+"
+              ":ANKI_DECK: G
+:ANKI_NOTE_TYPE: Basic
+:END:
+Canberra
+")
+    (let ((emacs-anki-org-export-note-fields-on-push nil))
+      (should (= 1 (length (emacs-anki--org-collect-note-specs 'file)))))))
+
+;;; unbound-locus-keeps-binding, through the update that sync sends
+
+(ert-deftest emacs-anki-palace-org-test-sync-update-leaves-concept-alone ()
+  "A synced unbound locus is updated without a Concept, so `b' survives."
+  (emacs-anki-palace-org-test--in
+      (replace-regexp-in-string
+       "\\*\\* Front gate\n"
+       "** Front gate\n:PROPERTIES:\n:ANKI_NOTE_ID: 501\n:END:\n"
+       emacs-anki-palace-org-test--home)
+    (let* ((entries (emacs-anki--org-collect-entries 'file))
+           (gate (car entries))
+           (payload (car (emacs-anki--org-sync-build-update-specs (list gate))))
+           (fields (alist-get 'fields payload)))
+      (should (equal (plist-get gate :note-id) 501))
+      (should (equal (alist-get 'noteId payload) 501))
+      (should (assoc "LocusIndex" fields))
+      (should-not (assoc "Concept" fields))
+      (should-not (assoc "Symbol" fields)))))
+
+;;; locus-owns-its-note-id, note-type-is-the-palace-type
+
+(ert-deftest emacs-anki-palace-org-test-note-id-is-not-inherited ()
+  "A note id above the palace is not every locus's note id."
+  (emacs-anki-palace-org-test--in
+      (concat "* Old note
+:PROPERTIES:
+:ANKI_NOTE_ID: 77
+:END:
+"
+              (replace-regexp-in-string
+               "^\\*" "**"
+               (replace-regexp-in-string
+                ":END:\nThe house"
+                ":ANKI_NOTE_ID: 42\n:END:\nThe house"
+                emacs-anki-palace-org-test--home)))
+    (let ((ids (mapcar (lambda (entry) (plist-get entry :note-id))
+                       (seq-filter
+                        (lambda (entry)
+                          (equal (alist-get 'style (plist-get entry :spec)) "palace"))
+                        (emacs-anki--org-collect-entries 'file)))))
+      (should (equal ids '(nil nil nil))))))
+
+(ert-deftest emacs-anki-palace-org-test-note-type-is-not-inherited ()
+  "A file-wide ANKI_NOTE_TYPE does not turn loci into Basic notes, which
+would add the palace fields to the user's Basic note type."
+  (emacs-anki-palace-org-test--in
+      (concat "#+PROPERTY: ANKI_NOTE_TYPE Basic\n"
+              (replace-regexp-in-string
+               ":ANKI_DECK: Palaces\n"
+               ":ANKI_DECK: Palaces\n:ANKI_NOTE_TYPE: Basic\n"
+               emacs-anki-palace-org-test--home))
+    (let ((spec (emacs-anki-palace-org-test--spec-at "Hallway")))
+      (should (equal (alist-get 'noteType spec) emacs-anki-palace-note-type))
+      (should (equal (alist-get 'name (alist-get 'noteTypeSpec spec))
+                     emacs-anki-palace-note-type)))))
+
+;;; refusals-are-visible-for-the-whole-buffer
+
+(ert-deftest emacs-anki-palace-org-test-buffer-sync-shows-refusals ()
+  "A refused palace stops the whole sync by name instead of vanishing, or
+creating the walk with a place missing."
+  (dolist (case '(("** Door\n** Hall\n** Door\n" . "Door")
+                  ("** Door\n*** Knob\nbrass\n** Hall\n" . "Knob")))
+    (emacs-anki-palace-org-test--in
+        (concat "* Other
+:PROPERTIES:
+:ANKI_STYLE: heading-body
+"
+                ":ANKI_DECK: G
+:ANKI_NOTE_TYPE: Basic
+:END:
+Body
+"
+                "* P
+:PROPERTIES:
+:ANKI_STYLE: palace
+:ANKI_DECK: D
+:END:
+"
+                (car case))
+      (let ((err (should-error (emacs-anki--org-collect-entries 'file)
+                               :type 'user-error)))
+        (should (string-search (cdr case) (error-message-string err)))))))
 
 ;;; Refusals
 
@@ -151,7 +266,27 @@
 (ert-deftest emacs-anki-palace-org-test-refuses-palace-as-note ()
   (emacs-anki-palace-org-test--refuses
    emacs-anki-palace-org-test--home "Childhood home"
-   "Childhood home" "is the palace" "push the buffer"))
+   "Childhood home" "is the palace" "emacs-anki-org-sync-buffer"))
+
+(ert-deftest emacs-anki-palace-org-test-refuses-untitled-locus ()
+  (emacs-anki-palace-org-test--refuses
+   "* P\n:PROPERTIES:\n:ANKI_STYLE: palace\n:ANKI_DECK: D\n:END:\n** \n** Hall\n"
+   "Hall" "P" "no title"))
+
+(ert-deftest emacs-anki-palace-org-test-refuses-untitled-palace ()
+  (emacs-anki-palace-org-test--refuses
+   "* \n:PROPERTIES:\n:ANKI_STYLE: palace\n:ANKI_DECK: D\n:END:\n** Hall\n"
+   "Hall" "no title"))
+
+(ert-deftest emacs-anki-palace-org-test-open-names-a-deleted-locus-as-cause ()
+  "Two loci on one position usually means one was deleted from org and still
+exists in Anki; the refusal says so."
+  (let ((err (should-error
+              (emacs-anki-palace--check-distinct-places
+               '((:index 1 :name "Front gate") (:index 1 :name "Hallway")))
+              :type 'user-error)))
+    (should (string-search "Front gate" (error-message-string err)))
+    (should (string-search "deleted" (error-message-string err)))))
 
 (ert-deftest emacs-anki-palace-org-test-refuses-empty-palace ()
   (emacs-anki-palace-org-test--refuses
