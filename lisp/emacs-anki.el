@@ -8544,6 +8544,48 @@ would silently erase the very protection that mismatch exists for
            nil)))
      entries)))
 
+(defun emacs-anki--org-sync-entry-anki-conflict-p (entry)
+  "Return non-nil when ENTRY -- already selected for update, meaning its
+org text has changed since the last agreed push -- has ALSO changed on
+the Anki side since then: the \"both sides edited\" case the decision
+table lacked a row for (M6, round 6).
+
+Compares a fresh re-fetch of ENTRY's note (the same round trip
+`emacs-anki--org-sync-entry-import-hash' uses after a push) against its
+stored `ANKI_IMPORT_HASH' -- the baseline sync or import last agreed
+Anki held -- a mismatch means Anki's fields changed since.  With no
+baseline to compare against (no `ANKI_NOTE_ID', no stored
+`ANKI_IMPORT_HASH' yet, or the re-fetch itself failing) this returns
+nil: pushing is not knowingly overwriting a DETECTED edit, the same as
+it always did for a note this check cannot say anything about."
+  (let* ((marker (plist-get entry :marker))
+         (note-id (plist-get entry :note-id))
+         (stored (and marker (marker-buffer marker)
+                      (emacs-anki--org-entry-import-hash marker))))
+    (when (and stored note-id)
+      (let* ((style (emacs-anki--org-import-style-from-choice
+                      (alist-get 'style (plist-get entry :spec) nil nil #'equal)))
+             (fresh (emacs-anki--org-sync-fetch-import-hash note-id style)))
+        (and fresh (not (equal fresh stored)))))))
+
+(defun emacs-anki--org-sync-partition-conflicted-entries (entries)
+  "Split ENTRIES (already selected for update) by
+`emacs-anki--org-sync-entry-anki-conflict-p'.  Returns (PUSHABLE
+. CONFLICTED)."
+  (let (pushable conflicted)
+    (dolist (entry entries)
+      (if (emacs-anki--org-sync-entry-anki-conflict-p entry)
+          (push entry conflicted)
+        (push entry pushable)))
+    (cons (nreverse pushable) (nreverse conflicted))))
+
+(defun emacs-anki--org-sync-conflict-message (entry)
+  "Refusal message for a note `emacs-anki--org-sync-entry-anki-conflict-p'
+flagged, naming the same recovery commands import's own local-edit
+refusal already points at (M6, round 6: symmetric with that message)."
+  (format "Note %s has changed in Anki since it was last synced; sync left it alone to avoid overwriting that edit with the local one.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text and push it, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
+          (plist-get entry :note-id)))
+
 (defun emacs-anki--org-sync-update-entry-owns-marker-p (entry)
   "Return non-nil when ENTRY's marker still sits on the heading that owns
 ENTRY's own :note-id.
@@ -8738,12 +8780,20 @@ written, so every later sync created it again as a duplicate
   (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
          (create-entries (nth 0 partitioned))
          (update-candidates (nth 1 partitioned))
-         (update-entries (emacs-anki--org-sync-select-update-entries update-candidates))
+         (selected-entries (emacs-anki--org-sync-select-update-entries update-candidates))
+         ;; M6: an entry selected for update because org changed, but
+         ;; whose Anki side ALSO changed since the baseline sync last
+         ;; agreed on, is refused rather than silently pushed -- the
+         ;; decision table's missing "both sides edited" row, symmetric
+         ;; with import's own refusal for the reverse case.
+         (conflict-split (emacs-anki--org-sync-partition-conflicted-entries selected-entries))
+         (update-entries (car conflict-split))
+         (conflicted-entries (cdr conflict-split))
          (created 0)
          (updated 0)
-         (skipped (max 0 (- (length update-candidates) (length update-entries))))
-         (failed 0)
-         (errors nil))
+         (skipped (max 0 (- (length update-candidates) (length selected-entries))))
+         (failed (length conflicted-entries))
+         (errors (mapcar #'emacs-anki--org-sync-conflict-message conflicted-entries)))
     (when update-entries
       (let* ((response (emacs-anki--rpc "notes_update_batch"
                                         `((notes . ,(emacs-anki--org-sync-build-update-specs update-entries))

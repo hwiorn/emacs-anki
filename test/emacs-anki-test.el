@@ -6980,6 +6980,32 @@ r6-scen1.el, scenario P5)."
     (should (equal (emacs-anki--org-import-note-hash card 'heading-body)
                     (emacs-anki--org-import-note-hash card 'field-headings)))))
 
+(ert-deftest emacs-anki-org-sync-refuses-when-anki-also-changed-since-last-sync ()
+  "M6 (round 6): the decision table had no row for \"both sides edited\" --
+sync silently pushed org's version over Anki's with no warning when
+Anki had ALSO changed since the last agreed sync, while import refuses
+the symmetric case (an Anki-side change while org was also locally
+edited).  Sync must refuse too when it can tell: a fresh re-fetch of
+the note no longer matching its stored `ANKI_IMPORT_HASH' baseline
+means something changed on the Anki side since that baseline was
+recorded, and pushing org's own, also-changed value would silently
+discard it."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+       (emacs-anki-test--r6-import '(7))
+       (emacs-anki-test--r6-sync)
+       (goto-char (point-min))
+       (re-search-forward "^A1$")
+       (replace-match "ORG EDIT")
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "PHONE EDIT")))
+       (let ((result (emacs-anki-test--r6-sync)))
+         (should (= 0 (plist-get result :updated)))
+         (should (= 1 (plist-get result :failed))))
+       (should (equal (emacs-anki-test--r6-card-for-back 7) "PHONE EDIT"))
+       (should (string-search "ORG EDIT" (buffer-string)))))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
