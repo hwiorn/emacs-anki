@@ -104,7 +104,11 @@ back to the parent so "built but unreachable" could be checked in one place.
   E2 `v` on the back disagrees with the screen; minors on docs, empty API key,
   connection cap. **Fixed:** R1–R6 in `8ad4be3` (merged `a7fdb87`; 29 connect
   tests, 5 mutations), E1/E2 in `a205c6d` (state keyed to the showing of a
-  card; `v` uses the side on screen). Awaiting the next review round.
+  card; `v` uses the side on screen). Round three: REQUEST CHANGES on one
+  regression (an interrupted answer leaked its connection) and test gaps —
+  fixed in `16509ae` (unwind-protect close; whole second request; slots come
+  back) and `d91372f` (showing-number key; back-side record test). Awaiting
+  the next round.
   Original round: three-lens review returned **REQUEST CHANGES** from all
   three. RM reproduced a web page writing a note into the collection through
   the AnkiConnect endpoint. EM reproduced an answered cloze deletion outside
@@ -142,7 +146,12 @@ back to the parent so "built but unreachable" could be checked in one place.
   replacing a parent whose subtree holds another indexed note now sends that
   child's marker to the next sibling. **Fixed** in `ac4acbe` (insert pushes
   markers forward; nested index entries forgotten before replacement; tests
-  pinned to one batch). Awaiting review.
+  pinned to one batch). Round two: REQUEST CHANGES — narrowed buffers
+  replaced the wrong note (CRITICAL, pre-existing), replacement deleted nested
+  notes and user headings, mid-line target, sync id written onto another
+  heading, point moved. Fixed in `3d713b0` (widen everywhere; refuse to delete
+  headings import does not write; nested field headings at the right level;
+  6 mutations caught). Awaiting review.
   Pre-existing data loss found by the palace
   re-review and reproduced: re-importing replaced a note, then the next note's
   card overwrote it, because deleting the old subtree first dragged the next
@@ -159,7 +168,12 @@ back to the parent so "built but unreachable" could be checked in one place.
 - ⏳ **CONNECT-YOMITAN-1** Serve those five (plus `addNotes`,
   `updateNoteFields`, `findCards`) — needs bridge RPCs for notetype names and
   fields and a note-info read, and base64 media writes.
-- 🏗 **IO-OCR-1** Local tesseract bbox masking implemented; **not done**
+- 🏗 **IO-OCR-1** Review (2026-09-15) REQUEST CHANGES: IOE draws the recognized
+  word on its own mask (answer shown), JPEG size misread as 1x1 in a terminal
+  (every mask zero-size), merge ignores distance, overlaps dropped instead of
+  merged, overwrite confirmed before OCR, pipeline wiring untested. Fixes in
+  progress in a worktree.
+  Local tesseract bbox masking implemented; **not done**
   until reviewed. `lisp/emacs-anki-io-ocr.el`: tsv parse, confidence/height/
   leader-line filters, block/par/line grouping, continuation-line merge,
   margin, overlap removal, `:type rect` mask emission — pure end to end
