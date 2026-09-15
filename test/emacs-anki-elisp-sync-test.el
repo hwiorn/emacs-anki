@@ -666,6 +666,23 @@ Those two travel only from whichever side is newer."
       (should (string-match-p "\"crt\":1789326000" wire))
       (should (string-match-p "\"fsrs\":true" wire)))))
 
+(ert-deftest emacs-anki-elisp-sync-test-apply-changes-carries-json-null ()
+  "`applyChanges\\=' sends a JSON null that came out of the collection as null.
+
+The collection's JSON is read with null as `:null' -- a note type made here
+has `did' null, and every deck Anki writes has five nulls -- so serializing
+the offer with nil as null signalled on the first of them, and a collection
+holding a new note type could not be synced at all."
+  (let* ((rec (emacs-anki-elisp-sync-test--recording
+               '(("applyChanges" . "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}"))))
+         (emacs-anki-elisp-sync--transport (cdr rec)))
+    (emacs-anki-elisp-sync-exchange-changes
+     "K" "S" '((models . [((id . 5) (did . :null) (usn . 9))])
+               (decks . [[((id . 2) (reviewLimit . :null))] []]) (tags . [])))
+    (let ((wire (cdr (car (funcall (car rec))))))
+      (should (string-search "\"did\":null" wire))
+      (should (string-search "\"reviewLimit\":null" wire)))))
+
 (ert-deftest emacs-anki-elisp-sync-test-apply-chunk-carries-rows ()
   "`applyChunk\\=' sends rows and `done\\=' in one object, as the capture shows.
 

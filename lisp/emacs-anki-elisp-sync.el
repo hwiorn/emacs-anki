@@ -524,10 +524,14 @@ newer one; whoever builds it decides that, because it is the same judgement
 that sets `lnewer' in the step before."
   (emacs-anki-elisp-sync--post-json
    "applyChanges" `(("k" . ,host-key) ("s" . ,session-key))
+   ;; The offer is collection JSON, read with null as `:null' -- a note type
+   ;; made here has `did' null and every deck Anki writes has five -- so it
+   ;; is written with the reader's markers, as `emacs-anki-elisp-db-set-col-json'
+   ;; writes it.
    (json-serialize `((changes . ,(or changes '((models . [])
                                                (decks . [[] []])
                                                (tags . [])))))
-                   :null-object nil :false-object :false)
+                   :null-object :null :false-object :false)
    ;; Faithful: what comes back is stored, so `false\=' has to survive as
    ;; `false\=' rather than collapsing into the same nil that means null.
    :faithful))
