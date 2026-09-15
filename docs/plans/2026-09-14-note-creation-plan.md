@@ -40,7 +40,7 @@ halves of one contract in two places for no gain.
 - Create: `lisp/emacs-anki-elisp-guid.el`
 - Test: `test/emacs-anki-elisp-guid-test.el`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```elisp
 (ert-deftest emacs-anki-elisp-guid-test-encodes-as-anki-does ()
@@ -65,10 +65,10 @@ nine characters and why checking its length would reject a valid one."
     (should (= (length (delete-dups (copy-sequence seen))) 200))))
 ```
 
-- [ ] **Step 2: Run — must fail** with "void-function
+- [x] **Step 2: Run — must fail** with "void-function
       emacs-anki-elisp-guid-base91".
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```elisp
 (defconst emacs-anki-elisp-guid--table
@@ -89,14 +89,14 @@ nine characters and why checking its length would reject a valid one."
   (emacs-anki-elisp-guid-base91 (random (expt 2 64))))
 ```
 
-- [ ] **Step 4: Run — must pass.**
+- [x] **Step 4: Run — must pass.**
 
-- [ ] **Step 5: Differential check.** Encode the same hundred integers with
+- [x] **Step 5: Differential check.** Encode the same hundred integers with
       the bundled Anki and with this, and compare. Commit the corpus as
       `test/data/anki-base91.json` so the agreement is reproducible without
       Anki, the way the sort-field corpus is.
 
-- [ ] **Step 6: Commit** `feat(guid): the identifier Anki gives a new note`.
+- [x] **Step 6: Commit** `feat(guid): the identifier Anki gives a new note`.
 
 ---
 

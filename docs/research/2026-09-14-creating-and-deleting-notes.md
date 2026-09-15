@@ -269,3 +269,27 @@ The last one is the one worth keeping. Every other defect here was a
 disagreement with Anki, findable by measuring Anki. That one was a
 disagreement with this repository's own callers, and no amount of measuring
 Anki would have shown it -- only reading who calls the thing.
+
+## Adding into a deck that does not exist (measured 2026-09-15)
+
+Measured with `col.decks.add_normal_deck_with_name` and `col.decks.by_name`
+on Anki 26.08.1, then `close(downgrade=True)` to read the schema 11 row.
+
+* **Missing parents are created.** `Parent::Child` in an empty collection
+  created `Parent` and then `Parent::Child`, ids a millisecond apart
+  (`…905`, `…906`); the call returned the child's id.
+* **The row**, as schema 11 stores it in `col.decks`:
+  `{"browserCollapsed": true, "collapsed": true, "conf": 1, "desc": "",
+  "desiredRetention": null, "dyn": 0, "extendNew": 0, "extendRev": 0,
+  "id": <id>, "lrnToday": [0, 0], "mod": <epoch seconds>, "name": <name>,
+  "newLimit": null, "newLimitToday": null, "newToday": [0, 0],
+  "revToday": [0, 0], "reviewLimit": null, "reviewLimitToday": null,
+  "timeToday": [0, 0], "usn": -1}`.
+* **Lookup ignores case and the spaces around `::`**: `parent::child`,
+  `Parent :: Child` and ` Parent::Child ` all found `Parent::Child`.
+* **A new name is normalised the way a tag path is**: each step trimmed
+  (` Spaced :: Out ` → `Spaced::Out`), an empty step filled with `blank`
+  (`a::::b` → `a::blank::b`, creating `a` and `a::blank` too), control
+  characters removed (`Tab\there` → `Tabhere`), and an existing ancestor's
+  spelling kept (`parent::New` → `Parent::New`).
+* **No notetype named** uses `conf.curModel`, a notetype id (a number).
