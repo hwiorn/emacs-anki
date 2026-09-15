@@ -224,7 +224,7 @@ nil, and `:now'.  Answers `:name', `:created', `:updated', `:field-count',
 commentary.
 
 It writes the note type, the configuration and the collection's modification
-time separately, so the caller runs it inside one transaction.
+time separately, so the caller runs it inside one transaction."
   (let* ((parsed (emacs-anki-elisp-notetype--parse-spec spec))
          (now (or (plist-get options :now) (floor (float-time))))
          (update-templates (if (plist-member options :update-templates)
