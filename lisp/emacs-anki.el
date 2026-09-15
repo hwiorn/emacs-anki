@@ -5750,13 +5750,40 @@ Search runs asynchronously over known org files."
         ;; this subtree ends; deleting first collapses it onto START, where
         ;; the replacement then lands, and that note's card would overwrite
         ;; this one.  Deleting the old text after the new keeps it at the end.
+        ;; Markers inside the old subtree end up there too, at the next
+        ;; heading, so the caller drops index entries for notes nested in it
+        ;; before replacing (see `emacs-anki--org-import-forget-nested').
         (let* ((start (point))
                (end (save-excursion (org-end-of-subtree t t) (point)))
-               (length (length text)))
+               (text-length (length text)))
           (insert text)
-          (delete-region (+ start length) (+ end length))
+          (delete-region (+ start text-length) (+ end text-length))
           (set-marker marker start)
           marker)))))
+
+(defun emacs-anki--org-import-forget-nested (index marker)
+  "Drop from INDEX every note whose heading lies inside the subtree at MARKER.
+
+Replacing that subtree removes those headings with it, and their markers are
+left at the next heading -- a note this import may never have asked about.
+Forgotten, a nested note's card is imported as a new note instead of
+overwriting its neighbour."
+  (with-current-buffer (marker-buffer marker)
+    (save-excursion
+      (goto-char marker)
+      (org-back-to-heading t)
+      (let ((start (point))
+            (end (save-excursion (org-end-of-subtree t t) (point)))
+            (nested nil))
+        (maphash (lambda (note-id other)
+                   (when (and (markerp other)
+                              (eq (marker-buffer other) (current-buffer))
+                              (> (marker-position other) start)
+                              (< (marker-position other) end))
+                     (push note-id nested)))
+                 index)
+        (dolist (note-id nested)
+          (remhash note-id index))))))
 
 (defun emacs-anki--org-outline-level-at-marker (marker)
   (when (and (markerp marker) (marker-buffer marker))
@@ -5838,13 +5865,18 @@ Search runs asynchronously over known org files."
                    (t
                     (if existing-marker
                         (progn
+                          (emacs-anki--org-import-forget-nested existing-index existing-marker)
                           (emacs-anki--org-replace-subtree-at-marker existing-marker text)
                           (setq updated (1+ updated)))
                       (with-current-buffer (marker-buffer marker)
                         (save-excursion
                           (goto-char marker)
                           (let ((insert-start (point)))
-                            (insert text)
+                            ;; Before markers: a note whose heading starts
+                            ;; here comes after the new text, and its index
+                            ;; marker must move with it rather than stay in
+                            ;; front and point at the note just inserted.
+                            (insert-before-markers text)
                             (set-marker marker (point))
                             (when (and (numberp note-id) (> note-id 0))
                               (save-excursion

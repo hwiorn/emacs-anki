@@ -1993,34 +1993,84 @@ its own tests."
       (org-back-to-heading t)
       (should (not (equal (org-entry-get (point) "ANKI_CONTENT_HASH" t) "stale"))))))
 
+(defun emacs-anki-test--org-import-run (card-ids target &optional cards)
+  "Import CARD-IDS into the current org buffer at TARGET, a position.
+CARDS maps a card id to (NOTE-ID FRONT BACK); by default card N*10 is note N
+with fields NewQN and NewAN.  Runs one batch holding every card, with the
+follow-up timer stubbed, so the outcome does not depend on the chunk size."
+  (let ((emacs-anki-org-import-chunk-size (length card-ids)))
+    (setq emacs-anki--org-import-job
+          (list :pending-card-ids card-ids :style 'field-headings
+                :target-marker (copy-marker target t) :imported 0 :updated 0 :skipped 0
+                :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))
+                :failed 0))
+    (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
+              ((symbol-function 'message) #'ignore)
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (_api args &optional _timeout)
+                 (let* ((id (alist-get 'cardId args))
+                        (spec (or (cdr (assoc id cards))
+                                  (let ((n (/ id 10)))
+                                    (list n (format "NewQ%d" n) (format "NewA%d" n))))))
+                   `((noteId . ,(nth 0 spec)) (deck . "Default") (noteType . "Basic")
+                     (fields . (("Front" . ,(nth 1 spec)) ("Back" . ,(nth 2 spec)))))))))
+      (emacs-anki--org-import-process-next))))
+
+(defun emacs-anki-test--org-line-count (line)
+  "Return how many lines of the current buffer are exactly LINE."
+  (let ((case-fold-search nil))
+    (how-many (concat "^" (regexp-quote line) "$") (point-min) (point-max))))
+
+(defconst emacs-anki-test--two-imported-notes
+  (concat "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ1\n** Back\nOldA1\n"
+          "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ2\n** Back\nOldA2\n")
+  "Two notes already imported, both out of date.")
+
+(ert-deftest emacs-anki-org-import-a-new-note-inserted-before-a-heading-leaves-that-note ()
+  "Importing a new note where an existing note's heading starts keeps that note.
+
+The index marker of note 1 sat exactly where the new note was inserted and
+stayed in front of it, so note 1's card then replaced the new note: note 9
+vanished and note 1 appeared twice."
+  (with-temp-buffer
+    (insert emacs-anki-test--two-imported-notes)
+    (org-mode)
+    (emacs-anki-test--org-import-run '(90 10 20) (point-min))
+    (dolist (line '("* NewQ9" "* NewQ1" "* NewQ2" ":ANKI_NOTE_ID: 9"
+                    ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
+      (should (= 1 (emacs-anki-test--org-line-count line))))
+    (should-not (string-search "Old" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-import-replacing-a-parent-never-overwrites-a-note-outside-it ()
+  "A note nested inside a replaced note never sends its card to another note.
+
+Replacing note 1 took its nested note 5 with it, and note 5's marker moved to
+note 2's heading -- a note this import never asked about -- so note 5's card
+replaced note 2."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ1\n"
+            "** Five\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:ANKI_CONTENT_HASH: stale\n:END:\n*** Front\nOldQ5\n"
+            "* Two\n:PROPERTIES:\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ2\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(10 50) (point-max))
+    (should (string-search "OldQ2" (buffer-string)))
+    (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
+    (should (= 1 (emacs-anki-test--org-line-count "* NewQ1")))
+    (should (= 1 (emacs-anki-test--org-line-count "* NewQ5")))))
+
 (ert-deftest emacs-anki-org-import-process-next-upsert-keeps-the-next-note ()
   "Replacing one note leaves the next note where it was.
 Its index marker sat where the replaced subtree ended; deleting first dragged
 it back onto the replacement, and the next card overwrote the first note."
   (with-temp-buffer
-    (insert "* One\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ1\n** Back\nOldA1\n"
-            "* Two\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 2\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nOldQ2\n** Back\nOldA2\n")
+    (insert emacs-anki-test--two-imported-notes)
     (org-mode)
-    (let ((marker (copy-marker (point-max) t))
-          (index (emacs-anki--org-import-build-note-index (current-buffer))))
-      (setq emacs-anki--org-import-job
-            (list :pending-card-ids '(10 20) :style 'field-headings
-                  :target-marker marker :imported 0 :updated 0 :skipped 0
-                  :existing-note-index index :failed 0))
-      (cl-letf (((symbol-function 'emacs-anki--rpc)
-                 (lambda (_api args &optional _timeout)
-                   (let ((n (/ (alist-get 'cardId args) 10)))
-                     `((noteId . ,n) (deck . "Default") (noteType . "Basic")
-                       (fields . (("Front" . ,(format "NewQ%d" n))
-                                  ("Back" . ,(format "NewA%d" n)))))))))
-        (emacs-anki--org-import-process-next))
-      ;; Front is written twice, as the heading and as its field.
-      (dolist (line '("* NewQ1" "* NewQ2" "NewA1" "NewA2"
-                      ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
-        (should (= 1 (let ((case-fold-search nil))
-                       (how-many (concat "^" (regexp-quote line) "$")
-                                 (point-min) (point-max))))))
-      (should-not (string-search "Old" (buffer-string))))))
+    (emacs-anki-test--org-import-run '(10 20) (point-max))
+    ;; Front is written twice, as the heading and as its field.
+    (dolist (line '("* NewQ1" "* NewQ2" "NewA1" "NewA2"
+                    ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
+      (should (= 1 (emacs-anki-test--org-line-count line))))
+    (should-not (string-search "Old" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-note-search-external-prefers-ripgrep-first ()
   (let (calls)
