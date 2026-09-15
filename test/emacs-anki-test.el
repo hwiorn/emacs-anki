@@ -2058,8 +2058,31 @@ Org's own comma-quoting convention on every push)."
     (should (string-match-p (regexp-quote "print(\"hi\")") text))
     (should (string-match-p (regexp-quote "[[file:pic.png]]") text))
     (should (string-match-p (regexp-quote "[[file:voice.mp3]]") text))
-    (should (string-match-p ":ANKI_CONTENT_HASH:" text))
+    ;; C2 (round 6): import must never write ANKI_CONTENT_HASH -- that
+    ;; property is push-space and sync-only (see
+    ;; `emacs-anki-org-import-render-note-never-writes-anki-content-hash'
+    ;; for the design citation and the phone-edit-loss consequence).
+    (should-not (string-match-p ":ANKI_CONTENT_HASH:" text))
     (should (= (length calls) 2))))
+
+(ert-deftest emacs-anki-org-import-render-note-never-writes-anki-content-hash ()
+  "C2: `emacs-anki--org-import-render-note' must never emit
+`ANKI_CONTENT_HASH' -- per
+docs/specs/2026-09-15-org-anki-sync-state-design.md, that property is
+push-space and sync-only (\"Import never writes this property\").
+Import writing it anyway (as the value it computed for its OWN
+import-space `ANKI_IMPORT_HASH', mislabeled under the sync-only
+property's name) makes the very next sync's push-space comparison
+mismatch even when nothing changed (the same cross-space mismatch
+CRITICAL-A fixed for import's own skip check), so sync pushes the
+just-imported org text right back over Anki -- discarding any edit made
+on the Anki side between the import and that first sync (reviewer
+r6-scen1.el/r6-ae.el, scenarios AE1/AE3)."
+  (let ((card '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                (fields . (("Front" . "Q") ("Back" . "A"))))))
+    (should-not (string-match-p
+                 ":ANKI_CONTENT_HASH:"
+                 (emacs-anki--org-import-render-note card 'field-headings)))))
 
 (ert-deftest emacs-anki-org-import-process-next-upserts-existing-note-by-note-id ()
   (with-temp-buffer
@@ -6668,6 +6691,49 @@ field held (reviewer r6-scen1.el, scenario P1)."
              (should (= 1 (plist-get result :skipped))))
            (emacs-anki-test--r6-sync)))
        (should (string-search "| 1 | 2 |" (buffer-string)))))))
+
+(defun emacs-anki-test--r6-card-for-back (id)
+  (alist-get "Back" (plist-get (gethash id emacs-anki-test--r6-anki) :fields)
+             nil nil #'equal))
+
+(ert-deftest emacs-anki-org-import-then-first-sync-consistently-pushes-across-both-modes ()
+  "C2 (reviewer r6-ae.el, scenarios AE1/AE3): a freshly imported note has
+no `ANKI_CONTENT_HASH' baseline (import never writes that property --
+push-space, sync-only per the design doc), so its very first sync always
+needs one push to establish one -- a documented, accepted cost (see
+`emacs-anki-org-sync-state-matrix-3-...').  That must hold the SAME way
+regardless of `emacs-anki-org-export-note-fields-on-push': before this
+fix, import mislabeled its own import-space hash as `ANKI_CONTENT_HASH',
+and whether that accidentally equalled a later push-space comparison
+depended entirely on whether HTML export happened to leave push-space
+and import-space coincidentally equal -- so the very same import+sync
+sequence silently skipped the first push under raw push and pushed
+(clobbering whatever changed on the Anki side since the import) under
+HTML push, purely as a side effect of a toggle unrelated to whether a
+push was actually needed."
+  (let (results)
+    (dolist (html '(t nil))
+      (let ((emacs-anki-org-export-note-fields-on-push html))
+        (emacs-anki-test--r6-scenario
+         (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+         (emacs-anki-test--r6-import '(7))
+         (push (plist-get (emacs-anki-test--r6-sync) :updated) results))))
+    (should (equal results '(1 1)))))
+
+(ert-deftest emacs-anki-org-import-bootstrap-sync-then-second-sync-skips ()
+  "C2 follow-on: the bootstrap push a freshly imported note's first sync
+makes must correctly establish `ANKI_CONTENT_HASH' in push space, so an
+immediately following sync with no further edits skips instead of
+looping -- across both push modes."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+       (emacs-anki-test--r6-import '(7))
+       (emacs-anki-test--r6-sync)
+       (let ((second (emacs-anki-test--r6-sync)))
+         (should (= 0 (plist-get second :updated)))
+         (should (= 1 (plist-get second :skipped))))))))
 
 (provide 'emacs-anki-test)
 

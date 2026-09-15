@@ -5864,7 +5864,17 @@ parses as one heading titled `* literal', not two."
         (mapconcat (lambda (line) (concat "- " line)) lines "\n")
       "")))
 
-(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style content-hash &optional overlap-settings extra-properties)
+(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style &optional overlap-settings extra-properties)
+  "Build the `:PROPERTIES:' drawer text for an imported note heading.
+
+Never writes `emacs-anki--org-content-hash-property': per
+docs/specs/2026-09-15-org-anki-sync-state-design.md, that property is
+push-space and sync-only (\"Import never writes this property\").
+`ANKI_IMPORT_HASH' is import's own space, and is stamped separately by
+the caller once it knows the exact `note-hash' it just wrote (see
+`emacs-anki--org-import-process-next' and
+`emacs-anki-org-force-import-note-at-point'), not through this drawer
+builder (CRITICAL-A, C2 round 6)."
   (let* ((resolved (and (emacs-anki--org-overlap-derived-style-p style)
                         (emacs-anki--org-overlap-settings-resolved overlap-settings)))
          (mode (and resolved (alist-get 'mode resolved nil nil #'equal)))
@@ -5878,8 +5888,6 @@ parses as one heading titled `* literal', not two."
                       (when (and note-type (not (string-empty-p note-type)))
                         (format ":ANKI_NOTE_TYPE: %s" note-type))
                       (format ":ANKI_NOTE_ID: %d" note-id)
-                      (when (and (stringp content-hash) (not (string-empty-p content-hash)))
-                        (format ":%s: %s" emacs-anki--org-content-hash-property content-hash))
                       (when tags
                         (format ":ANKI_TAGS: %s" (string-join tags " ")))
                       (format ":ANKI_STYLE: %s" (emacs-anki--org-style-name style))
@@ -5927,7 +5935,7 @@ parses as one heading titled `* literal', not two."
          (alist-get "Back" fields nil nil #'equal)
          ""))))
 
-(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level content-hash)
+(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level)
   (let* ((note-id (or (alist-get 'noteId card nil nil #'equal) 0))
          (deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
@@ -5955,19 +5963,6 @@ parses as one heading titled `* literal', not two."
                          (string-match-p "[\n\r]" base-heading))
                     'field-headings
                   style))
-         (spec `((deck . ,(or deck emacs-anki-org-default-deck))
-                  (fields . ,fields)
-                  (style . ,(emacs-anki--org-style-name style))))
-         (spec (if overlap-settings
-                   (append spec `((overlapSettings . ,overlap-settings)))
-                 spec))
-         (spec (if (and note-type (not (string-empty-p note-type)))
-                   (append spec `((noteType . ,note-type)))
-                 spec))
-          (spec (if tags
-                    (append spec `((tags . ,tags)))
-                  spec))
-          (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
           (level (max 1 (or heading-level 1)))
           (heading-prefix (make-string level ?*))
           (fallback-heading (format "Imported note %d" note-id))
@@ -6020,7 +6015,6 @@ parses as one heading titled `* literal', not two."
              note-id
              tags
              style
-             content-hash
              overlap-settings
              style-extra-properties)
             "\n"
@@ -6357,7 +6351,7 @@ a trailing count.  Returns nil for an empty REASONS."
                             candidate)))
                        (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
                        (text (unless palace
-                               (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))))
+                               (emacs-anki--org-import-render-note card style target-dir heading-level))))
                   ;; Import has no palace layout.  Written in another style, a
                   ;; locus synced back would carry HTML in its index and name,
                   ;; and the palace could no longer be opened.
@@ -6585,7 +6579,7 @@ buffer or query-based import commands instead."
              (target-dir (emacs-anki--org-import-media-target-dir marker))
              (note-hash (emacs-anki--org-import-note-hash card style target-dir))
              (heading-level (emacs-anki--org-outline-level-at-marker marker))
-             (text (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))
+             (text (emacs-anki--org-import-render-note card style target-dir heading-level))
              (foreign (emacs-anki--org-import-foreign-headings marker text)))
         (when foreign
           (user-error "Note %s holds headings import would delete: %s" note-id (string-join foreign ", ")))
