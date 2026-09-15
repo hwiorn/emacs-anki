@@ -264,7 +264,17 @@ while sockets pile up eventually runs out of descriptors for its own work."
               (let ((reply (emacs-anki-connect-security-test--post
                             port "{\"action\":\"deckNames\",\"version\":6}")))
                 (should (equal (nth 0 reply) 503))
-                (should-not writes)))
+                (should-not writes))
+              ;; And the slots come back once those connections go: a count
+              ;; that never forgets a closed connection refuses everyone.
+              (mapc #'delete-process procs)
+              (setq procs nil)
+              (let ((deadline (+ (float-time) 2.0)))
+                (while (and emacs-anki-connect--connections (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should (equal (nth 0 (emacs-anki-connect-security-test--post
+                                     port "{\"action\":\"version\",\"version\":6}"))
+                             200)))
           (mapc (lambda (p) (when (process-live-p p) (delete-process p)))
                 procs))))))
 

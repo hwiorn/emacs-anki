@@ -97,20 +97,24 @@ that port; ask `emacs-anki-connect-address' where the endpoint ended up."
 (defcustom emacs-anki-connect-cors-origins '("http://localhost")
   "Browser origins allowed to use the endpoint.
 
-A request with no Origin header comes from a program rather than a web page
-and is always served.  A request with an Origin is served only if that
-origin is here -- otherwise it is refused with 403 before anything runs.
+A request with no Origin header is always served, as a local program's --
+assumed, not proven: browsers attach Origin to a cross-origin POST, and that
+is what this rule relies on (see the file's commentary on DNS rebinding).
+A request with an Origin is served only if that origin is here -- otherwise
+it is refused with 403 before anything runs.
 
 The default is AnkiConnect's own.  While \"http://localhost\" is listed,
-`http://127.0.0.1' and browser-extension origins (`chrome-extension://',
-`moz-extension://', `safari-web-extension://') are admitted too, which is
-what lets a dictionary extension work without configuration.  \"*\" admits
-every origin, which hands the collection to any page the user visits."
+`http://127.0.0.1' on any port, `https://127.0.0.1' and browser-extension
+origins (`chrome-extension://', `moz-extension://',
+`safari-web-extension://') are admitted too, which is what lets a dictionary
+extension work without configuration.  \"*\" admits every origin, which
+hands the collection to any page the user visits."
   :type '(repeat string)
   :group 'emacs-anki-connect)
 
 (defcustom emacs-anki-connect-api-key nil
   "Key every request must carry in its `key' member, or nil for none.
+An empty string counts as none, both for requests and for the address rule.
 
 When set, a request without the key, or with another, is refused before any
 action runs.  Setting one is also what allows `emacs-anki-connect-host' to be
@@ -346,8 +350,9 @@ NAME is matched without regard to case, as HTTP requires."
 (defun emacs-anki-connect--origin-allowed-p (origin)
   "Return non-nil when a request from ORIGIN may be served.
 
-ORIGIN nil means the request carried no Origin header, which a browser always
-sends on a cross-origin POST -- so its absence means a program, not a page.
+ORIGIN nil means the request carried no Origin header.  Browsers send one on
+a cross-origin POST, so it is served as a local program's request; that is
+an assumption this rule rests on, not something it checks.
 
 The rule is AnkiConnect's, from plugin/web.py: listed origins are allowed,
 \"*\" allows all, and while \"http://localhost\" is listed the loopback
@@ -461,10 +466,20 @@ never read to the end and nothing it asks for ever runs."
           (emacs-anki-connect--cancel-idle-timer proc)
           (process-put proc 'emacs-anki-connect-responding t)
           (process-put proc 'emacs-anki-connect-input "")
-          (emacs-anki-connect--respond
-           proc "200 OK"
-           (emacs-anki-connect--answer-body (substring body 0 declared))
-           origin))))))))
+          ;; With the timer gone and input ignored, nothing else would ever
+          ;; close this connection: a non-local exit out of the answer --
+          ;; `C-g' while the backend is called, a throw -- has to close it
+          ;; here, or it holds a slot under the connection cap for good.
+          (let ((answered nil))
+            (unwind-protect
+                (progn
+                  (emacs-anki-connect--respond
+                   proc "200 OK"
+                   (emacs-anki-connect--answer-body (substring body 0 declared))
+                   origin)
+                  (setq answered t))
+              (unless answered
+                (emacs-anki-connect--close proc)))))))))))
 
 (defun emacs-anki-connect--filter (proc chunk)
   "Collect CHUNK from PROC and answer once a whole request has arrived.

@@ -322,7 +322,7 @@ It follows AnkiConnect's own access rules: requests without an `Origin`
 (local programs) are served; web pages are refused unless their origin is in
 `emacs-anki-connect-cors-origins`, which by default admits localhost and
 browser extensions — and, while `http://localhost` is in it, also
-`http://127.0.0.1` on any port, since that is what a local page one tab over
+`http://127.0.0.1` on any port and `https://127.0.0.1`, since that is what a local page one tab over
 is often served from; `emacs-anki-connect-api-key` can require a key (an
 empty string does not count as one); listening on a non-loopback address is
 refused unless a key is set. This is not a defence against DNS rebinding: a

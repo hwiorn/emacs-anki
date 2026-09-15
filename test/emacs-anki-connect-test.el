@@ -229,14 +229,61 @@ one does, or this reentrancy never has a chance to happen."
                               "\r\n" body))
                 ;; Timed to land while the fake RPC above is still inside its
                 ;; own `accept-process-output', not before or after.
+                ;; A whole second request, not a stray line ending: clearing
+                ;; the buffer alone stops a line ending from completing the
+                ;; first request again, but only the answering mark stops a
+                ;; complete request from being answered in the middle.
                 (run-at-time 0.05 nil
                              (lambda () (ignore-errors
-                                         (process-send-string proc "\r\n"))))
+                                         (process-send-string
+                                          proc
+                                          (concat "POST / HTTP/1.1\r\n"
+                                                  "Host: 127.0.0.1\r\n"
+                                                  (format "Content-Length: %d\r\n"
+                                                          (length body))
+                                                  "\r\n" body)))))
                 (while (and (< (float-time) deadline)
                             (not (string-match "\r\n\r\n" reply)))
                   (accept-process-output proc 0.05))
                 (should (= calls 1)))
             (delete-process proc)))))))
+
+(ert-deftest emacs-anki-connect-test-an-interrupted-answer-closes-its-connection ()
+  "A non-local exit while answering -- `C-g' during the backend call -- closes
+the connection rather than leaving it open, answering and timerless.
+
+The client stays connected, as a browser waiting for its reply does.  Such a
+connection was never closed: the idle timer had been cancelled when the
+request completed, so it held a slot under the connection cap until the
+listener stopped."
+  (let ((emacs-anki-connect-idle-seconds 0.2))
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (throw 'emacs-anki-connect-test-escape nil))))
+      (emacs-anki-connect-test--with-shim
+        (let* ((body "{\"action\":\"deckNames\",\"version\":6}")
+               (client (make-network-process
+                        :name "emacs-anki-connect-test-waiting-client"
+                        :host "127.0.0.1" :service port :family 'ipv4
+                        :coding 'binary :noquery t)))
+          (unwind-protect
+              (progn
+                (process-send-string
+                 client (concat "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                                (format "Content-Length: %d\r\n" (length body))
+                                "\r\n" body))
+                (catch 'emacs-anki-connect-test-escape
+                  (let ((deadline (+ (float-time) 2.0)))
+                    (while (< (float-time) deadline)
+                      (accept-process-output nil 0.05))))
+                ;; Longer than the idle window: an open connection here is one
+                ;; nothing will ever close.
+                (let ((deadline (+ (float-time) 1.0)))
+                  (while (and emacs-anki-connect--connections (< (float-time) deadline))
+                    (accept-process-output nil 0.05)))
+                (should-not emacs-anki-connect--connections))
+            (when (process-live-p client) (delete-process client))))))))
 
 (ert-deftest emacs-anki-connect-test-answers-a-backend-slower-than-the-idle-window ()
   "A backend slower than the idle window still gets its answer delivered.
