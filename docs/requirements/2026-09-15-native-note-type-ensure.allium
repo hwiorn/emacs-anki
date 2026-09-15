@@ -1,0 +1,11 @@
+# pure Emacs backend: note_type_ensure
+# Design: docs/specs/2026-09-15-native-note-type-ensure-design.md
+
+entity NativeNoteType creates-a-missing-note-type: note_type_ensure names a note type the collection lacks → it is added in the shape Anki writes, marked unsent, without changing the collection schema, so the next ordinary sync carries it
+entity NativeNoteType computes-card-requirements-as-anki-does: a standard note type is created or its question templates change → its req is what Anki computes for those templates
+entity NativeNoteType updates-template-text-and-css: note_type_ensure names an existing note type with different template text or css, and updates are not turned off → the text is replaced, req recomputed and the note type marked unsent, without a schema change
+entity NativeNoteType leaves-a-matching-note-type-alone: the existing note type already matches → nothing is written and updated is false
+entity NativeNoteType refuses-a-schema-change: the spec names a field or template the existing note type lacks → refused naming them and saying a full sync would be needed, and nothing is written
+entity NativeNoteType answers-as-the-bridge-does: note_type_ensure succeeds → the answer carries name, created, updated, fieldCount and templateCount
+entity NativeNoteType validates-the-spec-as-the-bridge-does: the spec has no name or no fields → refused
+entity NativeNote creates-the-note-type-a-note-asks-for: note_create carries a noteTypeSpec for a missing note type → the note type is created and the note is made in it, in one transaction

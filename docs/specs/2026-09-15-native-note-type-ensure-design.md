@@ -1,0 +1,65 @@
+# Making a note type in the pure Emacs backend
+
+> Allium: `docs/requirements/2026-09-15-native-note-type-ensure.allium` ·
+> Plan: `docs/plans/2026-09-15-native-note-type-ensure-plan.md` ·
+> Source read: Anki rslib `template.rs` (parser, `requirements`)
+
+## Why
+
+Memory Palace, multiple choice, overlapping cloze and Image Occlusion all
+provision their own note type through `note_type_ensure` before their first
+note.  The pure Emacs backend now creates notes singly and in batches, but
+refuses `note_type_ensure`, so none of those can run without Anki.
+
+## What Anki does (measured, Anki 26.08.1, schema 11 after downgrade)
+
+| change | `col.scm` changes (full sync forced) |
+|---|---|
+| add a new note type | no |
+| change a template's `qfmt`/`afmt` or the CSS | no |
+| add a field to a note type with notes | **yes**, and every note is rewritten |
+
+A new note type is stored in `col.models` under its id with the keys `css`,
+`did` (null), `flds`, `id`, `latexPost`, `latexPre`, `latexsvg` (false),
+`mod` (seconds), `name`, `originalStockKind` (1), `req`, `sortf` (0),
+`tmpls`, `type`, `usn` (-1).  A field carries `collapsed` false,
+`description` "", `excludeFromSearch` false, `font` "Arial", a random 64-bit
+`id`, `name`, `ord`, `plainText` false, `preventDeletion` false, `rtl` false,
+`size` 20, `sticky` false, `tag` null.  A template carries `afmt`, `bafmt`
+"", `bfont` "", `bqfmt` "", `bsize` 0, `did` null, a random 64-bit `id`,
+`name`, `ord`, `qfmt`.  `req` is computed from the question templates, e.g.
+`{{#Concept}}{{LocusName}}{{/Concept}}` over LocusName, PalaceName, Concept
+gives `[[0, "all", [0, 2]]]`.
+
+## Decisions
+
+**Create, and update text; never change the schema.**  A missing note type
+is created.  An existing one has its template text and CSS updated when the
+call asks (`updateTemplates`, `updateCss`, both default true as in the
+bridge), with `req` recomputed and the row marked unsent.  A spec naming a
+field or template the existing note type lacks is **refused by name**:
+adding it would change the schema and force a one-way full sync, which this
+backend must not trigger as a side effect of creating a note.  The bridge
+does add them; that difference is stated in the refusal and the README.
+
+**`req` by a port of Anki's own algorithm.**  `template.rs` parses a template
+into text, comments, replacements and (negated) conditionals, and
+`requirements` asks, field by field, whether the question renders.  It is
+ported rather than approximated, and checked against `req` values Anki
+computed for a corpus of templates (`test/data/anki-template-requirements.json`).
+A cloze note type's `req` is what Anki writes for one; cards for cloze note
+types are chosen from deletions, not `req`.
+
+**Answer as the bridge answers:** `{name, created, updated, fieldCount,
+templateCount}`.  Spec validation matches the bridge: non-empty `name`,
+non-empty `fields`, `type` `cloze` or standard, templates defaulting to a
+single `{{Front}}` card.
+
+`note_create` with a `noteTypeSpec` for a missing note type then creates it
+through the same function instead of refusing.
+
+## Out of scope
+
+Adding, removing, renaming or reordering fields and templates of an
+existing note type (schema changes); deleting note types; LaTeX settings
+beyond Anki's defaults.
