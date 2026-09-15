@@ -46,8 +46,7 @@ from a directory rather than installing it."
   ;; What the study path calls.  Not a command -- nobody invokes a reveal
   ;; record by hand -- but just as dead if `emacs-anki' does not pull it in.
   (dolist (fn '(emacs-anki-ovcloze-record-reveal
-                emacs-anki-ovcloze-revealed-ordinals
-                emacs-anki-palace-note-type-spec))
+                emacs-anki-ovcloze-revealed-ordinals))
     (should (fboundp fn))))
 
 (ert-deftest emacs-anki-backend-wiring-test-lookup-has-a-key ()

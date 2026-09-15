@@ -70,7 +70,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Style resolution: subtree `ANKI_STYLE` -> `emacs-anki-org-note-style`
     - `field-headings` (anki-editor style): direct child headings named by Anki field (`Front`, `Back`, `Text`, ...)
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
-    - `ovcloze`: subtree body is segmented and exported to dedicated ovcloze model fields (`Title`, `Front`, `Original`, `Sequence`, `Q1..Qn`, `Full`, `Sources`, `Remarks`, `Settings`, `Extra`)
+    - `ovcloze`: subtree body is segmented and exported to dedicated ovcloze model fields (`Title`, `Front`, `Original`, `Sequence`, `Full`, `Sources`, `Remarks`, `Settings`, `Extra`); the text is stored once, in `Original` — earlier versions also copied it into `Q1..Qn`, and those fields remain on existing note types but are no longer written
       - `Original` uses native `{{cN::...}}` cloze stream (unbounded card generation).
 - Display behavior: cards use a +1 sliding window (up to 20 visible rows); `[Beginning]` appears when the original start is visible, and `[End]` appears when the original end is visible.
       - `paragraph` + `line_end=paragraph` renders paragraph blocks.
@@ -222,6 +222,10 @@ into cards, with everything scheduled by Anki.
 - Priority: `C-c i +` more important, `C-c i -` less important (0-100, lower is
   more important)
 - Dashboard sidebar and `` ` `` for the session menu
+- Look up the word at point, or the region, in the collection: `C-c i l` (or
+  `L` in the session menu). Matching notes open in another window so the
+  reading position is kept; a term no note holds is reported as such. Works on
+  both backends.
 
 **Splitting** (`C-c i s`) asks the active backend where the source divides — for
 Org that is the child headings — and makes one extract per segment. Sources
@@ -234,6 +238,40 @@ important material comes back sooner and background reading spreads out. The
 multiplier spans `emacs-anki-ir-a-factor-min` to `emacs-anki-ir-a-factor-max`
 (1.2 to 6.9 by default); that range is the empirical one mir.el and org-inc
 both arrived at, not a published SuperMemo formula.
+
+## Memory Palace
+
+`M-x emacs-anki-palace-open` walks a palace's loci in their defined order, and
+`b` binds an item to the locus at point; binding onto an occupied locus names
+what is already there and asks before replacing it.
+
+Limits, stated plainly: it needs the Python bridge backend (`anki-native`) —
+the pure Emacs backend cannot yet run the note-type query or fetch the card
+it uses — and there is no command to create a palace yet. The "Memory Palace"
+note type and its locus notes have to exist already.
+
+## Overlapping cloze: answered deletions stay visible
+
+While studying an overlapping-cloze note, a deletion you have answered stays
+shown on the note's later cards, even once the context window has moved past
+it. The record is kept for the Emacs session only, so it starts fresh after a
+restart.
+
+## AnkiConnect-compatible endpoint
+
+`M-x emacs-anki-connect-start` answers AnkiConnect requests on
+`127.0.0.1:8765` from the active backend, so tools that speak AnkiConnect can
+use your collection without the Anki desktop app. It serves `version`,
+`deckNames`, `findNotes` and `addNote` (the last needs the Python bridge);
+anything else is refused by name.
+
+It follows AnkiConnect's own access rules: requests without an `Origin`
+(local programs) are served; web pages are refused unless their origin is in
+`emacs-anki-connect-cors-origins`, which by default admits localhost and
+browser extensions; `emacs-anki-connect-api-key` can require a key; listening
+on a non-loopback address is refused unless a key is set. Every note added
+through it is reported in the echo area. It is never started automatically —
+`M-x emacs-anki-connect-stop` stops it.
 
 ## Image Occlusion
 

@@ -84,8 +84,26 @@ back to the parent so "built but unreachable" could be checked in one place.
   cloze reveal was genuinely dead before this: the renderer decided
   visibility from a window and never read the reveal record. `emacs-anki-ir-lookup`
   was bound nowhere; palace and connect were not required at all. A
-  reachability test names all six entry points.
-- ⏳ **ABSORB-REVIEW** Pending. No independent review of this slice yet.
+  reachability test names the five commands and the two study-path functions.
+  **Not wired:** `emacs-anki-palace-note-type-spec` has no caller — there is
+  no path to create a palace.
+- ⚠️ **ABSORB-REVIEW** Three-lens review returned **REQUEST CHANGES** from all
+  three. RM reproduced a web page writing a note into the collection through
+  the AnkiConnect endpoint. EM reproduced an answered cloze deletion outside
+  the render window never being drawn, found the reveal rule implemented
+  twice, and thirteen surviving mutations. CEO found Memory Palace has no
+  creation path and does not run on the pure Emacs backend, that the reveal
+  is not the in-card interaction the research described, and that the docs
+  overstated what shipped.
+- ✅ **ABSORB-REMEDIATION-1** Fixed: the endpoint follows AnkiConnect's access
+  rules read from its source — Origin allowlist, 403, CORS, API key, no
+  non-loopback without a key, size limit, idle timeout, write reports
+  (`ff5fdd2`); the cloze window defect and the duplicate reveal rule
+  (`ab5d8a8`); lookup counting cards as notes; README and this ledger.
+- ⏳ **ABSORB-OPEN** Needs a decision, not a fix: whether Memory Palace gets a
+  creation path and pure-Emacs support; whether Enhanced Cloze gets the
+  in-card key-by-key reveal the research describes; which further AnkiConnect
+  actions Yomitan actually needs.
 
 **Concurrency hazard, recorded because it cost real work:** four agents
 committing in one worktree reverted each other twice — each built its commit
