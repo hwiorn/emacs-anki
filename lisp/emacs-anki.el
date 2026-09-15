@@ -3513,22 +3513,27 @@ carries both the note it belongs to and which deletion it is."
                source (not (string-empty-p (string-trim source))))
       (emacs-anki-ovcloze-record-reveal note index))))
 
-(defvar emacs-anki--study-uncovered nil
-  "Deletions uncovered on the card being shown, as ((CARD . CARD-ID) . NUMBERS).
+(defvar emacs-anki--study-showing 0
+  "How many cards the study buffer has been handed so far.
+Bumped where a card arrives from the backend, so each showing has its own
+number even when the same card comes back.")
 
-Keyed to this showing of the card -- the card object the backend handed
-over, and its id -- rather than cleared when the card changes: answering,
-skipping, undoing and burying all replace the card by different paths, and a
-value that names its showing reads as empty for every other one without each
-path having to reset it.  The id alone was not enough: a card that comes back
-after undo or in relearning has the same id, and its front showed what had
-been uncovered the time before.")
+(defvar emacs-anki--study-uncovered nil
+  "Deletions uncovered on the card being shown, as ((SHOWING . CARD-ID) . NUMBERS).
+
+Keyed to this showing -- `emacs-anki--study-showing' and the card's id --
+rather than cleared when the card changes, so a value that names its showing
+reads as empty for every other one.  The id alone was not enough: a card
+that comes back after undo or in relearning has the same id, and its front
+showed what had been uncovered the time before.  The card object's identity
+was not enough either: changing the card in place, as setting a flag or
+adding its marker keys does, can make a new list head.")
 
 (defun emacs-anki--study-uncovered-for (card)
   "Return the deletions uncovered so far on this showing of CARD, or nil."
   (let ((key (car emacs-anki--study-uncovered)))
     (and card key
-         (eq card (car key))
+         (eql emacs-anki--study-showing (car key))
          (equal (alist-get 'cardId card nil nil #'equal) (cdr key))
          (cdr emacs-anki--study-uncovered))))
 
@@ -3571,7 +3576,7 @@ positions on screen; and :revealed, as the renderer would use them."
   "Record NUMBER as uncovered on CARD, and show the card again."
   (let ((id (alist-get 'cardId card nil nil #'equal)))
     (setq emacs-anki--study-uncovered
-          (cons (cons card id)
+          (cons (cons emacs-anki--study-showing id)
                 (sort (cl-adjoin number (emacs-anki--study-uncovered-for card))
                       #'<)))
     (emacs-anki--study-render)))
@@ -4657,6 +4662,7 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
   (interactive)
   (when (fboundp 'emacs-anki--mchoice-cleanup)
     (emacs-anki--mchoice-cleanup))
+  (setq emacs-anki--study-showing (1+ emacs-anki--study-showing))
   (setq emacs-anki--study-card (emacs-anki--rpc "study_next"
                                                  `((deckName . ,(or emacs-anki--study-deck "")))
                                                  20)
@@ -4839,6 +4845,7 @@ Note: Anki can also manage this tag automatically from lapse logic."
     ;; this back so an answered deletion stays visible once the window has
     ;; moved past it.
     (emacs-anki--study-ovcloze-note-reveal emacs-anki--study-card)
+    (setq emacs-anki--study-showing (1+ emacs-anki--study-showing))
     (setq emacs-anki--study-card
           (emacs-anki--rpc "study_answer"
                            `((cardId . ,card-id)

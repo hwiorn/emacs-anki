@@ -150,17 +150,29 @@ chosen inside it: uncovering is about what is on screen."
 (ert-deftest emacs-anki-enhanced-cloze-test-forgets-when-the-same-card-comes-back ()
   "A card shown again -- after undo, or again in relearning -- starts hidden.
 
-The re-review reproduced it: uncover card 504's answer, move to 505, and
-when 504 came back its answer was already on the front.  The state named the
-card by id, and the same id is a different showing."
+The re-review reproduced it: uncover card 504's answer, move on, and when 504
+came back its answer was already on the front.  The same id is a different
+showing, and `study_next' is how every showing arrives."
   (emacs-anki-enhanced-cloze-test--with-card 504 10
     (emacs-anki-study-uncover-answer)
     (should (string-search "Item10" (emacs-anki-enhanced-cloze-test--front)))
-    ;; What `study_next' or `study_undo' hands back: a fresh card object with
-    ;; the same id.
-    (setq emacs-anki--study-card (copy-tree emacs-anki--study-card))
+    (let ((same-card (copy-tree emacs-anki--study-card)))
+      (cl-letf (((symbol-function 'emacs-anki--rpc) (lambda (&rest _) same-card)))
+        (emacs-anki-study-next)))
     (should-not (emacs-anki--study-uncovered-for emacs-anki--study-card))
     (should-not (string-search "Item10" (emacs-anki-enhanced-cloze-test--front)))))
+
+(ert-deftest emacs-anki-enhanced-cloze-test-keeps-uncovered-while-the-card-stays ()
+  "Changing the card in place -- a flag set, markers added for rendering --
+keeps what was uncovered, even when that makes a new list head.
+
+Keying the state to the card object's identity lost it in exactly that case:
+a card missing its marker keys got a fresh head when they were added."
+  (emacs-anki-enhanced-cloze-test--with-card 507 10
+    (emacs-anki-study-uncover-answer)
+    (setq emacs-anki--study-card (cons '(flag . 1) emacs-anki--study-card))
+    (should (equal (emacs-anki--study-uncovered-for emacs-anki--study-card) '(10)))
+    (should (string-search "Item10" (emacs-anki-enhanced-cloze-test--front)))))
 
 (ert-deftest emacs-anki-enhanced-cloze-test-v-on-the-back-agrees-with-the-screen ()
   "On the back, `v' uncovers something the back is hiding, never what it shows.
@@ -180,6 +192,23 @@ of those, and the key press changed nothing on screen."
                         emacs-anki-enhanced-cloze-test--source
                         (emacs-anki--study-ovcloze-parse-config "1|list|line|20")
                         10 t nil nil nil))))))))
+
+(ert-deftest emacs-anki-enhanced-cloze-test-v-on-the-back-skips-answered-deletions ()
+  "On the back, deletions answered on earlier cards are already shown, so `v'
+passes over them as the screen does."
+  (emacs-anki-enhanced-cloze-test--with-card 508 10
+    (let ((emacs-anki--study-show-back t))
+      ;; Just after the card's own, inside the window and past its context,
+      ;; so only the answered record makes them visible.
+      (emacs-anki-ovcloze-record-reveal 900 11)
+      (emacs-anki-ovcloze-record-reveal 900 12)
+      (let ((range (emacs-anki--study-ovcloze-window-range 30 10 20 1)))
+        (should (<= (car range) 10))
+        (should (>= (cdr range) 12)))
+      (dotimes (_ 3) (emacs-anki-study-uncover-next))
+      (should-not (seq-intersection
+                   (emacs-anki--study-uncovered-for emacs-anki--study-card)
+                   '(11 12))))))
 
 ;;; leaves-the-default-alone
 
