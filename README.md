@@ -59,8 +59,15 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - Prompts: browser query + style (`field-headings` / `heading-body` / `remnote` / `ovcloze` / `overlapper` / `lpcg`) + max cards
     - Default style: `emacs-anki-org-import-note-style`
     - Imports unique notes by `noteId` (dedupes multiple cards from same note)
-    - Re-import upsert: existing `ANKI_NOTE_ID` subtree is updated in place, unchanged notes are skipped via `ANKI_CONTENT_HASH` (`emacs-anki-org-import-upsert-existing`)
+    - Re-import upsert: existing `ANKI_NOTE_ID` subtree is updated in place, unchanged notes are skipped via `ANKI_IMPORT_HASH` (falls back to `ANKI_CONTENT_HASH` for a note never touched by this property) (`emacs-anki-org-import-upsert-existing`)
     - HTML-aware import: keeps code blocks as Org src/example blocks, rewrites media to `[[file:...]]`, and optionally copies media from Anki collection (`emacs-anki-org-import-download-media`)
+    - A `heading-body` note whose Front spans more than one physical line (an Anki `<br>`) is imported as `field-headings` instead, so the line break survives instead of being collapsed into the heading
+  - Sync/import state model (see `docs/specs/2026-09-15-org-anki-sync-state-design.md` for the full decision table):
+    - `ANKI_CONTENT_HASH`: sync's own push-space hash, used only by sync's changed-only skip check
+    - `ANKI_IMPORT_HASH`: import's own hash space, written by both sync (after a push) and import (after a pull) so import's skip check never has to compare across the two spaces
+    - `ANKI_ORG_FINGERPRINT`: a raw-text snapshot of the heading's own org text, used to detect a local edit unrelated to the tracked fields (a title, tag, `:ID:`, or `org-indent-region`)
+    - `M-x emacs-anki-org-accept-local-state`: on the subtree at point, accepts the current org text as the agreed baseline (re-stamps the fingerprint) without contacting Anki -- resolves a local-edit refusal caused by an edit Anki was never going to see
+    - `M-x emacs-anki-org-force-import-note-at-point`: re-fetches the note from Anki and overwrites the subtree at point, bypassing only the local-edit refusal (still refuses on a nested note it would otherwise delete)
   - Subtree contract:
     - Properties: `ANKI_DECK`, optional `ANKI_NOTE_TYPE`, optional `ANKI_TAGS`, optional `ANKI_STYLE`, optional `ANKI_FORMAT`
     - Tag parsing: `ANKI_TAGS` accepts space/comma/newline separated tags; `:` and `::` are normalized to Anki hierarchy delimiter `::`

@@ -258,9 +258,100 @@ back to the parent so "built but unreachable" could be checked in one place.
   blocks a later replace; not called out by round four, but a direct
   consequence of comparing raw subtree text, and left as-is on the
   reasoning that silently undoing a user's manual reorganization would be
-  worse. Review pending.
+  worse.
+  Round five: REQUEST CHANGES — three criticals, one major, one major
+  fixed proactively, and three minors, all reproduced against the round-5
+  reviewer scripts (`r5-loop.el`, `r5-loop2.el`, `r5-midsync.el`,
+  `r5-zwsp.el`, `r5-adjust.el`, `r5-owner.el`, `r5-stuck.el`) before being
+  fixed. State model recorded first as
+  `docs/specs/2026-09-15-org-anki-sync-state-design.md` (what
+  `ANKI_NOTE_ID`/`ANKI_CONTENT_HASH`/`ANKI_IMPORT_HASH`/`ANKI_ORG_FINGERPRINT`
+  each mean, who writes them, and a decision table for skip/update/refuse),
+  then pinned as a nine-scenario matrix
+  (`emacs-anki-org-sync-state-matrix-1` through `-9`) before implementing.
+  CRITICAL-A: import's skip check compared `ANKI_CONTENT_HASH` (push-space,
+  overwritten by sync in whatever space it last pushed) against a
+  freshly-computed import-space hash; once a note had ever been synced the
+  two never matched, so org-authored → sync → (Anki unchanged) → import
+  rewrote the note from Anki's own re-exported form every cycle and pushed
+  that back, slowly drifting bold/links/src-blocks/tables/lists/comments
+  away from what the user wrote (`r5-loop.el`). Fixed with a new
+  `ANKI_IMPORT_HASH` property, written by both sync (from the exact value
+  it just pushed, run through import's own normalization) and import
+  itself; the skip check prefers it, falling back to the old comparison
+  only when absent (no regression for an import-only note).
+  CRITICAL-B: `emacs-anki--org-sync-apply-update-results` recomputed the
+  fingerprint from the buffer's current state after an async chunk's RPC
+  returned, silently adopting an edit made to a *different* chunk's note
+  in the meantime as the new baseline (`r5-midsync.el` MS1), or — if that
+  note had instead been deleted between chunks — stamping an unrelated
+  neighbor's properties under the wrong `ANKI_NOTE_ID` (MS2). Fixed by
+  stamping the fingerprint collected *before* the push instead of
+  recomputing it, gated by a new
+  `emacs-anki--org-sync-update-entry-owns-marker-p` ownership check
+  mirroring the import side's existing one.
+  MAJOR-C: a note synced before `ANKI_ORG_FINGERPRINT` existed had no
+  baseline, fell back to the same cross-space comparison as CRITICAL-A,
+  and — because a *skipped* push never reached the code that would
+  otherwise stamp one — mismatched forever (`r5-midsync.el` LEG1). Fixed
+  with a bootstrap that stamps a missing fingerprint whenever sync decides
+  a push is unnecessary (safe specifically because nothing needed
+  pushing), plus two new recovery commands for the cases bootstrap
+  correctly leaves alone — a real edit sync never sees (a heading, a tag,
+  an `:ID:`, `org-indent-region`, `r5-adjust.el`/`r5-stuck.el` STUCK1):
+  `emacs-anki-org-accept-local-state` (keep the local text) and
+  `emacs-anki-org-force-import-note-at-point` (take Anki's version,
+  still refusing on a nested note). The local-edit refusal message now
+  names both instead of unconditionally suggesting "push it".
+  MAJOR-D (fixed proactively, not named by the round-5 review but found
+  while reproducing STUCK1's HB1 case): a `heading-body` Front spanning
+  more than one physical line (an Anki `<br>`) was collapsed into the
+  note's own single-line heading, changing what the very first push sent
+  back to Anki with no edit involved. Fixed by rendering such a note as
+  `field-headings` instead, where the Front lives in a child heading's
+  body and can keep both lines.
+  MINOR-1: notes imported under round ≤4's comma-escape convention
+  (`,*`) are not auto-migrated to the round-5 marker — recorded as a
+  deliberate gap (the ambiguity a comma-based marker has is exactly why
+  round 4 moved off it) rather than acted on (`r5-midsync.el` MIG1).
+  MINOR-2: the leading-`*` escape marker (round 4's U+200B) collided with
+  real zero-width-space content, over-stripped on HTML push, and leaked
+  an orphaned marker when a user deleted only the visible `*`
+  (`r5-zwsp.el`). Fixed: switched to a Private Use Area codepoint
+  (U+E000, reserved by Unicode for exactly this kind of private marker),
+  made the escape/unescape pair self-escaping (a leading marker doubles
+  instead of being left alone, so exactly one layer always peels off
+  cleanly), and anchored the HTML-push strip to a line start.
+  Searchability is left as a known gap — a visible convention was already
+  tried and rejected in round 4.
+  MINOR-3: `emacs-anki--org-import-find-note-owner` rescanned the whole
+  buffer per relocated note (O(N×M) for M relocations in an N-heading
+  buffer); replaced with a lazily-built, once-per-batch relocation index,
+  and the now-unreachable function removed.
+  Also closes three mutation survivors the round-5 harness named (N11:
+  the sync update path must stamp the collected, not recomputed,
+  fingerprint; N16: import must restamp the fingerprint after replacing
+  an existing note; N19: stamping a fingerprint must widen first) plus
+  one it did not run (N13: fingerprint trailing-whitespace insensitivity,
+  whose only prior coverage became incidental after this round's
+  refactor) with direct regression tests, each confirmed by applying and
+  reverting the exact mutation locally.
+  25 new tests (9 scenario-matrix, 16 direct/mutation-catching unit
+  tests); full `test/emacs-anki-test.el` suite 396/396 (0 unexpected);
+  full ERT across all 46 `test/*-test.el` files 1167/1167 (0 unexpected,
+  15 skipped — same pre-existing live/interop gate); byte-compiles clean
+  with `byte-compile-error-on-warn`. Every round-5 and round-4 reviewer
+  script re-run against the fixed tree confirms the fix and no
+  regression (see the review response for per-script detail). One
+  pre-existing, out-of-scope gap observed while re-running `r5-owner.el`
+  OWN1 (copying a note via yank, then deleting the original between sync
+  chunks, can update the wrong copy) — not part of this round's named
+  findings, left for a future round. Awaiting review.
   Known gaps: deleting a locus heading leaves its note; org markup sent as text;
-  names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1.
+  names with `*`/`_` (fix in palace-open); pure-Emacs waits on NOTE-CREATE-1;
+  legacy `,*`-escaped notes are not auto-migrated (MINOR-1); the escape
+  marker is not human-searchable (MINOR-2); OWN1's copy/delete race
+  (round 5).
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
