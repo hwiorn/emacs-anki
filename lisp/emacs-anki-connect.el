@@ -770,17 +770,27 @@ always answers the enveloped form, so only a success reply consults it."
 
 AnkiConnect's own request schema (plugin/web.py's `request_schema')
 types `version' as `integer' when present -- not required, so a request
-naming none is fine -- and `jsonschema.validate' refuses the whole
-request before its own handler, which performs the write, ever runs
-when that type does not match.  Checked here for the same reason and at
-the same point, before `emacs-anki-connect--serve' runs anything: the
-`(> (alist-get \\='version request 4) 4)' comparison inside
-`emacs-anki-connect--envelope-p' would otherwise signal
-`wrong-type-argument' for a non-number `version' too, but only after the
-action already ran, so a malformed request could still write to the
-collection and be reported as invalid only afterward."
-  (let ((version (alist-get 'version request)))
-    (and (not (null version)) (not (integerp version)))))
+naming none is fine, and JSON `null' does not satisfy `{\"type\":
+\"integer\"}' any more than a string or a float does -- and
+`jsonschema.validate' refuses the whole request before its own handler,
+which performs the write, ever runs when that type does not match.
+Checked here for the same reason and at the same point, before
+`emacs-anki-connect--serve' runs anything: the `(> (alist-get \\='version
+request 4) 4)' comparison inside `emacs-anki-connect--envelope-p' would
+otherwise signal `wrong-type-argument' for a non-number `version' too,
+but only after the action already ran, so a malformed request could
+still write to the collection and be reported as invalid only
+afterward.
+
+`assq', not `alist-get', is what makes an explicit `null' distinct from
+an absent `version': `alist-get's default (4) is used only when the key
+is missing from REQUEST entirely, but a key present with a `null' value
+decodes to a cons whose `cdr' is already `nil' -- `alist-get' would read
+that `nil' back, not fall through to its default, so a request naming
+`\"version\":null' needs its own presence check rather than only a
+`null' value check on what `alist-get' returns."
+  (let ((cell (assq 'version request)))
+    (and cell (not (integerp (cdr cell))))))
 
 (defun emacs-anki-connect--key-mismatch-p (request)
   "Return non-nil when REQUEST's `key' does not satisfy what is configured.

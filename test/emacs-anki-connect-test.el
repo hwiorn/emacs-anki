@@ -224,6 +224,39 @@ performs the write) ever runs."
           (should (string-search "version" (alist-get 'error reply)))
           (should (null asked)))))))
 
+(ert-deftest emacs-anki-connect-test-explicit-null-version-refused-before-running-the-action ()
+  "A `version' present as JSON `null' is refused too, not treated as absent.
+
+Follow-up to MINOR-1, found re-running the reviewer's own `probe.py'
+after the fix above: `(alist-get \\='version request 4)' only falls back
+to its default 4 when the key is entirely missing from the alist -- a
+key present with value `nil' (what JSON `null' decodes to here) is
+still `nil' once read, not 4, so `emacs-anki-connect--envelope-p's `(>
+nil 4)' still signalled `wrong-type-argument' after the action had
+already run for exactly this one value.  AnkiConnect's own request
+schema also refuses `null' here: `{\"type\": \"integer\"}' does not
+accept it either, the same as any other non-integer."
+  (let (asked)
+    (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _)
+                 (push api asked)
+                 (pcase api
+                   ("notes_can_add" (list '((canAdd . t) (error . nil))))
+                   ("note_create" '((noteId . 1) (deckId . 1)))
+                   (_ nil)))))
+      (emacs-anki-connect-test--with-shim
+        (let ((reply (emacs-anki-connect-test--post
+                      port (concat "{\"action\":\"addNote\",\"version\":null,"
+                                   "\"params\":{\"note\":"
+                                   "{\"deckName\":\"Default\",\"modelName\":\"Basic\","
+                                   "\"fields\":{\"Front\":\"x\",\"Back\":\"y\"}}}}"))))
+          (should (eq (alist-get 'result reply) :null))
+          (should (stringp (alist-get 'error reply)))
+          (should (string-search "version" (alist-get 'error reply)))
+          (should (null asked)))))))
+
 (ert-deftest emacs-anki-connect-test-find-notes-folds-cards-onto-notes ()
   "`findNotes' carries the query to the backend and answers note ids once."
   (let (queries)
