@@ -2161,6 +2161,35 @@ failed instead, whichever order its cards arrive in."
       (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
       (should (string-search "OldQ1" (buffer-string))))))
 
+(ert-deftest emacs-anki-org-import-finish-reports-why-a-card-was-not-imported ()
+  "A refused card's reason is surfaced when the import finishes, not just
+folded into a bare failed count (M4, reviewer S7).
+
+`emacs-anki--org-import-process-next' caught every refusal's `user-error'
+in the same `condition-case' as a genuine error and only incremented a
+counter, so the reason (which heading held what) was thrown away instead
+of being shown to the user."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nx\n** Mine\nkeep\n")
+    (org-mode)
+    (let ((emacs-anki-org-import-chunk-size 1)
+          said)
+      (setq emacs-anki--org-import-job
+            (list :pending-card-ids '(10) :style 'field-headings
+                  :target-marker (copy-marker (point-max) t)
+                  :imported 0 :updated 0 :skipped 0
+                  :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))
+                  :failed 0))
+      (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (push (apply #'format fmt args) said)))
+                ((symbol-function 'emacs-anki--rpc)
+                 (lambda (_api _args &optional _timeout)
+                   '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                     (fields . (("Front" . "NewQ") ("Back" . "NewA")))))))
+        (emacs-anki--org-import-process-next))
+      (should (seq-some (lambda (line) (string-search "Mine" line)) said)))))
+
 (ert-deftest emacs-anki-org-import-a-nested-note-named-like-a-field-heading-is-never-deleted ()
   "A nested note is refused even when its own heading text matches a field
 heading the replacement writes (M1, reviewer S8).

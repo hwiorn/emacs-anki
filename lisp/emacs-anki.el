@@ -5936,7 +5936,10 @@ that plain text comparison alone would wrongly treat as safe to delete."
          (updated (or (plist-get job :updated) 0))
          (skipped (or (plist-get job :skipped) 0))
          (failed (or (plist-get job :failed) 0))
-         (palaces (or (plist-get job :palaces) 0)))
+         (palaces (or (plist-get job :palaces) 0))
+         ;; Pushed onto in arrival order, so reverse for the order cards
+         ;; were actually refused in.
+         (failure-reasons (reverse (plist-get job :failure-reasons))))
     (emacs-anki--org-import-cancel-timer)
     (setq emacs-anki--org-import-job nil)
     (message "Org import done: imported %d, updated %d, skipped %d, failed %d%s"
@@ -5944,7 +5947,15 @@ that plain text comparison alone would wrongly treat as safe to delete."
              (if (> palaces 0)
                  (format "; left %d palace note%s in Anki (open with `emacs-anki-palace-open')"
                          palaces (if (= palaces 1) "" "s"))
-               ""))))
+               ""))
+    ;; A refusal's reason (a `user-error', most often: it names the exact
+    ;; heading or condition that stopped it) was previously caught by the
+    ;; same handler as any other error and folded into the bare `failed'
+    ;; count above, leaving no way to tell why without re-running the
+    ;; import (M4).  Shown here instead, once import is done with the
+    ;; whole batch.
+    (when failure-reasons
+      (message "Org import failures:\n%s" (string-join failure-reasons "\n")))))
 
 (defun emacs-anki--org-import-process-next ()
   (let* ((job emacs-anki--org-import-job)
@@ -5957,14 +5968,15 @@ that plain text comparison alone would wrongly treat as safe to delete."
          (skipped (or (plist-get job :skipped) 0))
          (existing-index (or (plist-get job :existing-note-index) (make-hash-table :test 'eql)))
          (failed (or (plist-get job :failed) 0))
-         (palaces (or (plist-get job :palaces) 0)))
+         (palaces (or (plist-get job :palaces) 0))
+         (failure-reasons (plist-get job :failure-reasons)))
     (if (or (null job) (null pending) (not (markerp marker)) (null (marker-buffer marker)))
         (emacs-anki--org-import-finish)
       (dotimes (_ batch)
         (when pending
           (let ((card-id (car pending)))
             (setq pending (cdr pending))
-            (condition-case _
+            (condition-case err
                 (let* ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
                        (palace (equal (alist-get 'noteType card nil nil #'equal)
                                       emacs-anki-palace-note-type))
@@ -6072,7 +6084,8 @@ that plain text comparison alone would wrongly treat as safe to delete."
                                 (puthash note-id (point-marker) existing-index)))))))
                       (setq imported (1+ imported))))))
               (error
-               (setq failed (1+ failed)))))))
+               (setq failed (1+ failed))
+               (push (error-message-string err) failure-reasons))))))
       (setq emacs-anki--org-import-job (plist-put job :pending-card-ids pending))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :imported imported))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :updated updated))
@@ -6080,6 +6093,7 @@ that plain text comparison alone would wrongly treat as safe to delete."
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :existing-note-index existing-index))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :failed failed))
       (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :palaces palaces))
+      (setq emacs-anki--org-import-job (plist-put emacs-anki--org-import-job :failure-reasons failure-reasons))
       (if pending
           (emacs-anki--org-import-schedule-next)
         (emacs-anki--org-import-finish)))))
