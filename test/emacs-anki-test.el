@@ -7161,6 +7161,34 @@ bug CRITICAL-B already fixed for the apply-results step itself."
       (org-back-to-heading t)
       (should-not (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))
 
+(ert-deftest emacs-anki-org-sync-accept-local-state-heading-only-edit-does-not-block-a-later-pull ()
+  "CRITICAL-4 regression (reviewer r6-scen2.el, scenario R3):
+`emacs-anki-org-accept-local-state' for a HEADING-ONLY edit (an `:ID:'
+added, no field touched) must not suppress a genuinely outstanding
+Anki-side field change from being pulled in by a later import, or
+pushed over by a later sync -- unlike the field-edit case
+(`emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-the-next-import-skips'),
+there is no local field edit here to protect, so the note's existing
+`ANKI_IMPORT_HASH' baseline (from before this accept) must be left
+alone: sync must refuse to push the org side's stale field text over
+Anki's differing one (M6), and a later import must correctly pull
+Anki's field value in."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+   (emacs-anki-test--r6-import '(7))
+   (goto-char (point-min))
+   (org-entry-put (point) "ID" "abc-123")
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A2")))
+   (goto-char (point-min))
+   (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+   (let ((sync-result (emacs-anki-test--r6-sync)))
+     (should (= 0 (plist-get sync-result :updated))))
+   (should (equal (emacs-anki-test--r6-card-for-back 7) "A2"))
+   (let ((import-result (emacs-anki-test--r6-import '(7))))
+     (should (= 1 (plist-get import-result :updated))))
+   (should (string-search "A2" (buffer-string)))
+   (should (string-match-p "^:ID: +abc-123" (buffer-string)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

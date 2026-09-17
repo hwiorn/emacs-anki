@@ -6897,29 +6897,37 @@ raw-text fingerprint, without contacting Anki, so a later import no longer
 refuses this note as locally edited for a reason that is no longer true --
 the user has just confirmed the current org text is what they want kept.
 
-Also re-fetches the note's current Anki-side value (best-effort; an RPC
-failure here does not fail the command, since the fingerprint baseline
-above already resolves the refusal on its own) and stamps the hash it
-computes as `ANKI_IMPORT_HASH', and clears `ANKI_CONTENT_HASH' (C4,
-round 6): before this, only the fingerprint was re-stamped, so a later
-import -- no longer refused, since the fingerprint now matches -- still
-compared the note's STALE `ANKI_IMPORT_HASH' (from before the edit this
-command is accepting) against Anki's current fields, saw them as
-\"changed\", and pulled them in right over the local edit the user just
-told it to keep (reviewer r6-scen2.el, scenario R2).  Re-fetching and
-stamping the real current value instead makes that comparison agree, so
-the next import correctly skips.  Clearing `ANKI_CONTENT_HASH' makes the
-next *sync* recognize the accepted local text still needs pushing,
-instead of leaving Anki holding whatever sync last pushed before the
-edit.
+When the note's FIELD content has itself diverged from the last agreed
+import-space baseline -- a real field edit, not just a heading or
+property edit -- also re-fetches the note's current Anki-side value
+(best-effort; an RPC failure here does not fail the command, since the
+fingerprint stamp above already resolves the refusal on its own) and
+stamps the hash it computes as `ANKI_IMPORT_HASH', and clears
+`ANKI_CONTENT_HASH' (CRITICAL-4, round 6): before this, only the
+fingerprint was re-stamped, so a later import -- no longer refused,
+since the fingerprint now matches -- still compared the note's STALE
+`ANKI_IMPORT_HASH' (from before the edit this command is accepting)
+against Anki's current fields, saw them as \"changed\", and pulled them
+in right over the local field edit the user just told it to keep
+(reviewer r6-scen2.el, scenario R2).  Re-fetching and stamping the real
+current value instead makes that comparison agree, so the next import
+correctly skips; clearing `ANKI_CONTENT_HASH' makes the next *sync*
+recognize the accepted local field text still needs pushing, instead of
+leaving Anki holding whatever sync last pushed before the edit.
 
-Use this to resolve a standoff
-`emacs-anki--org-import-existing-heading-locally-edited-p' raised for a
-reason unrelated to the note's actual field content -- adding an `:ID:'
-property, running `org-indent-region', or any other edit to the heading's
-own text that Anki was never going to see (MAJOR-C). For the opposite
-case -- Anki's version should win instead -- use
-`emacs-anki-org-force-import-note-at-point'."
+When the field content has NOT changed -- only the heading, TODO state,
+tags, planning line, or some other property were edited -- neither
+property is touched: leaving the existing `ANKI_IMPORT_HASH' baseline in
+place keeps any genuinely outstanding Anki-side field change detectable
+and pullable by a later import, and sync's own `M6' conflict check
+(`emacs-anki--org-sync-entry-anki-conflict-p') still refuses to push
+the (unrelated, unedited) local field text over it.  Re-fetching and
+stamping Anki's CURRENT value unconditionally, as an earlier version of
+this fix did, made a heading-only accept silently adopt whatever Anki
+happened to hold at that moment as the new baseline, then let sync push
+the org side's stale field text right over a field change Anki-side
+sync had not even had a chance to detect yet (reviewer r6-scen2.el,
+scenario R3)."
   (interactive)
   (emacs-anki--org-ensure-context)
   (save-excursion
@@ -6930,12 +6938,22 @@ case -- Anki's version should win instead -- use
         (user-error "Heading has no ANKI_NOTE_ID; nothing to accept a baseline for"))
       (org-entry-put (point) emacs-anki--org-fingerprint-property
                       (emacs-anki--org-subtree-fingerprint))
-      (org-entry-delete (point) emacs-anki--org-content-hash-property)
-      (let* ((style (emacs-anki--org-style-from-entry))
-             (import-hash (and note-id-num
-                                (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
-        (when import-hash
-          (org-entry-put (point) emacs-anki--org-import-hash-property import-hash)))
+      (let* ((stored-import-hash (emacs-anki--org-entry-import-hash (point)))
+             (current-field-hash (ignore-errors (emacs-anki--org-import-current-content-hash)))
+             ;; No baseline, or no comparable current hash (a style
+             ;; import does not render), can't confirm the field was
+             ;; untouched -- treat conservatively as if it was, and
+             ;; protect it the same way a confirmed field edit is.
+             (field-edited (or (null stored-import-hash)
+                                (null current-field-hash)
+                                (not (equal stored-import-hash current-field-hash)))))
+        (when field-edited
+          (org-entry-delete (point) emacs-anki--org-content-hash-property)
+          (let* ((style (emacs-anki--org-style-from-entry))
+                 (import-hash (and note-id-num
+                                    (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
+            (when import-hash
+              (org-entry-put (point) emacs-anki--org-import-hash-property import-hash)))))
       (message "Accepted current org text as the synced baseline for note %s" note-id))))
 
 (defun emacs-anki--org-import-card-id-for-note (note-id)
