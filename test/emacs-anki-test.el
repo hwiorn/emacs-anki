@@ -7024,6 +7024,143 @@ the buffer untouched and never contact Anki."
       (should-error (emacs-anki-org-force-import-note-at-point) :type 'user-error))
     (should (string-search "Old local" (buffer-string)))))
 
+;;; M5 (round 6): kill tests for mutate6.py survivors named in the
+;;; review (job 0c672f15-c069-4d7c-a740-bd94f01aac68) that were not
+;;; already caught by a finding fixed above.  N17 is documented as an
+;;; equivalent mutant instead (see docs/specs/2026-09-15-org-anki-sync-
+;;; state-design.md).
+
+(ert-deftest emacs-anki-org-import-update-path-stamps-the-import-hash ()
+  "M09 (round 6): re-importing an existing note (an Anki-side change)
+must stamp ANKI_IMPORT_HASH with the note-hash it just computed, so a
+FOLLOWING import with no further Anki-side change correctly skips.
+Checking only that some ANKI_IMPORT_HASH is present after the update
+would not catch this: the first (create) import already stamps one,
+and a mutant that skips the update-path stamp would just leave that
+stale value behind, still non-nil.  A third import, with Anki
+unchanged since the second, must be the one that actually detects a
+stale or missing update-path stamp -- it skips only if the update path
+re-stamped a value that matches a fresh re-fetch of the same content."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A")))
+   (emacs-anki-test--r6-import '(7))
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A changed")))
+   (emacs-anki-test--r6-import '(7))
+   (let ((third (emacs-anki-test--r6-import '(7))))
+     (should (= 1 (plist-get third :skipped)))
+     (should (= 0 (plist-get third :updated))))))
+
+(ert-deftest emacs-anki-org-import-new-note-stamps-the-import-hash ()
+  "M10 (round 6): importing a brand new note must stamp ANKI_IMPORT_HASH
+too, not just ANKI_ORG_FINGERPRINT, so a following import with no
+Anki-side change correctly skips."
+  (with-temp-buffer
+    (insert "* Top\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(10) (point-max) '((10 1 "Q" "A")))
+    (goto-char (point-min))
+    (search-forward "* Q")
+    (org-back-to-heading t)
+    (should (org-entry-get (point) "ANKI_IMPORT_HASH"))))
+
+(ert-deftest emacs-anki-org-import-force-import-stamps-the-import-hash ()
+  "M20 (round 6): force-import must stamp ANKI_IMPORT_HASH from the value
+it just wrote, not leave a stale or absent one, so a following import
+correctly skips instead of seeing the just-force-imported value as
+changed."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nOld\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (pcase api
+                   ("browser_search" '((rows . (((noteId . 1) (cardId . 1))))))
+                   ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                                      (fields . (("Front" . "Q") ("Back" . "From Anki"))))))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+      (emacs-anki-org-force-import-note-at-point))
+    (should (org-entry-get (point) "ANKI_IMPORT_HASH"))))
+
+(ert-deftest emacs-anki-org-sync-set-raw-fingerprint-at-marker-widens-before-writing ()
+  "M22 (round 6): a marker outside a narrowing must not have the given
+fingerprint value written onto whichever heading the narrowing leaves
+accessible instead of the one MARKER actually names -- the raw-value
+variant of the same widen requirement
+`emacs-anki-org-sync-set-fingerprint-at-marker-widens-before-writing'
+already pins for the recompute-from-buffer variant."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:END:\nBody one\n")
+    (insert "* Two\n:PROPERTIES:\n:END:\nBody two\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "* One")
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (narrow-to-region (point) (point-max))
+      (emacs-anki--org-set-raw-fingerprint-at-marker marker "collected-value")
+      (widen)
+      (goto-char (point-min))
+      (search-forward "* One")
+      (org-back-to-heading t)
+      (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "collected-value"))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (should-not (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))
+
+(ert-deftest emacs-anki-org-sync-update-entry-owns-marker-p-does-not-inherit ()
+  "M23 (round 6): a heading with no ANKI_NOTE_ID of its own must not be
+treated as owning a note id it only inherits from a parent -- reading
+the property WITH inheritance would let a nested heading (never itself
+synced as that note) pass this ownership check and have sync's update
+results silently stamped onto it under the parent's note id."
+  (with-temp-buffer
+    (insert "* Parent\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:END:\n** Child\nbody\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "** Child")
+    (let ((entry (list :marker (point-marker) :note-id 5)))
+      (should-not (emacs-anki--org-sync-update-entry-owns-marker-p entry)))))
+
+(ert-deftest emacs-anki-org-sync-spec-import-hash-uses-the-actual-style-not-a-fixed-one ()
+  "M24 (round 6): `emacs-anki--org-spec-import-hash' must hash under
+STYLE as given, not a style name fixed regardless of what was actually
+requested -- a note pushed under any style other than the fixed one
+would get an ANKI_IMPORT_HASH baseline computed for a style it was
+never actually rendered under."
+  (let ((field-headings-hash (emacs-anki--org-spec-import-hash
+                               '((deck . "Default") (fields . (("Front" . "Q") ("Back" . "A"))))
+                               'field-headings))
+        (heading-body-hash (emacs-anki--org-spec-import-hash
+                             '((deck . "Default") (fields . (("Front" . "Q") ("Back" . "A"))))
+                             'heading-body)))
+    (should-not (equal field-headings-hash heading-body-hash))))
+
+(ert-deftest emacs-anki-org-sync-select-update-entries-does-not-stamp-fingerprint-for-entries-still-needing-push ()
+  "M25 (round 6): selecting entries that still need a push must not also
+bootstrap their fingerprint at selection time.  That stamp belongs only
+to a SKIPPED entry (nothing to push, so the org text sync just looked
+at is known to still match Anki) or to the apply-results step after a
+real push succeeds and its own marker-ownership check passes; stamping
+it early, before any RPC result is even known, could adopt a marker
+whose ownership a later mid-chunk edit invalidates -- the same class of
+bug CRITICAL-B already fixed for the apply-results step itself."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:END:\n** Front\nQ\n** Back\nNew content\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let ((entry (emacs-anki--org-subtree-entry nil)))
+      ;; No ANKI_CONTENT_HASH stored yet, so this entry always needs a
+      ;; push (:content-hash-current is nil) -- never a skip.
+      (emacs-anki--org-sync-select-update-entries (list entry))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should-not (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
