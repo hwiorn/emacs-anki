@@ -3699,6 +3699,28 @@ separate import-hash-space property is that the two agree."
     (should sync-side)
     (should (equal sync-side import-side))))
 
+(ert-deftest emacs-anki-org-sync-spec-import-hash-normalizes-html-fields-before-hashing ()
+  "M04 (round 6): the spec-side prediction must normalize its fields
+(`emacs-anki--org-import-normalize-fields', the same HTML-to-org pass
+`emacs-anki--org-import-note-hash' applies to a fetched card) before
+hashing, or an HTML-style push's predicted `ANKI_IMPORT_HASH' fallback
+never matches what a later real import computes for any field value
+that needs the transform -- a `<br>' becoming a newline, for instance
+-- defeating the fallback's whole purpose in exactly the degraded case
+it exists for (the real re-fetch already failed).  The sibling test
+above uses plain-text fields, for which html-to-org is a no-op, so it
+cannot tell normalized from unnormalized apart; this one requires the
+transform to actually fire."
+  (let* ((spec '((deck . "Default")
+                 (fields . (("Front" . "Line1<br>Line2") ("Back" . "A")))
+                 (style . "field-headings")))
+         (sync-side (emacs-anki--org-spec-import-hash spec 'field-headings))
+         (card '((noteId . 1) (deck . "Default")
+                 (fields . (("Front" . "Line1<br>Line2") ("Back" . "A")))))
+         (import-side (emacs-anki--org-import-note-hash card 'field-headings)))
+    (should sync-side)
+    (should (equal sync-side import-side))))
+
 (ert-deftest emacs-anki-org-sync-set-import-hash-at-marker-widens-before-writing ()
   (with-temp-buffer
     (insert "* One\n:PROPERTIES:\n:END:\nBody one\n")
