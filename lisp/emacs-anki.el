@@ -6380,7 +6380,23 @@ A MATCHED heading that itself owns an `ANKI_NOTE_ID' is foreign too, the
 same as `emacs-anki--org-import-foreign-headings' already treats it:
 a nested note's own heading can happen to read the same as a field name
 (reviewer S8), and the merge must never silently absorb it just because
-the title matches."
+the title matches.
+
+A field's own nested-heading scan reads its body via
+`buffer-substring-no-properties' and scans that STRING with
+`string-match' rather than searching the live buffer with
+`re-search-forward' (MAJOR round-6 fuzz finding): this callback itself
+runs nested inside `org-map-entries''s own buffer-level heading scan,
+and a second live-buffer regex search started while that outer scan is
+still in progress could hang indefinitely on `r6-fuzz.el' reproductions
+combining a chunked import with a concurrent subtree relocation --
+reproducible, but not reliably so once the exact instruction timing
+changes, the signature of shared match-data or scan state one nested
+buffer search corrupts for the other (the same class of bug as
+MAJOR-7's `string-match' fix, one level further from the buffer this
+time).  Working from an extracted, independent string removes the
+nesting entirely instead of relying on the buffer regex engine staying
+reentrant across it."
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
@@ -6400,14 +6416,13 @@ the title matches."
                             (buffer-substring-no-properties
                              (line-beginning-position) (line-end-position)))
                            nested)
-                   (let ((field-end (save-excursion (org-end-of-subtree t t) (point))))
-                     (save-excursion
-                       (org-end-of-meta-data t)
-                       (while (re-search-forward "^\\*+ " field-end t)
-                         (push (string-trim-right
-                                (buffer-substring-no-properties
-                                 (line-beginning-position) (line-end-position)))
-                               nested)))))))
+                   (let* ((field-end (save-excursion (org-end-of-subtree t t) (point)))
+                          (body-start (save-excursion (org-end-of-meta-data t) (point)))
+                          (body-text (buffer-substring-no-properties body-start field-end))
+                          (scan-start 0))
+                     (while (string-match "^\\*+ .*$" body-text scan-start)
+                       (push (string-trim-right (match-string 0 body-text)) nested)
+                       (setq scan-start (match-end 0)))))))
              nil 'tree)
             (nreverse nested)))))))
 

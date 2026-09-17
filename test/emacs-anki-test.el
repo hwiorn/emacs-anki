@@ -2323,6 +2323,67 @@ above (MAJOR-4)."
     (widen)
     (should (string-search "KEEP-ME" (buffer-string)))))
 
+(ert-deftest emacs-anki-org-import-field-heading-nested-headings-finds-a-nested-heading ()
+  "`emacs-anki--org-import-field-heading-nested-headings' reports a heading
+nested under a matched field's own body, the same text
+`emacs-anki--org-import-merge-field-headings-at-marker' would silently
+delete by overwriting that field's body (C3)."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:END:\n"
+            "** Front\nQ\n** Back\nA\n*** Private note\nKEEP-ME\n")
+    (org-mode)
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (should (equal (emacs-anki--org-import-field-heading-nested-headings
+                       marker '(("Front" . "Q2") ("Back" . "A2")))
+                      '("*** Private note"))))))
+
+(ert-deftest emacs-anki-org-import-field-heading-nested-headings-reports-a-nested-note-id ()
+  "A matched field heading that itself owns an `ANKI_NOTE_ID' is reported
+as foreign too, even though its title matches a field name (reviewer S8):
+the merge must never silently absorb a nested note just because the
+title happens to read the same as a field."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:END:\n"
+            "** Front\nQ\n** Back\n:PROPERTIES:\n:ANKI_NOTE_ID: 7\n:END:\nNOTE7 BODY\n")
+    (org-mode)
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (should (equal (emacs-anki--org-import-field-heading-nested-headings
+                       marker '(("Front" . "Q2") ("Back" . "A2")))
+                      '("** Back"))))))
+
+(ert-deftest emacs-anki-org-import-field-heading-nested-headings-terminates-on-a-multi-note-buffer ()
+  "Round 6 fuzz finding: `emacs-anki--org-import-field-heading-nested-headings'
+scans a matched field's body for nested headings by extracting the body
+text and scanning that STRING with `string-match', not by running a
+second `re-search-forward' directly against the live buffer while
+`org-map-entries' is still walking it (MAJOR, round 6) -- a nested
+buffer-level regex search there could hang indefinitely on
+`scratchpad/import-r6/r6-fuzz.el' reproductions that chunk-import a
+`field-headings' note shortly after another note in the same buffer was
+relocated (cut and pasted elsewhere).  Reproducing the exact hang needs
+that harness's randomized, multi-note, multi-step scenario and is not
+reliable to pin to one deterministic unit test; this asserts the
+function completes promptly and returns the correct answer on a
+buffer shaped the same way -- several notes, and a field whose body is
+only a couple of characters long -- as a regression guard now that the
+scan no longer touches the live buffer to do it."
+  (with-temp-buffer
+    (dotimes (i 4)
+      (insert (format "* Q%d\n:PROPERTIES:\n:ANKI_NOTE_ID: %d\n:END:\n** Front\nQ%d\n** Back\nA%d\n"
+                       i (1+ i) i i)))
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "* Q3")
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (with-timeout (5 (ert-fail "field-heading-nested-headings did not terminate"))
+        (should-not (emacs-anki--org-import-field-heading-nested-headings
+                      marker '(("Front" . "Q2") ("Back" . "A2"))))))))
+
 (ert-deftest emacs-anki-org-import-updates-a-note-after-it-was-synced ()
   "A note pushed once by sync can still be updated by a later import when
 Anki changes (CRITICAL-1).
