@@ -7114,18 +7114,22 @@ LIMIT controls max cards fetched from Anki browser search."
   "Accept the current org subtree at point as the agreed sync baseline.
 
 Stamps `emacs-anki--org-fingerprint-property' with the subtree's current
-raw-text fingerprint, without contacting Anki, so a later import no longer
-refuses this note as locally edited for a reason that is no longer true --
-the user has just confirmed the current org text is what they want kept.
+raw-text fingerprint, so a later import no longer refuses this note as
+locally edited for a reason that is no longer true -- the user has just
+confirmed the current org text is what they want kept.  This fingerprint
+restamp is computed purely from the local buffer; when the note's FIELD
+content has not itself changed (see below), it is the only work this
+command does, so the command contacts Anki only when a field was
+actually edited.
 
 When the note's FIELD content has itself diverged from the last agreed
 import-space baseline -- a real field edit, not just a heading or
-property edit -- also re-fetches the note's current Anki-side value
-(best-effort; an RPC failure here does not fail the command, since the
-fingerprint stamp above already resolves the refusal on its own) and
-stamps the hash it computes as `ANKI_IMPORT_HASH', and clears
-`ANKI_CONTENT_HASH' (CRITICAL-4, round 6): before this, only the
-fingerprint was re-stamped, so a later import -- no longer refused,
+property edit -- this command also re-fetches the note's current
+Anki-side value (required -- see CRITICAL-R10-1 below for what happens
+when this re-fetch does not succeed; it is not merely attempted and
+then ignored) and stamps the hash it computes as `ANKI_IMPORT_HASH',
+and clears `ANKI_CONTENT_HASH' (CRITICAL-4, round 6): before this, only
+the fingerprint was re-stamped, so a later import -- no longer refused,
 since the fingerprint now matches -- still compared the note's STALE
 `ANKI_IMPORT_HASH' (from before the edit this command is accepting)
 against Anki's current fields, saw them as \"changed\", and pulled them
@@ -7154,12 +7158,13 @@ CRITICAL-R10-1 (round 10): a re-fetch this command DOES attempt --
 `field-edited' true, a numeric note id, a style the hash re-fetch
 supports -- that still comes back nil is now refused by name instead
 of silently proceeding to the \"Accepted...\" message over an
-`ANKI_IMPORT_HASH' baseline that never moved.  Before this, the
-best-effort framing above meant a backend that could never confirm
-Anki's side (the pure Emacs backend before `emacs-anki--org-sync-fetch-
-import-hash' gained its own fallback, or a note genuinely deleted on
-either backend) reported success on every call while leaving the exact
-protection this command exists to provide unset, so a later sync
+`ANKI_IMPORT_HASH' baseline that never moved.  Before this fix, a
+failed re-fetch here was silently swallowed instead: a backend that
+could never confirm Anki's side (the pure Emacs backend before
+`emacs-anki--org-sync-fetch-import-hash' gained its own fallback, or a
+note genuinely deleted on either backend) reported success on every
+call while leaving the exact protection this command exists to
+provide unset, so a later sync
 refused with the same conflict forever with no escape that actually
 worked (reviewer probe-d.el, scenario D1).  Nothing is written -- not
 even the fingerprint -- until a needed re-fetch is known to have
