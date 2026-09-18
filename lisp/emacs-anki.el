@@ -8705,37 +8705,136 @@ would silently erase the very protection that mismatch exists for
            nil)))
      entries)))
 
-(defun emacs-anki--org-sync-entry-anki-conflict-p (entry)
+(defun emacs-anki--org-sync-notes-info-fields (row)
+  "Flatten ROW (one `notes_info' result row) FIELDS into an alist of
+\(NAME . VALUE), ordered the same way `browser_card' already orders a
+note's fields -- by the note type's own field order -- using the
+`order' the bridge's `notes_info' names explicitly on each entry,
+instead of relying on JSON object key order surviving the round trip."
+  (mapcar #'cdr
+          (sort (mapcar (lambda (pair)
+                           (cons (or (alist-get 'order (cdr pair) nil nil #'equal) 0)
+                                 (cons (symbol-name (car pair))
+                                       (alist-get 'value (cdr pair) nil nil #'equal))))
+                         (alist-get 'fields row nil nil #'equal))
+                (lambda (a b) (< (car a) (car b))))))
+
+(defun emacs-anki--org-sync-batch-fetch-import-hashes (requests)
+  "REQUESTS is a list of (NOTE-ID . STYLE) pairs (duplicate NOTE-IDs
+allowed). Return a hash table mapping each distinct, resolvable
+NOTE-ID to the `ANKI_IMPORT_HASH' a fresh re-fetch computes for it --
+the same value `emacs-anki--org-sync-fetch-import-hash' would return
+for that NOTE-ID one at a time -- but for every NOTE-ID in REQUESTS
+combined into ONE `browser_search' and ONE `notes_info' round trip,
+instead of two RPCs per NOTE-ID (MAJOR-R7-3, round 7: the M6 pre-check
+before a push and the CRITICAL-1 real-hash stamp after one each made
+this same round trip per note, so a chunk of N notes needing either
+cost 4N RPCs total, growing linearly with the chunk size instead of
+staying flat).
+
+`browser_search' with a single combined `nid:A OR nid:B OR ...' query
+gives every requested note's DECK (a card-level property `notes_info'
+does not return, since a note can have more than one card); `notes_info'
+gives fields/tags/note-type for every requested id in one call, answering
+`{}' at a missing id's position rather than shifting later ids out of
+position (see `notes_info' in scripts/emacs_anki_bridge.py). A NOTE-ID
+this call cannot resolve (deleted, or genuinely absent from either
+response) is simply left out of the result, the same as
+`emacs-anki--org-sync-fetch-import-hash' returning nil for it."
+  (let ((hashes (make-hash-table :test 'eql))
+        (ids (delete-dups (mapcar #'car requests))))
+    (when ids
+      (condition-case nil
+          (let* ((query (mapconcat (lambda (id) (format "nid:%d" id)) ids " OR "))
+                 (search (emacs-anki--rpc "browser_search"
+                                          `((query . ,query) (limit . ,(length ids)))
+                                          20))
+                 (rows (alist-get 'rows search nil nil #'equal))
+                 (deck-by-id (make-hash-table :test 'eql))
+                 (info (emacs-anki--rpc "notes_info" `((notes . ,ids)) 20))
+                 (row-by-id (make-hash-table :test 'eql)))
+            (dolist (row rows)
+              (let ((nid (alist-get 'noteId row nil nil #'equal)))
+                (when (and nid (not (gethash nid deck-by-id)))
+                  (puthash nid (alist-get 'deck row nil nil #'equal) deck-by-id))))
+            (cl-loop for id in ids
+                     for note-row in info
+                     do (when (and note-row (alist-get 'noteId note-row nil nil #'equal))
+                          (puthash id note-row row-by-id)))
+            (dolist (request requests)
+              (let ((note-id (car request))
+                    (style (cdr request)))
+                (when (and (memq style '(field-headings heading-body))
+                           (not (gethash note-id hashes)))
+                  (let ((deck (gethash note-id deck-by-id))
+                        (row (gethash note-id row-by-id)))
+                    (when (and deck row)
+                      (let* ((card `((noteId . ,note-id)
+                                     (deck . ,deck)
+                                     (noteType . ,(alist-get 'modelName row nil nil #'equal))
+                                     (tags . ,(alist-get 'tags row nil nil #'equal))
+                                     (fields . ,(emacs-anki--org-sync-notes-info-fields row))))
+                             (hash (emacs-anki--org-import-note-hash card style nil)))
+                        (when hash (puthash note-id hash hashes)))))))))
+        (error nil)))
+    hashes))
+
+(defun emacs-anki--org-sync-entry-anki-conflict-p (entry prefetched)
   "Return non-nil when ENTRY -- already selected for update, meaning its
 org text has changed since the last agreed push -- has ALSO changed on
 the Anki side since then: the \"both sides edited\" case the decision
 table lacked a row for (M6, round 6).
 
-Compares a fresh re-fetch of ENTRY's note (the same round trip
-`emacs-anki--org-sync-entry-import-hash' uses after a push) against its
-stored `ANKI_IMPORT_HASH' -- the baseline sync or import last agreed
-Anki held -- a mismatch means Anki's fields changed since.  With no
-baseline to compare against (no `ANKI_NOTE_ID', no stored
-`ANKI_IMPORT_HASH' yet, or the re-fetch itself failing) this returns
-nil: pushing is not knowingly overwriting a DETECTED edit, the same as
-it always did for a note this check cannot say anything about."
+Compares ENTRY's fresh re-fetched hash -- looked up in PREFETCHED, a
+hash table `emacs-anki--org-sync-batch-fetch-import-hashes' already
+built for every candidate entry in this sync's batch (MAJOR-R7-3, round
+7: this used to make its OWN `browser_search'/card round trip per
+entry) -- against its stored `ANKI_IMPORT_HASH', the baseline sync or
+import last agreed Anki held; a mismatch means Anki's fields changed
+since. With no baseline to compare against (no `ANKI_NOTE_ID', no
+stored `ANKI_IMPORT_HASH' yet, or PREFETCHED having no entry for this
+NOTE-ID -- the re-fetch itself failed or could not resolve it) this
+returns nil: pushing is not knowingly overwriting a DETECTED edit, the
+same as it always did for a note this check cannot say anything about."
   (let* ((marker (plist-get entry :marker))
          (note-id (plist-get entry :note-id))
          (stored (and marker (marker-buffer marker)
                       (emacs-anki--org-entry-import-hash marker))))
     (when (and stored note-id)
-      (let* ((style (emacs-anki--org-import-style-from-choice
-                      (alist-get 'style (plist-get entry :spec) nil nil #'equal)))
-             (fresh (emacs-anki--org-sync-fetch-import-hash note-id style)))
+      (let ((fresh (gethash note-id prefetched)))
         (and fresh (not (equal fresh stored)))))))
+
+(defun emacs-anki--org-sync-entries-import-requests (entries)
+  "Return ENTRIES as a list of (NOTE-ID . STYLE), the shape
+`emacs-anki--org-sync-batch-fetch-import-hashes' takes."
+  (mapcar (lambda (entry)
+            (cons (plist-get entry :note-id)
+                  (emacs-anki--org-import-style-from-choice
+                   (alist-get 'style (plist-get entry :spec) nil nil #'equal))))
+          entries))
 
 (defun emacs-anki--org-sync-partition-conflicted-entries (entries)
   "Split ENTRIES (already selected for update) by
 `emacs-anki--org-sync-entry-anki-conflict-p'.  Returns (PUSHABLE
-. CONFLICTED)."
-  (let (pushable conflicted)
+. CONFLICTED).
+
+Batches every entry's fresh-hash re-fetch into ONE round trip
+(MAJOR-R7-3) via `emacs-anki--org-sync-batch-fetch-import-hashes',
+requesting it only for entries that actually HAVE a stored
+`ANKI_IMPORT_HASH' baseline to compare against -- the same entries
+`emacs-anki--org-sync-entry-anki-conflict-p' would otherwise have made
+its own round trip for, one at a time."
+  (let* ((checkable
+          (seq-filter (lambda (entry)
+                        (let ((marker (plist-get entry :marker)))
+                          (and marker (marker-buffer marker)
+                               (emacs-anki--org-entry-import-hash marker))))
+                      entries))
+         (prefetched (emacs-anki--org-sync-batch-fetch-import-hashes
+                      (emacs-anki--org-sync-entries-import-requests checkable)))
+         pushable conflicted)
     (dolist (entry entries)
-      (if (emacs-anki--org-sync-entry-anki-conflict-p entry)
+      (if (emacs-anki--org-sync-entry-anki-conflict-p entry prefetched)
           (push entry conflicted)
         (push entry pushable)))
     (cons (nreverse pushable) (nreverse conflicted))))
@@ -8807,24 +8906,33 @@ user's text held (CRITICAL-1)."
               (emacs-anki--org-import-note-hash card style nil))))
       (error nil))))
 
-(defun emacs-anki--org-sync-entry-import-hash (entry note-id)
+(defun emacs-anki--org-sync-entry-import-hash (entry note-id prefetched)
   "Return the `ANKI_IMPORT_HASH' sync should stamp for ENTRY after pushing
 NOTE-ID.
 
-Prefers `emacs-anki--org-sync-fetch-import-hash''s real re-fetch over
-ENTRY's own `:import-hash-computed' (the `emacs-anki--org-spec-import-hash'
-prediction collected before the push ran); falls back to that prediction
-only when the re-fetch itself fails (offline backend, the note not yet
-searchable) rather than leaving `ANKI_IMPORT_HASH' unset, since an
-imperfect signal is still better than none for the note's very next
-import."
-  (let ((style (emacs-anki--org-import-style-from-choice
-                (alist-get 'style (plist-get entry :spec) nil nil #'equal))))
-    (or (emacs-anki--org-sync-fetch-import-hash note-id style)
-        (plist-get entry :import-hash-computed))))
+Looks NOTE-ID up in PREFETCHED, a hash table
+`emacs-anki--org-sync-batch-fetch-import-hashes' already built for every
+entry being applied in this same batch (MAJOR-R7-3, round 7: this used
+to make its own `browser_search'/card round trip per entry). Falls back
+to ENTRY's own `:import-hash-computed' (the
+`emacs-anki--org-spec-import-hash' prediction collected before the push
+ran) only when PREFETCHED has no entry for NOTE-ID (the batch re-fetch
+itself failed, or the note was not yet searchable) rather than leaving
+`ANKI_IMPORT_HASH' unset, since an imperfect signal is still better than
+none for the note's very next import."
+  (or (gethash note-id prefetched)
+      (plist-get entry :import-hash-computed)))
 
 (defun emacs-anki--org-sync-apply-update-results (entries results)
-  (let ((fallback-index 0))
+  "Apply RESULTS (`notes_update_batch''s per-note results) onto ENTRIES.
+
+Batches every entry's post-push `ANKI_IMPORT_HASH' re-fetch into ONE
+round trip (MAJOR-R7-3) before applying any of RESULTS: ENTRIES already
+know their own `:note-id' (they existed in Anki before this push), so
+the whole batch can be requested up front, unlike the create path below."
+  (let ((prefetched (emacs-anki--org-sync-batch-fetch-import-hashes
+                      (emacs-anki--org-sync-entries-import-requests entries)))
+        (fallback-index 0))
     (dolist (item results)
       (let* ((idx (alist-get 'index item nil nil #'equal))
              (entry-index (if (numberp idx)
@@ -8846,7 +8954,7 @@ import."
           ;; field set (CRITICAL-1) -- see
           ;; `emacs-anki--org-sync-entry-import-hash'.
           (let ((import-hash (emacs-anki--org-sync-entry-import-hash
-                               entry (plist-get entry :note-id))))
+                               entry (plist-get entry :note-id) prefetched)))
             (when import-hash
               (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
           ;; The fingerprint stamped is the one collected *before* the
@@ -8859,8 +8967,15 @@ import."
           (when fingerprint
             (emacs-anki--org-set-raw-fingerprint-at-marker (plist-get entry :marker) fingerprint)))))))
 
-(defun emacs-anki--org-sync-apply-create-results (entries results)
-  (let ((fallback-index 0))
+(defun emacs-anki--org-sync-create-results-note-ids (entries results)
+  "Resolve RESULTS (`notes_create_batch''s per-note results) against
+ENTRIES the same way `emacs-anki--org-sync-apply-create-results' applies
+them, without writing anything. Returns a list of (ENTRY NOTE-ID
+STYLE-REQUEST) triples -- STYLE-REQUEST is (NOTE-ID . STYLE), the shape
+`emacs-anki--org-sync-batch-fetch-import-hashes' takes -- for every
+result whose entry-index resolves to a real ENTRY."
+  (let ((fallback-index 0)
+        resolved)
     (dolist (item results)
       (let* ((idx (alist-get 'index item nil nil #'equal))
              (entry-index (if (numberp idx)
@@ -8869,37 +8984,58 @@ import."
                               (setq fallback-index (1+ fallback-index)))))
              (entry (nth entry-index entries))
              (payload (or (alist-get 'result item nil nil #'equal) item))
-             (note-id (alist-get 'noteId payload nil nil #'equal))
-             (content-hash (and entry (plist-get entry :content-hash-computed)))
-             (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
+             (note-id (alist-get 'noteId payload nil nil #'equal)))
         (when entry
-          (if (emacs-anki--org-sync-entry-still-there-p entry)
-              (progn
-                (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id)
-                (when content-hash
-                  (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
-                                                              content-hash))
-                ;; A real re-fetch, not a prediction from the pushed
-                ;; spec's own field set (CRITICAL-1) -- see
-                ;; `emacs-anki--org-sync-entry-import-hash'.
-                (let ((import-hash (emacs-anki--org-sync-entry-import-hash entry note-id)))
-                  (when import-hash
-                    (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
-                ;; Stamped after the note id and content hash are in
-                ;; place, for the same reason as the update path above.
-                ;; `emacs-anki--org-sync-entry-still-there-p' already
-                ;; confirmed the buffer's current fingerprint equals the
-                ;; one collected, so stamping the collected value here
-                ;; (rather than recomputing) gives the identical result
-                ;; while sharing the same no-recompute primitive the
-                ;; update path needs for CRITICAL-B.
-                (when fingerprint
-                  (emacs-anki--org-set-raw-fingerprint-at-marker (plist-get entry :marker) fingerprint)))
-            ;; The heading moved or went away while the sync ran, and its
-            ;; marker now sits on another one.  Writing the id there would
-            ;; replace that heading's own and cut it off from its note.
-            (message "Created note %s, but its heading %S changed during the sync; \
-ANKI_NOTE_ID was not written" note-id (plist-get entry :heading))))))))
+          (push (list entry note-id
+                      (cons note-id
+                            (emacs-anki--org-import-style-from-choice
+                             (alist-get 'style (plist-get entry :spec) nil nil #'equal))))
+                resolved))))
+    (nreverse resolved)))
+
+(defun emacs-anki--org-sync-apply-create-results (entries results)
+  "Apply RESULTS (`notes_create_batch''s per-note results) onto ENTRIES.
+
+Batches every newly-created note's `ANKI_IMPORT_HASH' re-fetch into ONE
+round trip (MAJOR-R7-3): unlike the update path, the note ids here are
+only known from RESULTS itself (a create RPC assigns them), so the
+whole batch is resolved once up front, before either the writes below
+or the single combined re-fetch."
+  (let* ((resolved (emacs-anki--org-sync-create-results-note-ids entries results))
+         (prefetched (emacs-anki--org-sync-batch-fetch-import-hashes
+                      (mapcar (lambda (triple) (nth 2 triple)) resolved))))
+    (dolist (triple resolved)
+      (let* ((entry (nth 0 triple))
+             (note-id (nth 1 triple))
+             (content-hash (plist-get entry :content-hash-computed))
+             (fingerprint (plist-get entry :org-fingerprint-computed)))
+        (if (emacs-anki--org-sync-entry-still-there-p entry)
+            (progn
+              (emacs-anki--org-set-note-id-at-marker (plist-get entry :marker) note-id)
+              (when content-hash
+                (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
+                                                            content-hash))
+              ;; A real re-fetch, not a prediction from the pushed
+              ;; spec's own field set (CRITICAL-1) -- see
+              ;; `emacs-anki--org-sync-entry-import-hash'.
+              (let ((import-hash (emacs-anki--org-sync-entry-import-hash entry note-id prefetched)))
+                (when import-hash
+                  (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
+              ;; Stamped after the note id and content hash are in
+              ;; place, for the same reason as the update path above.
+              ;; `emacs-anki--org-sync-entry-still-there-p' already
+              ;; confirmed the buffer's current fingerprint equals the
+              ;; one collected, so stamping the collected value here
+              ;; (rather than recomputing) gives the identical result
+              ;; while sharing the same no-recompute primitive the
+              ;; update path needs for CRITICAL-B.
+              (when fingerprint
+                (emacs-anki--org-set-raw-fingerprint-at-marker (plist-get entry :marker) fingerprint)))
+          ;; The heading moved or went away while the sync ran, and its
+          ;; marker now sits on another one.  Writing the id there would
+          ;; replace that heading's own and cut it off from its note.
+          (message "Created note %s, but its heading %S changed during the sync; \
+ANKI_NOTE_ID was not written" note-id (plist-get entry :heading)))))))
 
 (defun emacs-anki--org-sync-entry-still-there-p (entry)
   "Return non-nil when ENTRY's marker is still on the heading it was read from.

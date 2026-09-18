@@ -3588,18 +3588,20 @@ it back onto the replacement, and the next card overwrote the first note."
                         (failed . 0)
                         (results . (((index . 0) (result . ((noteId . 888) (cardsCreated . 1))))))
                         (errors . nil)))
-                     ;; C1: after each push, sync re-fetches the note to
+                     ;; C1/MAJOR-R7-3: after each push, sync batches ONE
+                     ;; `browser_search' + ONE `notes_info' re-fetch to
                      ;; stamp a real `ANKI_IMPORT_HASH' instead of
                      ;; predicting one from the pushed spec's own field
                      ;; set; no card exists in this fake backend, so the
                      ;; lookup finds nothing and sync falls back to its
                      ;; prediction, same as before this call existed.
                      ("browser_search" '((rows . nil)))
+                     ("notes_info" (mapcar (lambda (_) nil) (alist-get 'notes args)))
                      (_ (error "Unexpected API %s" api))))))
         (emacs-anki-org-sync-buffer nil))
       (should (equal (mapcar #'car (nreverse calls))
-                     '("notes_update_batch" "browser_search"
-                       "notes_create_batch" "browser_search")))
+                     '("notes_update_batch" "browser_search" "notes_info"
+                       "notes_create_batch" "browser_search" "notes_info")))
       (goto-char (point-min))
       (search-forward "* New")
       (org-back-to-heading t)
@@ -3719,13 +3721,14 @@ on that marker's own heading, not on the edge of the narrowing (m1)."
                         (failed . 0)
                         (results . (((index . 0) (result . ((noteId . 888) (cardsCreated . 1))))) )
                         (errors . nil)))
-                     ;; C1: see the same comment in
+                     ;; C1/MAJOR-R7-3: see the same comment in
                      ;; `emacs-anki-org-sync-buffer-upserts-by-note-id'.
                      ("browser_search" '((rows . nil)))
+                     ("notes_info" (mapcar (lambda (_) nil) (alist-get 'notes args)))
                      (_ (error "Unexpected API %s" api))))))
         (emacs-anki-org-sync-buffer nil))
       (should (equal (mapcar #'car (nreverse calls))
-                     '("notes_create_batch" "browser_search")))
+                     '("notes_create_batch" "browser_search" "notes_info")))
       (goto-char (point-min))
       (search-forward "* Existing")
       (org-back-to-heading t)
@@ -6732,12 +6735,45 @@ Org's own minor whitespace churn, must not itself look like an edit."
     ("browser_card" (emacs-anki-test--r6-card-for (alist-get 'cardId args)))
     ("browser_search"
      (let ((query (alist-get 'query args)))
-       (if (string-match "\\`nid:\\([0-9]+\\)\\'" query)
-           (let ((id (string-to-number (match-string 1 query))))
-             (if (gethash id emacs-anki-test--r6-anki)
-                 `((rows . (((cardId . ,id) (noteId . ,id)))))
-               '((rows . nil))))
-         (error "Unexpected r6 browser_search query %s" query))))
+       (cond
+        ((string-match "\\`nid:\\([0-9]+\\)\\'" query)
+         (let ((id (string-to-number (match-string 1 query))))
+           (if (gethash id emacs-anki-test--r6-anki)
+               `((rows . (((cardId . ,id) (noteId . ,id)
+                           (deck . ,(plist-get (gethash id emacs-anki-test--r6-anki) :deck))))))
+             '((rows . nil)))))
+        ;; MAJOR-R7-3: a single browser_search query combining several
+        ;; note ids with " OR ", the shape
+        ;; `emacs-anki--org-sync-batch-fetch-import-hashes' sends so a
+        ;; sync of N notes needing a re-fetch costs one round trip, not N.
+        ((string-match-p "\\`nid:[0-9]+\\( OR nid:[0-9]+\\)+\\'" query)
+         (let (rows)
+           (dolist (part (split-string query " OR " t))
+             (when (string-match "\\`nid:\\([0-9]+\\)\\'" part)
+               (let* ((id (string-to-number (match-string 1 part)))
+                      (note (gethash id emacs-anki-test--r6-anki)))
+                 (when note
+                   (push `((cardId . ,id) (noteId . ,id) (deck . ,(plist-get note :deck)))
+                         rows)))))
+           `((rows . ,(nreverse rows)))))
+        (t (error "Unexpected r6 browser_search query %s" query)))))
+    ("notes_info"
+     (mapcar
+      (lambda (raw-id)
+        (let* ((id (if (numberp raw-id) raw-id (string-to-number (format "%s" raw-id))))
+               (note (gethash id emacs-anki-test--r6-anki)))
+          (if (not note)
+              '()
+            (let ((order -1))
+              `((noteId . ,id)
+                (modelName . ,(plist-get note :type))
+                (tags . ,(plist-get note :tags))
+                (fields . ,(mapcar (lambda (fv)
+                                     (cl-incf order)
+                                     (cons (intern (car fv))
+                                           `((value . ,(cdr fv)) (order . ,order))))
+                                   (plist-get note :fields))))))))
+      (alist-get 'notes args)))
     ("notes_update_batch"
      (let ((i -1) res)
        (dolist (n (alist-get 'notes args))
@@ -7115,6 +7151,47 @@ discard it."
          (should (= 1 (plist-get result :failed))))
        (should (equal (emacs-anki-test--r6-card-for-back 7) "PHONE EDIT"))
        (should (string-search "ORG EDIT" (buffer-string)))))))
+
+(ert-deftest emacs-anki-org-sync-batch-fetch-import-hashes-matches-the-per-note-fetch ()
+  "MAJOR-R7-3 (round 7): `emacs-anki--org-sync-batch-fetch-import-hashes'
+must return, for every (NOTE-ID . STYLE) request, exactly the hash
+`emacs-anki--org-sync-fetch-import-hash' would compute for that note one
+at a time -- batching the round trip must not change the answer, only
+how many RPCs it costs to get it."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 101 "Basic" '(("Front" . "Q1") ("Back" . "A1")))
+   (emacs-anki-test--r6-put 102 "Basic" '(("Front" . "Q2") ("Back" . "<p>A2</p>")))
+   (emacs-anki-test--r6-put 103 "BasicX" '(("Front" . "Q3") ("Back" . "A3") ("Extra" . "E3")))
+   (let ((expected
+          (emacs-anki-test--r6-with-rpc
+           (list (cons 101 (emacs-anki--org-sync-fetch-import-hash 101 'field-headings))
+                 (cons 102 (emacs-anki--org-sync-fetch-import-hash 102 'field-headings))
+                 (cons 103 (emacs-anki--org-sync-fetch-import-hash 103 'field-headings)))))
+         (batched
+          (emacs-anki-test--r6-with-rpc
+           (emacs-anki--org-sync-batch-fetch-import-hashes
+            '((101 . field-headings) (102 . field-headings) (103 . field-headings))))))
+     (dolist (pair expected)
+       (should (equal (gethash (car pair) batched) (cdr pair)))))))
+
+(ert-deftest emacs-anki-org-sync-batch-fetch-import-hashes-costs-two-rpcs-for-any-note-count ()
+  "MAJOR-R7-3 (round 7, reviewer probe-rpc.el): fetching N notes' fresh
+import hashes for the M6 pre-check or the post-push stamp must cost
+`browser_search' + `notes_info' -- TWO round trips total -- regardless
+of how many notes are in the batch, not two PER note."
+  (emacs-anki-test--r6-scenario
+   (dotimes (i 20)
+     (emacs-anki-test--r6-put (+ 101 i) "Basic" `(("Front" . ,(format "Q%d" i))
+                                                    ("Back" . ,(format "A%d" i)))))
+   (let ((calls nil))
+     (cl-letf (((symbol-function 'emacs-anki--rpc)
+                (lambda (api args &optional timeout)
+                  (push api calls)
+                  (emacs-anki-test--r6-rpc api args timeout))))
+       (emacs-anki--org-sync-batch-fetch-import-hashes
+        (mapcar (lambda (i) (cons (+ 101 i) 'field-headings)) (number-sequence 0 19))))
+     (should (= 1 (cl-count "browser_search" calls :test #'equal)))
+     (should (= 1 (cl-count "notes_info" calls :test #'equal))))))
 
 (ert-deftest emacs-anki-org-force-import-note-at-point-asks-for-confirmation ()
   "MINOR (round 6): `emacs-anki-org-force-import-note-at-point' is
