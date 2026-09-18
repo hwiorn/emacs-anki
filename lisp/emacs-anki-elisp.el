@@ -1118,7 +1118,7 @@ literal text term would silently search for the word \"AND\" itself and
 return fewer notes than a query like `tag:kanji AND deck:JP::Core'
 described, the same over-narrow silent-wrong-answer failure mode this
 module already refuses everything else it cannot compile against
-(`emacs-anki-elisp--search-refuse')."
+\(`emacs-anki-elisp--search-refuse')."
   (let (groups current)
     (dolist (token tokens)
       (let ((downcased (and (not (cdr token)) (downcase (car token)))))
