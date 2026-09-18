@@ -7601,6 +7601,155 @@ fingerprint-based local-edit refusal, exactly as a note with no
      (should (= 1 (plist-get result :failed))))
    (should (string-search "EDITED-LOCALLY" (buffer-string)))))
 
+;;; ORG-IMPORT-UPSERT-1 round 8: remediation, per the round-8 independent
+;;; review's reproductions in scratchpad/import-r8 (job 9681f65c-cce4-442c-
+;;; 86ca-48925cd1e955).  The r6 fake backend above builds every RPC result
+;;; straight from ELisp literals, including `browser_card' `fields' alists
+;;; keyed by STRINGS ("Front" . ...).  A real `browser_card' result is JSON
+;;; parsed by `emacs-anki--consume-line' with `:object-type \\='alist', which
+;;; interns object keys into SYMBOLS -- so the r6 fake cannot reproduce
+;;; CRITICAL-R8-1 (a field-name key-space mismatch between the `browser_card'
+;;; path and the `notes_info' batch path).  This fake instead round-trips
+;;; every RPC result through real `json-encode'/`json-parse-string', so
+;;; `fields' keys land in whichever Lisp type the real bridge's JSON
+;;; actually produces for each RPC.
+
+(defun emacs-anki-test--r8-json (obj)
+  "Round-trip OBJ through the exact JSON encode/parse pair production
+uses for an RPC result (`emacs-anki--consume-line'): symbol keys for
+every JSON object, list arrays, no null/false substitution."
+  (json-parse-string (json-encode obj)
+                      :object-type 'alist :array-type 'list
+                      :false-object nil :null-object nil))
+
+(defvar emacs-anki-test--r8-anki nil
+  "note-id -> plist (:type :fields :tags :deck), standing in for Anki.
+:fields is a STRING-keyed alist as a test author would write it; every
+RPC handler below round-trips it through real JSON before returning it,
+which is what actually converts those keys the way production does.")
+
+(defun emacs-anki-test--r8-put (id type fields &optional tags deck)
+  (puthash id (list :type type :fields fields :tags (or tags [])
+                     :deck (or deck "Default"))
+           emacs-anki-test--r8-anki))
+
+(defun emacs-anki-test--r8-rpc (api args &optional _timeout)
+  (pcase api
+    ("browser_card"
+     (let* ((id (alist-get 'cardId args))
+            (n (gethash id emacs-anki-test--r8-anki)))
+       (emacs-anki-test--r8-json
+        `((cardId . ,id) (noteId . ,id) (deck . ,(plist-get n :deck))
+          (noteType . ,(plist-get n :type)) (tags . ,(plist-get n :tags))
+          (fields . ,(plist-get n :fields))))))
+    ("browser_search"
+     (let ((query (alist-get 'query args)) (start 0) ids)
+       (while (string-match "nid:\\([0-9]+\\)" query start)
+         (push (string-to-number (match-string 1 query)) ids)
+         (setq start (match-end 0)))
+       (let ((rows (delq nil
+                          (mapcar
+                           (lambda (id)
+                             (let ((n (gethash id emacs-anki-test--r8-anki)))
+                               (when n
+                                 `((cardId . ,id) (noteId . ,id)
+                                   (deck . ,(plist-get n :deck))))))
+                           (nreverse ids)))))
+         (emacs-anki-test--r8-json `((total . ,(length rows)) (rows . ,rows))))))
+    ("notes_info"
+     (emacs-anki-test--r8-json
+      (vconcat
+       (mapcar
+        (lambda (id)
+          (let ((n (gethash id emacs-anki-test--r8-anki)))
+            (if (not n) '()
+              (let ((order -1))
+                `((noteId . ,id) (modelName . ,(plist-get n :type))
+                  (tags . ,(plist-get n :tags))
+                  (fields . ,(mapcar
+                              (lambda (fv)
+                                (cl-incf order)
+                                (cons (car fv)
+                                      `((value . ,(cdr fv)) (order . ,order))))
+                              (plist-get n :fields))))))))
+        (alist-get 'notes args)))))
+    (_ (error "Unexpected r8 rpc %s" api))))
+
+(defmacro emacs-anki-test--r8-with-rpc (&rest body)
+  `(cl-letf (((symbol-function 'emacs-anki--rpc) #'emacs-anki-test--r8-rpc)
+             ((symbol-function 'emacs-anki--org-ensure-context) #'ignore)
+             ((symbol-function 'emacs-anki--mark-dirty) #'ignore))
+     ,@body))
+
+(defmacro emacs-anki-test--r8-scenario (&rest body)
+  "Run BODY in a fresh temp org buffer with a fresh fake Anki backend."
+  `(with-temp-buffer
+     (org-mode)
+     (let ((emacs-anki-test--r8-anki (make-hash-table :test 'eql)))
+       ,@body)))
+
+(defun emacs-anki-test--r8-import (ids &optional style)
+  (let ((emacs-anki-org-import-chunk-size (max 1 (length ids))) result)
+    (setq emacs-anki--org-import-job
+          (list :pending-card-ids ids :style (or style 'field-headings)
+                :target-marker (copy-marker (point-max) t)
+                :imported 0 :updated 0 :skipped 0 :failed 0
+                :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))))
+    (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
+              ((symbol-function 'message) #'ignore)
+              ((symbol-function 'emacs-anki--org-import-finish)
+               (lambda () (setq result emacs-anki--org-import-job))))
+      (emacs-anki-test--r8-with-rpc (emacs-anki--org-import-process-next)))
+    result))
+
+(ert-deftest emacs-anki-org-sync-batch-fetch-import-hashes-matches-per-note-fetch-under-real-bridge-key-shapes ()
+  "CRITICAL-R8-1 (round 8): `emacs-anki--org-sync-fetch-import-hash' (the
+per-note `browser_card' path) and `emacs-anki--org-sync-batch-fetch-
+import-hashes' (the `notes_info' batch path, MAJOR-R7-3) must compute
+the SAME `ANKI_IMPORT_HASH' for the same note once each path's RPC
+result has gone through REAL JSON parsing -- `browser_card' `fields'
+keys parse as Lisp SYMBOLS, and only
+`emacs-anki--org-sync-notes-info-fields' explicitly re-strings its own.
+Without normalizing both to one key space before hashing, the two
+paths disagree on a note neither side ever edited."
+  (emacs-anki-test--r8-scenario
+   (emacs-anki-test--r8-put
+    777 "Basic" '(("Front" . "<p>Q1</p>") ("Back" . "<p>A1</p>")) ["t1"])
+   (let ((per-note (emacs-anki-test--r8-with-rpc
+                     (emacs-anki--org-sync-fetch-import-hash 777 'field-headings)))
+         (batched (emacs-anki-test--r8-with-rpc
+                   (gethash 777 (emacs-anki--org-sync-batch-fetch-import-hashes
+                                 '((777 . field-headings)))))))
+     (should per-note)
+     (should batched)
+     (should (equal per-note batched)))))
+
+(ert-deftest emacs-anki-org-import-a-freshly-imported-unedited-note-is-not-locally-edited-under-real-bridge-key-shapes ()
+  "CRITICAL-R8-1 (round 8, reviewer probe-real.el): with `browser_card'
+`fields' shaped by REAL JSON parsing (symbol keys), the round-7 M6
+disjunct in `emacs-anki--org-import-existing-heading-locally-edited-p'
+compared a `stored-import-hash' baseline (from the `browser_card' path)
+against `current-field-hash' (an org-buffer read, always string-keyed)
+and never agreed, even immediately after import with nothing edited --
+permanently refusing every later import of that note.  A second import
+after a real Anki-side change must UPDATE, not be refused."
+  (emacs-anki-test--r8-scenario
+   (emacs-anki-test--r8-put
+    777 "Basic" '(("Front" . "<p>Q1</p>") ("Back" . "<p>A1</p>")) ["t1"])
+   (let ((import1 (emacs-anki-test--r8-import '(777))))
+     (should (= 1 (plist-get import1 :imported))))
+   (goto-char (point-min))
+   (re-search-forward ":ANKI_NOTE_ID: 777")
+   (org-back-to-heading t)
+   (should-not
+    (emacs-anki--org-import-existing-heading-locally-edited-p (point-marker)))
+   (emacs-anki-test--r8-put
+    777 "Basic" '(("Front" . "<p>Q1</p>") ("Back" . "<p>A1-changed</p>")) ["t1"])
+   (let ((import2 (emacs-anki-test--r8-import '(777))))
+     (should (= 1 (plist-get import2 :updated)))
+     (should (= 0 (plist-get import2 :failed))))
+   (should (string-search "A1-changed" (buffer-string)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

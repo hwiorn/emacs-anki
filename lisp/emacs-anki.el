@@ -5974,9 +5974,32 @@ not something this module wrote -- untouched (MINOR-2, bug b)."
    (concat "\\(^\\|<pre\\b[^>]*>\\)" (regexp-quote emacs-anki--org-import-leading-star-marker))
    "\\1" (or text "")))
 
+(defun emacs-anki--org-field-name-to-string (name)
+  "Return field-alist key NAME as a string.
+
+CRITICAL-R8-1 (round 8): a `browser_card' RPC result's `fields' alist
+is JSON parsed by `emacs-anki--consume-line' with `:object-type
+\\='alist', which interns each field name into a SYMBOL, while
+`emacs-anki--org-sync-notes-info-fields' (the `notes_info' batch path)
+explicitly re-strings its own field names, and an org-buffer read
+(`emacs-anki--org-subtree-fields-field-headings') always produces
+STRING keys too.  Hashing (`emacs-anki--org-content-hash' hashes
+`prin1-to-string' of its input) two field alists that hold the exact
+same names and values but disagree only on whether a key is the symbol
+`Front' or the string \"Front\" produces two DIFFERENT hashes -- so a
+note fetched through `browser_card' never agreed with the same note's
+`notes_info' or org-buffer hash, permanently refusing import or
+looping sync's M6 conflict check on a note nobody ever edited.  Used
+by `emacs-anki--org-import-normalize-fields', the single point every
+`fields' alist passes through before hashing or rendering, so all
+three sources land in the same string key space."
+  (cond ((stringp name) name)
+        ((symbolp name) (symbol-name name))
+        (t (format "%s" name))))
+
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
-            (cons (car pair)
+            (cons (emacs-anki--org-field-name-to-string (car pair))
                   (emacs-anki--org-import-html-to-org (cdr pair) media-target-dir)))
           fields))
 
