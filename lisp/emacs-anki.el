@@ -6307,6 +6307,17 @@ changed."
       (save-excursion
         (save-restriction
           (widen)
+          ;; MAJOR-R7-7: force a fresh, consistent element-cache rebuild
+          ;; before this scan, the same fix MAJOR-8 (round 6) already
+          ;; applies at `emacs-anki--org-import-field-heading-nested-headings'
+          ;; -- see that function's docstring for the full story. This
+          ;; function's own `org-map-entries' hung the same way once the
+          ;; round-7 fuzz harness was extended to also exercise
+          ;; `emacs-anki-org-accept-local-state'/
+          ;; `emacs-anki-org-force-import-note-at-point' (MAJOR-R7-5),
+          ;; adding enough extra programmatic buffer surgery in the same
+          ;; long-lived temp buffer to reach the same stale-cache state.
+          (org-element-cache-reset)
           (org-map-entries
            (lambda ()
              (let ((note-id (emacs-anki--org-entry-note-id
@@ -6649,6 +6660,8 @@ whole subtree, per the design doc's decision table."
                  ;; through whatever text now sits at that stale offset.
                  (subtree-end (save-excursion (org-end-of-subtree t t) (point-marker)))
                  (remaining fields))
+            ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'.
+            (org-element-cache-reset)
             (save-excursion
               (org-map-entries
                (lambda ()
@@ -7815,6 +7828,11 @@ When QUERY is non-nil, set the browser query before refreshing."
     (org-back-to-heading t)
     (let ((base-level (org-outline-level))
           fields)
+      ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'. This
+      ;; function backs `emacs-anki--org-import-current-content-hash',
+      ;; called far more often once `emacs-anki-org-accept-local-state'
+      ;; and MAJOR-R7-6's own extra check both call it too.
+      (org-element-cache-reset)
       (org-map-entries
        (lambda ()
          (when (= (org-outline-level) (1+ base-level))
@@ -8319,6 +8337,8 @@ When QUERY is non-nil, set the browser query before refreshing."
              (when spec
                (push spec notes))))
           (_
+           ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'.
+           (org-element-cache-reset)
            (org-map-entries
             (lambda ()
               (let ((spec (emacs-anki--org-skipping-non-notes
@@ -8640,6 +8660,8 @@ STYLE must be one of:
              (when entry
                (push entry entries))))
           (_
+           ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'.
+           (org-element-cache-reset)
            (org-map-entries
             (lambda ()
               (let ((entry (emacs-anki--org-skipping-non-notes

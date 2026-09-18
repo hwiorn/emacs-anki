@@ -7510,6 +7510,49 @@ decide field-edited."
      (should (= 0 (plist-get result :updated))))
    (should (string-search "ORGEDIT" (buffer-string)))))
 
+(ert-deftest emacs-anki-org-sync-accept-local-state-and-force-import-do-not-hang-a-multi-note-buffer ()
+  "MAJOR-R7-7 (round 7, found by the completion gate's own fuzz run
+extended per MAJOR-R7-5): repeated `emacs-anki-org-accept-local-state'/
+`emacs-anki-org-force-import-note-at-point' calls interleaved with
+sync/import/local edits in the SAME long-lived buffer hung
+indefinitely -- the same class of stale Org element-cache bug MAJOR-8
+(round 6) already found and fixed for
+`emacs-anki--org-import-field-heading-nested-headings', now also
+reachable through `org-map-entries' call sites that function's own fix
+did not touch (`emacs-anki--org-import-build-note-index',
+`emacs-anki--org-import-merge-field-headings-at-marker',
+`emacs-anki--org-subtree-fields-field-headings',
+`emacs-anki--org-collect-note-specs', `emacs-anki--org-collect-entries')
+once enough extra programmatic buffer surgery accumulates in one
+`with-temp-buffer'. Reproducing the exact hang needs the fuzz harness's
+randomized, multi-note, multi-step scenario and is not reliably pinned
+to one deterministic unit test (round 6's own precedent for this class
+of bug); this exercises the same shape of interleaving -- several
+notes, repeated sync/import/accept/force-import cycles -- as a
+regression guard now that every one of those call sites resets the
+element cache first."
+  (emacs-anki-test--r6-scenario
+   (with-timeout (10 (ert-fail "accept-local-state/force-import interleaving did not terminate"))
+     (dotimes (i 4)
+       (emacs-anki-test--r6-put (+ 101 i) "Basic" `(("Front" . ,(format "Q%d" i))
+                                                      ("Back" . ,(format "A%d" i)))))
+     (dotimes (round 15)
+       (let ((id (+ 101 (random 4))))
+         (emacs-anki-test--r6-import (list id))
+         (emacs-anki-test--r6-put id "Basic"
+                                   `(("Front" . ,(format "Q%d" round))
+                                     ("Back" . ,(format "A%d phone%d" round round))))
+         (emacs-anki-test--r6-sync)
+         (goto-char (point-min))
+         (when (re-search-forward (format ":ANKI_NOTE_ID: %d" id) nil t)
+           (org-back-to-heading t)
+           (pcase (random 3)
+             (0 (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state)))
+             (1 (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                  (emacs-anki-test--r6-with-rpc (emacs-anki-org-force-import-note-at-point))))
+             (2 (end-of-line) (insert (format " EDIT%d" round)))))))
+     (should t))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
