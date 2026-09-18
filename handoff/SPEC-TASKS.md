@@ -813,6 +813,39 @@ back to the parent so "built but unreachable" could be checked in one place.
   round per the reviewer's own triage. `git rebase main` (main at
   `94d6b47`) completed with no conflicts before this round's work
   began. Not merged — awaiting review.
+  Round twelve: independent review (job `fc3f84f9-2b73-4f1c-b354-
+  88331c438423`) of the round-11 diff found zero CRITICAL, one MAJOR,
+  and one MINOR issue. MAJOR-R12-1 — the round-11 regression test
+  (`emacs-anki-org-sync-accept-local-state-docstring-does-not-
+  contradict-critical-r10-1`) did not actually guard the contradiction
+  it claimed to: reverting the docstring's opening paragraph wholesale
+  to its pre-round-11 wording ("raw-text fingerprint, without
+  contacting Anki, ..." stated unconditionally again) still passed the
+  full suite, because the loose `"field.*content has not\|not itself
+  changed\|no field"` regex matched an unrelated, always-present later
+  sentence ("the field content has NOT changed") under batch Emacs's
+  case-insensitive `string-match-p`. Fixed (`0c7abf8`, test-only): a
+  direct exact-substring assertion against the forbidden unconditional
+  phrase, plus narrowing the `CRITICAL-R10-1` assertion to that
+  paragraph's own head. Confirmed RED against the reverted docstring
+  with both the old and new assertions, then GREEN restored.
+  MINOR-R12-1 — checkdoc flagged a column-0 open parenthesis before a
+  backtick-quoted symbol reference in
+  `emacs-anki-elisp--search-split-or`'s docstring, unescaped unlike the
+  same pattern elsewhere in the file. Fixed (`79cd70f`): escaped to
+  match; checkdoc warning count for `lisp/emacs-anki-elisp.el` drops
+  from 20 to 19, no new warnings. Left for a future round per the
+  reviewer's own triage: MAJOR-R12-2, the pure Emacs search compiler's
+  `*` wildcard/parenthesis grouping silently returning zero results
+  rather than compiling or refusing by name. Full suite (`test/*-
+  test.el`, 46 files) WITH `EMACS_ANKI_REQUIRE_INTEROP=1` against a
+  local bundled Anki (gitignored `refs` symlink, re-created for this
+  fresh worktree, no credentials/AnkiWeb access): 1332 tests, 0
+  unexpected, 11 skipped (only the real-AnkiWeb live-sync tests).
+  `lisp/emacs-anki.el` and `lisp/emacs-anki-elisp.el` byte-compile
+  clean with `byte-compile-error-on-warn` bound to `t`. `git rebase
+  main` (main at `fd15ab0`) completed with no conflicts before this
+  round's work began. Not merged — awaiting review.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
