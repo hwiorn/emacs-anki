@@ -7050,6 +7050,27 @@ being stripped the way round 4's own code would have."
     (let ((fields (emacs-anki--org-subtree-fields-field-headings)))
       (should (equal (alist-get "Back" fields nil nil #'equal) "* item")))))
 
+(ert-deftest emacs-anki-org-import-note-hash-is-independent-of-shr-customization ()
+  "MAJOR-R7-2 (round 7, reviewer probe-shr.el): `ANKI_IMPORT_HASH' must not
+be a function of the CALLER's `shr' customization or environment --
+only of the card's own field text. Before CRITICAL-R7-1's fix, a user
+who set `shr-indentation' or `shr-width' in their init file (or simply
+ran the SAME code in a `--batch' Emacs, where `frame-char-width' is 1
+and `shr-pixel-column' behaves nothing like it does under a live
+window) got a DIFFERENT `emacs-anki--org-import-note-hash' for a card
+whose fields never changed at all, which made import treat an
+unchanged note as changed on every cycle."
+  (let ((card '((noteId . 7) (deck . "Default") (noteType . "Basic")
+                (fields . (("Front" . "<p>Q</p>")
+                           ("Back" . "<ul><li>one</li><li>two</li></ul><blockquote>quoted</blockquote>"))))))
+    (let ((baseline (emacs-anki--org-import-note-hash card 'field-headings)))
+      (let ((shr-indentation 4))
+        (should (equal (emacs-anki--org-import-note-hash card 'field-headings) baseline)))
+      (let ((shr-width 20))
+        (should (equal (emacs-anki--org-import-note-hash card 'field-headings) baseline)))
+      (let ((shr-use-fonts t) (shr-width nil))
+        (should (equal (emacs-anki--org-import-note-hash card 'field-headings) baseline))))))
+
 (ert-deftest emacs-anki-org-import-note-hash-shares-major-d-downgrade-with-render ()
   "M3 (round 6): `emacs-anki--org-import-note-hash' must compute its
 hash under the SAME style `emacs-anki--org-import-note-plan'/
