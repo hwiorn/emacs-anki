@@ -1294,6 +1294,181 @@ harness, 6 consecutive syncs).
   commit, out of this round's named scope, the same treatment round 8's
   own verification section gave the first of these.
 
+## Round 10
+
+### CRITICAL-R10-1: accept-local-state reported success on a failed re-fetch, with no working escape on the pure Emacs backend
+
+`emacs-anki-org-accept-local-state`'s re-fetch of a note's current
+Anki-side value (needed only when a field edit is being accepted, to
+protect it from a later import overwriting it, CRITICAL-4/round 6) went
+through `emacs-anki--org-sync-fetch-import-hash`, which used only
+`browser_search`/`browser_card`. The pure Emacs backend does not
+implement `browser_card` at all, so this re-fetch failed every single
+time under it -- silently, inside a bare `condition-case` -- and the
+caller treated nil the same as "nothing needed re-fetching": the
+command always printed "Accepted..." while `ANKI_IMPORT_HASH` never
+moved, so the very next sync refused with the same `anki-edited' (or
+`untagged-legacy') conflict, forever, with no working escape a pure
+Emacs backend user could take (reviewer probe-d.el, scenario D1;
+completion gate probe-c.el, scenario C7 already showed
+`emacs-anki-org-force-import-note-at-point' honestly refusing the same
+gap -- `accept-local-state`'s silent "success" was the dangerous half).
+
+Fixed with two independent changes (`eb44a2b`):
+
+1. `emacs-anki--org-sync-fetch-import-hash` now falls back to the same
+   `notes_info`-based re-fetch `emacs-anki--org-sync-batch-fetch-import-
+   hashes` already uses for a whole sync batch's prefetch (CRITICAL-R9-1,
+   round 9), when the active backend serves `notes_info` but not
+   `browser_card` -- a single-note request is just a one-entry batch,
+   reused rather than duplicated. This alone makes accept-local-state
+   actually succeed under the pure Emacs backend.
+2. `emacs-anki-org-accept-local-state` no longer reports success when a
+   re-fetch it DID attempt (field-edited, a numeric note id, a style the
+   hash re-fetch supports) still comes back nil -- it refuses by name
+   (`user-error`) instead, writing nothing, not even the fingerprint,
+   until a needed re-fetch is known to have succeeded. This covers the
+   residual genuine-failure case (a note deleted in Anki, or a backend
+   serving neither `browser_card` nor `notes_info`) that change 1 does
+   not turn into a real success.
+
+`emacs-anki-org-force-import-note-at-point` is unaffected -- it calls
+`browser_card` directly, not this function, and already refuses
+honestly.
+
+Two pre-existing tests asserted the old silent-success behavior as
+their pass condition: `emacs-anki-org-sync-accept-local-state-restamps-
+the-fingerprint-without-contacting-anki` stubbed `emacs-anki--rpc` to
+always error and asserted no error propagated, which the OLD swallow-
+and-succeed behavior happened to satisfy for the wrong reason (the
+scenario had no `ANKI_IMPORT_HASH` baseline at all, so `field-edited`
+was conservatively true and a re-fetch WAS attempted and silently
+failed); it now sets a real matching baseline first, so `field-edited`
+is genuinely false and no re-fetch is attempted at all, restoring the
+test's own stated intent. `emacs-anki-org-sync-accept-local-state-
+clears-a-content-hash-that-already-matches-under-html-push` stubbed
+`browser_search` to answer empty rows for every query, which the OLD
+behavior read as "card not found, nothing to re-fetch"; the stub now
+resolves note 7 with the same fields the buffer already holds, the way
+a real backend would, since a re-fetch this scenario's own
+conservatively-true `field-edited` branch requires must now actually
+resolve.
+
+Verification: probe-d.el re-run against the fixed worktree -- D1 (pure
+Emacs backend) now matches its own D2 (bridge-equivalent control)
+exactly: `hash after` moves to the same value D2 computes, and
+`sync after accept 0` shows `updated=1 failed=0` where it used to show
+`updated=0 failed=1 reasons=(anki-edited)` forever. D3 (untagged-legacy)
+now shows `still untagged? nil` and converges the same way. Three new
+tests in `test/emacs-anki-elisp-org-sync-parity-test.el` (the "backend
+parity gate", CRITICAL-R9-1) pin this against the REAL
+`emacs-anki-elisp-dispatch`, no RPC mock: the D1 recovery, the D3
+migration, and a genuine-failure refusal (a deleted note) that must
+leave `ANKI_IMPORT_HASH`/`ANKI_ORG_FINGERPRINT` untouched.
+
+### MAJOR-R10-2: a literal or dangling `OR` compiled to match-all under the pure Emacs backend's search
+
+`emacs-anki-elisp--search-tokens` stripped quote marks while splitting
+a `browser_search` query into terms, without remembering a token had
+been quoted -- so a literal search for `"OR"` read back identical to
+the bare `OR` combinator `emacs-anki-elisp--search-split-or` looks for.
+Separately, a leading, trailing, or doubled `OR` left an empty
+AND-group on one side of the split, which
+`emacs-anki-elisp--compile-and-group` compiled to the unconditional-
+true SQL literal `"1"` -- OR'd with anything, still unconditional-true.
+Both silently matched the WHOLE collection instead of the intended
+text, or instead of refusing the query the way this module already
+refuses everything else it cannot compile (reviewer probe-a-search.el,
+scenarios A2/A4/A6/A7). This search path is reachable well beyond the
+browser: org import's own note-card-id resolution and the
+CRITICAL-R9-1 batch import-hash prefetch (`nid:A OR nid:B OR ...`) both
+compile through it.
+
+Fixed (`3facc6d`): `emacs-anki-elisp--search-tokens` now returns
+`(TEXT . QUOTED-P)` pairs instead of bare strings, so quoted-ness
+survives quote-stripping; `emacs-anki-elisp--search-split-or` only
+treats an UNQUOTED `"OR"` token as the combinator; and
+`emacs-anki-elisp--compile-query` refuses by name (the same
+`emacs-anki-unsupported` path everything else uses) when a query that
+DID split on `OR` leaves any group empty. A query with no `OR` at all
+-- including `""`, meaning "everything" -- is untouched: only a group
+that came from an actual split can be dangling, so the existing
+match-all-on-empty-query behavior is preserved.
+
+### MAJOR-R10-3: the native backend's `notes_info` never reported `cards`, and being registered as implemented silently widened what that gap could do
+
+`emacs-anki-elisp--notes-info-row` never built the `cards` key the
+bridge's own `notes_info` (`scripts/emacs_anki_bridge.py`) always
+carries alongside `noteId`/`modelName`/`tags`/`fields`. On its own this
+would be a shape gap; combined with `notes_info` already being
+registered as implemented (CRITICAL-R9-1, round 9), it became worse:
+`emacs-anki-backend-supports-p` answering non-nil for `notes_info` lets
+`emacs-anki-connect--serve`'s pre-dispatch gate stop refusing
+AnkiConnect's `notesInfo` against the pure Emacs backend, so the
+missing key did not surface as a clean refusal any more -- it surfaced
+as AnkiConnect silently telling a caller like Yomitan that a real note
+with real cards has none at all (reviewer probe-b-notesinfo.el,
+scenario B1; probe-f.el, through `emacs-anki-connect--serve` itself).
+
+Fixed (`b87ffb6`): `cards` is now filled from the `cards` table by
+`nid`, the same way the bridge builds it from `note.cards()`.
+
+### MAJOR-R10-4: a large sync batch's `nid:A OR nid:B OR ...` prefetch exceeded SQLite's own expression-depth limit
+
+`emacs-anki--org-sync-batch-fetch-import-hashes` compiles a whole sync
+batch's ids into one `nid:A OR nid:B OR ...` query (CRITICAL-R9-1,
+round 9) so a large batch's re-fetch costs one round trip instead of
+one per note. Compiled the ordinary way, N-1 nested boolean `or`s in
+one SQL expression, a batch above roughly 1000 notes built an
+expression tree deeper than SQLite's own parser limit and the WHOLE
+prefetch failed with `Database error: Expression tree is too large
+(maximum depth 1000)` -- reachable both through
+`emacs-anki-org-create-chunk-size`, a `defcustom` a user can raise
+above its default of 50, and through `emacs-anki--org-sync-run-entries`
+itself, a public entry point the parity tests call directly (reviewer
+probe-e.el). Combined with CRITICAL-R10-1's old "a failed prefetch
+reads as nothing needed re-fetching", a batch this large would have
+refused every note in it forever, not just failed once.
+
+Fixed (`13e52a2`): `emacs-anki-elisp--compile-nid-or-chain` recognizes
+when every `OR`-split group is exactly one un-negated `nid:` term and
+compiles the whole chain as a single flat `c.nid in (...)` clause
+instead -- an `IN`-list carries no expression-depth limit no matter how
+many ids it holds. Any other `OR`-chain shape is unaffected, still
+compiled the existing nested-`OR` way.
+
+Verification: probe-e.el re-run against the fixed worktree -- n=1000
+and n=1500 now both show `updated=<n> failed=0 reasons=nil` where they
+used to show `updated=0 failed=<n> reasons=(unresolved)` with the SQL
+depth error logged.
+
+### MINOR items (round 10)
+
+- `emacs-anki--org-sync-conflict-message`'s `unresolved` case named two
+  possible causes -- a transient re-fetch failure, or the note having
+  been deleted in Anki -- then unconditionally advised "Try syncing
+  again first, since this usually clears on its own," which is true for
+  only one of the two causes it had just named (a deleted note is never
+  transient). Scoped the retry advice to the transient case explicitly
+  (`b155652`).
+- Not fixed, left as documented, deliberate round-9 behavior: `nid:`
+  with a non-numeric argument (`string-to-number` reading it as `0`)
+  compiles to `c.nid = 0`, an empty result rather than a refusal --
+  CRITICAL-R9-1's own comment at the `nid:` branch in
+  `emacs-anki-elisp--search-term` explains this was chosen deliberately
+  so a non-numeric or unmatched id behaves the same as a deck name
+  nothing holds, not to relitigate here without being asked. Unlike
+  MAJOR-R10-2's match-ALL failure mode, this fails toward an honest
+  empty result (no note has `nid = 0`), not a dangerous over-broad one.
+  Comma-separated `nid:1,2` lists and case-insensitive `or` are real
+  Anki search-grammar features this backend does not implement; left as
+  scope for a future round rather than added speculatively here.
+- The bridge's own `notes_info` argument validation (rejecting a
+  non-list `notes`) is not mirrored by the pure Emacs backend's
+  `emacs-anki-elisp--notes-info`, observable only through the
+  AnkiConnect surface, not the sync path CRITICAL-R9-1/R10-1 depend on;
+  left as scope for a future round.
+
 ## Verification
 
 - Scenario matrix: `test/emacs-anki-test.el`,
@@ -1553,3 +1728,39 @@ harness, 6 consecutive syncs).
   confirm the new test actually fails again, not just incidentally
   passes -- documented per-commit above and cross-checked against
   `mutate9.py`'s own equivalent mutants where its patterns still apply.
+- Round 10 reviewer reproduction scripts (`scratchpad/import-r10/probe/
+  probe-*.el`, not part of this repository) re-run against the fixed
+  tree: probe-d.el D1 now matches its own D2 bridge-equivalent control
+  exactly (hash moves, `sync after accept 0` shows `updated=1 failed=0`
+  instead of refusing forever) and D3 shows `still untagged? nil`
+  instead of `t`; probe-a-search.el's quoted-`"OR"` (A2) and dangling-OR
+  (A4/A6/A7) scenarios now compile as intended (a literal one-note
+  match, or a named refusal) instead of matching the whole collection;
+  probe-e.el's n=1000/1500 batches now show `updated=<n> failed=0
+  reasons=nil` instead of the SQL expression-tree-depth error; probe-b-
+  notesinfo.el's B1 and probe-f.el's AnkiConnect `notesInfo` now report
+  the note's real card ids instead of an empty list.
+- Each of this round's four commits with a distinct finding
+  (`b87ffb6` MAJOR-R10-3, `3facc6d` MAJOR-R10-2, `13e52a2` MAJOR-R10-4,
+  `eb44a2b` CRITICAL-R10-1) plus the MINOR wording fix (`b155652`) was
+  built with a RED test confirmed failing against the pre-fix code,
+  then GREEN after the minimal fix, then a targeted mutation reverting
+  exactly the changed logic re-confirmed as CAUGHT (the new test fails
+  again) before moving to the next finding -- documented per-finding
+  above.
+- Full suite (`test/*.el` except the `emacs-anki-elisp-fixture.el`
+  helper, 47 files), WITH `EMACS_ANKI_REQUIRE_INTEROP=1` against a
+  bundled Anki (the same local, gitignored `refs/anki-linux` symlink to
+  the main checkout's own bundled Anki round 6/9 used, not committed,
+  no credentials or AnkiWeb access involved -- this worktree needed the
+  symlink re-created, since a fresh `git worktree` checkout does not
+  carry a gitignored directory): 1329 tests, 1318 as expected, 0
+  unexpected, 11 skipped (all 11 are `emacs-anki-elisp-sync-live-test-
+  *`, which need real AnkiWeb credentials; none used or available this
+  round, per this round's own instructions). `lisp/emacs-anki.el`,
+  `lisp/emacs-anki-elisp.el`, and `lisp/emacs-anki-connect.el` (named
+  explicitly this round, previously unmentioned since it was
+  untouched -- confirmed still clean, this round's MAJOR-R10-3 fix
+  landed entirely in `emacs-anki-elisp.el`, `emacs-anki-connect.el`
+  itself unchanged) all byte-compile clean with
+  `byte-compile-error-on-warn' bound to `t'.

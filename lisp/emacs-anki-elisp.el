@@ -565,7 +565,17 @@ forever, mistaking an unconfirmable check for a real conflict.
 Reuses `emacs-anki-elisp--study-note' and
 `emacs-anki-elisp--study-field-alist' -- the same field-content read and
 name/value pairing `study_next' already relies on -- rather than
-querying the notes table again by hand."
+querying the notes table again by hand.
+
+MAJOR-R10-3: also reports `cards', every card id belonging to NOTE-ID --
+the bridge's own `notes_info' (`scripts/emacs_anki_bridge.py') always
+carries this fifth key alongside noteId/modelName/tags/fields.  Missing
+it here did not surface as a refusal: registering `notes_info' as
+implemented lets `emacs-anki-backend-supports-p' answer non-nil for it,
+which lets `emacs-anki-connect--serve's pre-dispatch gate stop refusing
+AnkiConnect's `notesInfo' against this backend -- so the shape mismatch
+answered a real note as having NO cards at all instead (reviewer
+probe-b-notesinfo.el, scenario B1)."
   (condition-case nil
       (let* ((note (emacs-anki-elisp--study-note db note-id))
              (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
@@ -579,7 +589,12 @@ querying the notes table again by hand."
                                (cl-incf order)
                                (cons (intern (car pair))
                                      `((value . ,(cdr pair)) (order . ,order))))
-                             field-alist))))
+                             field-alist))
+          (cards . ,(mapcar #'car
+                            (sqlite-select
+                             (emacs-anki-elisp-db-handle db)
+                             "select id from cards where nid = ? order by id"
+                             (list note-id))))))
     (error nil)))
 
 (defun emacs-anki-elisp--notes-info (args)
@@ -989,25 +1004,36 @@ Without this a tag or word containing % or _ would match more than itself."
   (replace-regexp-in-string "[\\%_]" "\\\\\\&" text))
 
 (defun emacs-anki-elisp--search-tokens (query)
-  "Split QUERY into terms, keeping double-quoted runs whole.
+  "Split QUERY into (TEXT . QUOTED-P) pairs, keeping double-quoted runs whole.
 
 A quoted phrase split on its spaces would quietly become several independent
 terms and match fewer notes than were asked for, so quoting is honoured here.
-An unclosed quote is refused rather than guessed at."
-  (let ((tokens nil) (current nil) (quoted nil) (i 0) (n (length query)))
+An unclosed quote is refused rather than guessed at.
+
+QUOTED-P is non-nil when the token was written inside double quotes --
+even the literal word `OR' (MAJOR-R10-2: quoting makes it a text term,
+not the `OR' combinator `emacs-anki-elisp--search-split-or' looks for,
+the same as Anki's own search grammar; without this flag a quoted
+`\"OR\"' read back indistinguishable from a bare combinator once the
+quote marks were stripped)."
+  (let ((tokens nil) (current nil) (current-quoted nil) (quoted nil)
+        (i 0) (n (length query)))
     (while (< i n)
       (let ((ch (aref query i)))
         (cond
          ((eq ch ?\")
           (setq quoted (not quoted))
+          (setq current-quoted t)
           (unless current (setq current "")))
          ((and (memq ch '(?\s ?\t ?\n)) (not quoted))
-          (when current (push current tokens) (setq current nil)))
+          (when current
+            (push (cons current current-quoted) tokens)
+            (setq current nil current-quoted nil)))
          (t (setq current (concat (or current "") (char-to-string ch))))))
       (cl-incf i))
     (when quoted
       (emacs-anki-elisp--search-refuse (concat "\"" (or current ""))))
-    (when current (push current tokens))
+    (when current (push (cons current current-quoted) tokens))
     (nreverse tokens)))
 
 (defun emacs-anki-elisp--search-deck-ids (db name)
@@ -1069,17 +1095,21 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (list (format "%%%s%%" (emacs-anki-elisp--search-escape term)))))))
 
 (defun emacs-anki-elisp--search-split-or (tokens)
-  "Split TOKENS into groups on a bare `OR' keyword.
+  "Split TOKENS -- (TEXT . QUOTED-P) pairs from
+`emacs-anki-elisp--search-tokens' -- into text-only groups on a bare,
+UNQUOTED `OR' keyword.
 
 Each group is AND-joined on its own and the groups themselves are OR'd
 together, the same as Anki's own search grammar reads `A OR B'.  A query
 with no `OR' in it -- the common case -- comes back as the single group
-it always was."
+it always was.  A QUOTED token spelled `OR' is never treated as this
+combinator (MAJOR-R10-2) -- only its own QUOTED-P flag, not a second
+guess at the text, decides that."
   (let (groups current)
     (dolist (token tokens)
-      (if (equal token "OR")
+      (if (and (not (cdr token)) (equal (car token) "OR"))
           (progn (push (nreverse current) groups) (setq current nil))
-        (push token current)))
+        (push (car token) current)))
     (push (nreverse current) groups)
     (nreverse groups)))
 
@@ -1100,6 +1130,36 @@ is refused by name."
     (cons (if clauses (mapconcat #'identity (nreverse clauses) " and ") "1")
           params)))
 
+(defun emacs-anki-elisp--compile-nid-or-chain (groups)
+  "Return (SQL . PARAMS) compiling GROUPS as `c.nid in (...)', or nil.
+
+Only when GROUPS came from an actual `OR' split (more than one group)
+and EVERY group is exactly one un-negated `nid:' term -- the shape
+`emacs-anki--org-sync-batch-fetch-import-hashes' builds
+\(`nid:A OR nid:B OR ...', CRITICAL-R9-1) to resolve a whole sync
+batch's ids in one round trip.
+
+MAJOR-R10-4 (reviewer probe-e.el): compiled the ordinary way, an
+`OR' chain becomes N-1 nested boolean `or's in one SQL expression, and
+SQLite's own parser refuses an expression tree deeper than 1000 -- a
+chunk size well under 1000 notes (`emacs-anki-org-create-chunk-size'
+is a `defcustom' a user can raise, and
+`emacs-anki--org-sync-run-entries' is itself a public entry point the
+parity tests call directly) still failed outright, and CRITICAL-R10-1's
+\"a failed prefetch reads as nothing needed re-fetching\" turned that
+into every note in the batch refusing forever.  An `in' list is flat,
+not nested, and carries no such limit no matter how many ids it holds."
+  (when (and (cdr groups)
+             (cl-every (lambda (group)
+                         (and (= (length group) 1)
+                              (string-prefix-p "nid:" (car group))))
+                       groups))
+    (let ((ids (mapcar (lambda (group)
+                         (string-to-number (substring (car group) 4)))
+                       groups)))
+      (cons (format "c.nid in (%s)" (mapconcat (lambda (_) "?") ids ", "))
+            ids))))
+
 (defun emacs-anki-elisp--compile-query (db query)
   "Compile QUERY against DB into a (SQL . PARAMS) cons for the where clause.
 
@@ -1109,16 +1169,39 @@ then OR'd together -- the one boolean combinator
 `emacs-anki--org-sync-batch-fetch-import-hashes' needs to resolve more
 than one note's `nid:' in a single round trip (CRITICAL-R9-1: `nid:A OR
 nid:B OR ...'). A query with no `OR' in it stays a single AND-group, as
-it always was."
+it always was.
+
+MAJOR-R10-2: a QUERY that DOES split on `OR' but leaves an empty group
+on one side -- a leading, trailing, doubled, or otherwise dangling `OR'
+-- is refused by name instead of silently compiling that empty group to
+`emacs-anki-elisp--compile-and-group's unconditional-true SQL literal,
+which OR'd with anything is still unconditional-true (reviewer
+probe-a-search.el, scenarios A4/A6/A7; Anki itself treats a dangling
+`OR' as a syntax error).  A QUERY with no `OR' at all -- including the
+empty string, meaning \"everything\" -- still reaches
+`--compile-and-group' with its single, un-split group exactly as
+before: only a group that came from an actual split can be dangling.
+
+MAJOR-R10-4: before either of the above, a pure `nid:' OR-chain
+compiles as one flat `in' list instead
+\(`emacs-anki-elisp--compile-nid-or-chain') -- see that function's
+docstring for why a large one cannot compile the ordinary,
+nested-`or' way at all."
   (let* ((groups (emacs-anki-elisp--search-split-or
                   (emacs-anki-elisp--search-tokens (or query ""))))
-         (compiled (mapcar (lambda (group)
-                             (emacs-anki-elisp--compile-and-group db group))
-                            groups)))
-    (if (cdr compiled)
-        (cons (mapconcat (lambda (c) (format "(%s)" (car c))) compiled " or ")
-              (apply #'append (mapcar #'cdr compiled)))
-      (car compiled))))
+         (split-p (cdr groups)))
+    (when (and split-p (seq-some #'null groups))
+      (emacs-anki-elisp--search-refuse "OR"))
+    (or (emacs-anki-elisp--compile-nid-or-chain groups)
+        (let* ((compiled
+                (mapcar (lambda (group)
+                          (emacs-anki-elisp--compile-and-group db group))
+                        groups)))
+          (if (cdr compiled)
+              (cons (mapconcat (lambda (c) (format "(%s)" (car c)))
+                               compiled " or ")
+                    (apply #'append (mapcar #'cdr compiled)))
+            (car compiled))))))
 
 (defun emacs-anki-elisp--browser-search (args)
   "Answer `browser_search' for ARGS in the shape the browser reads.

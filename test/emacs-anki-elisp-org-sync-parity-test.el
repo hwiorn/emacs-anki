@@ -134,5 +134,114 @@ push -- not silently overwrite the Anki-side edit -- using only the RPCs
         (should (equal (alist-get 'value (alist-get 'Back (alist-get 'fields info)))
                        "A from Anki"))))))
 
+(ert-deftest emacs-anki-elisp-org-sync-parity-test-accept-local-state-recovers-an-anki-edited-conflict ()
+  "CRITICAL-R10-1 (reviewer probe-d.el, scenario D1): `browser_card' is
+unimplemented under the pure Emacs backend, so
+`emacs-anki-org-accept-local-state's re-fetch of the note's current
+Anki-side value used to fail every time, silently -- the surrounding
+`condition-case' swallowed the resulting `emacs-anki-unsupported'
+signal, and the caller treated nil the same as \"nothing needed
+re-fetching\".  The command still printed \"Accepted...\" and left
+`ANKI_IMPORT_HASH' exactly where it was, so the very next sync refused
+again with the same `anki-edited' conflict -- forever, with no escape
+the pure Emacs backend could actually take.  Now that
+`emacs-anki--org-sync-fetch-import-hash' falls back to the same
+`notes_info'-based re-fetch the batch prefetch already uses, the
+baseline must actually move, and sync must actually converge."
+  (emacs-anki-elisp-org-sync-parity-test--with path
+    (with-temp-buffer
+      (org-mode)
+      (emacs-anki-elisp-org-sync-parity-test--insert-note "Q" "A")
+      (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))
+      (let ((note-id (emacs-anki-elisp-org-sync-parity-test--note-id)))
+        (emacs-anki-elisp-dispatch
+         "note_update" `((noteId . ,note-id) (fields . (("Back" . "ANKI SIDE"))))))
+      (emacs-anki-elisp-org-sync-parity-test--set-back "ORG SIDE")
+      (let ((refused (emacs-anki--org-sync-run-entries
+                      (emacs-anki--org-collect-entries 'file))))
+        (should (= 1 (plist-get refused :failed))))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (let ((hash-before (org-entry-get (point) "ANKI_IMPORT_HASH")))
+        (call-interactively 'emacs-anki-org-accept-local-state)
+        (goto-char (point-min))
+        (org-back-to-heading t)
+        ;; CRITICAL-R10-1's own claim: the baseline must actually have
+        ;; moved to reflect Anki's real current value, not stayed put.
+        (should-not (equal hash-before (org-entry-get (point) "ANKI_IMPORT_HASH"))))
+      (dotimes (_ 2)
+        (let ((result (emacs-anki--org-sync-run-entries
+                       (emacs-anki--org-collect-entries 'file))))
+          (should (= 0 (plist-get result :failed)))))
+      (should (string-search "ORG SIDE" (buffer-string)))
+      (let* ((note-id (emacs-anki-elisp-org-sync-parity-test--note-id))
+             (info (car (emacs-anki-elisp-dispatch "notes_info" `((notes . (,note-id)))))))
+        (should (string-search
+                 "ORG SIDE"
+                 (alist-get 'value (alist-get 'Back (alist-get 'fields info)))))))))
+
+(ert-deftest emacs-anki-elisp-org-sync-parity-test-accept-local-state-migrates-an-untagged-legacy-baseline ()
+  "CRITICAL-R10-1 (reviewer probe-d.el, scenario D3): the MAJOR-R8-3
+untagged-legacy migration path also relies on
+`emacs-anki-org-accept-local-state' re-fetching a real baseline under
+the pure Emacs backend -- before this fix, the same swallowed
+`browser_card' failure left the baseline untagged (and every sync
+still refused with `untagged-legacy') even after the command reported
+success."
+  (emacs-anki-elisp-org-sync-parity-test--with path
+    (with-temp-buffer
+      (org-mode)
+      (emacs-anki-elisp-org-sync-parity-test--insert-note "Q" "A")
+      (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (let ((stored (org-entry-get (point) "ANKI_IMPORT_HASH")))
+        (org-entry-put (point) "ANKI_IMPORT_HASH"
+                       (replace-regexp-in-string "\\`v[0-9]+:" "" stored)))
+      (emacs-anki-elisp-org-sync-parity-test--set-back "ORG EDIT")
+      (let ((refused (emacs-anki--org-sync-run-entries
+                      (emacs-anki--org-collect-entries 'file))))
+        (should (= 1 (plist-get refused :failed))))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (call-interactively 'emacs-anki-org-accept-local-state)
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should (string-prefix-p "v2:" (org-entry-get (point) "ANKI_IMPORT_HASH")))
+      (let ((result (emacs-anki--org-sync-run-entries
+                     (emacs-anki--org-collect-entries 'file))))
+        (should (= 0 (plist-get result :failed)))
+        (should (= 1 (plist-get result :updated)))))))
+
+(ert-deftest emacs-anki-elisp-org-sync-parity-test-accept-local-state-refuses-rather-than-silently-succeeding-when-the-note-is-gone ()
+  "CRITICAL-R10-1: when a re-fetch a field edit genuinely needs is
+attempted -- a numeric note id, a style the hash re-fetch supports --
+and still cannot resolve the note at all (deleted in Anki, the same as
+the M6 conflict check's own `unresolved' case), `accept-local-state'
+must say so and leave `ANKI_IMPORT_HASH'/`ANKI_ORG_FINGERPRINT' alone,
+not print \"Accepted...\" over a baseline that never moved.  This is
+distinct from `field-edited' being false, or the style being one the
+hash re-fetch does not support at all -- both of which correctly stay
+silent, since no re-fetch was ever attempted for them."
+  (emacs-anki-elisp-org-sync-parity-test--with path
+    (with-temp-buffer
+      (org-mode)
+      (emacs-anki-elisp-org-sync-parity-test--insert-note "Q" "A")
+      (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))
+      (let ((note-id (emacs-anki-elisp-org-sync-parity-test--note-id)))
+        (emacs-anki-elisp-dispatch "notes_delete" `((noteIds . (,note-id)))))
+      (emacs-anki-elisp-org-sync-parity-test--set-back "ORG EDIT")
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (let ((hash-before (org-entry-get (point) "ANKI_IMPORT_HASH"))
+            (fingerprint-before (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))
+        (should-error (call-interactively 'emacs-anki-org-accept-local-state)
+                      :type 'user-error)
+        (goto-char (point-min))
+        (org-back-to-heading t)
+        (should (equal hash-before (org-entry-get (point) "ANKI_IMPORT_HASH")))
+        (should (equal fingerprint-before
+                       (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))))
+
 (provide 'emacs-anki-elisp-org-sync-parity-test)
 ;;; emacs-anki-elisp-org-sync-parity-test.el ends here

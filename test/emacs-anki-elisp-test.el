@@ -32,6 +32,7 @@ take it here.")
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-elisp-fixture)
 (require 'emacs-anki-elisp-zip)
+(require 'emacs-anki-connect)
 
 (defmacro emacs-anki-elisp-test--with-collection (var &rest body)
   "Open a schema-11 fixture as the native collection for BODY, bound to VAR."
@@ -487,6 +488,114 @@ treated as an unresolved conflict, not just a single-note batch."
               (should (equal ids (sort (list id1 id2) #'<))))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-quoted-or-is-a-literal-not-a-combinator ()
+  "MAJOR-R10-2 (reviewer probe-a-search.el, scenario A2): a QUOTED `OR'
+must stay a text term, the same as Anki's own search grammar (quoting
+makes it literal).  Before this fix the tokenizer stripped the quote
+marks without remembering a token had been quoted, so `\"OR\"' read
+back identically to a bare combinator `OR' and the whole query silently
+compiled to match-all instead of the one note whose Front literally
+contains the word."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((result (emacs-anki-elisp-dispatch "browser_search" '((query . "\"OR\""))))
+                   (fronts (mapcar (lambda (r) (alist-get 'front r)) (alist-get 'rows result))))
+              (should (= (alist-get 'total result) 1))
+              (should (equal fronts '("beta OR gamma"))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-quoted-phrase-containing-or-still-matches-literally ()
+  "A quoted PHRASE that happens to contain `OR' (`\"beta OR gamma\"') is
+one multi-word text term, same as any other quoted phrase -- must keep
+matching the note it always matched, not be affected by the quoted-`OR'
+fix at all."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" nil 0) ("beta OR gamma" nil 0) ("delta" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "\"beta OR gamma\"")))))
+              (should (= (alist-get 'total result) 1)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-dangling-or-is-refused-not-match-all ()
+  "MAJOR-R10-2 (reviewer probe-a-search.el, scenarios A4/A6/A7; Anki
+itself treats a dangling `OR' as a syntax error): a trailing, leading,
+lone, or doubled bare `OR' leaves an empty AND-group on one side of the
+split.  Before this fix `emacs-anki-elisp--compile-and-group' compiled
+an empty group to the unconditional-true SQL literal `1\=', which OR'd
+with any other group is still unconditional-true -- silently returning
+the whole collection instead of refusing a query this backend cannot
+make sense of, the same way it already refuses anything else it cannot
+compile (`emacs-anki-elisp--search-refuse')."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (dolist (query '("deck:JP::Core OR" "OR deck:JP::Core" "OR"
+                              "tag:kanji OR OR tag:vocab"))
+              (should-error (emacs-anki-elisp-dispatch "browser_search" `((query . ,query)))
+                            :type 'emacs-anki-unsupported))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-plain-or-between-two-terms-still-works ()
+  "The ordinary, non-dangling case -- `OR\=' with a real group on both
+sides -- must keep working exactly as
+`emacs-anki-elisp-test-search-nid-or-nid-combines-two-notes' already
+pins for `nid:\=': the dangling-OR refusal must not overreach into
+refusing every group that started from a split."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "tag:kanji OR tag:vocab")))))
+              (should (= (alist-get 'total result) 2)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-large-nid-or-chain-does-not-exceed-sqlite-expression-depth ()
+  "MAJOR-R10-4 (reviewer probe-e.el): `emacs-anki--org-sync-batch-fetch-
+import-hashes' compiles a whole sync batch's ids into one `nid:A OR
+nid:B OR \\=...' query (CRITICAL-R9-1) so a large batch prefetch costs
+one round trip, not one per note.  Compiled as nested boolean `or's the
+ordinary way, a chain above SQLite's own parser depth limit (1000)
+makes the whole prefetch fail with a `Database error: Expression tree
+is too large', which -- combined with CRITICAL-R10-1's old \"a failed
+prefetch reads as nothing needed re-fetching\" -- turned into every
+note in the batch refusing forever.  An id count comfortably above
+1000 must still resolve correctly, not merely avoid erroring."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 (mapcar (lambda (i) (list (format "n%d" i) nil 0))
+                          (number-sequence 1 1100)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((ids (mapcar (lambda (r) (alist-get 'noteId r))
+                                (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                  "browser_search"
+                                                  '((query . "") (limit . 1100))))))
+                   (query (mapconcat (lambda (id) (format "nid:%d" id)) ids " OR "))
+                   (result (emacs-anki-elisp-dispatch
+                            "browser_search" `((query . ,query) (limit . 1100)))))
+              (should (= (length ids) 1100))
+              (should (= (alist-get 'total result) 1100))
+              (should (equal (sort (mapcar (lambda (r) (alist-get 'noteId r))
+                                           (alist-get 'rows result))
+                                    #'<)
+                             (sort (copy-sequence ids) #'<))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape
@@ -514,7 +623,72 @@ unresolvable conflict forever)."
                 (should (equal (alist-get 'value (alist-get 'Front fields)) "front text"))
                 (should (equal (alist-get 'order (alist-get 'Front fields)) 0))
                 (should (equal (alist-get 'value (alist-get 'Back fields)) "back"))
-                (should (equal (alist-get 'order (alist-get 'Back fields)) 1)))))
+                (should (equal (alist-get 'order (alist-get 'Back fields)) 1))
+                ;; MAJOR-R10-3: the bridge's own `notes_info' row
+                ;; (scripts/emacs_anki_bridge.py) always carries a fifth
+                ;; key, `cards' -- every card id belonging to the note --
+                ;; alongside noteId/modelName/tags/fields.  Missing it here
+                ;; does not look like a shape mismatch by itself (this
+                ;; single-card fixture happens to give the note the same id
+                ;; as its one card), so it is asserted for explicitly.
+                (should (equal (alist-get 'cards row) (list id)))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-notes-info-cards-lists-every-card-of-a-multi-card-note ()
+  "MAJOR-R10-3 (reviewer probe-b-notesinfo.el, scenario B1): a note with
+MORE than one card -- the shape a cloze or a conditional note type gives
+--  must report every one of its card ids in `notes_info's `cards',
+sorted the same way the note id equalling its single card's id in every
+other test here cannot tell apart from `cards' being silently omitted
+or truncated to one."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("front text" nil 0)))
+          (let* ((db (sqlite-open path))
+                 (note-id (caar (sqlite-select db "select id from notes"))))
+            (sqlite-execute
+             db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,\
+factor,reps,lapses,left,odue,odid,flags,data) values \
+(?,?,2,1,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')"
+             (list (+ note-id 500000) note-id))
+            (sqlite-close db)
+            (emacs-anki-elisp-test--searching path
+              (let* ((row (car (emacs-anki-elisp-dispatch
+                                "notes_info" `((notes . (,note-id))))))
+                     (cards (sort (copy-sequence (alist-get 'cards row)) #'<)))
+                (should (equal cards (sort (list note-id (+ note-id 500000)) #'<))))))
+          )
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-connect-notes-info-reports-real-cards-not-an-empty-list ()
+  "MAJOR-R10-3 (reviewer probe-f.el): `notes_info' being registered as
+implemented lets `emacs-anki-backend-supports-p' answer non-nil for it,
+which lets `emacs-anki-connect--serve's pre-dispatch gate stop refusing
+AnkiConnect's `notesInfo' against the pure Emacs backend -- so a missing
+`cards' key here does not surface as a clean refusal any more, it
+surfaces as AnkiConnect silently telling a caller like Yomitan a real
+note has NO cards at all.  Runs through `emacs-anki-connect--serve'
+itself, the same entry point a real AnkiConnect client reaches, not
+`emacs-anki-elisp--notes-info' directly."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("front text" nil 0)))
+          (let* ((db (sqlite-open path))
+                 (note-id (caar (sqlite-select db "select id from notes"))))
+            (sqlite-execute
+             db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,\
+factor,reps,lapses,left,odue,odid,flags,data) values \
+(?,?,2,1,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')"
+             (list (+ note-id 500000) note-id))
+            (sqlite-close db)
+            (emacs-anki-elisp-test--searching path
+              (let* ((emacs-anki-backend 'emacs-anki)
+                     (reply (emacs-anki-connect--serve
+                             "notesInfo" `((notes . (,note-id)))))
+                     (cards (sort (append (alist-get 'cards (aref reply 0)) nil) #'<)))
+                (should (equal cards (sort (list note-id (+ note-id 500000)) #'<))))))
           )
       (delete-file path))))
 
