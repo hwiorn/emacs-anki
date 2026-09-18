@@ -712,6 +712,57 @@ back to the parent so "built but unreachable" could be checked in one place.
   contract was introduced. `git rebase main` (main at `17141d2`)
   completed with no conflicts before this round's work began. Not
   merged — awaiting review.
+  Round ten: independent review (job `cfdb7bb6-41e2-4ce8-9f90-
+  ca81e4a14ae3`) of the round-9 diff found one CRITICAL, three MAJOR,
+  and several MINOR issues — see `docs/specs/2026-09-15-org-anki-sync-
+  state-design.md`'s "Round 10" section for the full account. Summary:
+  CRITICAL-R10-1 — `emacs-anki-org-accept-local-state`'s re-fetch of a
+  note's current Anki-side value silently swallowed a failed RPC (the
+  pure Emacs backend does not implement `browser_card` at all) and
+  reported "Accepted..." success anyway, with `ANKI_IMPORT_HASH` never
+  moving — the very next sync refused with the same conflict forever,
+  with no working escape. Fixed with two changes: `emacs-anki--org-
+  sync-fetch-import-hash` now falls back to the same `notes_info`-based
+  re-fetch the CRITICAL-R9-1 batch prefetch already uses, when the
+  backend serves `notes_info` but not `browser_card`; and `accept-
+  local-state` now refuses by name (instead of reporting success) when
+  a re-fetch it DID attempt still fails, writing nothing until it is
+  known to have succeeded. MAJOR-R10-2 — the pure Emacs backend's
+  search tokenizer stripped quote marks without remembering a token had
+  been quoted, so a literal `"OR"` search read back identical to the
+  bare `OR` combinator, and a leading/trailing/doubled `OR` compiled an
+  empty group to unconditional-true SQL — both silently matched the
+  WHOLE collection. Fixed by carrying a QUOTED-P flag through the
+  tokenizer and refusing by name (this module's existing policy) when
+  an actual `OR` split leaves any group empty. MAJOR-R10-3 — the native
+  backend's `notes_info` never reported `cards`, and `notes_info` being
+  registered as implemented already let AnkiConnect's `notesInfo` gate
+  open against this backend, so the missing key surfaced as an empty
+  card list, not a refusal. Fixed by filling `cards` from the cards
+  table by note id. MAJOR-R10-4 — a sync batch above roughly 1000 notes
+  compiled its `nid:A OR nid:B OR ...` prefetch into a SQL expression
+  tree deeper than SQLite's own parser limit, failing the whole
+  prefetch (and, combined with CRITICAL-R10-1's old bug, refusing every
+  note in the batch forever). Fixed by compiling a pure `nid:` OR-chain
+  as a flat `c.nid in (...)` clause instead. MINOR — the `unresolved`
+  conflict message named "the note may have been deleted" as a cause
+  and then unconditionally claimed a retry "usually clears" it, which
+  is never true for a genuinely deleted note; the retry advice is now
+  scoped to the transient-failure case. Two other MINOR items (`nid:`
+  non-numeric input, `notes_info` argument validation parity with the
+  bridge) were left as documented, deliberate round-9 behavior or
+  out-of-scope future work respectively — see the design doc's MINOR
+  items list for why. Five commits, each with a RED test confirmed
+  failing before the fix and a mutation of the landed fix confirmed to
+  fail that same test again. Full suite (all `test/*.el` files except
+  the `emacs-anki-elisp-fixture.el` helper): 1329 tests, 0 unexpected,
+  11 skipped, WITH `EMACS_ANKI_REQUIRE_INTEROP=1` against a local
+  bundled Anki (gitignored symlink, re-created for this fresh worktree,
+  no credentials/AnkiWeb access). `lisp/emacs-anki.el`, `lisp/emacs-
+  anki-elisp.el`, and `lisp/emacs-anki-connect.el` byte-compile clean
+  with `byte-compile-error-on-warn` bound to `t`. `git rebase main`
+  (main at `43fa9df`) completed with no conflicts before this round's
+  work began. Not merged — awaiting review.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
