@@ -899,6 +899,209 @@ right before each of the remaining call sites.
   a mismatch against it, should pair that change with a delta Allium
   file per `rules/spec-artifact-workflow.md`.
 
+## Round 8
+
+An independent review (job `9681f65c-cce4-442c-86ca-48925cd1e955`) found
+two CRITICAL, one MAJOR, one MAJOR (mutation-coverage), and three MINOR
+issues in round 7's own diff. Every CRITICAL/MAJOR item is fixed with a
+dedicated regression test in `test/emacs-anki-test.el`, each confirmed
+by hand to fail against the exact reviewer-supplied mutation and pass
+against the real code before being committed; the reviewer's own
+reproduction scripts (`scratchpad/import-r8/*.el`, not part of this
+repository) were re-run against the fixed tree.
+
+### CRITICAL-R8-1: field-alist key-space mismatch between browser_card and notes_info
+
+`emacs-anki--org-content-hash' hashes `prin1-to-string' of its input, so
+a field alist's KEY TYPE is part of the hashed value, not just its
+name/value pairs. `browser_card`'s `fields` result is JSON parsed by
+`emacs-anki--consume-line` with `:object-type 'alist` and no `:key-type`
+override, which Emacs's `json-parse-string` interns into Lisp SYMBOLS
+for every JSON object, nested ones included -- confirmed directly:
+`(json-parse-string "{\"fields\":{\"Front\":\"x\"}}" :object-type 'alist
+...)` returns `((fields (Front . "x")))`, not string keys. Round 7's own
+`emacs-anki--org-sync-notes-info-fields` (MAJOR-R7-3's batch path)
+explicitly re-strings its field names with `(symbol-name (car pair))`,
+and an org-buffer read (`emacs-anki--org-subtree-fields-field-headings`)
+is always string-keyed already. The result: `emacs-anki--org-sync-fetch-
+import-hash` (the per-note `browser_card` path) and `emacs-anki--org-
+sync-batch-fetch-import-hashes` (the `notes_info` batch path) computed
+DIFFERENT hashes for the identical note, and round 7's own new M6
+disjunct in `emacs-anki--org-import-existing-heading-locally-edited-p`
+(comparing a `browser_card`-sourced stored baseline against an org-buffer-
+sourced current hash) flagged a freshly imported, completely unedited
+note as "locally edited" -- permanently refusing every later import of
+it, and separately making `emacs-anki-org-accept-local-state`'s frozen
+baseline never agree with a later batch M6 re-fetch for the same note.
+
+The existing r6 fake test backend (`test/emacs-anki-test.el`) could not
+have caught this: it builds `browser_card`'s `fields` from ELisp
+literals with hardcoded STRING keys, never exercising a real JSON parse.
+Fixed at the single point every field alist -- `browser_card`'s,
+`notes_info`'s (already re-stringed), and the org-authored spec's -- has
+always passed through before hashing or rendering:
+`emacs-anki--org-import-normalize-fields` now runs each key through the
+new `emacs-anki--org-field-name-to-string`, canonicalizing it to a
+string regardless of the source. Verified with a new "real bridge" test
+fake that round-trips every RPC result through actual
+`json-encode`/`json-parse-string` instead of ELisp literals
+(`emacs-anki-test--r8-*` helpers), matching production's own parsing
+exactly; the fix incidentally also makes `emacs-anki--org-import-
+heading-candidate` and the render path correctly read a real (symbol-
+keyed) `browser_card` result's `Front`/`Back` field, which the pre-fix
+code's `(alist-get "Front" fields nil nil #'equal)` string lookups could
+never have matched against a real symbol key either -- not a new,
+separately-scoped bug, but the same root cause.
+
+### CRITICAL-R8-2: batch browser_search's limit undercounts multi-card notes, and a missing prefetch entry read as "no conflict"
+
+`emacs-anki--org-sync-batch-fetch-import-hashes` asked `browser_search`
+for `limit . (length ids)` -- a limit on NOTE count -- but the bridge's
+`browser_search` (`scripts/emacs_anki_bridge.py`) slices `col.find_cards
+(query)`'s result, which is CARD ids, not note ids. A note with more
+than one card (e.g. "Basic (and reversed card)", or a multi-index
+cloze) ate more than one slot in that limit, silently dropping a later
+note in the same batch from `prefetched` entirely. `emacs-anki--org-
+sync-entry-anki-conflict-p` then read that missing entry the same way
+it reads a genuinely untracked note -- `(and fresh (not (equal fresh
+stored)))` is nil when `fresh` (the prefetched lookup) is nil -- fail-
+open, "no conflict", exactly the data loss M6 exists to prevent.
+
+Fixed two ways: `browser_search`'s response reports `total` (the bridge's
+true pre-slice card count, `len(card_ids)`, always present regardless of
+the limit used); when it exceeds what was just requested, one more round
+trip with `limit . total` is guaranteed to cover every matching card.
+Separately, `emacs-anki--org-sync-entry-anki-conflict-p` now fails SAFE:
+a checkable entry (has both a stored baseline and a `:note-id`, meaning
+this check WAS asked to verify it) whose note-id is still missing from
+`prefetched` -- whether from a still-truncated batch, or the whole
+prefetch round trip failing (see the MINOR logging fix below) -- is now
+treated as a conflict, not "no conflict", so a note this code could not
+verify blocks the push instead of silently losing an undetected edit.
+
+Verified against the reviewer's `probe-limit.el` (three notes, two cards
+each, `limit=3` on the first `browser_search` call now retries at
+`limit=6` and resolves all three) and a dedicated fuzz harness
+(`scratchpad/r8-2-fuzz.el`, not part of this repository, built on the
+same real-bridge fake as CRITICAL-R8-1 extended with per-note card
+lists) run 1200 iterations in each of `FZ_HTML=0`/`FZ_HTML=1`: `html=nil
+runs=1200 distinct violation kinds=0`, `html=t runs=1200 distinct
+violation kinds=0`. Reverting either half of the fix independently
+reproduces "PHONE-LOST ... org-conflict" violations in ~200 runs,
+confirming the fuzz harness actually exercises this bug rather than
+trivially passing.
+
+### MAJOR-R8-3: M6 was inactive for a note with an untagged (pre-v2) baseline
+
+`emacs-anki--org-entry-import-hash` treats a stored `ANKI_IMPORT_HASH`
+that does not carry `emacs-anki--org-import-hash-version` ("v2:", from
+CRITICAL-R7-1's tagging) as absent -- the same as a note that never had
+the property at all, by design, so a note fetched under the pre-v2
+(property-poisoned) algorithm does not get compared against an
+incompatibly-computed fresh hash. But `emacs-anki--org-sync-entry-anki-
+conflict-p`'s `(when (and stored note-id) ...)` guard could not tell
+"no baseline was ever recorded" (safe to skip M6 -- nothing to compare)
+from "a baseline WAS recorded but is unverifiable" (unknown, must not
+silently skip either) -- both read as `stored` = nil. A note migrating
+through the v2 hash-version upgrade window, edited on BOTH sides, then
+synced, lost its Anki-side edit silently on the very first sync after
+the upgrade instead of refusing, the way the already-tagged (post-
+migration) case already does.
+
+Fixed with a new predicate, `emacs-anki--org-entry-import-hash-present-
+untagged-p`, that distinguishes the two cases by reading the raw
+property directly instead of through `emacs-anki--org-entry-import-hash`.
+`emacs-anki--org-sync-entry-anki-conflict-p` now treats the untagged-
+but-present case as a conflict too (fail safe, same reasoning as
+CRITICAL-R8-2's PREFETCHED-miss case) -- costing the note one manual
+`emacs-anki-org-accept-local-state`/`emacs-anki-org-force-import-note-
+at-point` resolution during the migration window, not a silent loss.
+This is a real, accepted behavior change for that transitional window:
+a pre-v2-baseline note that is due for a sync UPDATE and has NOT
+actually changed on the Anki side will now also be refused once
+(matching the same one-cycle-cost pattern CRITICAL-R7-1's own docstring
+already documents for import), converging to a v2-tagged baseline on
+the very next successful sync/accept/force-import.
+
+Verified against all four of the reviewer's `probe-mig.el` scenarios:
+A (migration, nothing edited -- one harmless drift then stable, import-
+side, unaffected), B (migration + local org edit -- import refuses,
+unaffected), C (migration + BOTH sides edited, then SYNC -- now refuses;
+before this fix, sync silently pushed org's text over Anki's PHONETOK
+edit), C' (same as C with a v2-tagged baseline, control -- unchanged,
+still refuses).
+
+### MAJOR-R8-4: mutate8.py's own re-placed patterns found M11/M18b surviving
+
+Round 7's own Verification section recorded M11 (sync's update-apply
+path stamping `ANKI_IMPORT_HASH`) and M18b (accept-local-state's field-
+edited branch re-stamping it) as `PATTERN COUNT 0` against round 7's own
+refactor and treated that as "the same stale-pattern-text situation
+round 6 already documented... not re-derived here as new findings" --
+i.e., assumed still covered without actually re-measuring. Round 8's
+reviewer re-placed both patterns against the current code shape
+(`mutate8.py`) and found BOTH mutants apply cleanly AND survive: no
+existing test asserted on `ANKI_IMPORT_HASH` strongly enough to notice
+either mutation being silently dropped. The nearest-looking existing
+test for M18b
+(`emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-
+the-next-import-skips`) only checks that a LATER import leaves the local
+edit's TEXT alone, which holds whether that import actually skips or
+simply refuses again -- too weak to distinguish the two.
+
+Two new targeted tests close the gap, each confirmed (by hand, applying
+the exact `mutate8.py` replacement string to a scratch copy) to fail
+against its named mutant and pass against the real code:
+`emacs-anki-org-sync-update-path-stamps-a-real-import-hash-so-the-next-
+import-skips` (M11) and `emacs-anki-org-sync-accept-local-state-stamps-
+the-import-hash-tag-not-just-recomputes-it` (M18b, asserts directly that
+the stored `ANKI_IMPORT_HASH` after accepting equals a fresh re-fetch of
+Anki's own current fields, not merely that the edit survives). Re-run:
+M11, M12, M18b, and the reviewer's own new R8b/R8c/R8d mutants all
+CAUGHT. R8a's exact pattern text no longer matches (CRITICAL-R8-2's fix
+rewrote `emacs-anki--org-sync-entry-anki-conflict-p`'s body into a
+`cond`), so `mutate8.py` reports `PATTERN COUNT 0` for it; a hand-applied
+equivalent ("ignore `prefetched`, always return nil") is now caught by
+FOUR tests, including the new CRITICAL-R8-2 fail-safe test -- a stronger
+position than round 7's own bare "0 unexpected" claim left it in.
+
+The general lesson recorded here rather than left implicit: **a
+mutation pattern that no longer applies to the current code is not
+evidence the mutant is still caught -- it is simply unmeasured**, and
+each round's own remediation must re-place the previous round's mutation
+patterns against ITS OWN final code shape (not just accept the prior
+round's "still covered" assumption) before claiming mutation coverage
+is maintained.
+
+### MINOR items (round 8)
+
+- The batch prefetch round trip in `emacs-anki--org-sync-batch-fetch-
+  import-hashes` was wrapped in a bare `(error nil)`: one bad id used to
+  invalidate the ENTIRE batch's re-fetch silently, with no way to tell
+  "nothing needed re-fetching" from "the re-fetch itself failed". Now
+  logs the error (`message`) before returning the still-empty table;
+  behavior otherwise unchanged.
+- Its `cl-loop for id in ids for note-row in info` pairs two lists with
+  parallel `for` clauses, which stop silently at whichever is shorter --
+  a `notes_info` response with fewer rows than requested ids used to
+  drop every id past that point from the result with no signal at all.
+  Now logs the length mismatch before continuing.
+- `emacs-anki--org-subtree-fields-field-headings` resets the org-element
+  cache on every call (MAJOR-R7-7) so its own nested `org-map-entries`
+  sees a fresh one; called once per note from inside `emacs-anki--org-
+  collect-entries`'s own outer `org-map-entries` scan, that reset also
+  invalidated the cache the outer scan itself relies on, forcing a
+  rebuild on every note instead of once for the whole scan (measured
+  17-26% slower on a 100-400 note buffer via reviewer `probe-perf.el`).
+  `emacs-anki--org-batch-cache-reset-active` lets an outer scan that
+  never mutates the buffer between notes (`emacs-anki--org-collect-
+  entries` is a pure read) claim the reset for its own run; left unbound
+  everywhere else -- including `emacs-anki--org-import-field-heading-
+  nested-headings` and `emacs-anki--org-import-merge-field-headings-at-
+  marker`, both deliberately left untouched since they run from chunked
+  import/merge flows that DO mutate the buffer between notes, where a
+  stale cache would be unsafe, not just slower.
+
 ## Verification
 
 - Scenario matrix: `test/emacs-anki-test.el`,
@@ -1034,3 +1237,54 @@ right before each of the remaining call sites.
   before this round's work began; the branch's single prior commit
   (`chore: add claude.md`) was already present on `main` and was
   skipped by the rebase as a no-op.
+- Round 8: `git rebase main` (main at `8e7ad69`) completed with no
+  conflicts before this round's work began (the branch's own prior
+  history was unrelated, non-org-import work; the rebase left the
+  worktree identical to `main`).
+- Round 8 reviewer probes (`scratchpad/import-r8/*.el`, not part of
+  this repository) re-run against the fixed tree: `probe-real.el`
+  (`locally-edited-p (NOTHING edited) = nil`, `import#2 -> (:i 0 :u 1 :s
+  0 :f 0)`, `A1-changed` present -- CRITICAL-R8-1 fixed),
+  `probe-parity.el` (`OLD(browser_card) hash` and `NEW(notes_info) hash`
+  now identical, `PARITY: SAME`), `probe-limit.el` (the first
+  `browser_search` call under-fetches at `limit=3` for 6 matching cards;
+  a second call at `limit=6` resolves all three notes to a fresh hash,
+  none `*** MISSING ***` -- CRITICAL-R8-2 fixed), `probe-mig.el`
+  (scenarios A/B/C/C', see MAJOR-R8-3 above), `probe-r76.el`
+  (MAJOR-R7-6 regression check: an accept-local-state-protected local
+  edit still survives a further Anki-side change; `org-has-LOCALEDIT
+  after import = t`), `probe-perf.el` (`emacs-anki--org-collect-
+  entries`, 50/100/200/400 notes: 0.460s/0.742s/1.527s/3.069s with the
+  MINOR cache-reset fix, versus 0.482s/0.922s/2.061s/3.864s without it
+  on the same run -- 17-26% faster at 100-400 notes, matching the
+  reviewer's measured range).
+- Dedicated CRITICAL-R8-2 fuzz harness (`scratchpad/r8-2-fuzz.el`, not
+  part of this repository; built on the round-8 "real bridge" test fake
+  extended with per-note card lists so `browser_search`'s card-level
+  slicing is actually reproduced), `FZ_N=1200`, both `FZ_HTML=0` and
+  `FZ_HTML=1`: `html=nil runs=1200 distinct violation kinds=0`, `html=t
+  runs=1200 distinct violation kinds=0`. Confirmed meaningful (not a
+  trivial pass) by reverting either half of the CRITICAL-R8-2 fix and
+  re-running at `FZ_N=200`: both reproduce `PHONE-LOST ... org-conflict`
+  violations.
+- Full `test/emacs-anki-test.el` suite: 444/444, 0 unexpected. Full ERT
+  across all 46 `test/*-test.el` files: 1307 tests, 0 unexpected, 11
+  skipped (all 11 skips are `emacs-anki-elisp-sync-live-test-*`, which
+  need real AnkiWeb credentials -- none used or available this round,
+  per this round's own constraint). Re-run identically with
+  `EMACS_ANKI_REQUIRE_INTEROP=1` against a bundled Anki (a local,
+  gitignored `refs` symlink to the main checkout's own bundled Anki, not
+  committed): same 1307 tests, 0 unexpected, same 11 skips (confirming
+  the bundled interpreter was found and the interop-only tests ran as
+  real tests both times, not skipped either way). `lisp/emacs-anki.el`
+  byte-compiles clean with `byte-compile-error-on-warn` bound to `t` (a
+  pre-existing, unrelated `Unused lexical argument` note in
+  `test/emacs-anki-test.el:4213` -- confirmed present against `main` at
+  `8e7ad69` before any round-8 change -- is untouched by this round and
+  out of its named-findings scope).
+- Round 8 mutation harness run against this branch's final head
+  (`mutate8.py`, the reviewer's own re-placed patterns for M11/M12/M18b
+  plus new R8a-R8d mutants targeting round 7's own MAJOR-R7-3/R7-6
+  code): M11, M12, M18b, R8b, R8c, R8d all CAUGHT (M11/M18b required the
+  two new tests this round adds; see MAJOR-R8-4 above for the full
+  story and R8a's own `PATTERN COUNT 0` explanation).

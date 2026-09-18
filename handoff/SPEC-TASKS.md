@@ -560,6 +560,110 @@ back to the parent so "built but unreachable" could be checked in one place.
   observable behavior contract was introduced. `git rebase main`
   (main at `a8513b8`) completed with no conflicts before this round's
   work began. Awaiting review.
+  Round eight: independent review (job `9681f65c-cce4-442c-86ca-
+  48925cd1e955`) of the round-7 diff found two CRITICAL, one MAJOR, one
+  MAJOR (mutation-coverage), and three MINOR issues — see
+  `docs/specs/2026-09-15-org-anki-sync-state-design.md`'s "Round 8"
+  section for the full account. Summary: CRITICAL-R8-1, a field-alist
+  key-space mismatch — `browser_card`'s `fields` result is JSON parsed
+  with SYMBOL keys (`json-parse-string`'s `:object-type 'alist` interns
+  every object's keys, confirmed directly), while
+  `emacs-anki--org-sync-notes-info-fields` (round 7's batch path)
+  explicitly re-strings its own, and an org-buffer read is always
+  string-keyed — so `browser_card` and `notes_info` computed DIFFERENT
+  `ANKI_IMPORT_HASH` values for the identical note, permanently
+  refusing every later import of a freshly imported, completely
+  unedited note (round 7's own new M6 disjunct compared a `browser_card`-
+  sourced baseline against an org-buffer-sourced current hash and never
+  agreed). The existing r6 fake test backend could not have caught this
+  — it builds `browser_card` from ELisp literals with hardcoded STRING
+  keys, never a real JSON parse. Fixed at the single point every field
+  alist passes through before hashing or rendering
+  (`emacs-anki--org-import-normalize-fields`, now canonicalizing every
+  key to a string via the new `emacs-anki--org-field-name-to-string`),
+  verified with a new "real bridge" test fake that round-trips RPC
+  results through actual `json-encode`/`json-parse-string`.
+  CRITICAL-R8-2, `browser_search`'s `limit . (length ids)` undercounts a
+  multi-card note (the bridge slices by CARD, not note), silently
+  dropping a later note in the batch from the M6 prefetch table, which
+  the conflict check then read as fail-open "no conflict" — fixed with a
+  `total`-driven retry (the bridge always reports the true pre-slice
+  card count) plus flipping `emacs-anki--org-sync-entry-anki-conflict-p`
+  to fail SAFE: a checkable entry still missing from the prefetch table
+  is now a conflict, not "no conflict". Verified against reviewer
+  `probe-limit.el` and a dedicated fuzz harness (`scratchpad/r8-2-
+  fuzz.el`, `FZ_N=1200`, both push modes): `distinct violation kinds=0`
+  both times; reverting either half of the fix reproduces violations in
+  ~200 runs, confirming the harness is meaningful.
+  MAJOR-R8-3: the same "untagged baseline reads as absent" design
+  CRITICAL-R7-1 introduced for import also silently disabled sync's own
+  M6 check (`(when (and stored note-id) ...)` short-circuits on `stored`
+  = nil for BOTH "no baseline ever" and "baseline present but
+  unverifiable") — a note migrating through the v2 hash-version upgrade
+  window, edited on both sides, then synced, lost its Anki-side edit
+  silently instead of refusing. Fixed with a new predicate
+  distinguishing the two cases; M6 now treats the untagged-but-present
+  case as a conflict too (one manual accept/force-import resolution
+  during the migration window, not a silent loss). Verified against all
+  four of reviewer `probe-mig.el`'s scenarios (A/B/C/C'), scenario C
+  (both sides edited, untagged baseline, sync) now correctly refuses.
+  MAJOR-R8-4: round 7's own Verification section recorded M11/M18b as
+  `PATTERN COUNT 0` and assumed "still covered, just stale pattern
+  text" without re-measuring; round 8's reviewer re-placed both patterns
+  against the current code and found them SURVIVING — no existing test
+  asserted on `ANKI_IMPORT_HASH` strongly enough to notice either
+  mutation being dropped. Two new targeted tests close the gap, each
+  hand-confirmed against the exact mutation. Re-run: M11, M12, M18b,
+  R8b, R8c, R8d all CAUGHT (R8a's exact pattern no longer applies after
+  the CRITICAL-R8-2 rewrite; a hand-applied equivalent is now caught by
+  four tests). General lesson recorded in the design doc: a mutation
+  pattern that no longer matches the current code is not evidence the
+  mutant is still caught — it is unmeasured, and each round must
+  re-place the previous round's patterns against its OWN final shape.
+  MINOR items: the batch prefetch's blanket `(error nil)` now logs
+  before returning; a `cl-loop` pairing two lists that silently stopped
+  at the shorter one on a length mismatch now logs that too; a per-note
+  `org-element-cache-reset` inside `emacs-anki--org-subtree-fields-
+  field-headings` was re-invalidating the cache an outer, pure-read
+  `org-map-entries` scan (`emacs-anki--org-collect-entries`) itself
+  relies on, forcing a rebuild every note instead of once — a new
+  dynamic flag lets that specific outer scan claim the reset once for
+  its own run (measured 17-26% faster at 100-400 notes); left unbound
+  everywhere else, including the two per-note readers that DO mutate
+  the buffer between notes, where a stale cache would be unsafe.
+  Seven commits (`5ff566b`..`1e34a48`, plus this docs commit), each
+  CRITICAL/MAJOR fix with a RED test confirmed against a temporarily
+  reverted copy of the fix before landing. Reviewer probes (`probe-
+  real.el`, `probe-parity.el`, `probe-limit.el`, `probe-mig.el`,
+  `probe-r76.el` for round-7 regression, `probe-perf.el`) all re-run
+  against the fixed tree and resolve as intended. Full
+  `test/emacs-anki-test.el` suite 444/444, 0 unexpected. Full ERT
+  across all 46 `test/*-test.el` files, WITH `EMACS_ANKI_REQUIRE_INTEROP=1`
+  against a bundled Anki (a local, gitignored `refs` symlink to the main
+  checkout's own bundled Anki, not committed; without the flag, same
+  count): 1307 tests, 0 unexpected, 11 skipped — all 11 are
+  `emacs-anki-elisp-sync-live-test-*`, which need real AnkiWeb
+  credentials; none used or available this round, per this round's own
+  constraint (not a gap this round introduced — the same live-sync
+  tests skip under every prior round's evidence above too).
+  `lisp/emacs-anki.el` byte-compiles clean with `byte-compile-error-on-
+  warn` bound to `t` (a pre-existing, unrelated `Unused lexical
+  argument` note in `test/emacs-anki-test.el:4213`, confirmed present
+  against `main` at `8e7ad69` before any round-8 change, is untouched
+  and out of scope). No new `docs/requirements/*.allium` file added —
+  this round's fixes are internal correctness/performance repairs of
+  contracts the design document and existing scenario matrix already
+  state; no new externally observable behavior contract was introduced.
+  `git rebase main` (main at `8e7ad69`) completed with no conflicts
+  before this round's work began. Not merged — awaiting review. Not
+  claimed lossless beyond what was actually measured: the CRITICAL-R8-1
+  fix was verified with the exact reviewer probes plus a new parity
+  test, not merely "tests pass"; the CRITICAL-R8-2 fix was verified
+  with a purpose-built 2400-run fuzz harness confirmed to catch the
+  reverted bug, not merely "the target scenario now resolves"; the
+  MAJOR-R8-3 fix's one-cycle-cost tradeoff for untagged-baseline notes
+  during the migration window is stated explicitly above, not glossed
+  over as "no behavior change".
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
