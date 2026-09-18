@@ -358,7 +358,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   19 actions; the basic add + duplicate badge + media flow is blocked by
   `canAddNotes(WithErrorDetail)`, `notesInfo`, `storeMediaFile`,
   `modelNames`, `modelFieldNames`.
-- 🏗 **CONNECT-YOMITAN-1** Those five plus `addNotes`, `updateNoteFields`,
+- ✅ **CONNECT-YOMITAN-1** Those five plus `addNotes`, `updateNoteFields`,
   `findCards` served; **not done** until reviewed. Design:
   `docs/specs/2026-09-15-connect-yomitan-design.md` · Allium:
   `docs/requirements/2026-09-15-connect-yomitan.allium` · Plan:
