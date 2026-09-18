@@ -763,6 +763,56 @@ back to the parent so "built but unreachable" could be checked in one place.
   with `byte-compile-error-on-warn` bound to `t`. `git rebase main`
   (main at `43fa9df`) completed with no conflicts before this round's
   work began. Not merged — awaiting review.
+  Round eleven: independent review (job `b743237d-5598-453c-8ba9-
+  840474ab9ba7`) of the round-10 diff found zero CRITICAL and two
+  MAJOR issues — the lightest verdict of the eleven rounds so far —
+  see `docs/specs/2026-09-15-org-anki-sync-state-design.md`'s "Round
+  11" section for the full account. MAJOR-R11-1 —
+  `emacs-anki-org-accept-local-state`'s docstring still opened with
+  "without contacting Anki" and called its field-edited re-fetch
+  "best-effort; an RPC failure here does not fail the command", both
+  true only before round 10; CRITICAL-R10-1 made a re-fetch this
+  command DOES attempt fail the command outright (`user-error`) when
+  it does not succeed, exactly what the docstring's own trailing
+  CRITICAL-R10-1 paragraph already said, so the opening framing
+  contradicted it. Fixed (docstring only, no code change, `c1c1bb0`):
+  "without contacting Anki" scoped to the no-field-edit case; the
+  "best-effort" framing removed and replaced with a pointer to
+  CRITICAL-R10-1; that paragraph's own "the best-effort framing above"
+  cross-reference reworded so it no longer points at removed text.
+  MAJOR-R11-2 — the pure Emacs backend's search compiler
+  (`emacs-anki-elisp--search-split-or`) recognized only the exact
+  string `OR` as its combinator, so a lowercase `alpha or delta`
+  silently compiled `or` as a third AND'd text term instead of
+  splitting into two groups, returning fewer notes with no error; a
+  bare `AND` (Anki's other, case-insensitive combinator) fell through
+  the same way, silently searching for the literal text "AND" instead
+  of refusing or honouring the conjunction — round 10's own MINOR list
+  had named and deferred exactly this gap. Fixed (`df2fc18`): `OR` is
+  now matched case-insensitively (any case splits a group, matching
+  the existing behavior for quoted `"OR"`, dangling-OR refusal, and
+  the `nid:` OR-chain fast path); a bare, unquoted `AND` (any case) is
+  refused by name via the existing `emacs-anki-elisp--search-refuse`
+  path rather than implemented as a second combinator, since `AND` is
+  already this backend's implicit within-group join. Two commits, each
+  with a RED test confirmed failing before the fix, GREEN after, and a
+  manual revert of the fix confirmed to reproduce the RED failure
+  again. Full suite (`test/*-test.el`, 46 files) WITH
+  `EMACS_ANKI_REQUIRE_INTEROP=1` against a local bundled Anki
+  (gitignored `refs` symlink, re-created for this fresh worktree, no
+  credentials/AnkiWeb access): 1332 tests, 0 unexpected, 11 skipped
+  (only the real-AnkiWeb live-sync tests). `lisp/emacs-anki.el` and
+  `lisp/emacs-anki-elisp.el` (the only two files this round touched)
+  byte-compile clean with `byte-compile-error-on-warn` bound to `t`.
+  Seven MINOR items (cards sort order, an `IN`-list limit doc
+  correction, a raw DB error on a large non-`nid:` OR chain, the style
+  gate's own rationale left undocumented inline, offline
+  `accept-local-state` coverage without a baseline, an
+  under-distinguished deleted-vs-transient message, and an
+  occasionally misattributed grammar-error message) left for a future
+  round per the reviewer's own triage. `git rebase main` (main at
+  `94d6b47`) completed with no conflicts before this round's work
+  began. Not merged — awaiting review.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by

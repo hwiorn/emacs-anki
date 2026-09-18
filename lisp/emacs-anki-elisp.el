@@ -1097,19 +1097,37 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
 (defun emacs-anki-elisp--search-split-or (tokens)
   "Split TOKENS -- (TEXT . QUOTED-P) pairs from
 `emacs-anki-elisp--search-tokens' -- into text-only groups on a bare,
-UNQUOTED `OR' keyword.
+UNQUOTED `OR' keyword, matched case-insensitively (MAJOR-R11-2): Anki's
+own search grammar reads `or' and `OR' the same way, and this function
+matched only the exact string `OR' until now, so a lowercase `alpha or
+delta' silently compiled `or' as a third AND'd text term instead of
+splitting into two groups -- fewer notes than the query asked for, with
+no error to say so.
 
 Each group is AND-joined on its own and the groups themselves are OR'd
 together, the same as Anki's own search grammar reads `A OR B'.  A query
 with no `OR' in it -- the common case -- comes back as the single group
-it always was.  A QUOTED token spelled `OR' is never treated as this
-combinator (MAJOR-R10-2) -- only its own QUOTED-P flag, not a second
-guess at the text, decides that."
+it always was.  A QUOTED token spelled `OR' (in any case) is never
+treated as this combinator (MAJOR-R10-2) -- only its own QUOTED-P flag,
+not a second guess at the text, decides that.
+
+A bare, UNQUOTED `AND' (in any case) is refused by name instead of
+falling through to the plain-text branch (MAJOR-R11-2): `AND' is
+already Anki's implicit within-group join here, so compiling it as a
+literal text term would silently search for the word \"AND\" itself and
+return fewer notes than a query like `tag:kanji AND deck:JP::Core'
+described, the same over-narrow silent-wrong-answer failure mode this
+module already refuses everything else it cannot compile against
+(`emacs-anki-elisp--search-refuse')."
   (let (groups current)
     (dolist (token tokens)
-      (if (and (not (cdr token)) (equal (car token) "OR"))
-          (progn (push (nreverse current) groups) (setq current nil))
-        (push (car token) current)))
+      (let ((downcased (and (not (cdr token)) (downcase (car token)))))
+        (cond
+         ((equal downcased "or")
+          (push (nreverse current) groups) (setq current nil))
+         ((equal downcased "and")
+          (emacs-anki-elisp--search-refuse (car token)))
+         (t (push (car token) current)))))
     (push (nreverse current) groups)
     (nreverse groups)))
 

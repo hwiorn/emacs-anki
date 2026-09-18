@@ -4214,6 +4214,30 @@ still succeed silently, exactly as before)."
     (goto-char (point-min))
     (should-error (emacs-anki-org-accept-local-state) :type 'user-error)))
 
+(ert-deftest emacs-anki-org-sync-accept-local-state-docstring-does-not-contradict-critical-r10-1 ()
+  "MAJOR-R11-1 (11th independent review): the docstring's opening two
+paragraphs called the field-edited re-fetch \"best-effort\" and said an
+RPC failure there \"does not fail the command\" -- true before round
+10, but CRITICAL-R10-1 (round 10, `eb44a2b') changed exactly that: a
+re-fetch this command DOES attempt (`refetchable' non-nil) that comes
+back nil now signals `user-error' instead of proceeding to report
+\"Accepted...\" success, as the CRITICAL-R10-1 paragraph appended later
+in the SAME docstring already says.  Only the CRITICAL-R10-1 paragraph
+was updated in round 10; the opening framing it contradicts was left
+as-is.  This pins the docstring text against that self-contradiction."
+  (let ((doc (documentation 'emacs-anki-org-accept-local-state)))
+    ;; The old, now-false \"best-effort, never fails\" framing must be gone.
+    (should-not (string-match-p "best-effort" doc))
+    (should-not (string-match-p "does not fail the command" doc))
+    ;; \"without contacting Anki\" must be scoped to the case where it is
+    ;; actually true (no field edit), not stated as this command's
+    ;; unconditional behavior -- a field-edited accept DOES contact Anki.
+    (should (string-match-p "field.*content has not\\|not itself changed\\|no field" doc))
+    ;; What it must not contradict -- the CRITICAL-R10-1 explanation --
+    ;; must still be present and unweakened.
+    (should (string-match-p "CRITICAL-R10-1" doc))
+    (should (string-match-p "refused by name\\|refuses by name" doc))))
+
 (ert-deftest emacs-anki-org-import-force-import-note-at-point-overwrites-a-locally-edited-note ()
   "MAJOR-C: force-import bypasses the local-edit refusal deliberately --
 that is the whole point of the command."
