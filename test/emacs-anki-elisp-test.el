@@ -32,6 +32,7 @@ take it here.")
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-elisp-fixture)
 (require 'emacs-anki-elisp-zip)
+(require 'emacs-anki-connect)
 
 (defmacro emacs-anki-elisp-test--with-collection (var &rest body)
   "Open a schema-11 fixture as the native collection for BODY, bound to VAR."
@@ -514,7 +515,72 @@ unresolvable conflict forever)."
                 (should (equal (alist-get 'value (alist-get 'Front fields)) "front text"))
                 (should (equal (alist-get 'order (alist-get 'Front fields)) 0))
                 (should (equal (alist-get 'value (alist-get 'Back fields)) "back"))
-                (should (equal (alist-get 'order (alist-get 'Back fields)) 1)))))
+                (should (equal (alist-get 'order (alist-get 'Back fields)) 1))
+                ;; MAJOR-R10-3: the bridge's own `notes_info' row
+                ;; (scripts/emacs_anki_bridge.py) always carries a fifth
+                ;; key, `cards' -- every card id belonging to the note --
+                ;; alongside noteId/modelName/tags/fields.  Missing it here
+                ;; does not look like a shape mismatch by itself (this
+                ;; single-card fixture happens to give the note the same id
+                ;; as its one card), so it is asserted for explicitly.
+                (should (equal (alist-get 'cards row) (list id)))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-notes-info-cards-lists-every-card-of-a-multi-card-note ()
+  "MAJOR-R10-3 (reviewer probe-b-notesinfo.el, scenario B1): a note with
+MORE than one card -- the shape a cloze or a conditional note type gives
+--  must report every one of its card ids in `notes_info's `cards',
+sorted the same way the note id equalling its single card's id in every
+other test here cannot tell apart from `cards' being silently omitted
+or truncated to one."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("front text" nil 0)))
+          (let* ((db (sqlite-open path))
+                 (note-id (caar (sqlite-select db "select id from notes"))))
+            (sqlite-execute
+             db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,\
+factor,reps,lapses,left,odue,odid,flags,data) values \
+(?,?,2,1,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')"
+             (list (+ note-id 500000) note-id))
+            (sqlite-close db)
+            (emacs-anki-elisp-test--searching path
+              (let* ((row (car (emacs-anki-elisp-dispatch
+                                "notes_info" `((notes . (,note-id))))))
+                     (cards (sort (copy-sequence (alist-get 'cards row)) #'<)))
+                (should (equal cards (sort (list note-id (+ note-id 500000)) #'<))))))
+          )
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-connect-notes-info-reports-real-cards-not-an-empty-list ()
+  "MAJOR-R10-3 (reviewer probe-f.el): `notes_info' being registered as
+implemented lets `emacs-anki-backend-supports-p' answer non-nil for it,
+which lets `emacs-anki-connect--serve's pre-dispatch gate stop refusing
+AnkiConnect's `notesInfo' against the pure Emacs backend -- so a missing
+`cards' key here does not surface as a clean refusal any more, it
+surfaces as AnkiConnect silently telling a caller like Yomitan a real
+note has NO cards at all.  Runs through `emacs-anki-connect--serve'
+itself, the same entry point a real AnkiConnect client reaches, not
+`emacs-anki-elisp--notes-info' directly."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("front text" nil 0)))
+          (let* ((db (sqlite-open path))
+                 (note-id (caar (sqlite-select db "select id from notes"))))
+            (sqlite-execute
+             db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,\
+factor,reps,lapses,left,odue,odid,flags,data) values \
+(?,?,2,1,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')"
+             (list (+ note-id 500000) note-id))
+            (sqlite-close db)
+            (emacs-anki-elisp-test--searching path
+              (let* ((emacs-anki-backend 'emacs-anki)
+                     (reply (emacs-anki-connect--serve
+                             "notesInfo" `((notes . (,note-id)))))
+                     (cards (sort (append (alist-get 'cards (aref reply 0)) nil) #'<)))
+                (should (equal cards (sort (list note-id (+ note-id 500000)) #'<))))))
           )
       (delete-file path))))
 

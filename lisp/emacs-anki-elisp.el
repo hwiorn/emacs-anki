@@ -565,7 +565,17 @@ forever, mistaking an unconfirmable check for a real conflict.
 Reuses `emacs-anki-elisp--study-note' and
 `emacs-anki-elisp--study-field-alist' -- the same field-content read and
 name/value pairing `study_next' already relies on -- rather than
-querying the notes table again by hand."
+querying the notes table again by hand.
+
+MAJOR-R10-3: also reports `cards', every card id belonging to NOTE-ID --
+the bridge's own `notes_info' (`scripts/emacs_anki_bridge.py') always
+carries this fifth key alongside noteId/modelName/tags/fields.  Missing
+it here did not surface as a refusal: registering `notes_info' as
+implemented lets `emacs-anki-backend-supports-p' answer non-nil for it,
+which lets `emacs-anki-connect--serve's pre-dispatch gate stop refusing
+AnkiConnect's `notesInfo' against this backend -- so the shape mismatch
+answered a real note as having NO cards at all instead (reviewer
+probe-b-notesinfo.el, scenario B1)."
   (condition-case nil
       (let* ((note (emacs-anki-elisp--study-note db note-id))
              (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
@@ -579,7 +589,12 @@ querying the notes table again by hand."
                                (cl-incf order)
                                (cons (intern (car pair))
                                      `((value . ,(cdr pair)) (order . ,order))))
-                             field-alist))))
+                             field-alist))
+          (cards . ,(mapcar #'car
+                            (sqlite-select
+                             (emacs-anki-elisp-db-handle db)
+                             "select id from cards where nid = ? order by id"
+                             (list note-id))))))
     (error nil)))
 
 (defun emacs-anki-elisp--notes-info (args)
