@@ -2058,8 +2058,31 @@ Org's own comma-quoting convention on every push)."
     (should (string-match-p (regexp-quote "print(\"hi\")") text))
     (should (string-match-p (regexp-quote "[[file:pic.png]]") text))
     (should (string-match-p (regexp-quote "[[file:voice.mp3]]") text))
-    (should (string-match-p ":ANKI_CONTENT_HASH:" text))
+    ;; C2 (round 6): import must never write ANKI_CONTENT_HASH -- that
+    ;; property is push-space and sync-only (see
+    ;; `emacs-anki-org-import-render-note-never-writes-anki-content-hash'
+    ;; for the design citation and the phone-edit-loss consequence).
+    (should-not (string-match-p ":ANKI_CONTENT_HASH:" text))
     (should (= (length calls) 2))))
+
+(ert-deftest emacs-anki-org-import-render-note-never-writes-anki-content-hash ()
+  "C2: `emacs-anki--org-import-render-note' must never emit
+`ANKI_CONTENT_HASH' -- per
+docs/specs/2026-09-15-org-anki-sync-state-design.md, that property is
+push-space and sync-only (\"Import never writes this property\").
+Import writing it anyway (as the value it computed for its OWN
+import-space `ANKI_IMPORT_HASH', mislabeled under the sync-only
+property's name) makes the very next sync's push-space comparison
+mismatch even when nothing changed (the same cross-space mismatch
+CRITICAL-A fixed for import's own skip check), so sync pushes the
+just-imported org text right back over Anki -- discarding any edit made
+on the Anki side between the import and that first sync (reviewer
+r6-scen1.el/r6-ae.el, scenarios AE1/AE3)."
+  (let ((card '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                (fields . (("Front" . "Q") ("Back" . "A"))))))
+    (should-not (string-match-p
+                 ":ANKI_CONTENT_HASH:"
+                 (emacs-anki--org-import-render-note card 'field-headings)))))
 
 (ert-deftest emacs-anki-org-import-process-next-upserts-existing-note-by-note-id ()
   (with-temp-buffer
@@ -2191,7 +2214,11 @@ card replaced part of note 1 and `ANKI_NOTE_ID: 2' appeared twice."
     (widen)
     (should (string-search "OldA1" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
-    (should (= 1 (emacs-anki-test--org-line-count "* NewQ2")))))
+    ;; C3 (round 6): an update no longer rewrites the note's own heading
+    ;; text -- only its fields -- so "Two" stays "Two"; NewQ2 (the fresh
+    ;; Front value) lands in the field body instead.
+    (should (= 1 (emacs-anki-test--org-line-count "* Two")))
+    (should (string-search "NewQ2" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-never-deletes-headings-it-did-not-write ()
   "A note whose subtree holds headings the import would not write is left alone.
@@ -2218,8 +2245,17 @@ folded into a bare failed count (M4, reviewer S7).
 in the same `condition-case' as a genuine error and only incremented a
 counter, so the reason (which heading held what) was thrown away instead
 of being shown to the user."
+  ;; C3 (round 6): a sibling heading the merge does not recognize (like
+  ;; the original `** Mine' this test used to nest directly under the
+  ;; note) is no longer at risk at all -- the update only ever touches a
+  ;; child heading whose title matches a field name, so an unrecognized
+  ;; sibling is simply left alone instead of needing a refusal.  A
+  ;; heading nested UNDER a field the update does touch is still at
+  ;; risk, so this scenario nests one under `Back' instead, to keep
+  ;; exercising the same "the refusal names what it would have deleted"
+  ;; behavior this test is actually about.
   (with-temp-buffer
-    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nx\n** Mine\nkeep\n")
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: stale\n:END:\n** Front\nx\n** Back\nkeep\n*** Sub\nnested\n")
     (org-mode)
     (let ((emacs-anki-org-import-chunk-size 1)
           said)
@@ -2237,7 +2273,7 @@ of being shown to the user."
                    '((noteId . 1) (deck . "Default") (noteType . "Basic")
                      (fields . (("Front" . "NewQ") ("Back" . "NewA")))))))
         (emacs-anki--org-import-process-next))
-      (should (seq-some (lambda (line) (string-search "Mine" line)) said)))))
+      (should (seq-some (lambda (line) (string-search "Sub" line)) said)))))
 
 (ert-deftest emacs-anki-org-import-a-nested-note-named-like-a-field-heading-is-never-deleted ()
   "A nested note is refused even when its own heading text matches a field
@@ -2286,6 +2322,67 @@ above (MAJOR-4)."
     (emacs-anki-test--org-import-run '(10) (point-max))
     (widen)
     (should (string-search "KEEP-ME" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-import-field-heading-nested-headings-finds-a-nested-heading ()
+  "`emacs-anki--org-import-field-heading-nested-headings' reports a heading
+nested under a matched field's own body, the same text
+`emacs-anki--org-import-merge-field-headings-at-marker' would silently
+delete by overwriting that field's body (C3)."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:END:\n"
+            "** Front\nQ\n** Back\nA\n*** Private note\nKEEP-ME\n")
+    (org-mode)
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (should (equal (emacs-anki--org-import-field-heading-nested-headings
+                       marker '(("Front" . "Q2") ("Back" . "A2")))
+                      '("*** Private note"))))))
+
+(ert-deftest emacs-anki-org-import-field-heading-nested-headings-reports-a-nested-note-id ()
+  "A matched field heading that itself owns an `ANKI_NOTE_ID' is reported
+as foreign too, even though its title matches a field name (reviewer S8):
+the merge must never silently absorb a nested note just because the
+title happens to read the same as a field."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:END:\n"
+            "** Front\nQ\n** Back\n:PROPERTIES:\n:ANKI_NOTE_ID: 7\n:END:\nNOTE7 BODY\n")
+    (org-mode)
+    (goto-char (point-min))
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (should (equal (emacs-anki--org-import-field-heading-nested-headings
+                       marker '(("Front" . "Q2") ("Back" . "A2")))
+                      '("** Back"))))))
+
+(ert-deftest emacs-anki-org-import-field-heading-nested-headings-terminates-on-a-multi-note-buffer ()
+  "Round 6 fuzz finding: `emacs-anki--org-import-field-heading-nested-headings'
+scans a matched field's body for nested headings by extracting the body
+text and scanning that STRING with `string-match', not by running a
+second `re-search-forward' directly against the live buffer while
+`org-map-entries' is still walking it (MAJOR, round 6) -- a nested
+buffer-level regex search there could hang indefinitely on
+`scratchpad/import-r6/r6-fuzz.el' reproductions that chunk-import a
+`field-headings' note shortly after another note in the same buffer was
+relocated (cut and pasted elsewhere).  Reproducing the exact hang needs
+that harness's randomized, multi-note, multi-step scenario and is not
+reliable to pin to one deterministic unit test; this asserts the
+function completes promptly and returns the correct answer on a
+buffer shaped the same way -- several notes, and a field whose body is
+only a couple of characters long -- as a regression guard now that the
+scan no longer touches the live buffer to do it."
+  (with-temp-buffer
+    (dotimes (i 4)
+      (insert (format "* Q%d\n:PROPERTIES:\n:ANKI_NOTE_ID: %d\n:END:\n** Front\nQ%d\n** Back\nA%d\n"
+                       i (1+ i) i i)))
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "* Q3")
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (with-timeout (5 (ert-fail "field-heading-nested-headings did not terminate"))
+        (should-not (emacs-anki--org-import-field-heading-nested-headings
+                      marker '(("Front" . "Q2") ("Back" . "A2"))))))))
 
 (ert-deftest emacs-anki-org-import-updates-a-note-after-it-was-synced ()
   "A note pushed once by sync can still be updated by a later import when
@@ -2585,9 +2682,12 @@ is started, and the target marker sits at the true end of the buffer."
     (goto-char (point-min))
     (search-forward "OldA")
     (emacs-anki-test--org-import-run '(90 10 20) (point))
-    (dolist (line '("* NewQ9" "* NewQ1" "* NewQ2" ":ANKI_NOTE_ID: 9"
+    ;; C3 (round 6): existing notes 1 and 2 keep their own heading text.
+    (dolist (line '("* NewQ9" "* One" "* Two" ":ANKI_NOTE_ID: 9"
                     ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
-      (should (= 1 (emacs-anki-test--org-line-count line))))))
+      (should (= 1 (emacs-anki-test--org-line-count line))))
+    (should (string-search "NewQ1" (buffer-string)))
+    (should (string-search "NewQ2" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-leaves-the-users-point-where-it-was ()
   "Inserting a note where point is does not carry point past the new text."
@@ -2610,9 +2710,13 @@ place."
                      (emacs-anki-test--content-hash "* Five\n:PROPERTIES:\n:END:\n** Front\nOldQ5\n")))
     (org-mode)
     (emacs-anki-test--org-import-run '(50) (point-max))
-    (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))
+    ;; C3 (round 6): an update no longer rewrites the note's own heading
+    ;; text, so "Five" stays "Five"; OldQ5 -> NewQ5 lands in the Front
+    ;; field body instead.
+    (should (= 1 (emacs-anki-test--org-line-count "** Five")))
     (should (= 1 (emacs-anki-test--org-line-count "*** Front")))
-    (should (= 0 (emacs-anki-test--org-line-count "** Front")))))
+    (should (= 0 (emacs-anki-test--org-line-count "** Front")))
+    (should (string-search "NewQ5" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-a-new-note-inserted-before-a-heading-leaves-that-note ()
   "Importing a new note where an existing note's heading starts keeps that note.
@@ -2624,17 +2728,29 @@ vanished and note 1 appeared twice."
     (insert emacs-anki-test--two-imported-notes)
     (org-mode)
     (emacs-anki-test--org-import-run '(90 10 20) (point-min))
-    (dolist (line '("* NewQ9" "* NewQ1" "* NewQ2" ":ANKI_NOTE_ID: 9"
+    ;; C3 (round 6): an update no longer rewrites an existing note's own
+    ;; heading text, so "One"/"Two" stay put; only the brand new note 9
+    ;; gets a fresh heading derived from its Front field.
+    (dolist (line '("* NewQ9" "* One" "* Two" ":ANKI_NOTE_ID: 9"
                     ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
       (should (= 1 (emacs-anki-test--org-line-count line))))
+    (should (string-search "NewQ1" (buffer-string)))
+    (should (string-search "NewQ2" (buffer-string)))
     (should-not (string-search "Old" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-replacing-a-parent-never-overwrites-a-note-outside-it ()
   "A note nested inside a replaced note never sends its card to another note.
 
-Replacing note 1 took its nested note 5 with it, and note 5's marker moved to
-note 2's heading -- a note this import never asked about -- so note 5's card
-replaced note 2."
+Note 1's fixture content hash is computed from its own text alone
+(`Front' only), while its real body also holds note 5 as an extra
+sibling at the same level `Front' is written at; note 5 is not itself
+one of note 1's field names, so the fresh hash
+`emacs-anki--org-import-existing-heading-locally-edited-p' falls back to
+(no `ANKI_ORG_FINGERPRINT' exists yet) never matches the fixture's, and
+note 1's update is left alone -- same outcome as the pre-C3 (round 6)
+foreign-heading refusal this test originally exercised, by a different
+route.  Note 5 is still updated independently, where it is, by its own
+card."
   (with-temp-buffer
     (insert (format "* One\n:PROPERTIES:\n:ANKI_NOTE_ID: 1\n:ANKI_CONTENT_HASH: %s\n:END:\n** Front\nOldQ1\n"
                      (emacs-anki-test--content-hash "* One\n:PROPERTIES:\n:END:\n** Front\nOldQ1\n"))
@@ -2645,11 +2761,12 @@ replaced note 2."
     (emacs-anki-test--org-import-run '(10 50) (point-max))
     (should (string-search "OldQ2" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 2")))
-    ;; Note 1 holds note 5, so replacing it is refused rather than deleting
-    ;; note 5; note 5 is updated where it is.
     (should (string-search "OldQ1" (buffer-string)))
     (should (= 1 (emacs-anki-test--org-line-count ":ANKI_NOTE_ID: 5")))
-    (should (= 1 (emacs-anki-test--org-line-count "** NewQ5")))))
+    ;; C3: note 5's own heading text is preserved too (was "** NewQ5"
+    ;; before this fix).
+    (should (= 1 (emacs-anki-test--org-line-count "** Five")))
+    (should (string-search "NewQ5" (buffer-string)))))
 
 (ert-deftest emacs-anki-org-import-stale-index-marker-does-not-overwrite-a-different-note ()
   "A note deleted between chunks does not let its stale index marker
@@ -2683,8 +2800,10 @@ it back onto the replacement, and the next card overwrote the first note."
     (insert emacs-anki-test--two-imported-notes)
     (org-mode)
     (emacs-anki-test--org-import-run '(10 20) (point-max))
-    ;; Front is written twice, as the heading and as its field.
-    (dolist (line '("* NewQ1" "* NewQ2" "NewA1" "NewA2"
+    ;; C3 (round 6): an update no longer rewrites the note's own heading
+    ;; text -- only its fields -- so "One"/"Two" stay put and NewQ1/NewQ2
+    ;; appear once each, in the Front field body.
+    (dolist (line '("* One" "* Two" "NewQ1" "NewQ2" "NewA1" "NewA2"
                     ":ANKI_NOTE_ID: 1" ":ANKI_NOTE_ID: 2"))
       (should (= 1 (emacs-anki-test--org-line-count line))))
     (should-not (string-search "Old" (buffer-string)))))
@@ -3469,10 +3588,18 @@ it back onto the replacement, and the next card overwrote the first note."
                         (failed . 0)
                         (results . (((index . 0) (result . ((noteId . 888) (cardsCreated . 1))))))
                         (errors . nil)))
+                     ;; C1: after each push, sync re-fetches the note to
+                     ;; stamp a real `ANKI_IMPORT_HASH' instead of
+                     ;; predicting one from the pushed spec's own field
+                     ;; set; no card exists in this fake backend, so the
+                     ;; lookup finds nothing and sync falls back to its
+                     ;; prediction, same as before this call existed.
+                     ("browser_search" '((rows . nil)))
                      (_ (error "Unexpected API %s" api))))))
         (emacs-anki-org-sync-buffer nil))
       (should (equal (mapcar #'car (nreverse calls))
-                     '("notes_update_batch" "notes_create_batch")))
+                     '("notes_update_batch" "browser_search"
+                       "notes_create_batch" "browser_search")))
       (goto-char (point-min))
       (search-forward "* New")
       (org-back-to-heading t)
@@ -3592,10 +3719,13 @@ on that marker's own heading, not on the edge of the narrowing (m1)."
                         (failed . 0)
                         (results . (((index . 0) (result . ((noteId . 888) (cardsCreated . 1))))) )
                         (errors . nil)))
+                     ;; C1: see the same comment in
+                     ;; `emacs-anki-org-sync-buffer-upserts-by-note-id'.
+                     ("browser_search" '((rows . nil)))
                      (_ (error "Unexpected API %s" api))))))
         (emacs-anki-org-sync-buffer nil))
       (should (equal (mapcar #'car (nreverse calls))
-                     '("notes_create_batch")))
+                     '("notes_create_batch" "browser_search")))
       (goto-char (point-min))
       (search-forward "* Existing")
       (org-back-to-heading t)
@@ -3626,6 +3756,28 @@ separate import-hash-space property is that the two agree."
          (sync-side (emacs-anki--org-spec-import-hash spec 'field-headings))
          (card '((noteId . 1) (deck . "Default")
                  (fields . (("Front" . "Q") ("Back" . "A")))))
+         (import-side (emacs-anki--org-import-note-hash card 'field-headings)))
+    (should sync-side)
+    (should (equal sync-side import-side))))
+
+(ert-deftest emacs-anki-org-sync-spec-import-hash-normalizes-html-fields-before-hashing ()
+  "M04 (round 6): the spec-side prediction must normalize its fields
+(`emacs-anki--org-import-normalize-fields', the same HTML-to-org pass
+`emacs-anki--org-import-note-hash' applies to a fetched card) before
+hashing, or an HTML-style push's predicted `ANKI_IMPORT_HASH' fallback
+never matches what a later real import computes for any field value
+that needs the transform -- a `<br>' becoming a newline, for instance
+-- defeating the fallback's whole purpose in exactly the degraded case
+it exists for (the real re-fetch already failed).  The sibling test
+above uses plain-text fields, for which html-to-org is a no-op, so it
+cannot tell normalized from unnormalized apart; this one requires the
+transform to actually fire."
+  (let* ((spec '((deck . "Default")
+                 (fields . (("Front" . "Line1<br>Line2") ("Back" . "A")))
+                 (style . "field-headings")))
+         (sync-side (emacs-anki--org-spec-import-hash spec 'field-headings))
+         (card '((noteId . 1) (deck . "Default")
+                 (fields . (("Front" . "Line1<br>Line2") ("Back" . "A")))))
          (import-side (emacs-anki--org-import-note-hash card 'field-headings)))
     (should sync-side)
     (should (equal sync-side import-side))))
@@ -3940,7 +4092,13 @@ note) must not have anything stamped onto it."
                         :content-hash-computed "unrelated-hash"
                         :org-fingerprint-computed "unrelated-fingerprint")))
       (emacs-anki--org-sync-apply-update-results (list entry) '(((index . 0))))
+      ;; M4 (round 6): ENTRY's marker sits on "* Two", not "* One" --
+      ;; checking "* One" here made this test pass even with the
+      ;; ownership guard removed entirely, since nothing ever wrote to
+      ;; "* One" either way.  The heading actually at risk is the one
+      ;; the marker points at.
       (goto-char (point-min))
+      (search-forward "* Two")
       (org-back-to-heading t)
       (should-not (equal (org-entry-get (point) "ANKI_CONTENT_HASH") "unrelated-hash"))
       (should-not (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "unrelated-fingerprint")))))
@@ -4051,7 +4209,8 @@ that is the whole point of the command."
                    ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
                                       (fields . (("Front" . "Q") ("Back" . "From Anki"))))
                     )
-                   (_ (error "Unexpected API %s" api))))))
+                   (_ (error "Unexpected API %s" api)))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
       (emacs-anki-org-force-import-note-at-point))
     (should (string-search "From Anki" (buffer-string)))
     (should-not (string-search "Old local" (buffer-string)))))
@@ -4070,7 +4229,8 @@ protection against deleting unrelated nested content stays in force."
                    ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
                                       (fields . (("Front" . "Q") ("Back" . "From Anki"))))
                     )
-                   (_ (error "Unexpected API %s" api))))))
+                   (_ (error "Unexpected API %s" api)))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
       (should-error (emacs-anki-org-force-import-note-at-point) :type 'user-error))
     (should (string-search "Old" (buffer-string)))
     (should (string-search "Nested" (buffer-string)))))
@@ -6525,6 +6685,592 @@ Org's own minor whitespace churn, must not itself look like an edit."
       (should (equal (nth 1 bounds) 10))
       (should (equal (nth 2 bounds) 40))
       (should (equal (nth 3 bounds) 50)))))
+
+;;; ORG-IMPORT-UPSERT-1 round 6: remediation, per the round-6 independent
+;;; review's reproductions in scratchpad/import-r6 (job 0c672f15-c069-4d7c-
+;;; a740-bd94f01aac68).  This fake Anki backend, unlike
+;;; `emacs-anki-test--matrix-rpc' (round 5), echoes a note's FULL set of
+;;; model fields in MODEL order from `browser_card' and `notes_update_batch'
+;;; only touches the fields a payload actually names -- the same shape
+;;; `scripts/emacs_anki_bridge.py's `browser_card'/`notes_update_batch' and
+;;; the reviewer's own r6-lib.el fake produce, and the shape round 5's
+;;; matrix fake (which just echoes back whatever was last sent, verbatim)
+;;; does not reproduce.  CRITICAL-1 (predicting `ANKI_IMPORT_HASH' from the
+;;; org-authored spec's own field set instead of what Anki actually
+;;; returns) is invisible under the round-5 fake for exactly this reason.
+
+(defvar emacs-anki-test--r6-models
+  '(("Basic" "Front" "Back") ("BasicX" "Front" "Back" "Extra")
+    ("Cloze" "Text" "Back Extra"))
+  "note-type -> field names in model order, standing in for Anki's schema.")
+(defvar emacs-anki-test--r6-anki nil
+  "note-id -> plist (:type :fields :tags :deck), standing in for Anki.")
+(defvar emacs-anki-test--r6-next-id 100)
+
+(defun emacs-anki-test--r6-fields-ordered (type fields)
+  (mapcar (lambda (f) (cons f (or (cdr (assoc f fields)) "")))
+          (cdr (assoc type emacs-anki-test--r6-models))))
+
+(defun emacs-anki-test--r6-card-for (id)
+  (let ((n (gethash id emacs-anki-test--r6-anki)))
+    `((noteId . ,id) (cardId . ,id) (deck . ,(plist-get n :deck))
+      (noteType . ,(plist-get n :type)) (tags . ,(plist-get n :tags))
+      (fields . ,(plist-get n :fields)))))
+
+(defun emacs-anki-test--r6-put (id type fields &optional tags deck)
+  (puthash id (list :type type
+                     :fields (emacs-anki-test--r6-fields-ordered type fields)
+                     :tags tags :deck (or deck "Default"))
+           emacs-anki-test--r6-anki))
+
+(defun emacs-anki-test--r6-rpc (api args &optional _timeout)
+  (pcase api
+    ("browser_card" (emacs-anki-test--r6-card-for (alist-get 'cardId args)))
+    ("browser_search"
+     (let ((query (alist-get 'query args)))
+       (if (string-match "\\`nid:\\([0-9]+\\)\\'" query)
+           (let ((id (string-to-number (match-string 1 query))))
+             (if (gethash id emacs-anki-test--r6-anki)
+                 `((rows . (((cardId . ,id) (noteId . ,id)))))
+               '((rows . nil))))
+         (error "Unexpected r6 browser_search query %s" query))))
+    ("notes_update_batch"
+     (let ((i -1) res)
+       (dolist (n (alist-get 'notes args))
+         (cl-incf i)
+         (let* ((id (alist-get 'noteId n))
+                (note (gethash id emacs-anki-test--r6-anki)))
+           (dolist (fv (alist-get 'fields n))
+             (let ((cell (assoc (format "%s" (car fv)) (plist-get note :fields))))
+               (if cell (setcdr cell (cdr fv))
+                 (error "Unknown field %s" (car fv)))))
+           (when (assq 'tags n) (plist-put note :tags (alist-get 'tags n))))
+         (push `((index . ,i) (noteId . ,(alist-get 'noteId n)) (updated . t)) res))
+       `((count . ,(1+ i)) (results . ,(nreverse res)))))
+    ("notes_create_batch"
+     (let ((i -1) res)
+       (dolist (n (alist-get 'notes args))
+         (cl-incf i)
+         (let ((id (cl-incf emacs-anki-test--r6-next-id))
+               (type (or (alist-get 'noteType n) "Basic")))
+           (emacs-anki-test--r6-put
+            id (if (equal type "") "Basic" type)
+            (mapcar (lambda (fv) (cons (format "%s" (car fv)) (cdr fv)))
+                    (alist-get 'fields n))
+            (alist-get 'tags n) (alist-get 'deck n))
+           (push `((index . ,i) (result . ((noteId . ,id)))) res)))
+       `((count . ,(1+ i)) (results . ,(nreverse res)))))
+    (_ (error "Unexpected r6 rpc %s" api))))
+
+(defmacro emacs-anki-test--r6-with-rpc (&rest body)
+  `(cl-letf (((symbol-function 'emacs-anki--rpc) #'emacs-anki-test--r6-rpc)
+             ((symbol-function 'emacs-anki--org-ensure-context) #'ignore)
+             ((symbol-function 'emacs-anki--mark-dirty) #'ignore))
+     ,@body))
+
+(defun emacs-anki-test--r6-sync ()
+  (emacs-anki-test--r6-with-rpc
+   (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))))
+
+(defun emacs-anki-test--r6-import (ids &optional style)
+  (let ((emacs-anki-org-import-chunk-size (max 1 (length ids))) result)
+    (setq emacs-anki--org-import-job
+          (list :pending-card-ids ids :style (or style 'field-headings)
+                :target-marker (copy-marker (point-max) t)
+                :imported 0 :updated 0 :skipped 0 :failed 0
+                :existing-note-index (emacs-anki--org-import-build-note-index (current-buffer))))
+    (cl-letf (((symbol-function 'emacs-anki--org-import-schedule-next) #'ignore)
+              ((symbol-function 'message) #'ignore)
+              ((symbol-function 'emacs-anki--org-import-finish)
+               (lambda () (setq result emacs-anki--org-import-job))))
+      (emacs-anki-test--r6-with-rpc (emacs-anki--org-import-process-next)))
+    result))
+
+(defmacro emacs-anki-test--r6-scenario (&rest body)
+  "Run BODY in a fresh temp org buffer with a fresh fake Anki backend."
+  `(with-temp-buffer
+     (org-mode)
+     (let ((emacs-anki-test--r6-anki (make-hash-table))
+           (emacs-anki-test--r6-next-id 100))
+       ,@body)))
+
+(ert-deftest emacs-anki-org-sync-state-matrix-10-field-order-differs-from-model-order-still-skips ()
+  "C1: `ANKI_IMPORT_HASH' must reflect what a real `browser_card' fetch
+echoes back -- ALL of the note type's fields, in MODEL order -- not a
+prediction from only the fields the org heading itself wrote, in
+whatever order it wrote them.  Here the org heading writes `Back' before
+`Front', the reverse of Basic's own field order; a real re-fetch after
+the push returns Front, Back (model order) regardless, so a mispredicted
+`ANKI_IMPORT_HASH' would make every later import see \"changed\" even
+though Anki's fields never moved, replacing the subtree from Anki's own
+HTML-exported echo and discarding the org-authored table the user's Back
+field held (reviewer r6-scen1.el, scenario P1)."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Back\n| a | b |\n|---+---|\n| 1 | 2 |\n** Front\nQ\n")
+       (emacs-anki-test--r6-sync)
+       (let ((note-id (car (hash-table-keys emacs-anki-test--r6-anki))))
+         (dotimes (_ 2)
+           (let ((result (emacs-anki-test--r6-import (list note-id))))
+             (should (= 0 (plist-get result :updated)))
+             (should (= 1 (plist-get result :skipped))))
+           (emacs-anki-test--r6-sync)))
+       (should (string-search "| 1 | 2 |" (buffer-string)))))))
+
+(defun emacs-anki-test--r6-card-for-back (id)
+  (alist-get "Back" (plist-get (gethash id emacs-anki-test--r6-anki) :fields)
+             nil nil #'equal))
+
+(ert-deftest emacs-anki-org-import-then-first-sync-consistently-pushes-across-both-modes ()
+  "C2 (reviewer r6-ae.el, scenarios AE1/AE3): a freshly imported note has
+no `ANKI_CONTENT_HASH' baseline (import never writes that property --
+push-space, sync-only per the design doc), so its very first sync always
+needs one push to establish one -- a documented, accepted cost (see
+`emacs-anki-org-sync-state-matrix-3-...').  That must hold the SAME way
+regardless of `emacs-anki-org-export-note-fields-on-push': before this
+fix, import mislabeled its own import-space hash as `ANKI_CONTENT_HASH',
+and whether that accidentally equalled a later push-space comparison
+depended entirely on whether HTML export happened to leave push-space
+and import-space coincidentally equal -- so the very same import+sync
+sequence silently skipped the first push under raw push and pushed
+(clobbering whatever changed on the Anki side since the import) under
+HTML push, purely as a side effect of a toggle unrelated to whether a
+push was actually needed."
+  (let (results)
+    (dolist (html '(t nil))
+      (let ((emacs-anki-org-export-note-fields-on-push html))
+        (emacs-anki-test--r6-scenario
+         (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+         (emacs-anki-test--r6-import '(7))
+         (push (plist-get (emacs-anki-test--r6-sync) :updated) results))))
+    (should (equal results '(1 1)))))
+
+(ert-deftest emacs-anki-org-import-bootstrap-sync-then-second-sync-skips ()
+  "C2 follow-on: the bootstrap push a freshly imported note's first sync
+makes must correctly establish `ANKI_CONTENT_HASH' in push space, so an
+immediately following sync with no further edits skips instead of
+looping -- across both push modes."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+       (emacs-anki-test--r6-import '(7))
+       (emacs-anki-test--r6-sync)
+       (let ((second (emacs-anki-test--r6-sync)))
+         (should (= 0 (plist-get second :updated)))
+         (should (= 1 (plist-get second :skipped))))))))
+
+(ert-deftest emacs-anki-org-import-update-preserves-org-only-content-around-the-fields ()
+  "C3 (reviewer r6-orgonly.el, scenario OO1): the update decision-table
+row must update only the fields, not the whole subtree.  An
+org-authored note has a title different from its Front field, a TODO
+keyword, tags, a SCHEDULED line, a user-supplied :ID:, and a private
+paragraph before its first field heading -- none of which Anki has any
+way to send back.  Re-importing after an Anki-side field edit must keep
+every one of them exactly as written, updating only the Back field's
+text."
+  (dolist (html '(nil t))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (insert (concat
+                "* TODO Quicksort complexity :cs:algo:\n"
+                "SCHEDULED: <2026-09-20 Sun>\n"
+                ":PROPERTIES:\n"
+                ":ID: 9f1c-quick\n"
+                ":ANKI_DECK: Default\n"
+                ":ANKI_NOTE_TYPE: Basic\n"
+                ":ANKI_STYLE: field-headings\n"
+                ":END:\n"
+                "My private context paragraph.\n"
+                "** Front\n"
+                "What is quicksort's average complexity?\n"
+                "** Back\n"
+                "O(n log n)\n"))
+       (emacs-anki-test--r6-sync)
+       (let ((note-id (car (hash-table-keys emacs-anki-test--r6-anki))))
+         (should (= 0 (plist-get (emacs-anki-test--r6-import (list note-id)) :updated)))
+         (emacs-anki-test--r6-put
+          note-id "Basic"
+          `(("Front" . "What is quicksort's average complexity?")
+            ("Back" . "O(n log n) typo-fixed")))
+         (should (= 1 (plist-get (emacs-anki-test--r6-import (list note-id)) :updated))))
+       (let ((body (buffer-string)))
+         (should (string-search "Quicksort complexity" body))
+         (should (string-search "* TODO" body))
+         (should (string-search ":cs:algo:" body))
+         (should (string-search "SCHEDULED" body))
+         (should (string-match-p "^:ID: +9f1c-quick" body))
+         (should (string-search "private context" body))
+         (should (string-search "typo-fixed" body)))))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-the-next-import-skips ()
+  "C4 (reviewer r6-scen2.el, scenario R2): after `emacs-anki-org-accept-local-state',
+a later import must not overwrite the local edit it just accepted with
+Anki's differing field value.  Re-stamping only the fingerprint
+(pre-fix) cleared the *locally-edited* refusal, but left the stale
+`ANKI_IMPORT_HASH' from before the edit in place, so the very next
+import still saw \"changed\" relative to Anki's current fields and
+pulled them in over the text the user just told it to keep."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+       (emacs-anki-test--r6-import '(7))
+       (goto-char (point-min))
+       (re-search-forward "^A1$")
+       (replace-match "MY LOCAL EDIT")
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A2-from-phone")))
+       (should (= 1 (plist-get (emacs-anki-test--r6-import '(7)) :failed)))
+       (goto-char (point-min))
+       (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+       (emacs-anki-test--r6-import '(7))
+       (should (string-search "MY LOCAL EDIT" (buffer-string)))))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-invalidates-the-content-hash-so-sync-pushes ()
+  "C4 follow-on: `emacs-anki-org-accept-local-state' must also invalidate
+`ANKI_CONTENT_HASH' (push-space), so a sync run right after accepting a
+local edit recognizes it needs pushing instead of leaving Anki with the
+stale value sync last pushed before the edit."
+  (let ((emacs-anki-org-export-note-fields-on-push nil))
+    (emacs-anki-test--r6-scenario
+     (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+     (emacs-anki-test--r6-import '(7))
+     (emacs-anki-test--r6-sync)
+     (goto-char (point-min))
+     (re-search-forward "^A1$")
+     (replace-match "MY LOCAL EDIT")
+     (goto-char (point-min))
+     (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+     (emacs-anki-test--r6-sync)
+     (should (equal (emacs-anki-test--r6-card-for-back 7) "MY LOCAL EDIT")))))
+
+(ert-deftest emacs-anki-org-import-escape-leading-stars-only-escapes-heading-shaped-lines ()
+  "C5 (round 6, regression): only a line shaped like an Org heading --
+one or more literal `*' immediately followed by a space or tab -- needs
+the leading-star escape at all.  Before this fix, ANY leading `*' was
+escaped, including Org's own inline bold emphasis (`*bold*', no space
+after the opening `*'), which corrupted it into literal asterisks once
+the marker landed between the `*' and the export call on an
+HTML-exporting push (base Org would have rendered `<b>bold</b>')."
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*bold* text") "*bold* text"))
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*item")
+                 "*item"))
+  ;; Heading-shaped lines are unaffected by this fix -- still escaped the
+  ;; same way as before, so an existing note's push hash does not change.
+  (should (equal (emacs-anki--org-import-escape-leading-stars "* item")
+                 (concat emacs-anki--org-import-leading-star-marker "* item")))
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*** deep heading")
+                 (concat emacs-anki--org-import-leading-star-marker "*** deep heading")))
+  (should (equal (emacs-anki--org-import-escape-leading-stars "*\tone-tab-heading")
+                 (concat emacs-anki--org-import-leading-star-marker "*\tone-tab-heading"))))
+
+(ert-deftest emacs-anki-org-import-render-note-html-push-keeps-inline-bold-at-a-fields-start ()
+  "C5 end-to-end: pushing a field whose body starts with Org's own bold
+emphasis (no space after the opening `*') as HTML must render it as
+`<b>...</b>', not leave it as literal asterisks."
+  (let ((emacs-anki-org-export-note-fields-on-push t))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Q\n:PROPERTIES:\n:ANKI_STYLE: field-headings\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nQ\n** Back\n*bold* text\n")
+      (goto-char (point-min))
+      (let ((back (alist-get "Back" (alist-get 'fields (emacs-anki--org-subtree-note-spec)) nil nil #'equal)))
+        (should (string-match-p "<b>bold</b>" back))))))
+
+(ert-deftest emacs-anki-org-import-html-to-org-src-block-with-language-class-is-not-corrupted ()
+  "M7 (round 6): the nested `string-match' extracting a `<pre><code
+class=\"language-...\">' block's language clobbers the global match
+data the surrounding loop's own `replace-match'/`match-beginning' calls
+depend on, since Emacs match data is a single global slot shared by
+every `string-match' call regardless of which string it searched.  The
+loop's own replacement then lands at whatever offset the INNER
+`class=...' search on the short ATTRS string happened to leave behind,
+applied to the much longer whole TEXT -- producing corrupted, garbled
+output instead of a clean `#+begin_src' block.  This checks the full,
+exact conversion, not just that the desired substrings appear somewhere
+in it (the pre-fix garbled output still happened to contain both
+`#+begin_src python' and `print(\"hi\")' as substrings, which is why the
+existing preserves-code-and-media-links test did not catch this)."
+  (should (equal (emacs-anki--org-import-html-to-org
+                   "<pre><code class=\"language-python\">print(&quot;hi&quot;)</code></pre>")
+                  "#+begin_src python\nprint(\"hi\")\n#+end_src")))
+
+(ert-deftest emacs-anki-org-import-html-to-org-two-src-blocks-with-language-classes ()
+  "M7 follow-on: two consecutive language-tagged blocks must both survive,
+each converted independently and nothing from the buffer in between lost."
+  (should (equal (emacs-anki--org-import-html-to-org
+                   "<pre><code class=\"language-python\">one</code></pre>\ntext between\n<pre><code class=\"language-js\">two</code></pre>")
+                  "#+begin_src python\none\n#+end_src\ntext between\n#+begin_src js\ntwo\n#+end_src")))
+
+(ert-deftest emacs-anki-org-normalize-fields-html-push-strips-marker-on-a-src-blocks-own-opening-line ()
+  "M1 (round 6): Org's HTML exporter places a `#+begin_src' block's own
+first line of content on the SAME line as the opening `<pre
+class=\"src ...\">' tag, unlike a plain paragraph (which starts on the
+line after `<p>').  `emacs-anki--org-import-strip-leading-star-marker'
+only stripped a marker anchored to a true line start (right after a
+newline), so a heading-shaped first line of a src block -- still
+escaped by `emacs-anki--org-import-escape-leading-stars', since it
+needs the same protection against Org's own heading regexp any other
+heading-shaped line does -- leaked the marker character straight into
+the HTML pushed to Anki instead of being stripped back out.
+
+The field body is inserted already escaped (the marker literally
+precedes `* config'), the same shape import itself would have written
+it in -- an org buffer never legitimately holds an unescaped
+heading-shaped line inside a field's own body, since that is exactly
+what the escape exists to prevent (M2)."
+  (let ((emacs-anki-org-export-note-fields-on-push t))
+    (with-temp-buffer
+      (org-mode)
+      (insert (concat "* Q\n:PROPERTIES:\n:ANKI_STYLE: field-headings\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nQ\n** Back\n#+begin_src python\n"
+                       emacs-anki--org-import-leading-star-marker "* config\n#+end_src\n"))
+      (goto-char (point-min))
+      (let ((back (alist-get "Back" (alist-get 'fields (emacs-anki--org-subtree-note-spec)) nil nil #'equal)))
+        (should-not (string-search emacs-anki--org-import-leading-star-marker back))
+        (should (string-search "* config" back))))))
+
+(ert-deftest emacs-anki-org-subtree-fields-field-headings-unescapes-a-legacy-round4-marker ()
+  "M2 (round 6): a note escaped under round 4's now-superseded U+200B
+zero-width-space marker convention (MINOR-2, round 5, replaced it with
+the current Private Use Area marker, for reasons unrelated to whether
+old notes already on disk needed to keep working) must still unescape
+correctly on push. Before this fix, only the current marker was
+recognized, so a legacy-escaped note's raw push leaked the invisible
+round-4 marker straight into the field value sent to Anki instead of
+being stripped the way round 4's own code would have."
+  (with-temp-buffer
+    (insert (concat "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:END:\n** Front\nQ\n** Back\n"
+                     (string #x200B) "* item\n"))
+    (org-mode)
+    (goto-char (point-min))
+    (let ((fields (emacs-anki--org-subtree-fields-field-headings)))
+      (should (equal (alist-get "Back" fields nil nil #'equal) "* item")))))
+
+(ert-deftest emacs-anki-org-import-note-hash-shares-major-d-downgrade-with-render ()
+  "M3 (round 6): `emacs-anki--org-import-note-hash' must compute its
+hash under the SAME style `emacs-anki--org-import-note-plan'/
+`emacs-anki--org-import-render-note' would actually render a card in,
+including MAJOR-D's `heading-body' -> `field-headings' downgrade when
+the Front value contains an embedded newline. Before this fix, the
+hash was always computed under the style as REQUESTED, unadjusted, so
+a downgraded note's stamped `ANKI_IMPORT_HASH' and a later re-fetch's
+freshly computed note-hash disagreed purely because of the style LABEL
+baked into the hash input, even when nothing about the note's fields
+had actually changed -- looping update/skip every cycle (reviewer
+r6-scen1.el, scenario P5)."
+  (let ((card '((noteId . 7) (deck . "Default") (noteType . "Basic")
+                (fields . (("Front" . "L1<br>L2") ("Back" . "A"))))))
+    (should (eq (plist-get (emacs-anki--org-import-note-plan card 'heading-body) :style)
+                'field-headings))
+    (should (equal (emacs-anki--org-import-note-hash card 'heading-body)
+                    (emacs-anki--org-import-note-hash card 'field-headings)))))
+
+(ert-deftest emacs-anki-org-sync-refuses-when-anki-also-changed-since-last-sync ()
+  "M6 (round 6): the decision table had no row for \"both sides edited\" --
+sync silently pushed org's version over Anki's with no warning when
+Anki had ALSO changed since the last agreed sync, while import refuses
+the symmetric case (an Anki-side change while org was also locally
+edited).  Sync must refuse too when it can tell: a fresh re-fetch of
+the note no longer matching its stored `ANKI_IMPORT_HASH' baseline
+means something changed on the Anki side since that baseline was
+recorded, and pushing org's own, also-changed value would silently
+discard it."
+  (dolist (html '(t nil))
+    (let ((emacs-anki-org-export-note-fields-on-push html))
+      (emacs-anki-test--r6-scenario
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+       (emacs-anki-test--r6-import '(7))
+       (emacs-anki-test--r6-sync)
+       (goto-char (point-min))
+       (re-search-forward "^A1$")
+       (replace-match "ORG EDIT")
+       (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "PHONE EDIT")))
+       (let ((result (emacs-anki-test--r6-sync)))
+         (should (= 0 (plist-get result :updated)))
+         (should (= 1 (plist-get result :failed))))
+       (should (equal (emacs-anki-test--r6-card-for-back 7) "PHONE EDIT"))
+       (should (string-search "ORG EDIT" (buffer-string)))))))
+
+(ert-deftest emacs-anki-org-force-import-note-at-point-asks-for-confirmation ()
+  "MINOR (round 6): `emacs-anki-org-force-import-note-at-point' is
+destructive -- it overwrites the org subtree at point with Anki's
+current fields, discarding whatever local text or edits it held -- but
+had no confirmation prompt at all.  A declined confirmation must leave
+the buffer untouched and never contact Anki."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nOld local\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "must not contact Anki when declined")))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+      (should-error (emacs-anki-org-force-import-note-at-point) :type 'user-error))
+    (should (string-search "Old local" (buffer-string)))))
+
+;;; M5 (round 6): kill tests for mutate6.py survivors named in the
+;;; review (job 0c672f15-c069-4d7c-a740-bd94f01aac68) that were not
+;;; already caught by a finding fixed above.  N17 is documented as an
+;;; equivalent mutant instead (see docs/specs/2026-09-15-org-anki-sync-
+;;; state-design.md).
+
+(ert-deftest emacs-anki-org-import-update-path-stamps-the-import-hash ()
+  "M09 (round 6): re-importing an existing note (an Anki-side change)
+must stamp ANKI_IMPORT_HASH with the note-hash it just computed, so a
+FOLLOWING import with no further Anki-side change correctly skips.
+Checking only that some ANKI_IMPORT_HASH is present after the update
+would not catch this: the first (create) import already stamps one,
+and a mutant that skips the update-path stamp would just leave that
+stale value behind, still non-nil.  A third import, with Anki
+unchanged since the second, must be the one that actually detects a
+stale or missing update-path stamp -- it skips only if the update path
+re-stamped a value that matches a fresh re-fetch of the same content."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A")))
+   (emacs-anki-test--r6-import '(7))
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A changed")))
+   (emacs-anki-test--r6-import '(7))
+   (let ((third (emacs-anki-test--r6-import '(7))))
+     (should (= 1 (plist-get third :skipped)))
+     (should (= 0 (plist-get third :updated))))))
+
+(ert-deftest emacs-anki-org-import-new-note-stamps-the-import-hash ()
+  "M10 (round 6): importing a brand new note must stamp ANKI_IMPORT_HASH
+too, not just ANKI_ORG_FINGERPRINT, so a following import with no
+Anki-side change correctly skips."
+  (with-temp-buffer
+    (insert "* Top\n")
+    (org-mode)
+    (emacs-anki-test--org-import-run '(10) (point-max) '((10 1 "Q" "A")))
+    (goto-char (point-min))
+    (search-forward "* Q")
+    (org-back-to-heading t)
+    (should (org-entry-get (point) "ANKI_IMPORT_HASH"))))
+
+(ert-deftest emacs-anki-org-import-force-import-stamps-the-import-hash ()
+  "M20 (round 6): force-import must stamp ANKI_IMPORT_HASH from the value
+it just wrote, not leave a stale or absent one, so a following import
+correctly skips instead of seeing the just-force-imported value as
+changed."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nOld\n")
+    (org-mode)
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (pcase api
+                   ("browser_search" '((rows . (((noteId . 1) (cardId . 1))))))
+                   ("browser_card" '((noteId . 1) (deck . "Default") (noteType . "Basic")
+                                      (fields . (("Front" . "Q") ("Back" . "From Anki"))))))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+      (emacs-anki-org-force-import-note-at-point))
+    (should (org-entry-get (point) "ANKI_IMPORT_HASH"))))
+
+(ert-deftest emacs-anki-org-sync-set-raw-fingerprint-at-marker-widens-before-writing ()
+  "M22 (round 6): a marker outside a narrowing must not have the given
+fingerprint value written onto whichever heading the narrowing leaves
+accessible instead of the one MARKER actually names -- the raw-value
+variant of the same widen requirement
+`emacs-anki-org-sync-set-fingerprint-at-marker-widens-before-writing'
+already pins for the recompute-from-buffer variant."
+  (with-temp-buffer
+    (insert "* One\n:PROPERTIES:\n:END:\nBody one\n")
+    (insert "* Two\n:PROPERTIES:\n:END:\nBody two\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "* One")
+    (org-back-to-heading t)
+    (let ((marker (point-marker)))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (narrow-to-region (point) (point-max))
+      (emacs-anki--org-set-raw-fingerprint-at-marker marker "collected-value")
+      (widen)
+      (goto-char (point-min))
+      (search-forward "* One")
+      (org-back-to-heading t)
+      (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "collected-value"))
+      (goto-char (point-min))
+      (search-forward "* Two")
+      (org-back-to-heading t)
+      (should-not (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))
+
+(ert-deftest emacs-anki-org-sync-update-entry-owns-marker-p-does-not-inherit ()
+  "M23 (round 6): a heading with no ANKI_NOTE_ID of its own must not be
+treated as owning a note id it only inherits from a parent -- reading
+the property WITH inheritance would let a nested heading (never itself
+synced as that note) pass this ownership check and have sync's update
+results silently stamped onto it under the parent's note id."
+  (with-temp-buffer
+    (insert "* Parent\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:END:\n** Child\nbody\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward "** Child")
+    (let ((entry (list :marker (point-marker) :note-id 5)))
+      (should-not (emacs-anki--org-sync-update-entry-owns-marker-p entry)))))
+
+(ert-deftest emacs-anki-org-sync-spec-import-hash-uses-the-actual-style-not-a-fixed-one ()
+  "M24 (round 6): `emacs-anki--org-spec-import-hash' must hash under
+STYLE as given, not a style name fixed regardless of what was actually
+requested -- a note pushed under any style other than the fixed one
+would get an ANKI_IMPORT_HASH baseline computed for a style it was
+never actually rendered under."
+  (let ((field-headings-hash (emacs-anki--org-spec-import-hash
+                               '((deck . "Default") (fields . (("Front" . "Q") ("Back" . "A"))))
+                               'field-headings))
+        (heading-body-hash (emacs-anki--org-spec-import-hash
+                             '((deck . "Default") (fields . (("Front" . "Q") ("Back" . "A"))))
+                             'heading-body)))
+    (should-not (equal field-headings-hash heading-body-hash))))
+
+(ert-deftest emacs-anki-org-sync-select-update-entries-does-not-stamp-fingerprint-for-entries-still-needing-push ()
+  "M25 (round 6): selecting entries that still need a push must not also
+bootstrap their fingerprint at selection time.  That stamp belongs only
+to a SKIPPED entry (nothing to push, so the org text sync just looked
+at is known to still match Anki) or to the apply-results step after a
+real push succeeds and its own marker-ownership check passes; stamping
+it early, before any RPC result is even known, could adopt a marker
+whose ownership a later mid-chunk edit invalidates -- the same class of
+bug CRITICAL-B already fixed for the apply-results step itself."
+  (with-temp-buffer
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:END:\n** Front\nQ\n** Back\nNew content\n")
+    (org-mode)
+    (goto-char (point-min))
+    (let ((entry (emacs-anki--org-subtree-entry nil)))
+      ;; No ANKI_CONTENT_HASH stored yet, so this entry always needs a
+      ;; push (:content-hash-current is nil) -- never a skip.
+      (emacs-anki--org-sync-select-update-entries (list entry))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (should-not (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-heading-only-edit-does-not-block-a-later-pull ()
+  "CRITICAL-4 regression (reviewer r6-scen2.el, scenario R3):
+`emacs-anki-org-accept-local-state' for a HEADING-ONLY edit (an `:ID:'
+added, no field touched) must not suppress a genuinely outstanding
+Anki-side field change from being pulled in by a later import, or
+pushed over by a later sync -- unlike the field-edit case
+(`emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-the-next-import-skips'),
+there is no local field edit here to protect, so the note's existing
+`ANKI_IMPORT_HASH' baseline (from before this accept) must be left
+alone: sync must refuse to push the org side's stale field text over
+Anki's differing one (M6), and a later import must correctly pull
+Anki's field value in."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+   (emacs-anki-test--r6-import '(7))
+   (goto-char (point-min))
+   (org-entry-put (point) "ID" "abc-123")
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A2")))
+   (goto-char (point-min))
+   (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+   (let ((sync-result (emacs-anki-test--r6-sync)))
+     (should (= 0 (plist-get sync-result :updated))))
+   (should (equal (emacs-anki-test--r6-card-for-back 7) "A2"))
+   (let ((import-result (emacs-anki-test--r6-import '(7))))
+     (should (= 1 (plist-get import-result :updated))))
+   (should (string-search "A2" (buffer-string)))
+   (should (string-match-p "^:ID: +abc-123" (buffer-string)))))
 
 (provide 'emacs-anki-test)
 

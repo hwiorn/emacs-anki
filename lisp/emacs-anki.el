@@ -43,6 +43,8 @@
 (declare-function org-end-of-meta-data "org" (&optional epom))
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
 (declare-function org-entry-put "org" (pom property value))
+(declare-function org-entry-delete "org" (pom property))
+(declare-function org-element-cache-reset "org-element" (&optional all no-persistence))
 (declare-function org-attach-expand "org-attach" (file))
 (declare-function org-agenda-files "org-agenda" (&optional unrestricted archive))
 (declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
@@ -5664,7 +5666,22 @@ hiding it from a later local-edit check instead of leaving it detectable
             "<pre[^>]*>\\s-*<code\\([^>]*\\)>\\(\\(?:.\\|\n\\)*?\\)</code>\\s-*</pre>"
             text
             start)
-      (let* ((attrs (or (match-string 1 text) ""))
+      ;; Captured as plain integers, immediately: `match-string' calls
+      ;; below only need the match data this string-match just set, but
+      ;; computing LANG and CODE runs another `string-match' (on ATTRS)
+      ;; and `replace-regexp-in-string' calls (inside
+      ;; `emacs-anki--html-unescape-basic') of their own, which -- Emacs
+      ;; match data is a single global slot, not scoped per string --
+      ;; overwrite this one.  `replace-match'/`match-beginning' relying
+      ;; on it still being THIS match's data by the time they ran below
+      ;; used whatever the last nested call happened to leave behind
+      ;; instead, splicing the replacement in at the wrong offset and
+      ;; corrupting TEXT (M7, round 6); with two blocks in the same
+      ;; call, the corrupted START this loop then continued from could
+      ;; make it never advance past the first one, looping forever.
+      (let* ((match-start (match-beginning 0))
+             (match-end (match-end 0))
+             (attrs (or (match-string 1 text) ""))
              (raw-code (or (match-string 2 text) ""))
              (lang (if (string-match "class=[\"'][^\"']*\\(?:language-\\|lang-\\)\\([[:alnum:]_+-]+\\)" attrs)
                        (match-string 1 attrs)
@@ -5675,8 +5692,8 @@ hiding it from a later local-edit check instead of leaving it detectable
                               (format "#+begin_example\n%s\n#+end_example" code)
                             (format "#+begin_src %s\n%s\n#+end_src" lang code))))
         (push (cons token replacement) code-blocks)
-        (setq text (replace-match token t t text)
-              start (+ (match-beginning 0) (length token)))))
+        (setq text (concat (substring text 0 match-start) token (substring text match-end))
+              start (+ match-start (length token)))))
     (setq start 0)
     (while (string-match "\\[sound:\\([^]]+\\)\\]" text start)
       (let* ((filename (emacs-anki--org-import-media-filename (match-string 1 text)))
@@ -5748,62 +5765,113 @@ property this needed was rarity, not invisibility, which U+200B already
 had.  See docs/specs/2026-09-15-org-anki-sync-state-design.md's MINOR-2
 section for the full reasoning and its limits.")
 
-(defun emacs-anki--org-import-escape-leading-stars (text)
-  "Escape a leading `*' on any line of TEXT so it is not read as a heading.
+(defconst emacs-anki--org-import-legacy-leading-star-marker (string #x200B)
+  "Round 4's leading-star escape marker (zero-width space), superseded by
+`emacs-anki--org-import-leading-star-marker' (round 5, MINOR-2) for the
+reasons that constant's own docstring explains, but still recognized on
+READ by `emacs-anki--org-import-unescape-leading-stars' so a note
+escaped under round 4's convention and never re-imported or re-pushed
+since keeps unescaping correctly (M2, round 6): before this fix, the
+unescape function only stripped the CURRENT marker, so a legacy note's
+raw push leaked this invisible character straight into the field value
+sent to Anki instead of being stripped the way round 4's own code
+would have.
 
-A field's body is plain Anki text, not Org markup, and can contain a line
-that begins with a literal `*'.  Left as-is, that line matches Org's
-headline syntax the next time anything walks headings by scanning the
-buffer -- which the import machinery itself does, to find where a note's
-fields end, and does so with a plain regexp that does not know about
-`#+begin_...' blocks, so a line inside one is not protected just by
-being there -- and reads as a new headline; each re-import then wrote
-another copy of it (M2).  `emacs-anki--org-subtree-body-raw' and
+Never written again: `emacs-anki--org-import-escape-leading-stars'
+still only ever inserts the current marker, so this constant exists
+purely to migrate what is already on disk, not to keep using round 4's
+flawed choice.")
+
+(defun emacs-anki--org-import-escape-leading-stars (text)
+  "Escape a leading, heading-SHAPED run of `*' on any line of TEXT so it
+is not read as a heading.
+
+A field's body is plain Anki text, not Org markup, and can contain a
+line that begins with one or more literal `*' immediately followed by a
+space or tab -- the same shape (`^\\*+[ \\t]') Org's own heading regexp,
+and the plain regexp the import machinery itself scans with to find
+where a note's fields end (which does not know about `#+begin_...'
+blocks, so a line inside one is not protected just by being there),
+both read as a headline.  Left as-is, such a line reads as a new
+headline the next time anything walks headings that way; each
+re-import then wrote another copy of it (M2).
+`emacs-anki--org-subtree-body-raw' and
 `emacs-anki--org-subtree-fields-field-headings' undo this when reading a
 field back for a raw (org-text) push; `emacs-anki--org-normalize-fields'
 re-applies it, transiently, around an HTML-exporting push (CRITICAL-2:
-Org's own exporter reads an unescaped leading `*' as a real headline too,
-turning plain field text into a heading in the pushed HTML) and strips
-the marker back out of the exported HTML afterward.
+Org's own exporter reads an unescaped leading, heading-shaped `*' run as
+a real headline too, turning plain field text into a heading in the
+pushed HTML) and strips the marker back out of the exported HTML
+afterward.
+
+A line whose leading `*' is NOT followed by a space or tab -- Org's own
+inline emphasis syntax, `*bold*', in particular -- is left untouched
+(C5, round 6 regression): escaping it anyway broke Org's own emphasis
+parsing on an HTML-exporting push once the marker landed between the
+opening `*' and the word it wraps, since Org requires whitespace,
+certain punctuation, or a line start immediately before an emphasis
+marker with no non-whitespace character other than the marker itself in
+between -- turning `*bold*' into literal asterisks in the pushed HTML
+instead of `<b>bold</b>'.
 
 A line that already begins with the marker itself -- real Anki content
 happening to start with this Private Use Area character, or a line
-escaped by an earlier call -- is escaped by doubling the marker rather
-than left untouched, the same way a backslash-escaping scheme has to
-double a literal backslash.  This makes
-`emacs-anki--org-import-unescape-leading-stars' unconditionally safe to
-strip exactly one leading marker regardless of what follows it: a real
+escaped by an earlier call -- is ALWAYS escaped by doubling the marker,
+regardless of what follows it, rather than left untouched, the same way
+a backslash-escaping scheme has to double a literal backslash.  This
+makes `emacs-anki--org-import-unescape-leading-stars' unconditionally
+safe to strip exactly one leading marker from every line, whatever
+follows it and whether or not that line is heading-shaped: a real
 leading marker in the user's own content round-trips losslessly, and a
 marker left dangling after the user deletes only the visible `*' that
 followed it is cleanly removed on the next push instead of leaking into
 the field (MINOR-2, bugs a and c)."
   (replace-regexp-in-string
-   (concat "^\\(?:\\(" (regexp-quote emacs-anki--org-import-leading-star-marker) "\\)\\|\\(\\*\\)\\)")
+   (concat "^\\(?:\\(" (regexp-quote emacs-anki--org-import-leading-star-marker)
+           "\\)\\|\\(\\*+[ \t]\\)\\)")
    (concat emacs-anki--org-import-leading-star-marker "\\1\\2")
    (or text "")))
 
 (defun emacs-anki--org-import-unescape-leading-stars (text)
   "Undo `emacs-anki--org-import-escape-leading-stars' on TEXT: strips
-exactly one leading marker from each line, whatever follows it."
+exactly one leading marker from each line, whatever follows it.
+
+Recognizes both the current marker and
+`emacs-anki--org-import-legacy-leading-star-marker' (round 4's, M2
+round 6), so a note escaped under the superseded convention still
+unescapes correctly; whichever one a given line starts with, exactly
+one is stripped."
   (replace-regexp-in-string
-   (concat "^" (regexp-quote emacs-anki--org-import-leading-star-marker))
+   (concat "^\\(?:" (regexp-quote emacs-anki--org-import-leading-star-marker)
+           "\\|" (regexp-quote emacs-anki--org-import-legacy-leading-star-marker) "\\)")
    "" (or text "")))
 
 (defun emacs-anki--org-import-strip-leading-star-marker (text)
   "Remove a line-leading `emacs-anki--org-import-leading-star-marker' from
-TEXT, wherever such a line starts.  Same operation as
-`emacs-anki--org-import-unescape-leading-stars'; kept as a distinct name
-for the transient HTML-export cleanup call site.
+TEXT, wherever such a line starts -- or, for a `<pre ...>' block, wherever
+the block's own first line of content starts, even when that is not a
+true line start.  Kept as a distinct name (from
+`emacs-anki--org-import-unescape-leading-stars', which this used to just
+delegate to) for the transient HTML-export cleanup call site, since it
+now diverges from that plain-org-text unescape to handle a place plain
+org text never has.
 
 Used after HTML-exporting a transiently re-escaped field value (see
-`emacs-anki--org-import-escape-leading-stars'): Org's HTML exporter puts a
-paragraph's text starting on the line right after the opening tag, so a
-marker that began an original org line is still at the start of a line in
-the exported HTML; anchoring the strip to a line start (rather than
-matching anywhere) leaves a genuine mid-line occurrence -- part of the
-user's own content, not something this module wrote -- untouched
-(MINOR-2, bug b)."
-  (emacs-anki--org-import-unescape-leading-stars text))
+`emacs-anki--org-import-escape-leading-stars'): Org's HTML exporter puts
+a PARAGRAPH's text starting on the line right after its opening `<p>'
+tag, so a marker that began an original org line is still at the start
+of a line in the exported HTML there -- but for a `#+begin_src'/
+`#+begin_example' block, it puts the block's own first line of content
+on the SAME line as the opening `<pre class=\"...\">' tag instead, so a
+marker escaping a heading-shaped FIRST line of such a block sits right
+after that tag, not after a newline, and the plain line-start anchor
+missed it, leaking the marker into the HTML pushed to Anki (M1, round
+6).  Anchoring the strip to either place (and nowhere else) still
+leaves a genuine mid-line occurrence -- part of the user's own content,
+not something this module wrote -- untouched (MINOR-2, bug b)."
+  (replace-regexp-in-string
+   (concat "\\(^\\|<pre\\b[^>]*>\\)" (regexp-quote emacs-anki--org-import-leading-star-marker))
+   "\\1" (or text "")))
 
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
@@ -5864,49 +5932,91 @@ parses as one heading titled `* literal', not two."
         (mapconcat (lambda (line) (concat "- " line)) lines "\n")
       "")))
 
-(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style content-hash &optional overlap-settings extra-properties)
+(defun emacs-anki--org-import-tracked-property-pairs (deck note-type tags style &optional overlap-settings extra-properties)
+  "Return the (KEY . VALUE) pairs import keeps in sync with Anki, for a
+note under DECK/NOTE-TYPE/TAGS/STYLE/OVERLAP-SETTINGS/EXTRA-PROPERTIES.
+
+Excludes `ANKI_NOTE_ID' (identity, never rewritten by an update) and
+every hash/fingerprint property (`ANKI_CONTENT_HASH' is never import's
+to write at all -- see `emacs-anki--org-import-render-note';
+`ANKI_IMPORT_HASH'/`ANKI_ORG_FINGERPRINT' are stamped separately by the
+caller once it knows the exact values it just wrote).  Shared by
+`emacs-anki--org-import-note-properties' (a fresh `:PROPERTIES:' drawer,
+for a brand new note) and
+`emacs-anki--org-import-merge-tracked-properties-at-marker' (updating
+only these keys on an EXISTING heading's drawer in place, leaving every
+other property -- `:ID:', a user's own, anything else -- untouched;
+C3, round 6)."
   (let* ((resolved (and (emacs-anki--org-overlap-derived-style-p style)
                         (emacs-anki--org-overlap-settings-resolved overlap-settings)))
          (mode (and resolved (alist-get 'mode resolved nil nil #'equal)))
          (line-end (and resolved (alist-get 'lineEnd resolved nil nil #'equal)))
          (context (and resolved (alist-get 'context resolved nil nil #'equal)))
          (template-style (and resolved (alist-get 'templateStyle resolved nil nil #'equal)))
-         (lines
+         (pairs
           (delq nil
-                (list ":PROPERTIES:"
-                      (format ":ANKI_DECK: %s" (or deck emacs-anki-org-default-deck))
+                (list (cons "ANKI_DECK" (or deck emacs-anki-org-default-deck))
                       (when (and note-type (not (string-empty-p note-type)))
-                        (format ":ANKI_NOTE_TYPE: %s" note-type))
-                      (format ":ANKI_NOTE_ID: %d" note-id)
-                      (when (and (stringp content-hash) (not (string-empty-p content-hash)))
-                        (format ":%s: %s" emacs-anki--org-content-hash-property content-hash))
+                        (cons "ANKI_NOTE_TYPE" note-type))
                       (when tags
-                        (format ":ANKI_TAGS: %s" (string-join tags " ")))
-                      (format ":ANKI_STYLE: %s" (emacs-anki--org-style-name style))
+                        (cons "ANKI_TAGS" (string-join tags " ")))
+                      (cons "ANKI_STYLE" (emacs-anki--org-style-name style))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_MODE: %s" mode))
+                        (cons "ANKI_OVERLAP_MODE" mode))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_LINE_END: %s" line-end))
+                        (cons "ANKI_OVERLAP_LINE_END" line-end))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_CONTEXT: %d" context))
+                        (cons "ANKI_OVERLAP_CONTEXT" (number-to-string context)))
                       (when (emacs-anki--org-overlap-derived-style-p style)
-                        (format ":ANKI_OVERLAP_TEMPLATE_STYLE: %s" template-style))
+                        (cons "ANKI_OVERLAP_TEMPLATE_STYLE" template-style))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_SOURCE: %s" mode))
+                        (cons "ANKI_OVCLOZE_SOURCE" mode))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_LINE_END: %s" line-end))
+                        (cons "ANKI_OVCLOZE_LINE_END" line-end))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_CONTEXT: %d" context))
+                        (cons "ANKI_OVCLOZE_CONTEXT" (number-to-string context)))
                       (when (eq style 'ovcloze)
-                        (format ":ANKI_OVCLOZE_TEMPLATE_STYLE: %s" template-style))))))
-    (when extra-properties
-      (setq lines
-            (append lines
-                    (mapcar (lambda (pair)
-                              (format ":%s: %s" (car pair) (cdr pair)))
-                            extra-properties))))
-    (setq lines (append lines '(":END:")))
+                        (cons "ANKI_OVCLOZE_TEMPLATE_STYLE" template-style))))))
+    (append pairs extra-properties)))
+
+(defun emacs-anki--org-import-note-properties (deck note-type note-id tags style &optional overlap-settings extra-properties)
+  "Build the `:PROPERTIES:' drawer text for a brand new imported note
+heading.  See `emacs-anki--org-import-tracked-property-pairs' for which
+properties this writes and why `ANKI_CONTENT_HASH' is never among them."
+  (let ((lines
+         (append
+          (list ":PROPERTIES:" (format ":ANKI_NOTE_ID: %d" note-id))
+          (mapcar (lambda (pair) (format ":%s: %s" (car pair) (cdr pair)))
+                  (emacs-anki--org-import-tracked-property-pairs
+                   deck note-type tags style overlap-settings extra-properties))
+          (list ":END:"))))
     (string-join lines "\n")))
+
+(defun emacs-anki--org-import-merge-tracked-properties-at-marker
+    (marker deck note-type tags style &optional overlap-settings extra-properties)
+  "Update only the Anki-managed properties on the heading at MARKER,
+in place, leaving every other property line -- `:ID:', a user's own,
+anything else -- untouched.  See
+`emacs-anki--org-import-tracked-property-pairs' for the exact key set.
+
+C3 (round 6): the update path used to replace an existing note's whole
+subtree with a freshly rendered one, discarding every property this
+function does not touch along with the heading's own title, TODO state,
+tags, planning lines, and any org-authored text above the fields --
+none of which Anki has any way to send back, so replacing them from a
+freshly rendered note silently deleted them every time an Anki-side
+field edit was reimported."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (let ((point (point)))
+              (dolist (pair (emacs-anki--org-import-tracked-property-pairs
+                             deck note-type tags style overlap-settings extra-properties))
+                (org-entry-put point (car pair) (cdr pair))))))))))
 
 (defun emacs-anki--org-import-ovcloze-source-text (fields &optional style)
   (pcase style
@@ -5927,7 +6037,57 @@ parses as one heading titled `* literal', not two."
          (alist-get "Back" fields nil nil #'equal)
          ""))))
 
-(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level content-hash)
+(defun emacs-anki--org-import-render-note-body (fields style heading-prefix import-mode)
+  "Render the body text -- the part of a rendered note below its own
+`:PROPERTIES:' drawer -- for FIELDS under STYLE.  HEADING-PREFIX supplies
+the stars a `field-headings' child heading needs, one level below
+whatever level the note itself renders at; IMPORT-MODE is the resolved
+overlap mode for `ovcloze'/`overlapper'/`lpcg'.
+
+Shared by `emacs-anki--org-import-render-note' (a brand new note, or a
+full subtree replacement) and the update path's field-content merge
+(`emacs-anki--org-import-process-next', C3 round 6), which needs only
+this part re-rendered -- not a whole fresh heading, drawer, or any
+org-authored content the user wrote around the existing note's fields."
+  (pcase style
+    ('field-headings
+     (mapconcat
+      (lambda (pair)
+        ;; One level below the note, whatever the note's level: a
+        ;; hard-coded `**' made a nested note's fields its siblings.
+        (format "%s* %s\n%s"
+                heading-prefix
+                (car pair)
+                (emacs-anki--org-import-escape-leading-stars (cdr pair))))
+      fields
+      "\n"))
+    ('remnote
+     (emacs-anki--org-import-remnote-body
+      (or (alist-get "Back" fields nil nil #'equal)
+          (alist-get "Text" fields nil nil #'equal)
+          "")))
+    ((or 'ovcloze 'overlapper 'lpcg)
+     (emacs-anki--org-import-ovcloze-body
+      (emacs-anki--org-import-ovcloze-source-text fields style)
+      import-mode))
+    (_
+     (emacs-anki--org-import-escape-leading-stars
+      (or (alist-get "Back" fields nil nil #'equal)
+          (alist-get "Text" fields nil nil #'equal)
+          "")))))
+
+(defun emacs-anki--org-import-note-plan (card style &optional media-target-dir heading-level)
+  "Compute everything needed to render or update-merge an imported note
+from CARD/STYLE, as a plist: :deck :note-type :note-id :tags :style (the
+STYLE given, possibly downgraded per MAJOR-D) :overlap-settings :fields
+:heading-prefix :heading :body :style-extra-properties.
+
+Shared by `emacs-anki--org-import-render-note' (a brand new note, or a
+full subtree replacement -- force-import, or a note in any style other
+than `field-headings') and the update path's per-field merge
+(`emacs-anki--org-import-merge-field-headings-at-marker', C3 round 6),
+so both compute the exact same heading, fields, and body from the same
+card."
   (let* ((note-id (or (alist-get 'noteId card nil nil #'equal) 0))
          (deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
@@ -5955,19 +6115,6 @@ parses as one heading titled `* literal', not two."
                          (string-match-p "[\n\r]" base-heading))
                     'field-headings
                   style))
-         (spec `((deck . ,(or deck emacs-anki-org-default-deck))
-                  (fields . ,fields)
-                  (style . ,(emacs-anki--org-style-name style))))
-         (spec (if overlap-settings
-                   (append spec `((overlapSettings . ,overlap-settings)))
-                 spec))
-         (spec (if (and note-type (not (string-empty-p note-type)))
-                   (append spec `((noteType . ,note-type)))
-                 spec))
-          (spec (if tags
-                    (append spec `((tags . ,tags)))
-                  spec))
-          (content-hash (or content-hash (emacs-anki--org-spec-content-hash spec)))
           (level (max 1 (or heading-level 1)))
           (heading-prefix (make-string level ?*))
           (fallback-heading (format "Imported note %d" note-id))
@@ -5986,48 +6133,45 @@ parses as one heading titled `* literal', not two."
                               (emacs-anki--org-import-ovcloze-source-text fields style))))
                   (or base-heading (car items) fallback-heading))
               (or base-heading fallback-heading))))
-           (body
-             (pcase style
-            ('field-headings
-             (mapconcat
-              (lambda (pair)
-                ;; One level below the note, whatever the note's level: a
-                ;; hard-coded `**' made a nested note's fields its siblings.
-                (format "%s* %s\n%s"
-                        heading-prefix
-                        (car pair)
-                        (emacs-anki--org-import-escape-leading-stars (cdr pair))))
-              fields
-              "\n"))
-            ('remnote
-             (emacs-anki--org-import-remnote-body
-              (or (alist-get "Back" fields nil nil #'equal)
-                  (alist-get "Text" fields nil nil #'equal)
-                  "")))
-             ((or 'ovcloze 'overlapper 'lpcg)
-               (emacs-anki--org-import-ovcloze-body
-                (emacs-anki--org-import-ovcloze-source-text fields style)
-                import-mode))
-             (_
-              (emacs-anki--org-import-escape-leading-stars
-               (or (alist-get "Back" fields nil nil #'equal)
-                   (alist-get "Text" fields nil nil #'equal)
-                   ""))))))
-    (concat heading-prefix " " heading "\n"
+          (body (emacs-anki--org-import-render-note-body fields style heading-prefix import-mode)))
+    (list :deck deck :note-type note-type :note-id note-id :tags tags
+          :style style :overlap-settings overlap-settings :fields fields
+          :heading-prefix heading-prefix :heading heading :body body
+          :style-extra-properties style-extra-properties)))
+
+(defun emacs-anki--org-import-render-note-from-plan (plan)
+  "Render PLAN (`emacs-anki--org-import-note-plan''s return value) as a
+brand new note's full text -- heading, drawer, and body."
+  (let ((heading-prefix (plist-get plan :heading-prefix)))
+    (concat heading-prefix " " (plist-get plan :heading) "\n"
             (emacs-anki--org-import-note-properties
-             deck
-             note-type
-             note-id
-             tags
-             style
-             content-hash
-             overlap-settings
-             style-extra-properties)
+             (plist-get plan :deck)
+             (plist-get plan :note-type)
+             (plist-get plan :note-id)
+             (plist-get plan :tags)
+             (plist-get plan :style)
+             (plist-get plan :overlap-settings)
+             (plist-get plan :style-extra-properties))
             "\n"
-            (or body "")
+            (or (plist-get plan :body) "")
             "\n\n")))
 
+(defun emacs-anki--org-import-render-note (card style &optional media-target-dir heading-level)
+  (emacs-anki--org-import-render-note-from-plan
+   (emacs-anki--org-import-note-plan card style media-target-dir heading-level)))
+
 (defun emacs-anki--org-import-note-hash (card style &optional media-target-dir)
+  "Compute the `ANKI_IMPORT_HASH' value for CARD under STYLE.
+
+Applies the same MAJOR-D `heading-body' -> `field-headings' downgrade
+`emacs-anki--org-import-note-plan' does when a card's Front value
+contains an embedded newline, BEFORE hashing (M3, round 6): hashing
+under the style as requested, unadjusted, baked a style label into the
+hash that the actually-rendered text (and a later sync push) never
+agreed with, so a downgraded note's stamped hash and a later re-fetch's
+freshly computed one disagreed purely from that label mismatch --
+looping update/skip every cycle even when the note's fields never
+changed."
   (let* ((deck (alist-get 'deck card nil nil #'equal))
          (note-type (alist-get 'noteType card nil nil #'equal))
          (tags (emacs-anki--normalize-tags (alist-get 'tags card nil nil #'equal)))
@@ -6036,6 +6180,12 @@ parses as one heading titled `* literal', not two."
          (fields (emacs-anki--org-import-normalize-fields
                   (alist-get 'fields card nil nil #'equal)
                   media-target-dir))
+         (base-heading (emacs-anki--org-import-heading-candidate fields style))
+         (style (if (and (eq style 'heading-body)
+                         base-heading
+                         (string-match-p "[\n\r]" base-heading))
+                    'field-headings
+                  style))
          (spec `((deck . ,(or deck emacs-anki-org-default-deck))
                   (fields . ,fields)
                   (style . ,(emacs-anki--org-style-name style))))
@@ -6213,6 +6363,201 @@ that plain text comparison alone would wrongly treat as safe to delete."
                   (push line foreign))))
             (nreverse foreign)))))))
 
+(defun emacs-anki--org-import-field-heading-nested-headings (marker fields)
+  "Return the headings nested under one of FIELDS' matching child headings
+in the `field-headings' subtree at MARKER: what
+`emacs-anki--org-import-merge-field-headings-at-marker' would delete by
+overwriting that field's body.  FIELDS is an alist of field name ->
+value, as `emacs-anki--org-import-note-plan' returns it.
+
+C3 (round 6): the merge only ever touches a child heading whose title
+matches a field FIELDS supplies -- headings the merge does not recognize
+(a private sibling heading, or one nested more than one level under the
+note that is not itself a field) are never visited at all, so unlike
+`emacs-anki--org-import-foreign-headings' this checks only the
+sub-content of a MATCHED field heading, not the whole subtree.
+
+A MATCHED heading that itself owns an `ANKI_NOTE_ID' is foreign too, the
+same as `emacs-anki--org-import-foreign-headings' already treats it:
+a nested note's own heading can happen to read the same as a field name
+(reviewer S8), and the merge must never silently absorb it just because
+the title matches.
+
+A field's own nested-heading scan reads its body via
+`buffer-substring-no-properties' and scans that STRING with
+`string-match' rather than searching the live buffer with
+`re-search-forward' (MAJOR round-6 fuzz finding): a second live-buffer
+regex search inside `org-map-entries''s own callback, while that outer
+scan is still walking the buffer, risked the same match-data-clobbering
+class of bug MAJOR-7 already found there. That alone did not fully
+resolve the hang, though: `org-map-entries' itself still hung advancing
+between two headings of a plain, unremarkable two-field subtree, and
+`(save-match-data ...)' around the whole callback did not help either.
+Bisected to Org's element cache (on by default since Org 9.6): by the
+time this runs, the subtree has been through many cycles of
+`with-temp-buffer'-local, programmatic surgery this round's own fuzz
+harness performs -- direct `org-entry-put' calls, raw `insert', and
+repeated `org-cut-subtree'/`org-paste-subtree' pairs relocating other
+notes elsewhere in the same buffer -- none of which is guaranteed to
+keep that cache consistent the way normal interactive editing does,
+and `org-map-entries' relies on it. Binding `org-element-use-cache' to
+nil for the call reliably avoided the hang, but changed
+`org-map-entries''s own traversal enough to break existing coverage for
+a note nested below the top level (the
+`emacs-anki-org-import-a-nested-note-keeps-its-fields-under-it' test
+and seven siblings, `** Five' / `*** Front'): with the cache off,
+`org-map-entries' with `tree' scope stopped visiting a field heading
+one level deeper than the default. `(org-element-cache-reset)' right
+before the call -- forcing a fresh, consistent rebuild instead of
+disabling the cache -- fixed the hang and kept every existing test
+passing."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (let ((case-fold-search nil)
+                (base-level (org-outline-level))
+                nested)
+            (org-element-cache-reset)
+            (org-map-entries
+             (lambda ()
+               (when (and (= (org-outline-level) (1+ base-level))
+                          (assoc (string-trim (org-get-heading t t t t)) fields))
+                 (if (org-entry-get (point) "ANKI_NOTE_ID")
+                     (push (string-trim-right
+                            (buffer-substring-no-properties
+                             (line-beginning-position) (line-end-position)))
+                           nested)
+                   (let* ((field-end (save-excursion (org-end-of-subtree t t) (point)))
+                          (body-start (save-excursion (org-end-of-meta-data t) (point)))
+                          (body-text (buffer-substring-no-properties body-start field-end))
+                          (scan-start 0))
+                     (while (string-match "^\\*+ .*$" body-text scan-start)
+                       (push (string-trim-right (match-string 0 body-text)) nested)
+                       (setq scan-start (match-end 0)))))))
+             nil 'tree)
+            (nreverse nested)))))))
+
+(defun emacs-anki--org-import-body-region-nested-headings (marker)
+  "Return the headings anywhere in the note at MARKER's own body -- after
+its `:PROPERTIES:' drawer and planning line, to the end of its subtree.
+
+Used for every style except `field-headings' (which has its own,
+narrower `emacs-anki--org-import-field-heading-nested-headings'): none
+of those styles' bodies are supposed to hold a heading of their own, so
+any that exist would be silently deleted by
+`emacs-anki--org-import-replace-body-at-marker' overwriting the whole
+body region (C3, round 6)."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-end-of-meta-data t)
+          (let ((start (point))
+                (end (save-excursion (org-end-of-subtree t t) (point)))
+                nested)
+            (goto-char start)
+            (while (re-search-forward "^\\*+ " end t)
+              (push (string-trim-right
+                     (buffer-substring-no-properties
+                      (line-beginning-position) (line-end-position)))
+                    nested))
+            (nreverse nested)))))))
+
+(defun emacs-anki--org-import-merge-field-headings-at-marker (marker fields heading-prefix)
+  "Update FIELDS (field name -> raw, not-yet-escaped value, as
+`emacs-anki--org-import-note-plan' returns it) onto the existing
+`field-headings' subtree at MARKER: a child heading whose title exactly
+matches a field's name has only its own body replaced -- the heading
+line, its own properties, and (once
+`emacs-anki--org-import-field-heading-nested-headings' has confirmed
+none exist) any content nested under it are never touched.  A field
+with no matching child heading gets a fresh one appended at the end of
+the subtree instead, the same rendering `emacs-anki--org-import-render-note'
+would use for a brand new note (MINOR S2: this resurrects a field
+heading the user deleted, matching this code's behavior before this
+fix; documented, not solved, in
+docs/specs/2026-09-15-org-anki-sync-state-design.md).  Each value is
+escaped with `emacs-anki--org-import-escape-leading-stars' right before
+it is written, the same as `emacs-anki--org-import-render-note-body'
+does for a brand new note -- a field body that itself starts with `*'
+must not be read as a heading on the very next buffer walk (M2).
+
+Everything else already in the subtree -- its heading line (title,
+TODO state, priority, headline tags), planning line, every property
+this update does not itself manage, and any org-authored content above
+the first field heading -- is left exactly as it was (C3, round 6):
+the whole point of merging field by field instead of replacing the
+whole subtree, per the design doc's decision table."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (let* ((case-fold-search nil)
+                 (base-level (org-outline-level))
+                 ;; A marker, not a plain integer: replacing an earlier
+                 ;; field's body in the loop below shifts every later
+                 ;; buffer position by the length delta, and a raw
+                 ;; integer captured before that would then point at the
+                 ;; wrong place once every matched field has been
+                 ;; visited, landing an appended field heading mid-way
+                 ;; through whatever text now sits at that stale offset.
+                 (subtree-end (save-excursion (org-end-of-subtree t t) (point-marker)))
+                 (remaining fields))
+            (save-excursion
+              (org-map-entries
+               (lambda ()
+                 (when (and remaining (= (org-outline-level) (1+ base-level)))
+                   (let* ((title (string-trim (org-get-heading t t t t)))
+                          (hit (assoc title remaining)))
+                     (when hit
+                       (setq remaining (delq hit remaining))
+                       (org-end-of-meta-data t)
+                       (let ((start (point))
+                             (end (save-excursion (org-end-of-subtree t t) (point))))
+                         (delete-region start end)
+                         (goto-char start)
+                         (insert (emacs-anki--org-import-escape-leading-stars (cdr hit)) "\n"))))))
+               nil 'tree))
+            (when remaining
+              (goto-char subtree-end)
+              (unless (bolp) (insert "\n"))
+              (dolist (pair remaining)
+                (insert (format "%s* %s\n%s\n" heading-prefix (car pair)
+                                (emacs-anki--org-import-escape-leading-stars (cdr pair))))))))))))
+
+(defun emacs-anki--org-import-replace-body-at-marker (marker body)
+  "Replace the note at MARKER's own body -- after its `:PROPERTIES:'
+drawer and planning line, to the end of its subtree -- with BODY,
+leaving the heading line, planning line, and drawer untouched (C3,
+round 6).  Used for every style except `field-headings', which has its
+own `emacs-anki--org-import-merge-field-headings-at-marker'; the caller
+has already confirmed via
+`emacs-anki--org-import-body-region-nested-headings' that this region
+holds no heading of its own to lose."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (org-back-to-heading t)
+          (org-end-of-meta-data t)
+          (let* ((start (point))
+                 (end (save-excursion (org-end-of-subtree t t) (point))))
+            (delete-region start end)
+            (goto-char start)
+            (insert (or body "") "\n")))))))
+
 (defun emacs-anki--org-outline-level-at-marker (marker)
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
@@ -6223,6 +6568,28 @@ that plain text comparison alone would wrongly treat as safe to delete."
           (if (ignore-errors (org-back-to-heading t) t)
               (org-outline-level)
             1))))))
+
+(defun emacs-anki--org-import-existing-marker-style (marker)
+  "Return the `ANKI_STYLE' the heading at MARKER currently holds on disk,
+or nil when MARKER is invalid.
+
+Used to decide, on an update, whether the freshly planned style
+(`emacs-anki--org-import-note-plan''s possibly MAJOR-D-downgraded
+`:style') still matches the shape the existing subtree is already in: a
+field-by-field merge (C3, round 6) only makes sense when it does --
+otherwise the existing subtree's body is not even organized the way the
+merge expects (a `heading-body' note has no child field headings to
+match against at all), and the update falls back to a full subtree
+replace, the same as before this fix, exactly as it already does the
+first time MAJOR-D itself downgrades a note."
+  (when (and (markerp marker) (marker-buffer marker))
+    (with-current-buffer (marker-buffer marker)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char marker)
+          (when (ignore-errors (org-back-to-heading t) t)
+            (emacs-anki--org-style-from-entry)))))))
 
 (defun emacs-anki--org-import-cancel-timer ()
   (when (timerp emacs-anki--org-import-timer)
@@ -6356,8 +6723,20 @@ a trailing count.  Returns nil for an empty REASONS."
                                   (progn (remhash note-id existing-index) nil)))
                             candidate)))
                        (heading-level (or (emacs-anki--org-outline-level-at-marker existing-marker) 1))
-                       (text (unless palace
-                               (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))))
+                       (plan (unless palace
+                               (emacs-anki--org-import-note-plan card style target-dir heading-level)))
+                       ;; A field-by-field merge (C3) only makes sense when
+                       ;; the existing subtree is already organized the way
+                       ;; the plan renders it; a style transition (MAJOR-D
+                       ;; downgrading `heading-body' to `field-headings' the
+                       ;; first time it applies to this note, in particular)
+                       ;; falls back to a full subtree replace instead, same
+                       ;; as before this fix.
+                       (mergeable
+                        (and existing-marker plan
+                             (eq (plist-get plan :style) 'field-headings)
+                             (eq (emacs-anki--org-import-existing-marker-style existing-marker)
+                                 'field-headings))))
                   ;; Import has no palace layout.  Written in another style, a
                   ;; locus synced back would carry HTML in its index and name,
                   ;; and the palace could no longer be opened.
@@ -6384,8 +6763,13 @@ a trailing count.  Returns nil for an empty REASONS."
                       (setq skipped (1+ skipped)))
                    (t
                     (if existing-marker
-                        (let ((foreign (emacs-anki--org-import-foreign-headings
-                                        existing-marker text)))
+                        (let ((foreign
+                               (if mergeable
+                                   (emacs-anki--org-import-field-heading-nested-headings
+                                    existing-marker (plist-get plan :fields))
+                                 (emacs-anki--org-import-foreign-headings
+                                  existing-marker
+                                  (emacs-anki--org-import-render-note-from-plan plan)))))
                           (when foreign
                             (user-error "Note %s holds headings import would delete: %s"
                                         note-id (string-join foreign ", ")))
@@ -6393,7 +6777,22 @@ a trailing count.  Returns nil for an empty REASONS."
                                  existing-marker)
                             (user-error "Note %s has local org changes since it was last synced; import left it alone.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
                                         note-id))
-                          (emacs-anki--org-replace-subtree-at-marker existing-marker text)
+                          ;; C3: only the fields (or, off the merge path,
+                          ;; only the body) and the Anki-managed properties
+                          ;; are updated -- the heading's own title, TODO
+                          ;; state, tags, planning line, every other
+                          ;; property, and (on the merge path) any
+                          ;; org-authored text above the first field are
+                          ;; left exactly as the user wrote them.
+                          (emacs-anki--org-import-merge-tracked-properties-at-marker
+                           existing-marker (plist-get plan :deck) (plist-get plan :note-type)
+                           (plist-get plan :tags) (plist-get plan :style)
+                           (plist-get plan :overlap-settings) (plist-get plan :style-extra-properties))
+                          (if mergeable
+                              (emacs-anki--org-import-merge-field-headings-at-marker
+                               existing-marker (plist-get plan :fields) (plist-get plan :heading-prefix))
+                            (emacs-anki--org-import-replace-body-at-marker
+                             existing-marker (plist-get plan :body)))
                           (emacs-anki--org-set-fingerprint-at-marker existing-marker)
                           (emacs-anki--org-set-import-hash-at-marker existing-marker note-hash)
                           (setq updated (1+ updated)))
@@ -6442,7 +6841,7 @@ a trailing count.  Returns nil for an empty REASONS."
                                                  (push m found)))
                                              existing-index)
                                     found)))
-                            (insert text)
+                            (insert (emacs-anki--org-import-render-note-from-plan plan))
                             (dolist (m following) (set-marker m (point)))
                             (set-marker marker (point))
                             (save-excursion
@@ -6527,25 +6926,64 @@ Stamps `emacs-anki--org-fingerprint-property' with the subtree's current
 raw-text fingerprint, without contacting Anki, so a later import no longer
 refuses this note as locally edited for a reason that is no longer true --
 the user has just confirmed the current org text is what they want kept.
-Anki's own fields are untouched here; run `emacs-anki-org-sync-subtree' or
-a buffer sync afterward if they also need to catch up.
 
-Use this to resolve a standoff
-`emacs-anki--org-import-existing-heading-locally-edited-p' raised for a
-reason unrelated to the note's actual field content -- adding an `:ID:'
-property, running `org-indent-region', or any other edit to the heading's
-own text that Anki was never going to see (MAJOR-C). For the opposite
-case -- Anki's version should win instead -- use
-`emacs-anki-org-force-import-note-at-point'."
+When the note's FIELD content has itself diverged from the last agreed
+import-space baseline -- a real field edit, not just a heading or
+property edit -- also re-fetches the note's current Anki-side value
+(best-effort; an RPC failure here does not fail the command, since the
+fingerprint stamp above already resolves the refusal on its own) and
+stamps the hash it computes as `ANKI_IMPORT_HASH', and clears
+`ANKI_CONTENT_HASH' (CRITICAL-4, round 6): before this, only the
+fingerprint was re-stamped, so a later import -- no longer refused,
+since the fingerprint now matches -- still compared the note's STALE
+`ANKI_IMPORT_HASH' (from before the edit this command is accepting)
+against Anki's current fields, saw them as \"changed\", and pulled them
+in right over the local field edit the user just told it to keep
+(reviewer r6-scen2.el, scenario R2).  Re-fetching and stamping the real
+current value instead makes that comparison agree, so the next import
+correctly skips; clearing `ANKI_CONTENT_HASH' makes the next *sync*
+recognize the accepted local field text still needs pushing, instead of
+leaving Anki holding whatever sync last pushed before the edit.
+
+When the field content has NOT changed -- only the heading, TODO state,
+tags, planning line, or some other property were edited -- neither
+property is touched: leaving the existing `ANKI_IMPORT_HASH' baseline in
+place keeps any genuinely outstanding Anki-side field change detectable
+and pullable by a later import, and sync's own `M6' conflict check
+(`emacs-anki--org-sync-entry-anki-conflict-p') still refuses to push
+the (unrelated, unedited) local field text over it.  Re-fetching and
+stamping Anki's CURRENT value unconditionally, as an earlier version of
+this fix did, made a heading-only accept silently adopt whatever Anki
+happened to hold at that moment as the new baseline, then let sync push
+the org side's stale field text right over a field change Anki-side
+sync had not even had a chance to detect yet (reviewer r6-scen2.el,
+scenario R3)."
   (interactive)
   (emacs-anki--org-ensure-context)
   (save-excursion
     (org-back-to-heading t)
-    (let ((note-id (org-entry-get (point) "ANKI_NOTE_ID")))
+    (let* ((note-id (org-entry-get (point) "ANKI_NOTE_ID"))
+           (note-id-num (emacs-anki--org-entry-note-id note-id)))
       (unless note-id
         (user-error "Heading has no ANKI_NOTE_ID; nothing to accept a baseline for"))
       (org-entry-put (point) emacs-anki--org-fingerprint-property
                       (emacs-anki--org-subtree-fingerprint))
+      (let* ((stored-import-hash (emacs-anki--org-entry-import-hash (point)))
+             (current-field-hash (ignore-errors (emacs-anki--org-import-current-content-hash)))
+             ;; No baseline, or no comparable current hash (a style
+             ;; import does not render), can't confirm the field was
+             ;; untouched -- treat conservatively as if it was, and
+             ;; protect it the same way a confirmed field edit is.
+             (field-edited (or (null stored-import-hash)
+                                (null current-field-hash)
+                                (not (equal stored-import-hash current-field-hash)))))
+        (when field-edited
+          (org-entry-delete (point) emacs-anki--org-content-hash-property)
+          (let* ((style (emacs-anki--org-style-from-entry))
+                 (import-hash (and note-id-num
+                                    (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
+            (when import-hash
+              (org-entry-put (point) emacs-anki--org-import-hash-property import-hash)))))
       (message "Accepted current org text as the synced baseline for note %s" note-id))))
 
 (defun emacs-anki--org-import-card-id-for-note (note-id)
@@ -6559,6 +6997,10 @@ case -- Anki's version should win instead -- use
 (defun emacs-anki-org-force-import-note-at-point ()
   "Overwrite the org subtree at point with its current Anki field values,
 bypassing the local-edit refusal.
+
+Destructive: asks for confirmation (`yes-or-no-p') before contacting
+Anki or touching the buffer, since it discards whatever local text or
+edits the heading held (MINOR, round 6).
 
 Use this when `emacs-anki-org-accept-local-state' is the wrong call --
 the org text should not win, Anki's current fields should. Still refuses
@@ -6579,13 +7021,19 @@ buffer or query-based import commands instead."
         (user-error "Heading has no ANKI_NOTE_ID to import from Anki"))
       (unless (memq style '(field-headings heading-body))
         (user-error "Force-import only supports field-headings/heading-body styles; this heading's ANKI_STYLE is %s" style))
+      ;; Destructive: overwrites this heading's own text with Anki's
+      ;; current fields, discarding whatever local edits it held.
+      ;; Confirmed before any RPC call, so a decline never contacts
+      ;; Anki either (MINOR, round 6).
+      (unless (yes-or-no-p (format "Force-import note %s from Anki, overwriting the org subtree at point? " note-id))
+        (user-error "Force-import of note %s cancelled" note-id))
       (let* ((card-id (emacs-anki--org-import-card-id-for-note note-id))
              (_ (unless card-id (user-error "No Anki card found for note %s" note-id)))
              (card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20))
              (target-dir (emacs-anki--org-import-media-target-dir marker))
              (note-hash (emacs-anki--org-import-note-hash card style target-dir))
              (heading-level (emacs-anki--org-outline-level-at-marker marker))
-             (text (emacs-anki--org-import-render-note card style target-dir heading-level note-hash))
+             (text (emacs-anki--org-import-render-note card style target-dir heading-level))
              (foreign (emacs-anki--org-import-foreign-headings marker text)))
         (when foreign
           (user-error "Note %s holds headings import would delete: %s" note-id (string-join foreign ", ")))
@@ -8154,6 +8602,48 @@ would silently erase the very protection that mismatch exists for
            nil)))
      entries)))
 
+(defun emacs-anki--org-sync-entry-anki-conflict-p (entry)
+  "Return non-nil when ENTRY -- already selected for update, meaning its
+org text has changed since the last agreed push -- has ALSO changed on
+the Anki side since then: the \"both sides edited\" case the decision
+table lacked a row for (M6, round 6).
+
+Compares a fresh re-fetch of ENTRY's note (the same round trip
+`emacs-anki--org-sync-entry-import-hash' uses after a push) against its
+stored `ANKI_IMPORT_HASH' -- the baseline sync or import last agreed
+Anki held -- a mismatch means Anki's fields changed since.  With no
+baseline to compare against (no `ANKI_NOTE_ID', no stored
+`ANKI_IMPORT_HASH' yet, or the re-fetch itself failing) this returns
+nil: pushing is not knowingly overwriting a DETECTED edit, the same as
+it always did for a note this check cannot say anything about."
+  (let* ((marker (plist-get entry :marker))
+         (note-id (plist-get entry :note-id))
+         (stored (and marker (marker-buffer marker)
+                      (emacs-anki--org-entry-import-hash marker))))
+    (when (and stored note-id)
+      (let* ((style (emacs-anki--org-import-style-from-choice
+                      (alist-get 'style (plist-get entry :spec) nil nil #'equal)))
+             (fresh (emacs-anki--org-sync-fetch-import-hash note-id style)))
+        (and fresh (not (equal fresh stored)))))))
+
+(defun emacs-anki--org-sync-partition-conflicted-entries (entries)
+  "Split ENTRIES (already selected for update) by
+`emacs-anki--org-sync-entry-anki-conflict-p'.  Returns (PUSHABLE
+. CONFLICTED)."
+  (let (pushable conflicted)
+    (dolist (entry entries)
+      (if (emacs-anki--org-sync-entry-anki-conflict-p entry)
+          (push entry conflicted)
+        (push entry pushable)))
+    (cons (nreverse pushable) (nreverse conflicted))))
+
+(defun emacs-anki--org-sync-conflict-message (entry)
+  "Refusal message for a note `emacs-anki--org-sync-entry-anki-conflict-p'
+flagged, naming the same recovery commands import's own local-edit
+refusal already points at (M6, round 6: symmetric with that message)."
+  (format "Note %s has changed in Anki since it was last synced; sync left it alone to avoid overwriting that edit with the local one.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text and push it, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
+          (plist-get entry :note-id)))
+
 (defun emacs-anki--org-sync-update-entry-owns-marker-p (entry)
   "Return non-nil when ENTRY's marker still sits on the heading that owns
 ENTRY's own :note-id.
@@ -8183,6 +8673,53 @@ also match a heading nested under some other note."
                             (org-entry-get (point) "ANKI_NOTE_ID"))
                            note-id))))))))
 
+(defun emacs-anki--org-sync-fetch-import-hash (note-id style)
+  "Return the `ANKI_IMPORT_HASH' a fresh re-fetch of NOTE-ID computes, or
+nil when STYLE is not one `emacs-anki--org-import-note-hash' supports, or
+the fetch itself fails.
+
+Re-fetches NOTE-ID with `browser_search'/`browser_card' -- the same RPCs
+`emacs-anki-org-force-import-note-at-point' already uses -- and hashes the
+result with `emacs-anki--org-import-note-hash', the exact function import
+itself calls on a freshly fetched card.  `browser_card' always answers
+with EVERY field the note's type defines, in that type's own field order
+(`scripts/emacs_anki_bridge.py' builds it from `note.keys()'); predicting
+this value instead from the org-authored spec's own `fields' alist
+(`emacs-anki--org-spec-import-hash') assumes that alist already matches
+what Anki will echo back in name, order, and count, which does not hold
+whenever the note type has a field the org heading did not mention,
+orders its fields differently than the heading wrote them, or
+`ANKI_NOTE_TYPE' was omitted and the note was created under a different
+note type than the spec assumed.  Any of those made import's later skip
+check miss -- the stored `ANKI_IMPORT_HASH' never equalled a real fetch's
+`note-hash' -- and import rewrote the note from Anki's own HTML-exported
+echo, discarding org-only markup (tables, source blocks, comments) the
+user's text held (CRITICAL-1)."
+  (when (and (numberp note-id) (> note-id 0)
+             (memq style '(field-headings heading-body)))
+    (condition-case nil
+        (let ((card-id (emacs-anki--org-import-card-id-for-note note-id)))
+          (when card-id
+            (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20)))
+              (emacs-anki--org-import-note-hash card style nil))))
+      (error nil))))
+
+(defun emacs-anki--org-sync-entry-import-hash (entry note-id)
+  "Return the `ANKI_IMPORT_HASH' sync should stamp for ENTRY after pushing
+NOTE-ID.
+
+Prefers `emacs-anki--org-sync-fetch-import-hash''s real re-fetch over
+ENTRY's own `:import-hash-computed' (the `emacs-anki--org-spec-import-hash'
+prediction collected before the push ran); falls back to that prediction
+only when the re-fetch itself fails (offline backend, the note not yet
+searchable) rather than leaving `ANKI_IMPORT_HASH' unset, since an
+imperfect signal is still better than none for the note's very next
+import."
+  (let ((style (emacs-anki--org-import-style-from-choice
+                (alist-get 'style (plist-get entry :spec) nil nil #'equal))))
+    (or (emacs-anki--org-sync-fetch-import-hash note-id style)
+        (plist-get entry :import-hash-computed))))
+
 (defun emacs-anki--org-sync-apply-update-results (entries results)
   (let ((fallback-index 0))
     (dolist (item results)
@@ -8193,7 +8730,6 @@ also match a heading nested under some other note."
                               (setq fallback-index (1+ fallback-index)))))
              (entry (nth entry-index entries))
              (content-hash (and entry (plist-get entry :content-hash-computed)))
-             (import-hash (and entry (plist-get entry :import-hash-computed)))
              (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
         (when (and entry content-hash
                    ;; Refuses to write anything when the marker no longer
@@ -8203,8 +8739,13 @@ also match a heading nested under some other note."
                    ;; now sits on would corrupt that unrelated note.
                    (emacs-anki--org-sync-update-entry-owns-marker-p entry))
           (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker) content-hash)
-          (when import-hash
-            (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash))
+          ;; A real re-fetch, not a prediction from the pushed spec's own
+          ;; field set (CRITICAL-1) -- see
+          ;; `emacs-anki--org-sync-entry-import-hash'.
+          (let ((import-hash (emacs-anki--org-sync-entry-import-hash
+                               entry (plist-get entry :note-id))))
+            (when import-hash
+              (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
           ;; The fingerprint stamped is the one collected *before* the
           ;; push ran, not one recomputed from the buffer now: on a
           ;; chunked sync, the user can edit a later chunk's note while an
@@ -8227,7 +8768,6 @@ also match a heading nested under some other note."
              (payload (or (alist-get 'result item nil nil #'equal) item))
              (note-id (alist-get 'noteId payload nil nil #'equal))
              (content-hash (and entry (plist-get entry :content-hash-computed)))
-             (import-hash (and entry (plist-get entry :import-hash-computed)))
              (fingerprint (and entry (plist-get entry :org-fingerprint-computed))))
         (when entry
           (if (emacs-anki--org-sync-entry-still-there-p entry)
@@ -8236,8 +8776,12 @@ also match a heading nested under some other note."
                 (when content-hash
                   (emacs-anki--org-set-content-hash-at-marker (plist-get entry :marker)
                                                               content-hash))
-                (when import-hash
-                  (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash))
+                ;; A real re-fetch, not a prediction from the pushed
+                ;; spec's own field set (CRITICAL-1) -- see
+                ;; `emacs-anki--org-sync-entry-import-hash'.
+                (let ((import-hash (emacs-anki--org-sync-entry-import-hash entry note-id)))
+                  (when import-hash
+                    (emacs-anki--org-set-import-hash-at-marker (plist-get entry :marker) import-hash)))
                 ;; Stamped after the note id and content hash are in
                 ;; place, for the same reason as the update path above.
                 ;; `emacs-anki--org-sync-entry-still-there-p' already
@@ -8294,12 +8838,20 @@ written, so every later sync created it again as a duplicate
   (let* ((partitioned (emacs-anki--org-sync-partition-entries entries))
          (create-entries (nth 0 partitioned))
          (update-candidates (nth 1 partitioned))
-         (update-entries (emacs-anki--org-sync-select-update-entries update-candidates))
+         (selected-entries (emacs-anki--org-sync-select-update-entries update-candidates))
+         ;; M6: an entry selected for update because org changed, but
+         ;; whose Anki side ALSO changed since the baseline sync last
+         ;; agreed on, is refused rather than silently pushed -- the
+         ;; decision table's missing "both sides edited" row, symmetric
+         ;; with import's own refusal for the reverse case.
+         (conflict-split (emacs-anki--org-sync-partition-conflicted-entries selected-entries))
+         (update-entries (car conflict-split))
+         (conflicted-entries (cdr conflict-split))
          (created 0)
          (updated 0)
-         (skipped (max 0 (- (length update-candidates) (length update-entries))))
-         (failed 0)
-         (errors nil))
+         (skipped (max 0 (- (length update-candidates) (length selected-entries))))
+         (failed (length conflicted-entries))
+         (errors (mapcar #'emacs-anki--org-sync-conflict-message conflicted-entries)))
     (when update-entries
       (let* ((response (emacs-anki--rpc "notes_update_batch"
                                         `((notes . ,(emacs-anki--org-sync-build-update-specs update-entries))
