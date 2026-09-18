@@ -160,7 +160,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   minors fixed: a misplaced palace note type stops the buffer by name, an
   empty child ANKI_STYLE stays a locus, README names the note-type clash.
   29 tests, gate 878/0/0.
-- 🏗 **ORG-IMPORT-UPSERT-1** Review of `112c7e0` (REQUEST CHANGES): the
+- ✅ **ORG-IMPORT-UPSERT-1** Review of `112c7e0` (REQUEST CHANGES): the
   adjacent-note case is fixed, but inserting a new note at the start of an
   existing heading still drags that note's marker onto the new one, and
   replacing a parent whose subtree holds another indexed note now sends that
@@ -845,7 +845,31 @@ back to the parent so "built but unreachable" could be checked in one place.
   `lisp/emacs-anki.el` and `lisp/emacs-anki-elisp.el` byte-compile
   clean with `byte-compile-error-on-warn` bound to `t`. `git rebase
   main` (main at `fd15ab0`) completed with no conflicts before this
-  round's work began. Not merged — awaiting review.
+  round's work began. Merged `8a892db`.
+  Round thirteen: independent review (job `c5b2d58f-a9e0-4ae4-b3d6-
+  8c37d12c1abe`) of the round-12 diff found zero CRITICAL and zero
+  MAJOR issues — **APPROVED**, closing this task after rounds 6-13.
+  Confirmed both round-12 fixes are load-bearing by mutation (reverting
+  the docstring's opening paragraph fails the new `should-not`
+  assertion; the same mutant passes against the pre-round-12 test
+  file, reproducing the exact gap round 12 found). Full suite 1332/0
+  unexpected/11 skipped, byte-compile clean, merge commit introduces
+  no extra diff. Two non-blocking MINOR notes left for whoever next
+  touches this code: the new exact-substring `should-not` could
+  false-positive on a future correctly-scoped rewording, and the
+  `CRITICAL-R10-1 (round 10)` label regex is fragile to docstring
+  rewrapping — both fail loudly with a clear diagnostic if that
+  happens, so not acted on. See **ELISP-SEARCH-WILDCARD-1** below for
+  the one item carried forward.
+- 🏗 **ELISP-SEARCH-WILDCARD-1** Carried forward from ORG-IMPORT-UPSERT-1
+  round 12 (MAJOR-R12-2, not blocking that task's closure): the pure
+  Emacs search compiler (`emacs-anki-elisp--compile-query` and its
+  helpers) silently returns zero results instead of compiling or
+  refusing by name for a `*` wildcard (real Anki: substring match) or a
+  parenthesized group (real Anki: explicit precedence) — confirmed
+  against the bundled Anki's own parser as ground truth. Reachable from
+  org import's free-text search prompt, the interactive browser search,
+  and AnkiConnect's `findNotes`/`findCards` passthrough. Not started.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
