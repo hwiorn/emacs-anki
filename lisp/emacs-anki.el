@@ -5587,6 +5587,24 @@ way; see that constant's docstring for the full reasoning."
         (and (string-prefix-p emacs-anki--org-import-hash-version value)
              (substring value (length emacs-anki--org-import-hash-version)))))))
 
+(defun emacs-anki--org-entry-import-hash-present-untagged-p (&optional point)
+  "Return non-nil when `ANKI_IMPORT_HASH' is present at POINT but does
+not carry `emacs-anki--org-import-hash-version' -- a legacy pre-v2
+baseline `emacs-anki--org-entry-import-hash' treats as absent.
+
+MAJOR-R8-3 (round 8): distinguishing this from a genuinely absent
+property matters to `emacs-anki--org-sync-entry-anki-conflict-p' (M6):
+\"no baseline was ever recorded\" has nothing to detect a conflict
+against and is safe to skip; \"a baseline WAS recorded but this code
+cannot read it\" is unknown, and must not silently skip the check
+either -- an untagged baseline is not comparable to a fresh hash (the
+whole reason it is versioned), but that makes it unverifiable, not
+trustworthy."
+  (let ((raw (org-entry-get (or point (point)) emacs-anki--org-import-hash-property t)))
+    (let ((value (string-trim (or raw ""))))
+      (and (not (string-empty-p value))
+           (not (string-prefix-p emacs-anki--org-import-hash-version value))))))
+
 (defun emacs-anki--org-set-import-hash-at-marker (marker import-hash)
   "Stamp IMPORT-HASH (a raw hash, as `emacs-anki--org-import-note-hash' or
 `emacs-anki--org-spec-import-hash' returns it) at MARKER, tagged with
@@ -8905,16 +8923,36 @@ returns t instead (fail SAFE, the same as a DETECTED conflict) so the
 user resolves it through the same recovery commands
 `emacs-anki--org-sync-conflict-message' already points at, rather than
 silently overwriting an Anki-side change this code was simply unable
-to see."
+to see.
+
+MAJOR-R8-3 (round 8): a note whose stored `ANKI_IMPORT_HASH' is
+PRESENT but untagged (a pre-v2 legacy baseline,
+`emacs-anki--org-entry-import-hash-present-untagged-p') is a third
+case this same reasoning applies to. `emacs-anki--org-entry-import-hash'
+reads it as `stored' = nil, and `(and stored note-id)' used to make
+that indistinguishable from \"no baseline was ever recorded\" -- so a
+note migrating through the v2 hash-version upgrade window, edited on
+BOTH sides, skipped M6 entirely and lost its Anki-side edit silently.
+An untagged baseline cannot be compared to a fresh hash either (that
+mismatch is exactly what versioning exists to avoid), so, like the
+PREFETCHED-miss case above, the only safe answer is unknown -> treat
+as a conflict; it costs the note one manual
+`emacs-anki-org-accept-local-state'/`emacs-anki-org-force-import-note-
+at-point' resolution during the migration window, not a silent loss."
   (let* ((marker (plist-get entry :marker))
          (note-id (plist-get entry :note-id))
          (stored (and marker (marker-buffer marker)
                       (emacs-anki--org-entry-import-hash marker))))
-    (when (and stored note-id)
+    (cond
+     ((and stored note-id)
       (let ((fresh (gethash note-id prefetched)))
         (if fresh
             (not (equal fresh stored))
-          t)))))
+          t)))
+     ((and note-id marker (marker-buffer marker)
+           (emacs-anki--org-entry-import-hash-present-untagged-p marker))
+      t)
+     (t nil))))
 
 (defun emacs-anki--org-sync-entries-import-requests (entries)
   "Return ENTRIES as a list of (NOTE-ID . STYLE), the shape

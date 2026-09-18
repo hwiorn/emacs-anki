@@ -7809,6 +7809,33 @@ edit; it must fail SAFE (treat it as a conflict) instead."
       (should (emacs-anki--org-sync-entry-anki-conflict-p
                entry (make-hash-table :test 'eql))))))
 
+(ert-deftest emacs-anki-org-sync-refuses-a-both-sides-edit-even-with-an-untagged-legacy-import-hash-baseline ()
+  "MAJOR-R8-3 (round 8): `emacs-anki--org-entry-import-hash' treats an
+untagged (pre-v2, CRITICAL-R7-1) stored `ANKI_IMPORT_HASH' as absent,
+the same as a note that never had the property at all.  M6's sync-side
+check (`emacs-anki--org-sync-entry-anki-conflict-p') short-circuited on
+`(when (and stored note-id) ...)': with `stored' nil for an untagged
+baseline, it never even looked -- so a note migrating through the v2
+hash-version upgrade window, edited on BOTH sides, lost its Anki-side
+edit silently on the very first sync after the upgrade instead of
+refusing, the way the tagged (post-migration) case already does."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 100 "Basic" '(("Front" . "Q") ("Back" . "A")))
+   (emacs-anki-test--r6-import '(100))
+   (goto-char (point-min))
+   (org-entry-put (point) "ANKI_IMPORT_HASH"
+                   (replace-regexp-in-string
+                    "\\`v2:" "LEGACY"
+                    (org-entry-get (point) "ANKI_IMPORT_HASH")))
+   (goto-char (point-min)) (re-search-forward "^\\*+ Back$")
+   (forward-line 1) (end-of-line) (insert " ORGTOK")
+   (emacs-anki-test--r6-put 100 "Basic" '(("Front" . "Q") ("Back" . "A PHONETOK")))
+   (let ((result (emacs-anki-test--r6-sync)))
+     (should (= 0 (plist-get result :updated)))
+     (should (= 1 (plist-get result :failed))))
+   (should (equal (emacs-anki-test--r6-card-for-back 100) "A PHONETOK"))
+   (should (string-search "ORGTOK" (buffer-string)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
