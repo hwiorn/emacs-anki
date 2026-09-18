@@ -7553,6 +7553,54 @@ element cache first."
              (2 (end-of-line) (insert (format " EDIT%d" round)))))))
      (should t))))
 
+(ert-deftest emacs-anki-org-import-legacy-untagged-import-hash-migrates-in-one-drift-with-no-data-loss ()
+  "CRITICAL-R7-1's transitional handling: a note whose `ANKI_IMPORT_HASH'
+was stamped by the pre-round-7 (property-poisoned) algorithm has no
+`\"v2:\"' version tag on disk. `emacs-anki--org-entry-import-hash' treats
+an untagged stored value as absent, the same as a note that never had
+the property at all -- this pins that the resulting one-time \"no
+baseline yet\" drift is genuinely harmless (an idle note re-merges its
+own unchanged content and acquires a fresh tagged baseline, then stays
+stable) and, separately, that it never masks a REAL, still-unpushed
+local edit that happens to coincide with the upgrade."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 101 "Basic" '(("Front" . "Q") ("Back" . "A")))
+   (emacs-anki-test--r6-import '(101))
+   (goto-char (point-min))
+   (org-entry-put (point) "ANKI_IMPORT_HASH" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+   (should-not (emacs-anki--org-entry-import-hash (point)))
+   ;; Cycle 1: idle note, nothing changed on either side -- a harmless
+   ;; one-time drift (re-merge from Anki's own, unchanged content),
+   ;; never a refusal, and the fresh baseline is tagged.
+   (let ((cycle1 (emacs-anki-test--r6-import '(101))))
+     (should (= 0 (plist-get cycle1 :failed))))
+   (goto-char (point-min))
+   (should (string-prefix-p "v2:" (org-entry-get (point) "ANKI_IMPORT_HASH")))
+   (should (string-search "A" (buffer-string)))
+   ;; Cycle 2: now stable -- skip, no further drift.
+   (let ((cycle2 (emacs-anki-test--r6-import '(101))))
+     (should (= 1 (plist-get cycle2 :skipped)))
+     (should (= 0 (plist-get cycle2 :updated))))))
+
+(ert-deftest emacs-anki-org-import-legacy-untagged-import-hash-does-not-mask-a-real-local-edit ()
+  "CRITICAL-R7-1's transitional handling, the data-loss-safety half: a
+legacy untagged `ANKI_IMPORT_HASH' must not make import treat a
+GENUINE, still-unpushed local edit as safe to overwrite -- the
+\"treated as absent\" fallback still goes through the existing
+fingerprint-based local-edit refusal, exactly as a note with no
+`ANKI_IMPORT_HASH' at all always has."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 101 "Basic" '(("Front" . "Q") ("Back" . "A")))
+   (emacs-anki-test--r6-import '(101))
+   (goto-char (point-min))
+   (org-entry-put (point) "ANKI_IMPORT_HASH" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+   (re-search-forward "^A$")
+   (replace-match "A EDITED-LOCALLY")
+   (goto-char (point-min))
+   (let ((result (emacs-anki-test--r6-import '(101))))
+     (should (= 1 (plist-get result :failed))))
+   (should (string-search "EDITED-LOCALLY" (buffer-string)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
