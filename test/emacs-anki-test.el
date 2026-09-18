@@ -4185,15 +4185,27 @@ pushes (a title, tag, or :ID: change)."
       (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT") "stale-value")))))
 
 (ert-deftest emacs-anki-org-sync-accept-local-state-restamps-the-fingerprint-without-contacting-anki ()
+  "A HEADING-only edit -- `ANKI_ORG_FINGERPRINT' gone stale while the
+FIELD content, and its recorded `ANKI_IMPORT_HASH' baseline, stay
+exactly what they already were -- must restamp the fingerprint without
+needing Anki at all: `field-edited' is false, so
+`emacs-anki-org-accept-local-state' never attempts a re-fetch
+\(CRITICAL-R10-1, round 10: only a re-fetch that IS attempted and then
+fails is refused now; one that correctly never needed to happen must
+still succeed silently, exactly as before)."
   (with-temp-buffer
-    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_ORG_FINGERPRINT: stale\n:END:\n** Front\nQ\n** Back\nA\n")
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_ID: 1\n:ANKI_STYLE: field-headings\n:ANKI_ORG_FINGERPRINT: stale\n:END:\n** Front\nQ\n** Back\nA\n")
     (org-mode)
     (goto-char (point-min))
-    (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (&rest _) (error "must not contact Anki"))))
-      (emacs-anki-org-accept-local-state))
-    (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
-                    (emacs-anki--org-subtree-fingerprint)))))
+    (let ((baseline (emacs-anki--org-import-hash-tag
+                     (emacs-anki--org-import-current-content-hash))))
+      (org-entry-put (point) "ANKI_IMPORT_HASH" baseline)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (&rest _) (error "must not contact Anki"))))
+        (emacs-anki-org-accept-local-state))
+      (should (equal (org-entry-get (point) "ANKI_ORG_FINGERPRINT")
+                      (emacs-anki--org-subtree-fingerprint)))
+      (should (equal (org-entry-get (point) "ANKI_IMPORT_HASH") baseline)))))
 
 (ert-deftest emacs-anki-org-sync-accept-local-state-refuses-a-heading-without-a-note-id ()
   (with-temp-buffer
@@ -7021,8 +7033,21 @@ the same unconfirmed state this command exists to resolve."
                       (emacs-anki--org-spec-content-hash
                        (emacs-anki--org-subtree-note-spec)))
       (should-not (org-entry-get (point) "ANKI_IMPORT_HASH"))
+      ;; CRITICAL-R10-1 (round 10): the re-fetch this scenario's
+      ;; `field-edited' conservatively-true branch requires must now
+      ;; actually resolve -- a stub answering an empty `rows' for every
+      ;; query used to read as "nothing needed re-fetching" and let the
+      ;; command silently proceed; it is now a genuine, refused
+      ;; failure, so this stub resolves note 7 with the same fields the
+      ;; buffer already holds, the way a real backend would.
       (cl-letf (((symbol-function 'emacs-anki--rpc)
-                 (lambda (api &rest _) (pcase api ("browser_search" '((rows . nil))))))
+                 (lambda (api &rest _)
+                   (pcase api
+                     ("browser_search" '((rows . (((cardId . 7) (noteId . 7)
+                                                    (deck . "Default"))))))
+                     ("browser_card" '((noteId . 7) (cardId . 7) (deck . "Default")
+                                       (noteType . "Basic") (tags . nil)
+                                       (fields . (("Front" . "Q") ("Back" . "A1"))))))))
                 ((symbol-function 'emacs-anki--org-ensure-context) #'ignore))
         (emacs-anki-org-accept-local-state))
       (should-not (org-entry-get (point) "ANKI_CONTENT_HASH")))))

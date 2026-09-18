@@ -7148,7 +7148,22 @@ this fix did, made a heading-only accept silently adopt whatever Anki
 happened to hold at that moment as the new baseline, then let sync push
 the org side's stale field text right over a field change Anki-side
 sync had not even had a chance to detect yet (reviewer r6-scen2.el,
-scenario R3)."
+scenario R3).
+
+CRITICAL-R10-1 (round 10): a re-fetch this command DOES attempt --
+`field-edited' true, a numeric note id, a style the hash re-fetch
+supports -- that still comes back nil is now refused by name instead
+of silently proceeding to the \"Accepted...\" message over an
+`ANKI_IMPORT_HASH' baseline that never moved.  Before this, the
+best-effort framing above meant a backend that could never confirm
+Anki's side (the pure Emacs backend before `emacs-anki--org-sync-fetch-
+import-hash' gained its own fallback, or a note genuinely deleted on
+either backend) reported success on every call while leaving the exact
+protection this command exists to provide unset, so a later sync
+refused with the same conflict forever with no escape that actually
+worked (reviewer probe-d.el, scenario D1).  Nothing is written -- not
+even the fingerprint -- until a needed re-fetch is known to have
+succeeded, so a refusal here leaves the heading exactly as it was."
   (interactive)
   (emacs-anki--org-ensure-context)
   (save-excursion
@@ -7157,8 +7172,6 @@ scenario R3)."
            (note-id-num (emacs-anki--org-entry-note-id note-id)))
       (unless note-id
         (user-error "Heading has no ANKI_NOTE_ID; nothing to accept a baseline for"))
-      (org-entry-put (point) emacs-anki--org-fingerprint-property
-                      (emacs-anki--org-subtree-fingerprint))
       (let* ((stored-import-hash (emacs-anki--org-entry-import-hash (point)))
              (current-field-hash (ignore-errors (emacs-anki--org-import-current-content-hash)))
              ;; No baseline, or no comparable current hash (a style
@@ -7167,15 +7180,23 @@ scenario R3)."
              ;; protect it the same way a confirmed field edit is.
              (field-edited (or (null stored-import-hash)
                                 (null current-field-hash)
-                                (not (equal stored-import-hash current-field-hash)))))
+                                (not (equal stored-import-hash
+                                            current-field-hash))))
+             (style (and field-edited (emacs-anki--org-style-from-entry)))
+             (refetchable (and field-edited note-id-num
+                               (memq style '(field-headings heading-body))))
+             (import-hash
+              (and refetchable
+                   (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
+        (when (and refetchable (not import-hash))
+          (user-error "Note %s's current Anki-side value could not be confirmed (the re-fetch failed, or the note no longer resolves in Anki -- it may have been deleted); its `ANKI_IMPORT_HASH' baseline was NOT updated, so the local text was NOT accepted.  Try again once Anki is reachable" note-id))
+        (org-entry-put (point) emacs-anki--org-fingerprint-property
+                        (emacs-anki--org-subtree-fingerprint))
         (when field-edited
           (org-entry-delete (point) emacs-anki--org-content-hash-property)
-          (let* ((style (emacs-anki--org-style-from-entry))
-                 (import-hash (and note-id-num
-                                    (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
-            (when import-hash
-              (org-entry-put (point) emacs-anki--org-import-hash-property
-                              (emacs-anki--org-import-hash-tag import-hash))))))
+          (when import-hash
+            (org-entry-put (point) emacs-anki--org-import-hash-property
+                            (emacs-anki--org-import-hash-tag import-hash)))))
       (message "Accepted current org text as the synced baseline for note %s" note-id))))
 
 (defun emacs-anki--org-import-card-id-for-note (note-id)
@@ -9116,15 +9137,36 @@ note type than the spec assumed.  Any of those made import's later skip
 check miss -- the stored `ANKI_IMPORT_HASH' never equalled a real fetch's
 `note-hash' -- and import rewrote the note from Anki's own HTML-exported
 echo, discarding org-only markup (tables, source blocks, comments) the
-user's text held (CRITICAL-1)."
+user's text held (CRITICAL-1).
+
+CRITICAL-R10-1 (round 10): a backend that does not serve `browser_card'
+at all -- the pure Emacs backend, `scripts/emacs_anki_bridge.py' having
+no equivalent yet -- used to always answer nil here (a bare
+`condition-case' swallowing the resulting `emacs-anki-unsupported'
+signal), which every caller until now treated the same as \"nothing
+needed re-fetching\".  When that backend DOES serve `notes_info'
+instead, the same `browser_search'+`notes_info' round trip
+`emacs-anki--org-sync-batch-fetch-import-hashes' already uses to
+answer this exact question for a whole sync batch answers it here too
+-- reused rather than duplicated -- so a single-note re-fetch has the
+same escape hatch a batch one already had (reviewer probe-d.el,
+scenario D1).  `emacs-anki-org-accept-local-state', this function's
+only caller, is responsible for telling a genuine fetch failure (this
+still returning nil) apart from never having needed to fetch at all."
   (when (and (numberp note-id) (> note-id 0)
              (memq style '(field-headings heading-body)))
-    (condition-case nil
-        (let ((card-id (emacs-anki--org-import-card-id-for-note note-id)))
-          (when card-id
-            (let ((card (emacs-anki--rpc "browser_card" `((cardId . ,card-id)) 20)))
-              (emacs-anki--org-import-note-hash card style nil))))
-      (error nil))))
+    (if (emacs-anki-backend-supports-p "browser_card")
+        (condition-case nil
+            (let ((card-id (emacs-anki--org-import-card-id-for-note note-id)))
+              (when card-id
+                (let ((card (emacs-anki--rpc "browser_card"
+                                             `((cardId . ,card-id)) 20)))
+                  (emacs-anki--org-import-note-hash card style nil))))
+          (error nil))
+      (and (emacs-anki-backend-supports-p "notes_info")
+           (gethash note-id
+                    (emacs-anki--org-sync-batch-fetch-import-hashes
+                     (list (cons note-id style))))))))
 
 (defun emacs-anki--org-sync-entry-import-hash (entry note-id prefetched)
   "Return the `ANKI_IMPORT_HASH' sync should stamp for ENTRY after pushing
