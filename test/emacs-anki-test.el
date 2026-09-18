@@ -8055,7 +8055,7 @@ stop at the shorter list, dropping every id past that point from the
 result with no signal at all; this must at least log the mismatch."
   (let (logged)
     (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (api args &optional _timeout)
+               (lambda (api _args &optional _timeout)
                  (pcase api
                    ("browser_search" '((total . 0) (rows . nil)))
                    ("notes_info" '(nil)))))
