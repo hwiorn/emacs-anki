@@ -528,7 +528,9 @@ back to the parent so "built but unreachable" could be checked in one place.
   (round 6) already diagnosed, now reached through `org-map-entries`
   call sites round 6's fix did not cover (`emacs-anki--org-import-build-note-index`
   and four others) — fixed with `org-element-cache-reset` at each.
-  Six commits (`11af950`..`6d8a41c`), each with a RED test confirmed
+  Eight commits (`11af950`..`ebf651a`, including a docs commit and a
+  follow-up test pinning the ANKI_IMPORT_HASH v2 migration's one-drift/
+  no-loss guarantee), each with a RED test confirmed
   against a temporarily reverted copy of the fix (or, for R7-6/R7-7,
   against the pre-fix code directly, since neither was a reviewer-named
   finding) before landing. Reviewer reproduction scripts
@@ -540,7 +542,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   kinds=0`. Full suite (no `EMACS_ANKI_REQUIRE_INTEROP` — no
   credentials/AnkiWeb access used or available this round, so the
   real-Anki interop suite skips rather than runs, not directly
-  comparable to round 6's 1250/11-skip count under that flag): 1295
+  comparable to round 6's 1250/11-skip count under that flag): 1297
   tests, 0 unexpected, 15 skipped; byte-compiles clean. `mutate6.py` +
   `mutate7.py` (the reviewer's refreshed patterns for mutants
   `mutate6.py` can no longer place) both re-run against this branch's

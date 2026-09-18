@@ -1012,7 +1012,7 @@ right before each of the remaining call sites.
   (ert-run-tests-batch-and-exit))'`), WITHOUT
   `EMACS_ANKI_REQUIRE_INTEROP=1` (no credentials or AnkiWeb access used
   or available for this round -- the real-Anki interop suite skips
-  rather than runs, unlike round 6's own count above): 1295 tests, 0
+  rather than runs, unlike round 6's own count above): 1297 tests, 0
   unexpected, 15 skipped (all 15 skips are the real-Anki interop/live
   sync tests this round did not attempt to run). Byte-compiled clean
   with `byte-compile-error-on-warn` bound to `t`.
