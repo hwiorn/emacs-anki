@@ -7809,6 +7809,114 @@ edit; it must fail SAFE (treat it as a conflict) instead."
       (should (emacs-anki--org-sync-entry-anki-conflict-p
                entry (make-hash-table :test 'eql))))))
 
+;;; MAJOR-R9-2 (round 9): three different causes -- a confirmed Anki-side
+;;; edit, a prefetch that could not confirm either way, and an untagged
+;;; pre-v2 baseline that cannot be compared -- used to share one identical
+;;; refusal message recommending the same two recovery commands. For the
+;;; "prefetch unresolved" cause that recommendation is actively dangerous:
+;;; when it happens to coincide with a REAL, simultaneous Anki-side edit,
+;;; following the old message's advice to run `emacs-anki-org-accept-
+;;; local-state' pushes the local text over that real edit -- exactly the
+;;; overwrite M6 (round 6) exists to refuse.
+
+(ert-deftest emacs-anki-org-sync-entry-anki-conflict-reason-distinguishes-its-three-causes ()
+  "`emacs-anki--org-sync-entry-anki-conflict-reason' names which of the
+three causes applies, rather than collapsing them into one boolean the
+way `emacs-anki--org-sync-entry-anki-conflict-p' does for its own
+callers who only need to know whether to skip the push."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Q\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:END:\n")
+    (goto-char (point-min))
+    (org-entry-put (point) "ANKI_IMPORT_HASH"
+                   (concat emacs-anki--org-import-hash-version "deadbeef"))
+    (let ((entry (list :marker (point-marker) :note-id 5)))
+      ;; (a) A confirmed mismatch: PREFETCHED has a fresh hash for note 5,
+      ;; and it disagrees with the stored one.
+      (let ((prefetched (make-hash-table :test 'eql)))
+        (puthash 5 "different-hash" prefetched)
+        (should (eq 'anki-edited
+                    (emacs-anki--org-sync-entry-anki-conflict-reason entry prefetched))))
+      ;; (b) PREFETCHED simply has nothing for note 5 -- the re-fetch could
+      ;; not confirm Anki's current state either way.
+      (should (eq 'unresolved
+                  (emacs-anki--org-sync-entry-anki-conflict-reason
+                   entry (make-hash-table :test 'eql))))
+      ;; No conflict at all: the fresh hash agrees with the stored one.
+      ;; PREFETCHED holds raw hashes, the same as
+      ;; `emacs-anki--org-entry-import-hash' returns after stripping the
+      ;; version tag -- not the tagged property value itself.
+      (let ((prefetched (make-hash-table :test 'eql)))
+        (puthash 5 "deadbeef" prefetched)
+        (should (null (emacs-anki--org-sync-entry-anki-conflict-reason entry prefetched)))))
+    ;; (c) An untagged (pre-v2) baseline reads as `stored' = nil, so it
+    ;; never reaches the PREFETCHED comparison at all.
+    (goto-char (point-min))
+    (org-entry-put (point) "ANKI_IMPORT_HASH" "LEGACYdeadbeef")
+    (let ((entry (list :marker (point-marker) :note-id 5)))
+      (should (eq 'untagged-legacy
+                  (emacs-anki--org-sync-entry-anki-conflict-reason
+                   entry (make-hash-table :test 'eql)))))))
+
+(ert-deftest emacs-anki-org-sync-conflict-message-warns-rather-than-recommends-when-unresolved ()
+  "The `unresolved' message must not assert Anki changed as settled fact --
+it was never confirmed either way -- and must not send the user straight
+to `emacs-anki-org-accept-local-state' the way the `anki-edited' message
+does: doing so is exactly what turns a merely-unconfirmed check into a
+silent overwrite of a real, simultaneous Anki-side edit the moment the
+two happen to coincide."
+  (let ((message (emacs-anki--org-sync-conflict-message
+                  (list :note-id 5) 'unresolved)))
+    (should (string-search "5" message))
+    (should-not (string-search "has changed in Anki since it was last synced" message))
+    (should (string-search "again" message))))
+
+(ert-deftest emacs-anki-org-sync-conflict-message-names-the-untagged-legacy-cause ()
+  "The `untagged-legacy' message says why the check could not run (an
+un-migrated baseline it cannot compare against), distinct from asserting
+that Anki definitely changed."
+  (let ((message (emacs-anki--org-sync-conflict-message
+                  (list :note-id 5) 'untagged-legacy)))
+    (should (string-search "5" message))
+    (should-not (string-search "has changed in Anki since it was last synced" message))))
+
+(ert-deftest emacs-anki-org-sync-conflict-message-anki-edited-keeps-its-original-wording ()
+  "The confirmed-conflict message is unchanged from round 6/8: this is the
+one cause where sync really did confirm Anki's fields moved, so pointing
+straight at the two recovery commands remains correct."
+  (let ((message (emacs-anki--org-sync-conflict-message
+                  (list :note-id 5) 'anki-edited)))
+    (should (string-search "has changed in Anki since it was last synced" message))
+    (should (string-search "emacs-anki-org-accept-local-state" message))
+    (should (string-search "emacs-anki-org-force-import-note-at-point" message))))
+
+(ert-deftest emacs-anki-org-sync-run-entries-reports-failure-reasons-parallel-to-conflicted-entries ()
+  "A transient `notes_info' failure -- self-healing on a plain retry -- is
+reported through `:failure-reasons' as `unresolved', not silently folded
+into the same bucket as a confirmed Anki-side edit; a caller that wants
+to tell the two apart (rather than parse the message string) can."
+  (emacs-anki-test--r6-scenario
+   (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA\n")
+   (emacs-anki-test--r6-sync)
+   (goto-char (point-min)) (re-search-forward "^\\*+ Back$")
+   (forward-line 1) (end-of-line) (insert " ORGTOK")
+   (let ((result
+          (cl-letf* ((orig (symbol-function 'emacs-anki-test--r6-rpc))
+                     ((symbol-function 'emacs-anki-test--r6-rpc)
+                      (lambda (api args &optional to)
+                        (if (equal api "notes_info")
+                            (error "simulated transient bridge failure")
+                          (funcall orig api args to)))))
+            (emacs-anki-test--r6-sync))))
+     (should (= 0 (plist-get result :updated)))
+     (should (= 1 (plist-get result :failed)))
+     (should (equal (plist-get result :failure-reasons) '(unresolved)))
+     ;; The retry (no longer under the broken rpc) self-heals, as the
+     ;; reviewer's own probe-r9b.el scenario F' expects.
+     (let ((retry (emacs-anki-test--r6-sync)))
+       (should (= 1 (plist-get retry :updated)))
+       (should (= 0 (plist-get retry :failed)))))))
+
 (ert-deftest emacs-anki-org-sync-refuses-a-both-sides-edit-even-with-an-untagged-legacy-import-hash-baseline ()
   "MAJOR-R8-3 (round 8): `emacs-anki--org-entry-import-hash' treats an
 untagged (pre-v2, CRITICAL-R7-1) stored `ANKI_IMPORT_HASH' as absent,
@@ -7947,7 +8055,7 @@ stop at the shorter list, dropping every id past that point from the
 result with no signal at all; this must at least log the mismatch."
   (let (logged)
     (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (api args &optional _timeout)
+               (lambda (api _args &optional _timeout)
                  (pcase api
                    ("browser_search" '((total . 0) (rows . nil)))
                    ("notes_info" '(nil)))))

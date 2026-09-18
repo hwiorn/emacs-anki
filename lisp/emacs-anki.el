@@ -8934,52 +8934,52 @@ response) is simply left out of the result, the same as
                nil)))
     hashes))
 
-(defun emacs-anki--org-sync-entry-anki-conflict-p (entry prefetched)
-  "Return non-nil when ENTRY -- already selected for update, meaning its
-org text has changed since the last agreed push -- has ALSO changed on
-the Anki side since then: the \"both sides edited\" case the decision
-table lacked a row for (M6, round 6).
+(defun emacs-anki--org-sync-entry-anki-conflict-reason (entry prefetched)
+  "Return why ENTRY -- already selected for update, meaning its org text
+has changed since the last agreed push -- must not be pushed because
+Anki's own side cannot be confirmed unchanged, or nil when it can be
+pushed.  One of three symbols when refusing:
 
-Compares ENTRY's fresh re-fetched hash -- looked up in PREFETCHED, a
-hash table `emacs-anki--org-sync-batch-fetch-import-hashes' already
-built for every candidate entry in this sync's batch (MAJOR-R7-3, round
-7: this used to make its OWN `browser_search'/card round trip per
-entry) -- against its stored `ANKI_IMPORT_HASH', the baseline sync or
-import last agreed Anki held; a mismatch means Anki's fields changed
-since. With no baseline to compare against at all (no `ANKI_NOTE_ID' or
-no stored `ANKI_IMPORT_HASH' yet) this returns nil: pushing is not
-knowingly overwriting a DETECTED edit, the same as it always did for a
-note this check has nothing to compare.
+`anki-edited' -- ENTRY's fresh re-fetched hash, looked up in PREFETCHED
+\(a hash table `emacs-anki--org-sync-batch-fetch-import-hashes' already
+built for every candidate entry in this sync's batch, MAJOR-R7-3, round
+7\), disagrees with its stored `ANKI_IMPORT_HASH', the baseline sync or
+import last agreed Anki held: Anki's fields really did change since --
+the \"both sides edited\" case the decision table lacked a row for (M6,
+round 6).
 
-CRITICAL-R8-2 (round 8): a NOTE-ID that DOES have both -- meaning this
-check WAS asked to verify it -- but has no entry in PREFETCHED is
-different: it means the re-fetch could not confirm Anki's current
-fields for a note sync is about to overwrite (the whole prefetch round
-trip failing, or -- before the round-8 fix to
-`emacs-anki--org-sync-batch-fetch-import-hashes' -- a multi-card note
-elsewhere in the same batch silently pushing this one off a
-too-small `browser_search' slice). The old behavior treated that the
-same as \"no baseline\" and let the push through fail-open; this
-returns t instead (fail SAFE, the same as a DETECTED conflict) so the
-user resolves it through the same recovery commands
-`emacs-anki--org-sync-conflict-message' already points at, rather than
-silently overwriting an Anki-side change this code was simply unable
-to see.
+`unresolved' -- ENTRY has both a stored baseline and a `:note-id' --
+meaning this check WAS asked to verify it -- but PREFETCHED has no
+entry for it: the re-fetch could not confirm Anki's current fields
+either way (the whole prefetch round trip failing, transiently or
+otherwise, or the note no longer resolving at all -- deleted in Anki,
+MINOR round 9, probe-r9.el scenario G).  CRITICAL-R8-2 (round 8) made
+this fail SAFE (refuse) rather than fail open, and it still does; what
+MAJOR-R9-2 (round 9) changes is that a caller now learns this is the
+unconfirmed case, not a confirmed one, because treating the two the
+same led `emacs-anki--org-sync-conflict-message' to recommend
+`emacs-anki-org-accept-local-state' as though Anki definitely had not
+also changed -- which, the moment it coincides with a real simultaneous
+Anki-side edit, turns that recommendation into exactly the silent
+overwrite M6 exists to refuse (reviewer probe D).
 
-MAJOR-R8-3 (round 8): a note whose stored `ANKI_IMPORT_HASH' is
-PRESENT but untagged (a pre-v2 legacy baseline,
-`emacs-anki--org-entry-import-hash-present-untagged-p') is a third
-case this same reasoning applies to. `emacs-anki--org-entry-import-hash'
-reads it as `stored' = nil, and `(and stored note-id)' used to make
-that indistinguishable from \"no baseline was ever recorded\" -- so a
-note migrating through the v2 hash-version upgrade window, edited on
-BOTH sides, skipped M6 entirely and lost its Anki-side edit silently.
-An untagged baseline cannot be compared to a fresh hash either (that
-mismatch is exactly what versioning exists to avoid), so, like the
-PREFETCHED-miss case above, the only safe answer is unknown -> treat
-as a conflict; it costs the note one manual
+`untagged-legacy' -- ENTRY's stored `ANKI_IMPORT_HASH' is PRESENT but
+untagged (a pre-v2 legacy baseline,
+`emacs-anki--org-entry-import-hash-present-untagged-p').
+`emacs-anki--org-entry-import-hash' reads it as `stored' = nil, which
+would otherwise be indistinguishable from \"no baseline was ever
+recorded\" (MAJOR-R8-3, round 8) -- so a note migrating through the v2
+hash-version upgrade window, edited on BOTH sides, would skip this
+check entirely and lose its Anki-side edit silently.  An untagged
+baseline cannot be compared to a fresh hash either way (that mismatch
+is exactly what versioning exists to avoid), so the only safe answer is
+unknown -> refuse; it costs the note one manual
 `emacs-anki-org-accept-local-state'/`emacs-anki-org-force-import-note-
-at-point' resolution during the migration window, not a silent loss."
+at-point' resolution during the migration window, not a silent loss.
+
+With no baseline to compare against at all (no `ANKI_NOTE_ID' or no
+stored `ANKI_IMPORT_HASH' yet) this returns nil: pushing is not
+knowingly overwriting anything this check has a baseline for."
   (let* ((marker (plist-get entry :marker))
          (note-id (plist-get entry :note-id))
          (stored (and marker (marker-buffer marker)
@@ -8987,13 +8987,22 @@ at-point' resolution during the migration window, not a silent loss."
     (cond
      ((and stored note-id)
       (let ((fresh (gethash note-id prefetched)))
-        (if fresh
-            (not (equal fresh stored))
-          t)))
+        (cond
+         ((null fresh) 'unresolved)
+         ((not (equal fresh stored)) 'anki-edited)
+         (t nil))))
      ((and note-id marker (marker-buffer marker)
            (emacs-anki--org-entry-import-hash-present-untagged-p marker))
-      t)
+      'untagged-legacy)
      (t nil))))
+
+(defun emacs-anki--org-sync-entry-anki-conflict-p (entry prefetched)
+  "Return non-nil when ENTRY must not be pushed because Anki's side
+cannot be confirmed unchanged.  A yes/no wrapper around
+`emacs-anki--org-sync-entry-anki-conflict-reason' for callers, such as
+`emacs-anki--org-sync-partition-conflicted-entries', that only need to
+decide whether to skip the push, not why."
+  (and (emacs-anki--org-sync-entry-anki-conflict-reason entry prefetched) t))
 
 (defun emacs-anki--org-sync-entries-import-requests (entries)
   "Return ENTRIES as a list of (NOTE-ID . STYLE), the shape
@@ -9007,7 +9016,11 @@ at-point' resolution during the migration window, not a silent loss."
 (defun emacs-anki--org-sync-partition-conflicted-entries (entries)
   "Split ENTRIES (already selected for update) by
 `emacs-anki--org-sync-entry-anki-conflict-p'.  Returns (PUSHABLE
-. CONFLICTED).
+. CONFLICTED), where CONFLICTED is a list of (ENTRY . REASON) pairs --
+REASON is whatever `emacs-anki--org-sync-entry-anki-conflict-reason'
+returned for it (MAJOR-R9-2, round 9: callers building a refusal message
+or reporting `:failure-reasons' need to know which of the three causes
+applied, not just that one did).
 
 Batches every entry's fresh-hash re-fetch into ONE round trip
 (MAJOR-R7-3) via `emacs-anki--org-sync-batch-fetch-import-hashes',
@@ -9025,17 +9038,33 @@ its own round trip for, one at a time."
                       (emacs-anki--org-sync-entries-import-requests checkable)))
          pushable conflicted)
     (dolist (entry entries)
-      (if (emacs-anki--org-sync-entry-anki-conflict-p entry prefetched)
-          (push entry conflicted)
-        (push entry pushable)))
+      (let ((reason (emacs-anki--org-sync-entry-anki-conflict-reason
+                     entry prefetched)))
+        (if reason
+            (push (cons entry reason) conflicted)
+          (push entry pushable))))
     (cons (nreverse pushable) (nreverse conflicted))))
 
-(defun emacs-anki--org-sync-conflict-message (entry)
-  "Refusal message for a note `emacs-anki--org-sync-entry-anki-conflict-p'
-flagged, naming the same recovery commands import's own local-edit
-refusal already points at (M6, round 6: symmetric with that message)."
-  (format "Note %s has changed in Anki since it was last synced; sync left it alone to avoid overwriting that edit with the local one.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text and push it, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
-          (plist-get entry :note-id)))
+(defun emacs-anki--org-sync-conflict-message (entry reason)
+  "Refusal message for a note `emacs-anki--org-sync-entry-anki-conflict-
+reason' flagged as REASON.
+
+MAJOR-R9-2 (round 9): before this, every REASON shared one identical
+message asserting Anki had changed and pointing at
+`emacs-anki-org-accept-local-state'/`emacs-anki-org-force-import-note-
+at-point' as if that were always confirmed.  For `unresolved' it never
+was -- see `emacs-anki--org-sync-entry-anki-conflict-reason' for why
+that recommendation is actively dangerous there (reviewer probe D)."
+  (pcase reason
+    ('unresolved
+     (format "Note %s's Anki-side state could not be confirmed (the re-fetch failed, or the note no longer resolves in Anki -- it may have been deleted); sync left it alone rather than guess.  Try syncing again first, since this usually clears on its own.  Only run `emacs-anki-org-accept-local-state' on this heading if you have separately confirmed Anki's side did not also change, since it pushes the local text regardless; `emacs-anki-org-force-import-note-at-point' asks for confirmation before it overwrites anything"
+             (plist-get entry :note-id)))
+    ('untagged-legacy
+     (format "Note %s carries a pre-migration ANKI_IMPORT_HASH baseline that cannot be compared to a fresh one, so sync cannot confirm Anki's side did not also change; sync left it alone to avoid a silent overwrite.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text and push it, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
+             (plist-get entry :note-id)))
+    (_
+     (format "Note %s has changed in Anki since it was last synced; sync left it alone to avoid overwriting that edit with the local one.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text and push it, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
+             (plist-get entry :note-id)))))
 
 (defun emacs-anki--org-sync-update-entry-owns-marker-p (entry)
   "Return non-nil when ENTRY's marker still sits on the heading that owns
@@ -9281,7 +9310,14 @@ written, so every later sync created it again as a duplicate
          (updated 0)
          (skipped (max 0 (- (length update-candidates) (length selected-entries))))
          (failed (length conflicted-entries))
-         (errors (mapcar #'emacs-anki--org-sync-conflict-message conflicted-entries)))
+         (errors (mapcar (lambda (pair) (emacs-anki--org-sync-conflict-message
+                                         (car pair) (cdr pair)))
+                          conflicted-entries))
+         ;; MAJOR-R9-2 (round 9): the reason symbol alongside each of the
+         ;; conflict messages above, for a caller that wants to tell an
+         ;; `unresolved' (self-healing) refusal apart from a confirmed
+         ;; `anki-edited' one without parsing the message string.
+         (failure-reasons (mapcar #'cdr conflicted-entries)))
     (when update-entries
       (let* ((response (emacs-anki--rpc "notes_update_batch"
                                         `((notes . ,(emacs-anki--org-sync-build-update-specs update-entries))
@@ -9302,7 +9338,8 @@ written, so every later sync created it again as a duplicate
               failed (+ failed (or (alist-get 'failed response nil nil #'equal) 0))
               errors (append errors (or (alist-get 'errors response nil nil #'equal) nil)))
         (emacs-anki--org-sync-apply-create-results create-entries results)))
-    (list :created created :updated updated :skipped skipped :failed failed :errors errors)))
+    (list :created created :updated updated :skipped skipped :failed failed
+          :errors errors :failure-reasons failure-reasons)))
 
 (defun emacs-anki--org-sync-cancel-timer ()
   (when (timerp emacs-anki--org-sync-timer)
@@ -9361,6 +9398,9 @@ written, so every later sync created it again as a duplicate
                                              (or (plist-get result :failed) 0))))
         (setq job (plist-put job :errors (append (or (plist-get job :errors) nil)
                                                  (or (plist-get result :errors) nil))))
+        (setq job (plist-put job :failure-reasons
+                             (append (or (plist-get job :failure-reasons) nil)
+                                     (or (plist-get result :failure-reasons) nil))))
         (setq emacs-anki--org-sync-job job)
         (emacs-anki--org-sync-log
          "[%s] chunk created=%d updated=%d skipped=%d failed=%d remaining=%d"

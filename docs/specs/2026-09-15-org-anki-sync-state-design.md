@@ -1018,10 +1018,35 @@ CRITICAL-R8-2's PREFETCHED-miss case) -- costing the note one manual
 at-point` resolution during the migration window, not a silent loss.
 This is a real, accepted behavior change for that transitional window:
 a pre-v2-baseline note that is due for a sync UPDATE and has NOT
-actually changed on the Anki side will now also be refused once
-(matching the same one-cycle-cost pattern CRITICAL-R7-1's own docstring
-already documents for import), converging to a v2-tagged baseline on
-the very next successful sync/accept/force-import.
+actually changed on the Anki side will now also be refused.
+
+**Correction (round 9, MAJOR-R9-3):** this section previously claimed
+that refusal converges the note to a v2-tagged baseline "on the very
+next successful sync/accept/force-import" -- as if plain SYNC alone,
+repeated, eventually gets there on its own. It does not. The refusal
+path stamps nothing: `emacs-anki--org-sync-entry-anki-conflict-reason`
+(round 9) returning `'untagged-legacy` only adds the note to
+`conflicted-entries`, and neither `emacs-anki--org-sync-run-entries` nor
+anything it calls writes `ANKI_IMPORT_HASH` for a refused entry. Running
+sync again re-reads the same untagged property and refuses again,
+unchanged, indefinitely -- confirmed against `probe-r9.el` scenario D
+(4 consecutive syncs, all refused, `ANKI_IMPORT_HASH` byte-for-byte
+identical after each one) and reproduced directly against this
+codebase's own `r6-` test harness (6 consecutive syncs, same result).
+The three real escapes are:
+
+- `emacs-anki-org-accept-local-state`, which stamps a fresh, correctly
+  tagged `ANKI_IMPORT_HASH` without contacting Anki when the field
+  content has not itself changed, or re-fetches and stamps one when it
+  has (see that command's own docstring).
+- `emacs-anki-org-force-import-note-at-point`, which overwrites the org
+  subtree from Anki's current fields and stamps a fresh tagged hash.
+- A *successful* IMPORT of the same note -- but only when the org side
+  was not also edited: import has its own, symmetric local-edit
+  refusal, so a note edited on both sides is refused by both commands
+  until one of the first two above resolves it manually.
+
+Sync alone, however many times it is run, is not one of the three.
 
 Verified against all four of the reviewer's `probe-mig.el` scenarios:
 A (migration, nothing edited -- one harmless drift then stable, import-
@@ -1101,6 +1126,173 @@ is maintained.
   marker`, both deliberately left untouched since they run from chunked
   import/merge flows that DO mutate the buffer between notes, where a
   stale cache would be unsafe, not just slower.
+
+## Round 9
+
+Independent review (job `ea18cc8a-a392-4949-86e9-959f5f2db748`) of the
+round-8 diff found one CRITICAL, two MAJOR, and two MINOR issues. All
+five findings shared one blind spot: every reviewer/test fake used
+against `emacs-anki--org-sync-*` through round 8 (the `matrix-*` mock in
+`test/emacs-anki-test.el`, and the reviewer's own probe libraries)
+answers `notes_info` and `browser_card`, whether by hand-written Elisp
+literals or a "real bridge" JSON round trip -- none of them ever asked
+what the pure Elisp backend (`emacs-anki-backend` = `'emacs-anki') ITSELF
+serves, which was neither.
+
+### CRITICAL-R9-1: sync permanently refused every update under the pure Elisp backend
+
+`emacs-anki--org-sync-batch-fetch-import-hashes` (MAJOR-R7-3) resolves a
+sync batch's fresh Anki-side hashes with one `browser_search` call using
+a combined `nid:A OR nid:B ...` query, then one `notes_info` call. Under
+`emacs-anki-backend` = `'emacs-anki', **both** calls failed:
+`emacs-anki-elisp--search-term` had no `nid:` branch at all (it fell
+into the generic `":"` refusal), `emacs-anki-elisp--compile-query` had
+no `OR` combinator, and `notes_info` was entirely absent from
+`emacs-anki-elisp--implemented`. The batch prefetch's own
+`condition-case` caught whichever of the two failed first and returned
+an empty hash table, and `emacs-anki--org-sync-entry-anki-conflict-p`'s
+round-8 fail-safe design (CRITICAL-R8-2: a checkable entry missing from
+the prefetch table is a conflict, not "no conflict") then treated EVERY
+update after a note's first sync as an unresolvable conflict, forever --
+on a backend where nothing on the Anki side had actually changed.
+Reproduced with reviewer `probe-r9c.el`: four consecutive syncs of a
+note only edited on the org side, all four refused; the same buffer
+under `emacs-anki-backend` = `'anki-native` updates normally every time.
+
+Two design options existed: teach the sync-side prefetch a fallback for
+backends lacking these RPCs, or serve the RPCs from the pure Elisp
+backend itself. The second was taken, and turned out to be the smaller
+change: `emacs-anki-elisp--study-note` and
+`emacs-anki-elisp--study-field-alist` (already reading a note's
+model/fields/tags for `study_next`) cover everything `notes_info` needs,
+and Anki's `nid:`/`OR` search grammar is a handful of lines against the
+existing term-compiler and tokenizer. Fixed:
+
+- `emacs-anki-elisp--search-term` gained an `nid:` branch (`c.nid = ?`;
+  a non-numeric or unmatched id is an empty result, like an unknown deck
+  name already is for `deck:`).
+- `emacs-anki-elisp--compile-query` now splits its query on a bare `OR`
+  keyword into AND-groups (`emacs-anki-elisp--search-split-or` +
+  `emacs-anki-elisp--compile-and-group`), each compiled independently
+  and then OR'd together -- the one boolean combinator the sync batch
+  path needs, and the only place in this codebase that emits it.
+- `emacs-anki-elisp--notes-info` (new) answers `notes_info` by reusing
+  `emacs-anki-elisp--study-note`/`--study-field-alist`, registered in
+  `emacs-anki-elisp--implemented`. An id that does not resolve answers
+  nil at its position, matching the bridge's own `{}`-at-that-position
+  contract `emacs-anki--org-sync-batch-fetch-import-hashes`'s docstring
+  already documents.
+
+`emacs-anki-org-force-import-note-at-point` still refuses under the pure
+Elisp backend (it needs `browser_card`'s full rendered-card shape, not
+just fields/tags/model, to reconstruct org markup) -- this was already
+true before round 9 and is unrelated to the sync path CRITICAL-R9-1 is
+about; recorded here as a known limitation rather than silently
+expanded into this round's scope. `emacs-anki-org-accept-local-state`'s
+own re-stamp path (`emacs-anki--org-sync-fetch-import-hash`) still calls
+`browser_card` too and is equally unaffected by this fix, but no longer
+needs to be reached at all for the common case: with `notes_info`
+working, an Anki-unchanged note's update now succeeds through plain
+`sync` without any manual recovery command.
+
+**Backend parity gate** (the review's own stated lesson): new
+`test/emacs-anki-elisp-org-sync-parity-test.el` drives
+`emacs-anki--org-sync-run-entries` against the REAL
+`emacs-anki-elisp-dispatch` and a real schema-11 collection -- no RPC
+mock stands between the test and the backend -- covering create,
+repeated update (the exact CRITICAL-R9-1 regression), and the
+conflict-refuse leg (M6 still correctly refuses a genuine Anki-side
+edit under this backend). Every other org-sync test in the suite mocks
+`notes_info`/`browser_card`; this file is the one that cannot.
+
+Verified against reviewer `probe-r9c.el` re-run as-is (the probe's own
+mock hardcodes `notes_info`/`browser_card` as permanently unsupported,
+so it still reproduces the pre-fix symptom by construction -- it is
+testing the "sync-side fallback" design option this round did not take,
+not the real backend) and against an adapted version driving the REAL
+`emacs-anki-elisp-dispatch`: `sync#1 (create) -> (:c 1 :u 0 :f 0)`,
+`sync#2..4 (org edit) -> (:c 0 :u 1 :f 0)` each time, with Anki's own
+`Back` field reading the latest edit after each one.
+
+### MAJOR-R9-2: three different refusal causes shared one message and one recommendation
+
+`emacs-anki--org-sync-conflict-message` sent three causes to the
+identical "has changed in Anki since it was last synced" text and the
+identical `accept-local-state`/`force-import-note-at-point`
+recommendation: (a) a confirmed Anki-side edit, (b) a prefetch that
+could not confirm Anki's state either way (transient RPC failure,
+self-healing on a plain retry -- or a note no longer resolving in Anki
+at all, folded into the same bucket; see the MINOR item below), and (c)
+an untagged pre-v2 `ANKI_IMPORT_HASH` baseline that cannot be compared.
+For (b), the shared recommendation was actively dangerous: if it
+coincides with a genuine, simultaneous Anki-side edit, following the
+message's own advice to run `accept-local-state` overwrites that edit --
+exactly what M6 (round 6) exists to refuse (reviewer probe D).
+
+Fixed with a new `emacs-anki--org-sync-entry-anki-conflict-reason`,
+which `emacs-anki--org-sync-entry-anki-conflict-p` now wraps, returning
+one of `'anki-edited` / `'unresolved` / `'untagged-legacy` instead of a
+bare boolean. `emacs-anki--org-sync-partition-conflicted-entries` carries
+the reason through as `(entry . reason)` pairs, and
+`emacs-anki--org-sync-conflict-message` now takes the reason and gives
+each cause its own text: `'unresolved` recommends retrying first and
+warns that `accept-local-state` pushes regardless of whether Anki's side
+also changed; `'untagged-legacy` names the un-migrated baseline as the
+reason the check could not run; `'anki-edited` keeps the original
+wording, since that is the one cause where sync really did confirm
+Anki's fields moved.
+
+`emacs-anki--org-sync-run-entries`'s result plist gains `:failure-
+reasons`, a list of reason symbols parallel to the conflict portion of
+`:errors` -- the shape reviewer `probe-r9b.el` already expected from a
+`:why` field it read off the result, confirming the review's own
+verification tooling anticipated this exact change.
+
+MINOR (round 9, solved together with MAJOR-R9-2 per the review): a note
+deleted in Anki (`probe-r9.el` scenario G) hit the identical false "has
+changed in Anki" message forever, for the same structural reason as (b)
+above -- `emacs-anki--org-sync-batch-fetch-import-hashes` cannot
+currently distinguish "the whole round trip failed" from "this specific
+id resolved to nothing" (both leave that id absent from the returned
+hash table), so both fold into the same `'unresolved` reason and now
+share its more honest message ("... or the note no longer resolves in
+Anki -- it may have been deleted"). Verified directly: `sync ->
+(:failed 1 :failure-reasons (unresolved))` with the deleted-note error
+text naming that possibility, instead of falsely asserting a change.
+
+Verified against `probe-r9.el` scenario D (untagged baseline) and G
+(deleted note), and `probe-r9b.el`'s E/* (style-change) matrix, G'
+(deleted note) and F' (transient prefetch failure + retry) scenarios,
+all re-run against the fixed tree; `:why`/`:failure-reasons` now reports
+`unresolved` for the transient/deleted cases and `anki-edited` for a
+genuine Anki-side edit, and F''s retry (no longer under the broken rpc)
+self-heals as the probe's own comment expects.
+
+### MAJOR-R9-3: see the "Correction (round 9, MAJOR-R9-3)" note inside MAJOR-R8-3 above
+
+MAJOR-R8-3's own section claimed an untagged-baseline refusal
+"converg[es] to a v2-tagged baseline on the very next successful
+sync/accept/force-import" -- worded to suggest plain `sync` alone,
+repeated, eventually resolves it. It does not: the refusal path stamps
+nothing, so sync refuses again every time, unchanged, until
+`accept-local-state`, `force-import-note-at-point`, or a successful
+import (itself refused if the org side was also edited) intervenes.
+Corrected in place rather than duplicated here; see that note for the
+measurement (`probe-r9.el` scenario D, and this codebase's own `r6-`
+harness, 6 consecutive syncs).
+
+### MINOR items (round 9)
+
+- `test/emacs-anki-test.el`'s `notes_info`-length-mismatch test stubbed
+  `emacs-anki--rpc` with an unused `args` parameter, tripping
+  `byte-compile-error-on-warn`. Renamed to `_args`; pre-existing (present
+  at `main` `17141d2`, not introduced this round), fixed as named by the
+  review. Three other, unrelated `Unused lexical argument` notes remain
+  at `test/emacs-anki-test.el:4213/4233/7303` and
+  `test/emacs-anki-elisp-test.el:76/224/244` (`variable '_path' not left
+  unused`) -- all confirmed present at `main` before this round's first
+  commit, out of this round's named scope, the same treatment round 8's
+  own verification section gave the first of these.
 
 ## Verification
 
@@ -1288,3 +1480,76 @@ is maintained.
   code): M11, M12, M18b, R8b, R8c, R8d all CAUGHT (M11/M18b required the
   two new tests this round adds; see MAJOR-R8-4 above for the full
   story and R8a's own `PATTERN COUNT 0` explanation).
+- `git rebase main` (main at `17141d2`) completed with no conflicts
+  before round 9's work began.
+- Round 9 reviewer probes (`scratchpad/import-r9/probe/*.el`, not part
+  of this repository) re-run against the fixed tree: `probe-r9c.el`
+  as-is still reproduces the pre-fix symptom (its own mock hardcodes
+  `notes_info`/`browser_card` as unsupported, so it tests the
+  sync-side-fallback design option this round did not take); an adapted
+  version driving the REAL `emacs-anki-elisp-dispatch` instead shows
+  `sync#1 (create) -> (:c 1 :u 0 :f 0)` then three consecutive
+  `sync#N (org edit) -> (:c 0 :u 1 :f 0)`, each reflecting the latest
+  edit -- CRITICAL-R9-1 fixed. `probe-r9.el` scenario D (untagged
+  baseline, org-only edit): 4 consecutive plain syncs all refused,
+  `ANKI_IMPORT_HASH` unchanged throughout, `accept-local-state` then
+  resolves it and sync#5 succeeds -- confirming the MAJOR-R9-3 doc
+  correction's own measurement. Scenario E (v2 baseline + `ANKI_STYLE`
+  change) and F (prefetch RPC failure -> blast radius, `:f 4`)
+  unaffected. Scenario G (deleted note): now reports `:failure-reasons
+  (unresolved)` with an honest message naming "the note no longer
+  resolves in Anki -- it may have been deleted" rather than the old
+  false "has changed in Anki" claim -- MINOR (round 9) fixed.
+  `probe-r9b.el`'s E/mchoice, E/lpcg (3 notes, `:why (unresolved
+  unresolved unresolved)` -- a non-`field-headings`/`heading-body`
+  style the hash check cannot compute for, correctly unresolved rather
+  than silently treated as no-conflict), E/overlapper, E/remnote,
+  E/heading-body (genuine conflict: `:why (anki-edited anki-edited
+  anki-edited)` for two refused syncs, then resolves via
+  accept-local-state), G' (deleted note, `:why (unresolved)`), and F'
+  (transient `notes_info` failure, `:why (unresolved)`, then the retry
+  -- no longer under the broken rpc -- self-heals to `:u 1 :f 0`) all
+  read exactly as MAJOR-R9-2's fix intends; the probe's own `:why
+  (plist-get r :failure-reasons)` line, written by the reviewer before
+  this round's `:failure-reasons` field existed, now resolves to real
+  data instead of `nil`.
+- Three of `mutate9.py`'s mutants (R9a "M6 ignores prefetch entirely",
+  R9b "PREFETCHED-miss reverts to fail-open", R9c "untagged baseline
+  skips the check entirely") target the exact `cond` body this round
+  restructured into `emacs-anki--org-sync-entry-anki-conflict-reason`,
+  so the script's own hardcoded pattern text no longer matches (the
+  same "stale pattern, not stale protection" situation round 7
+  documented for round 6's rewrite) -- each was hand-applied as an
+  equivalent mutation directly to the restructured function instead:
+  R9a-equivalent (function body replaced with a bare `nil`) CAUGHT by 5
+  tests; R9b-equivalent (a PREFETCHED miss returns nil instead of
+  `'unresolved`) CAUGHT by 3 tests; R9c-equivalent (the untagged-legacy
+  branch removed) CAUGHT by 2 tests. `mutate9.py`'s remaining mutants
+  (R9d-R9k) target `emacs-anki--org-sync-batch-fetch-import-hashes` and
+  other round-7/8 code this round did not touch; already covered by the
+  existing round-7/8 regression tests, which remain green throughout
+  this round's changes (confirmed by the full-suite run below).
+- Full suite (`emacs -Q --batch -L lisp -L test -l ert $(for f in
+  test/*-test.el; do echo -l "$f"; done) -f
+  ert-run-tests-batch-and-exit`), WITHOUT `EMACS_ANKI_REQUIRE_INTEROP=1`:
+  1318 tests, 0 unexpected, 15 skipped. Re-run identically WITH
+  `EMACS_ANKI_REQUIRE_INTEROP=1` against a bundled Anki (a local,
+  gitignored `refs/anki-linux` symlink to the main checkout's own
+  bundled Anki, not committed, no credentials or AnkiWeb access
+  involved): 1318 tests, 0 unexpected, 11 skipped (all 11 are
+  `emacs-anki-elisp-sync-live-test-*`, which need real AnkiWeb
+  credentials; none used or available this round). Both
+  `lisp/emacs-anki.el` and `lisp/emacs-anki-elisp.el` byte-compile
+  clean with `byte-compile-error-on-warn` bound to `t`; the four
+  pre-existing `Unused lexical argument`/`variable not left unused`
+  notes untouched by this round's named findings (three in
+  `test/emacs-anki-test.el`, three in `test/emacs-anki-elisp-test.el`)
+  are confirmed present against `main` at `17141d2` before this round's
+  first commit and left as-is, the same treatment round 8 gave the
+  first of these.
+- Every commit in this round (`acdff9f`..`f9c12ed`) was built with a
+  RED test confirmed failing before the fix, then a mutation applied to
+  the landed fix (reverting or inverting exactly the changed logic) to
+  confirm the new test actually fails again, not just incidentally
+  passes -- documented per-commit above and cross-checked against
+  `mutate9.py`'s own equivalent mutants where its patterns still apply.

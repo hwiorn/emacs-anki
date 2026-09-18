@@ -664,6 +664,54 @@ back to the parent so "built but unreachable" could be checked in one place.
   MAJOR-R8-3 fix's one-cycle-cost tradeoff for untagged-baseline notes
   during the migration window is stated explicitly above, not glossed
   over as "no behavior change".
+  Round nine: independent review (job `ea18cc8a-a392-4949-86e9-
+  959f5f2db748`) of the round-8 diff found one CRITICAL, two MAJOR, and
+  two MINOR issues — see `docs/specs/2026-09-15-org-anki-sync-state-
+  design.md`'s "Round 9" section for the full account. Summary:
+  CRITICAL-R9-1 — `emacs-anki-backend` = `'emacs-anki` (the pure Elisp
+  backend) implemented neither `nid:`/`OR` search nor `notes_info` at
+  all, so the M6 sync-conflict prefetch always failed and its round-8
+  fail-safe design then refused EVERY update after a note's first sync,
+  forever, under that backend. Fixed by teaching
+  `emacs-anki-elisp--compile-query` the `nid:`/`OR` grammar the sync
+  batch path needs and implementing `notes_info` by reusing the
+  existing `study_next` field-read helpers, rather than adding a
+  sync-side fallback — the smaller change, and it closes the gap for
+  both single- and multi-note batches. New backend-parity test
+  (`test/emacs-anki-elisp-org-sync-parity-test.el`) drives the REAL
+  `emacs-anki-elisp-dispatch` against a real collection, the gate the
+  review asked for: every other org-sync test in the suite mocks
+  `notes_info`, which is why this gap survived two prior rounds.
+  MAJOR-R9-2 — three different refusal causes (a confirmed Anki edit, an
+  unconfirmable prefetch, an untagged legacy baseline) shared one
+  message recommending the same recovery command regardless, which is
+  actively dangerous for the unconfirmable case if it coincides with a
+  real simultaneous Anki edit. Fixed with a new `emacs-anki--org-sync-
+  entry-anki-conflict-reason` returning which cause applies, a
+  per-cause message, and a new `:failure-reasons` field on the sync
+  result — the shape the reviewer's own `probe-r9b.el` already expected.
+  A note deleted in Anki (MINOR, scenario G) shares the same fix. MAJOR-
+  R9-3 — the design doc's claim that an untagged-baseline refusal
+  converges via plain sync alone was corrected against direct
+  measurement (probe-r9.el scenario D and this codebase's own test
+  harness: 4-6 consecutive refusals, no convergence without a manual
+  recovery command). MINOR — a pre-existing unused-argument byte-compile
+  warning at `test/emacs-anki-test.el` (present since round 8, named by
+  this round's review) removed. Four commits (`acdff9f`..`f9c12ed`),
+  each with a RED test confirmed failing before the fix and a mutation
+  of the landed fix confirmed to fail that same test again. Full suite
+  (all `test/*-test.el` files): 1318 tests, 0 unexpected, 15 skipped
+  without `EMACS_ANKI_REQUIRE_INTEROP=1`; re-run WITH it against a
+  local bundled Anki (gitignored symlink, no credentials/AnkiWeb access)
+  gave the same 1318, 0 unexpected, 11 skipped (only the real-AnkiWeb
+  live-sync tests). Both `lisp/emacs-anki.el` and `lisp/emacs-anki-
+  elisp.el` byte-compile clean with `byte-compile-error-on-warn` bound
+  to `t`. No new `docs/requirements/*.allium` file added — round 9's
+  fixes are internal correctness/documentation repairs of contracts the
+  design document already states; no new externally observable behavior
+  contract was introduced. `git rebase main` (main at `17141d2`)
+  completed with no conflicts before this round's work began. Not
+  merged — awaiting review.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
