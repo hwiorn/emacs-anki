@@ -7836,6 +7836,62 @@ refusing, the way the tagged (post-migration) case already does."
    (should (equal (emacs-anki-test--r6-card-for-back 100) "A PHONETOK"))
    (should (string-search "ORGTOK" (buffer-string)))))
 
+;;; MAJOR-R8-4 (round 8): mutate8.py, re-run against round 8's own fixes,
+;;; found M11 and M18b SURVIVED -- mutate7.py's own patterns for them were
+;;; never re-placed against round 7's MAJOR-R7-3 batch-fetch refactor, so
+;;; this coverage regression went unmeasured, not merely unnoticed.  Each
+;;; test below was confirmed to fail against its named mutant before being
+;;; added (see the round-8 remediation notes in handoff/SPEC-TASKS.md).
+
+(ert-deftest emacs-anki-org-sync-update-path-stamps-a-real-import-hash-so-the-next-import-skips ()
+  "MAJOR-R8-4 (round 8, mutate8.py M11): `emacs-anki--org-sync-apply-
+update-results' must stamp `ANKI_IMPORT_HASH' from a real post-push
+re-fetch, the same as the create path already does (C1, pinned by
+`emacs-anki-org-sync-state-matrix-10-field-order-differs-from-model-
+order-still-skips'). Without it, a note's SECOND sync (an update, not a
+create) leaves no baseline for a later import's skip check, and the
+very next import re-pulls Anki's own HTML-exported echo of the text
+sync just pushed, discarding whatever org-only markup the push itself
+could not represent."
+  (emacs-anki-test--r6-scenario
+   (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA\n")
+   (emacs-anki-test--r6-sync)
+   (let ((note-id (car (hash-table-keys emacs-anki-test--r6-anki))))
+     (goto-char (point-min))
+     (re-search-forward "^A$")
+     (replace-match "A edited")
+     (emacs-anki-test--r6-sync)
+     (goto-char (point-min))
+     (should (org-entry-get (point) "ANKI_IMPORT_HASH"))
+     (let ((result (emacs-anki-test--r6-import (list note-id))))
+       (should (= 1 (plist-get result :skipped)))
+       (should (= 0 (plist-get result :updated)))))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-stamps-the-import-hash-tag-not-just-recomputes-it ()
+  "MAJOR-R8-4 (round 8, mutate8.py M18b): `emacs-anki-org-accept-local-
+state''s field-edited branch must actually WRITE the freshly re-fetched
+import-hash onto `ANKI_IMPORT_HASH', not merely compute it and discard
+it. The sibling test
+`emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-
+the-next-import-skips' only checks that a LATER import does not
+overwrite the local edit, which holds whether that import actually
+skips or simply refuses again -- too weak to catch a mutant that drops
+the write. This asserts directly that the stored `ANKI_IMPORT_HASH'
+after accepting equals a fresh fetch of Anki's OWN current fields."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A1")))
+   (emacs-anki-test--r6-import '(7))
+   (goto-char (point-min))
+   (re-search-forward "^A1$")
+   (replace-match "MY LOCAL EDIT")
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A2-from-phone")))
+   (goto-char (point-min))
+   (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+   (let ((fresh (emacs-anki-test--r6-with-rpc
+                 (emacs-anki--org-sync-fetch-import-hash 7 'field-headings))))
+     (goto-char (point-min))
+     (should (equal (emacs-anki--org-entry-import-hash (point)) fresh)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
