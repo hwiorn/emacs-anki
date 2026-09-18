@@ -430,6 +430,115 @@ has no way to tell it is the wrong one."
               (should (= (length (alist-get 'rows page)) 1)))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-filters-by-note-id ()
+  "`nid:\=' selects the card belonging to a single note id.
+
+CRITICAL-R9-1: `emacs-anki--org-sync-batch-fetch-import-hashes' asks
+`browser_search' for `nid:A OR nid:B \\=...' to resolve a whole sync
+batch in one round trip; a backend that refuses `nid:\=' outright makes
+that round trip fail for every note in the batch, not just the one this
+test asks about on its own."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("first" nil 0) ("second" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((all (alist-get 'rows (emacs-anki-elisp-dispatch
+                                          "browser_search" '((query . "")))))
+                   (id (alist-get 'noteId (car all)))
+                   (result (emacs-anki-elisp-dispatch
+                            "browser_search"
+                            `((query . ,(format "nid:%d" id))))))
+              (should (= (alist-get 'total result) 1))
+              (should (= (alist-get 'noteId (car (alist-get 'rows result))) id)))
+            ;; An id nothing holds is an empty result, not an error: the
+            ;; same as any other search that matches nothing.
+            (should (= (alist-get 'total (emacs-anki-elisp-dispatch
+                                          "browser_search" '((query . "nid:999999"))))
+                       0))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-nid-or-nid-combines-two-notes ()
+  "A bare `OR\=' between two `nid:\=' terms unions their results.
+
+CRITICAL-R9-1: this is the exact combinator
+`emacs-anki--org-sync-batch-fetch-import-hashes' builds for a
+multi-note batch (`nid:A OR nid:B OR \\=...'); without it a two-note
+sync's own prefetch round trip fails and every note in the batch is
+treated as an unresolved conflict, not just a single-note batch."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("first" nil 0) ("second" nil 0) ("third" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((all (alist-get 'rows (emacs-anki-elisp-dispatch
+                                          "browser_search" '((query . "")))))
+                   (id1 (alist-get 'noteId (nth 0 all)))
+                   (id2 (alist-get 'noteId (nth 1 all)))
+                   (result (emacs-anki-elisp-dispatch
+                            "browser_search"
+                            `((query . ,(format "nid:%d OR nid:%d" id1 id2)))))
+                   (ids (sort (mapcar (lambda (r) (alist-get 'noteId r))
+                                      (alist-get 'rows result))
+                              #'<)))
+              (should (= (alist-get 'total result) 2))
+              (should (equal ids (sort (list id1 id2) #'<))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
+  "`notes_info\=' reports fields (with each one's order), tags and the
+notetype name for every requested id, in the shape
+`emacs-anki--org-sync-notes-info-fields' reads (CRITICAL-R9-1: this is
+the other RPC `emacs-anki--org-sync-batch-fetch-import-hashes' needs,
+alongside `browser_search', to re-fetch a note's real Anki-side hash
+under this backend; without it the batch prefetch silently gets nothing
+back and the M6 conflict check treats an unchanged note as an
+unresolvable conflict forever)."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("front text" ("kanji") 0)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((id (alist-get 'noteId
+                                  (car (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                         "browser_search" '((query . "")))))))
+                   (rows (emacs-anki-elisp-dispatch "notes_info" `((notes . (,id))))))
+              (should (= (length rows) 1))
+              (let* ((row (car rows))
+                     (fields (alist-get 'fields row)))
+                (should (equal (alist-get 'noteId row) id))
+                (should (equal (alist-get 'modelName row) "Basic"))
+                (should (equal (alist-get 'tags row) '("kanji")))
+                (should (equal (alist-get 'value (alist-get 'Front fields)) "front text"))
+                (should (equal (alist-get 'order (alist-get 'Front fields)) 0))
+                (should (equal (alist-get 'value (alist-get 'Back fields)) "back"))
+                (should (equal (alist-get 'order (alist-get 'Back fields)) 1)))))
+          )
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-notes-info-answers-nil-at-an-unresolvable-id ()
+  "An id nothing holds answers nil at that position, not an error and not
+a shorter list -- `emacs-anki--org-sync-batch-fetch-import-hashes' walks
+the reply positionally against the ids it asked for, and a shifted or
+dropped position would silently stamp the wrong note's hash onto a
+different heading."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("only" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((id (alist-get 'noteId
+                                  (car (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                         "browser_search" '((query . "")))))))
+                   (rows (emacs-anki-elisp-dispatch
+                          "notes_info" `((notes . (999999 ,id))))))
+              (should (= (length rows) 2))
+              (should (null (nth 0 rows)))
+              (should (equal (alist-get 'noteId (nth 1 rows)) id)))))
+      (delete-file path))))
+
 (defun emacs-anki-elisp-test--add-revlog (path days-ago-list)
   "Insert one revlog row per entry of DAYS-AGO-LIST into PATH.
 `revlog.id' is the review time in epoch milliseconds, which is how a period

@@ -552,6 +552,50 @@ cast(tags as blob) from notes where id = ?"
     (dolist (name names (nreverse result))
       (push (cons name (or (pop contents) "")) result))))
 
+(defun emacs-anki-elisp--notes-info-row (db note-id)
+  "Return NOTE-ID's `notes_info' row from DB, or nil when it cannot be read.
+
+CRITICAL-R9-1: `emacs-anki--org-sync-batch-fetch-import-hashes' needs
+this to re-fetch a note's real Anki-side field content, the same as the
+bridge's own `notes_info' does; without it the M6 conflict check
+\(`emacs-anki--org-sync-entry-anki-conflict-p') can never confirm Anki's
+current fields under this backend and fails safe on every update
+forever, mistaking an unconfirmable check for a real conflict.
+
+Reuses `emacs-anki-elisp--study-note' and
+`emacs-anki-elisp--study-field-alist' -- the same field-content read and
+name/value pairing `study_next' already relies on -- rather than
+querying the notes table again by hand."
+  (condition-case nil
+      (let* ((note (emacs-anki-elisp--study-note db note-id))
+             (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
+             (field-alist (emacs-anki-elisp--study-field-alist
+                           model (plist-get note :fields)))
+             (order -1))
+        `((noteId . ,note-id)
+          (modelName . ,(or (alist-get 'name model) ""))
+          (tags . ,(plist-get note :tags))
+          (fields . ,(mapcar (lambda (pair)
+                               (cl-incf order)
+                               (cons (intern (car pair))
+                                     `((value . ,(cdr pair)) (order . ,order))))
+                             field-alist))))
+    (error nil)))
+
+(defun emacs-anki-elisp--notes-info (args)
+  "Answer `notes_info' for ARGS: fields, tags and notetype per note id.
+
+ARGS carries `notes', a list of note ids.  A requested id that does not
+resolve -- not a number, or no such note in the collection -- answers
+nil at that position rather than being skipped, so the reply still lines
+up positionally with the ids that were asked for, the same as the
+bridge's own `notes_info' (`scripts/emacs_anki_bridge.py')."
+  (let ((db (emacs-anki-elisp--db)))
+    (mapcar (lambda (raw-id)
+              (and (numberp raw-id)
+                   (emacs-anki-elisp--notes-info-row db raw-id)))
+            (alist-get 'notes args))))
+
 (defun emacs-anki-elisp--study-template (model ord)
   "Return the template MODEL uses for a card at ORD.
 
@@ -874,6 +918,7 @@ transaction, as each is its own call in the bridge."
     ("note_update" . emacs-anki-elisp--note-update)
     ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)
     ("notes_delete" . emacs-anki-elisp--notes-delete)
+    ("notes_info" . emacs-anki-elisp--notes-info)
     ("notes_update_batch" . emacs-anki-elisp--notes-update-batch)
     ("stats_report" . emacs-anki-elisp--stats-report)
     ("study_answer" . emacs-anki-elisp--study-answer)
@@ -989,6 +1034,18 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (cons (format "c.did in (%s)" (mapconcat #'number-to-string ids ", "))
                 nil)
         (cons "0" nil))))
+   ;; CRITICAL-R9-1: `emacs-anki--org-sync-batch-fetch-import-hashes' asks
+   ;; for exactly this term, combined with `OR' (see
+   ;; `emacs-anki-elisp--compile-query'), to resolve a whole sync batch's
+   ;; note ids in one round trip.  Refusing it left that round trip failing
+   ;; for every note under this backend, not just the ones actually
+   ;; ambiguous or unresolvable -- the M6 conflict check then had no fresh
+   ;; hash to compare against and fell back to treating every update as an
+   ;; unconfirmed conflict, forever.  A non-numeric or unmatched id is an
+   ;; empty result, the same as a deck name nothing holds above.
+   ((string-prefix-p "nid:" term)
+    (let ((id (string-to-number (substring term 4))))
+      (cons "c.nid = ?" (list id))))
    ((string-prefix-p "tag:" term)
     ;; Schema 11 stores tags space-padded on both sides.  Matching with those
     ;; spaces included is what keeps `tag:kan' from matching `kanji'.
@@ -1011,13 +1068,29 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
     (cons "n.flds like ? escape '\\'"
           (list (format "%%%s%%" (emacs-anki-elisp--search-escape term)))))))
 
-(defun emacs-anki-elisp--compile-query (db query)
-  "Compile QUERY against DB into a (SQL . PARAMS) cons for the where clause.
+(defun emacs-anki-elisp--search-split-or (tokens)
+  "Split TOKENS into groups on a bare `OR' keyword.
 
-Terms are joined with AND, as Anki joins them, and a term may be negated with
-a leading `-'.  Anything this backend cannot compile is refused by name."
+Each group is AND-joined on its own and the groups themselves are OR'd
+together, the same as Anki's own search grammar reads `A OR B'.  A query
+with no `OR' in it -- the common case -- comes back as the single group
+it always was."
+  (let (groups current)
+    (dolist (token tokens)
+      (if (equal token "OR")
+          (progn (push (nreverse current) groups) (setq current nil))
+        (push token current)))
+    (push (nreverse current) groups)
+    (nreverse groups)))
+
+(defun emacs-anki-elisp--compile-and-group (db tokens)
+  "Compile TOKENS -- one `OR' group -- into a (SQL . PARAMS) cons.
+
+Terms are joined with AND, as Anki joins them within a group, and a term
+may be negated with a leading `-'.  Anything this backend cannot compile
+is refused by name."
   (let ((clauses nil) (params nil))
-    (dolist (token (emacs-anki-elisp--search-tokens (or query "")))
+    (dolist (token tokens)
       (let* ((negated (and (> (length token) 1) (string-prefix-p "-" token)))
              (body (if negated (substring token 1) token))
              (compiled (emacs-anki-elisp--search-term db body)))
@@ -1026,6 +1099,26 @@ a leading `-'.  Anything this backend cannot compile is refused by name."
         (setq params (append params (cdr compiled)))))
     (cons (if clauses (mapconcat #'identity (nreverse clauses) " and ") "1")
           params)))
+
+(defun emacs-anki-elisp--compile-query (db query)
+  "Compile QUERY against DB into a (SQL . PARAMS) cons for the where clause.
+
+A bare `OR' between two terms splits QUERY into that many AND-groups
+\(`emacs-anki-elisp--compile-and-group'), each compiled on its own and
+then OR'd together -- the one boolean combinator
+`emacs-anki--org-sync-batch-fetch-import-hashes' needs to resolve more
+than one note's `nid:' in a single round trip (CRITICAL-R9-1: `nid:A OR
+nid:B OR ...'). A query with no `OR' in it stays a single AND-group, as
+it always was."
+  (let* ((groups (emacs-anki-elisp--search-split-or
+                  (emacs-anki-elisp--search-tokens (or query ""))))
+         (compiled (mapcar (lambda (group)
+                             (emacs-anki-elisp--compile-and-group db group))
+                            groups)))
+    (if (cdr compiled)
+        (cons (mapconcat (lambda (c) (format "(%s)" (car c))) compiled " or ")
+              (apply #'append (mapcar #'cdr compiled)))
+      (car compiled))))
 
 (defun emacs-anki-elisp--browser-search (args)
   "Answer `browser_search' for ARGS in the shape the browser reads.
