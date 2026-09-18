@@ -7892,6 +7892,33 @@ after accepting equals a fresh fetch of Anki's OWN current fields."
      (goto-char (point-min))
      (should (equal (emacs-anki--org-entry-import-hash (point)) fresh)))))
 
+(ert-deftest emacs-anki-org-subtree-fields-field-headings-skips-its-own-reset-inside-a-batch-scan ()
+  "MINOR (round 8, reviewer probe-perf.el): `emacs-anki--org-subtree-
+fields-field-headings' resets the org-element cache on every call
+(MAJOR-R7-7) so its own nested `org-map-entries' sees a fresh cache;
+called once per note from INSIDE `emacs-anki--org-collect-entries''s
+own outer `org-map-entries' scan, that reset also invalidates the
+cache the outer scan itself relies on, forcing a full rebuild on every
+note instead of once for the whole scan (measured 17-26% slower on a
+100-400 note buffer via `emacs-anki--org-collect-entries', reviewer
+probe-perf.el). With `emacs-anki--org-batch-cache-reset-active' bound
+(as `emacs-anki--org-collect-entries' now does for its own run), this
+reader must skip its own reset; unbound (a note read on its own, or
+from a scan that mutates the buffer between notes and still needs a
+fresh cache every time), it must keep resetting exactly as before."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA\n")
+    (goto-char (point-min))
+    (let ((calls 0))
+      (cl-letf (((symbol-function 'org-element-cache-reset)
+                 (lambda (&rest _) (cl-incf calls))))
+        (let ((emacs-anki--org-batch-cache-reset-active t))
+          (emacs-anki--org-subtree-fields-field-headings))
+        (should (= 0 calls))
+        (emacs-anki--org-subtree-fields-field-headings)
+        (should (= 1 calls))))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

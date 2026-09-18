@@ -7864,6 +7864,25 @@ When QUERY is non-nil, set the browser query before refreshing."
       (emacs-anki--org-import-unescape-leading-stars
        (string-trim-right (buffer-substring-no-properties start end))))))
 
+(defvar emacs-anki--org-batch-cache-reset-active nil
+  "Non-nil while an outer batch scan has already reset the org-element
+cache once for its own traversal (MINOR, round 8: see
+`emacs-anki--org-collect-entries').
+
+Several per-note field readers reset the cache themselves (MAJOR-R7-7)
+so their own NESTED `org-map-entries' call sees a fresh one. Called
+once per note from inside an outer `org-map-entries' scan, that reset
+also invalidates the cache the outer scan itself relies on for its own
+traversal, forcing a full rebuild on every note instead of once for
+the whole scan (17-58% slower on a 50-400 note buffer, reviewer
+probe-perf.el). An outer scan that never mutates the buffer between
+notes can instead reset once up front and bind this to t for its
+duration; a reader that checks it then skips its own redundant reset.
+Left unbound (nil) everywhere else, so a reader invoked on its own --
+or from a scan that DOES mutate the buffer between notes, where a
+stale cache would be unsafe, not just slower -- keeps resetting on
+every call exactly as before.")
+
 (defun emacs-anki--org-subtree-fields-field-headings ()
   (save-excursion
     (org-back-to-heading t)
@@ -7873,7 +7892,8 @@ When QUERY is non-nil, set the browser query before refreshing."
       ;; function backs `emacs-anki--org-import-current-content-hash',
       ;; called far more often once `emacs-anki-org-accept-local-state'
       ;; and MAJOR-R7-6's own extra check both call it too.
-      (org-element-cache-reset)
+      (unless emacs-anki--org-batch-cache-reset-active
+        (org-element-cache-reset))
       (org-map-entries
        (lambda ()
          (when (= (org-outline-level) (1+ base-level))
@@ -8702,15 +8722,21 @@ STYLE must be one of:
                (push entry entries))))
           (_
            ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'.
+           ;; MINOR (round 8): this scan never mutates the buffer between
+           ;; notes (it only reads), so it can safely claim the reset for
+           ;; its own run via `emacs-anki--org-batch-cache-reset-active'
+           ;; instead of letting each note's own field reader invalidate
+           ;; the cache this outer `org-map-entries' is itself relying on.
            (org-element-cache-reset)
-           (org-map-entries
-            (lambda ()
-              (let ((entry (emacs-anki--org-skipping-non-notes
-                            (lambda () (emacs-anki--org-subtree-entry t)))))
-                (when entry
-                  (push entry entries))))
-            nil
-            nil)))))
+           (let ((emacs-anki--org-batch-cache-reset-active t))
+             (org-map-entries
+              (lambda ()
+                (let ((entry (emacs-anki--org-skipping-non-notes
+                              (lambda () (emacs-anki--org-subtree-entry t)))))
+                  (when entry
+                    (push entry entries))))
+              nil
+              nil))))))
     (nreverse entries)))
 
 (defun emacs-anki--org-sync-buffer ()
