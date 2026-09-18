@@ -44,6 +44,7 @@
 (declare-function org-end-of-subtree "org" (&optional invisible-ok to-heading))
 (declare-function org-entry-put "org" (pom property value))
 (declare-function org-entry-delete "org" (pom property))
+(declare-function org-element-cache-reset "org-element" (&optional all no-persistence))
 (declare-function org-attach-expand "org-attach" (file))
 (declare-function org-agenda-files "org-agenda" (&optional unrestricted archive))
 (declare-function org-export-string-as "ox" (string backend &optional body-only ext-plist))
@@ -6385,18 +6386,31 @@ the title matches.
 A field's own nested-heading scan reads its body via
 `buffer-substring-no-properties' and scans that STRING with
 `string-match' rather than searching the live buffer with
-`re-search-forward' (MAJOR round-6 fuzz finding): this callback itself
-runs nested inside `org-map-entries''s own buffer-level heading scan,
-and a second live-buffer regex search started while that outer scan is
-still in progress could hang indefinitely on `r6-fuzz.el' reproductions
-combining a chunked import with a concurrent subtree relocation --
-reproducible, but not reliably so once the exact instruction timing
-changes, the signature of shared match-data or scan state one nested
-buffer search corrupts for the other (the same class of bug as
-MAJOR-7's `string-match' fix, one level further from the buffer this
-time).  Working from an extracted, independent string removes the
-nesting entirely instead of relying on the buffer regex engine staying
-reentrant across it."
+`re-search-forward' (MAJOR round-6 fuzz finding): a second live-buffer
+regex search inside `org-map-entries''s own callback, while that outer
+scan is still walking the buffer, risked the same match-data-clobbering
+class of bug MAJOR-7 already found there. That alone did not fully
+resolve the hang, though: `org-map-entries' itself still hung advancing
+between two headings of a plain, unremarkable two-field subtree, and
+`(save-match-data ...)' around the whole callback did not help either.
+Bisected to Org's element cache (on by default since Org 9.6): by the
+time this runs, the subtree has been through many cycles of
+`with-temp-buffer'-local, programmatic surgery this round's own fuzz
+harness performs -- direct `org-entry-put' calls, raw `insert', and
+repeated `org-cut-subtree'/`org-paste-subtree' pairs relocating other
+notes elsewhere in the same buffer -- none of which is guaranteed to
+keep that cache consistent the way normal interactive editing does,
+and `org-map-entries' relies on it. Binding `org-element-use-cache' to
+nil for the call reliably avoided the hang, but changed
+`org-map-entries''s own traversal enough to break existing coverage for
+a note nested below the top level (the
+`emacs-anki-org-import-a-nested-note-keeps-its-fields-under-it' test
+and seven siblings, `** Five' / `*** Front'): with the cache off,
+`org-map-entries' with `tree' scope stopped visiting a field heading
+one level deeper than the default. `(org-element-cache-reset)' right
+before the call -- forcing a fresh, consistent rebuild instead of
+disabling the cache -- fixed the hang and kept every existing test
+passing."
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
@@ -6407,6 +6421,7 @@ reentrant across it."
           (let ((case-fold-search nil)
                 (base-level (org-outline-level))
                 nested)
+            (org-element-cache-reset)
             (org-map-entries
              (lambda ()
                (when (and (= (org-outline-level) (1+ base-level))
