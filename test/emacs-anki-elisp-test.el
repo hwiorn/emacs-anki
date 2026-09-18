@@ -563,6 +563,39 @@ refusing every group that started from a split."
               (should (= (alist-get 'total result) 2)))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-large-nid-or-chain-does-not-exceed-sqlite-expression-depth ()
+  "MAJOR-R10-4 (reviewer probe-e.el): `emacs-anki--org-sync-batch-fetch-
+import-hashes' compiles a whole sync batch's ids into one `nid:A OR
+nid:B OR \\=...' query (CRITICAL-R9-1) so a large batch prefetch costs
+one round trip, not one per note.  Compiled as nested boolean `or's the
+ordinary way, a chain above SQLite's own parser depth limit (1000)
+makes the whole prefetch fail with a `Database error: Expression tree
+is too large', which -- combined with CRITICAL-R10-1's old \"a failed
+prefetch reads as nothing needed re-fetching\" -- turned into every
+note in the batch refusing forever.  An id count comfortably above
+1000 must still resolve correctly, not merely avoid erroring."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 (mapcar (lambda (i) (list (format "n%d" i) nil 0))
+                          (number-sequence 1 1100)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((ids (mapcar (lambda (r) (alist-get 'noteId r))
+                                (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                  "browser_search"
+                                                  '((query . "") (limit . 1100))))))
+                   (query (mapconcat (lambda (id) (format "nid:%d" id)) ids " OR "))
+                   (result (emacs-anki-elisp-dispatch
+                            "browser_search" `((query . ,query) (limit . 1100)))))
+              (should (= (length ids) 1100))
+              (should (= (alist-get 'total result) 1100))
+              (should (equal (sort (mapcar (lambda (r) (alist-get 'noteId r))
+                                           (alist-get 'rows result))
+                                    #'<)
+                             (sort (copy-sequence ids) #'<))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape

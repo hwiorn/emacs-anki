@@ -1130,6 +1130,36 @@ is refused by name."
     (cons (if clauses (mapconcat #'identity (nreverse clauses) " and ") "1")
           params)))
 
+(defun emacs-anki-elisp--compile-nid-or-chain (groups)
+  "Return (SQL . PARAMS) compiling GROUPS as `c.nid in (...)', or nil.
+
+Only when GROUPS came from an actual `OR' split (more than one group)
+and EVERY group is exactly one un-negated `nid:' term -- the shape
+`emacs-anki--org-sync-batch-fetch-import-hashes' builds
+\(`nid:A OR nid:B OR ...', CRITICAL-R9-1) to resolve a whole sync
+batch's ids in one round trip.
+
+MAJOR-R10-4 (reviewer probe-e.el): compiled the ordinary way, an
+`OR' chain becomes N-1 nested boolean `or's in one SQL expression, and
+SQLite's own parser refuses an expression tree deeper than 1000 -- a
+chunk size well under 1000 notes (`emacs-anki-org-create-chunk-size'
+is a `defcustom' a user can raise, and
+`emacs-anki--org-sync-run-entries' is itself a public entry point the
+parity tests call directly) still failed outright, and CRITICAL-R10-1's
+\"a failed prefetch reads as nothing needed re-fetching\" turned that
+into every note in the batch refusing forever.  An `in' list is flat,
+not nested, and carries no such limit no matter how many ids it holds."
+  (when (and (cdr groups)
+             (cl-every (lambda (group)
+                         (and (= (length group) 1)
+                              (string-prefix-p "nid:" (car group))))
+                       groups))
+    (let ((ids (mapcar (lambda (group)
+                         (string-to-number (substring (car group) 4)))
+                       groups)))
+      (cons (format "c.nid in (%s)" (mapconcat (lambda (_) "?") ids ", "))
+            ids))))
+
 (defun emacs-anki-elisp--compile-query (db query)
   "Compile QUERY against DB into a (SQL . PARAMS) cons for the where clause.
 
@@ -1150,19 +1180,28 @@ probe-a-search.el, scenarios A4/A6/A7; Anki itself treats a dangling
 `OR' as a syntax error).  A QUERY with no `OR' at all -- including the
 empty string, meaning \"everything\" -- still reaches
 `--compile-and-group' with its single, un-split group exactly as
-before: only a group that came from an actual split can be dangling."
+before: only a group that came from an actual split can be dangling.
+
+MAJOR-R10-4: before either of the above, a pure `nid:' OR-chain
+compiles as one flat `in' list instead
+\(`emacs-anki-elisp--compile-nid-or-chain') -- see that function's
+docstring for why a large one cannot compile the ordinary,
+nested-`or' way at all."
   (let* ((groups (emacs-anki-elisp--search-split-or
                   (emacs-anki-elisp--search-tokens (or query ""))))
          (split-p (cdr groups)))
     (when (and split-p (seq-some #'null groups))
       (emacs-anki-elisp--search-refuse "OR"))
-    (let* ((compiled (mapcar (lambda (group)
-                               (emacs-anki-elisp--compile-and-group db group))
-                              groups)))
-      (if (cdr compiled)
-          (cons (mapconcat (lambda (c) (format "(%s)" (car c))) compiled " or ")
-                (apply #'append (mapcar #'cdr compiled)))
-        (car compiled)))))
+    (or (emacs-anki-elisp--compile-nid-or-chain groups)
+        (let* ((compiled
+                (mapcar (lambda (group)
+                          (emacs-anki-elisp--compile-and-group db group))
+                        groups)))
+          (if (cdr compiled)
+              (cons (mapconcat (lambda (c) (format "(%s)" (car c)))
+                               compiled " or ")
+                    (apply #'append (mapcar #'cdr compiled)))
+            (car compiled))))))
 
 (defun emacs-anki-elisp--browser-search (args)
   "Answer `browser_search' for ARGS in the shape the browser reads.
