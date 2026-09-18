@@ -476,6 +476,88 @@ back to the parent so "built but unreachable" could be checked in one place.
   force-import. Not created this round given the volume of remediation
   already in flight; flagged here rather than silently left uncovered.
   README.md updated to match round-6 behavior. Awaiting review.
+  Round seven: independent review (job `5725bea8-d45a-4f9b-9ed8-c7f164fbd06d`)
+  of the round-6 diff found one CRITICAL, five MAJOR, and several MINOR
+  issues — see `docs/specs/2026-09-15-org-anki-sync-state-design.md`'s
+  "Round 7" section for the full account. Summary: CRITICAL-R7-1
+  `emacs-anki--html-to-plain-text` (the shr-based HTML-from-Anki-to-org
+  conversion) returned shr's rendered text WITH shr's own text properties
+  still attached (`buffer-string`, not `buffer-substring-no-properties`),
+  and the hash function serializes properties right alongside text, so any
+  field whose HTML round-trips through shr — in practice most fields under
+  the default HTML push — got an `ANKI_IMPORT_HASH` that could never again
+  equal the org buffer's own always-property-free hash; `accept-local-state`'s
+  field-edited check was therefore always true, so a heading-only edit
+  always re-froze the baseline and let the next sync silently push stale
+  org text over a phone edit it was supposed to protect (reviewer
+  `guided.el`). Fixed at the source; existing on-disk `ANKI_IMPORT_HASH`
+  values are migrated with a `"v2:"` version tag so a stale, untagged
+  value is treated as absent (routing through this code's own existing
+  "no baseline yet" paths) instead of comparing an old and new hash that
+  were never computed the same way — one push/pull cycle to acquire a
+  fresh baseline, not a permanent refusal loop, and no data loss.
+  MAJOR-R7-2 (same root cause, resolved by the same fix plus binding
+  `shr-use-fonts`/`shr-width` to fixed values): `ANKI_IMPORT_HASH` was
+  also a function of the caller's shr rendering context (window width,
+  `--batch` vs GUI, a user's own `shr-indentation` customization) —
+  `probe-shr.el` confirmed identical text produced different hashes
+  under different contexts; now stable. MAJOR-R7-3: the M6 conflict
+  pre-check and the post-push `ANKI_IMPORT_HASH` stamp each made their
+  own `browser_search`+`browser_card` round trip PER NOTE (201 RPCs for
+  50 notes, `probe-rpc.el`) — fixed with one combined `browser_search`
+  (`"OR"`-joined note ids) + one `notes_info` call (an existing bridge
+  RPC, no bridge changes) per sync batch instead of per note; re-measured
+  at 5 RPCs total for a 50-note update pass, 3 for a create pass,
+  regardless of note count. MAJOR-R7-4: the `ANKI_CONTENT_HASH` delete
+  inside `accept-local-state` had a test only under raw push (never the
+  default HTML push) — worse, neither that test nor a same-shaped html=t
+  version actually depended on the delete; added a test constructing the
+  real precondition (a content-hash that already matches, no import-hash
+  baseline yet) directly. MAJOR-R7-5: the completion gate's own
+  `r6-fuzz.el` never called `accept-local-state`/`force-import-note-at-point`
+  or put real HTML into a phone edit — extended with both.
+  MAJOR-R7-6 and MAJOR-R7-7 were not named by the reviewer at all —
+  found only by running the extended fuzz gate: R7-6, import's
+  locally-edited check compared only the raw-text fingerprint, so an
+  Anki-side change occurring AFTER `accept-local-state` froze a
+  protective baseline (but BEFORE the protected local edit was ever
+  actually pushed) let import silently overwrite it — fixed by also
+  refusing when the org side's current field content no longer matches
+  its own `ANKI_IMPORT_HASH` baseline. R7-7, the extended fuzz run hung
+  at `FZ_N=60+` — the same Org element-cache staleness class MAJOR-8
+  (round 6) already diagnosed, now reached through `org-map-entries`
+  call sites round 6's fix did not cover (`emacs-anki--org-import-build-note-index`
+  and four others) — fixed with `org-element-cache-reset` at each.
+  Six commits (`11af950`..`6d8a41c`), each with a RED test confirmed
+  against a temporarily reverted copy of the fix (or, for R7-6/R7-7,
+  against the pre-fix code directly, since neither was a reviewer-named
+  finding) before landing. Reviewer reproduction scripts
+  (`guided.el`, `probe-fix2.el`, `probe-shr.el`, `probe-ctx.el`,
+  `probe-prop.el`, `probe-imported-html.el`, `probe-rpc.el`) all re-run
+  against the fixed tree and resolve as intended. `r6-fuzz.el`
+  (extended per R7-5), `FZ_N=400`, both push modes: `html=nil runs=400
+  distinct violation kinds=0`, `html=t runs=400 distinct violation
+  kinds=0`. Full suite (no `EMACS_ANKI_REQUIRE_INTEROP` — no
+  credentials/AnkiWeb access used or available this round, so the
+  real-Anki interop suite skips rather than runs, not directly
+  comparable to round 6's 1250/11-skip count under that flag): 1295
+  tests, 0 unexpected, 15 skipped; byte-compiles clean. `mutate6.py` +
+  `mutate7.py` (the reviewer's refreshed patterns for mutants
+  `mutate6.py` can no longer place) both re-run against this branch's
+  head: the design doc's own round-6 claim that M13/M14/M15 are "no
+  longer reachable code shapes" was itself inaccurate (their code shapes
+  are still fully present; only `mutate6.py`'s hardcoded pattern text
+  went stale) — corrected in place, confirmed CAUGHT via `mutate7.py`.
+  One genuine mutation-coverage gap found and left unfixed (out of this
+  round's named-findings scope, recorded rather than silently dropped):
+  `M15b-strip-loses-pre-anchor` (the round-7 reviewer's own addition,
+  the `<pre>`-anchor half of round 6's MAJOR-1 fix) SURVIVED. No new
+  `docs/requirements/*.allium` file added — this round's fixes are
+  internal correctness/performance repairs of contracts the design
+  document and round-6 scenario matrix already state; no new externally
+  observable behavior contract was introduced. `git rebase main`
+  (main at `a8513b8`) completed with no conflicts before this round's
+  work began. Awaiting review.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by

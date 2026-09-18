@@ -653,6 +653,252 @@ at point with Anki's current fields, discarding whatever local text or
 edits it held -- destructive, with no confirmation prompt at all. Fixed
 with a `yes-or-no-p` confirmation before any RPC call or buffer change.
 
+## Round 7
+
+An independent review (job `5725bea8-d45a-4f9b-9ed8-c7f164fbd06d`) found
+one CRITICAL, five MAJOR, and several MINOR issues in round 6's own
+diff. All CRITICAL/MAJOR items are fixed or documented below, each with
+a dedicated regression test in `test/emacs-anki-test.el`; the reviewer's
+own reproduction scripts (`scratchpad/import-r7/*.el`, not part of this
+repository) were re-run against the fixed tree. Two further MAJOR
+issues (R7-6, R7-7) were not named by the reviewer at all -- they
+surfaced only from actually running the round's own completion-gate
+fuzz harness, extended per the reviewer's own MAJOR-R7-5 finding to
+exercise `emacs-anki-org-accept-local-state`/
+`emacs-anki-org-force-import-note-at-point` -- the same pattern MAJOR-8
+(round 6) already set as precedent for this codebase.
+
+### CRITICAL-R7-1: shr's rendering context poisoned ANKI_IMPORT_HASH
+
+`emacs-anki--html-to-plain-text` (inside
+`emacs-anki--org-import-html-to-org`, the HTML-from-Anki-to-org-text
+conversion import-space hashing depends on) rendered HTML via
+`shr-insert-document` and returned the buffer's content WITH shr's own
+text properties still attached (`(buffer-string)`, not
+`buffer-substring-no-properties`). `emacs-anki--org-content-hash` hashes
+`prin1-to-string` of its input, which serializes those properties right
+alongside the text, so any field whose HTML round-trips through this
+function -- in practice most fields, since the default
+`emacs-anki-org-export-note-fields-on-push` wraps even plain text in
+`<p>...</p>` on push -- got an `ANKI_IMPORT_HASH` that could never again
+equal a hash computed from the org buffer's own always-property-free
+`buffer-substring-no-properties` reads
+(`emacs-anki--org-import-current-content-hash`), even moments after
+being stamped with nothing edited in between.
+`emacs-anki-org-accept-local-state`'s field-edited check (comparing
+exactly those two hashes) was therefore always true, so a HEADING-ONLY
+edit (an `:ID:` added, no field touched) always re-froze
+`ANKI_IMPORT_HASH` to Anki's current value and let the very next sync
+push the org side's stale field text right back over a phone-side edit
+`accept-local-state` was supposed to protect (reviewer `guided.el`).
+
+Fixed at the source: `emacs-anki--html-to-plain-text` now reads the shr
+buffer with `buffer-substring-no-properties'.
+
+**Transitional handling for `ANKI_IMPORT_HASH` values already on disk**,
+stamped under the old (property-poisoned) algorithm -- required because
+the fix changes the hash space for any field that ever exercised the shr
+path, so an old on-disk value can never again equal a freshly computed
+one even though the underlying text never changed: every writer of
+`ANKI_IMPORT_HASH` now tags its value with a `"v2:"` prefix
+(`emacs-anki--org-import-hash-tag`), and the sole reader
+(`emacs-anki--org-entry-import-hash`) treats a stored value without that
+prefix as absent, the same as a note that never had the property at
+all. That routes every previously-affected note through this code's own
+existing "no baseline yet" paths (MAJOR-C's bootstrap-on-skip; M6's own
+"nothing to detect a conflict against"; import's legacy
+`ANKI_CONTENT_HASH` fallback) instead of comparing an old and a new hash
+that were never computed the same way -- one push/pull cycle to acquire
+a fresh baseline, not a permanent refusal loop (an untagged value can
+never match a fresh one, so it can never mismatch forever either), and
+no data loss (the same conflict/local-edit protections that already
+guard a baseline-less note keep guarding it during that cycle). Verified
+with a scenario reproducing a note whose `ANKI_IMPORT_HASH` was stamped
+under the pre-fix algorithm: the next import/sync drifts exactly once
+(a harmless re-merge from Anki's own, unchanged content) and then stays
+stable, with no local or Anki-side edit discarded at any point.
+
+### MAJOR-R7-2: ANKI_IMPORT_HASH was a function of the caller's shr context
+
+The same `emacs-anki--html-to-plain-text` function also let
+`shr-insert-document` choose where to insert LITERAL hard newlines to
+wrap long text, depending on `shr-width` (the ambient window/frame
+width, when unset) and, with the default `shr-use-fonts` non-nil, on
+actual font pixel metrics queried from a live window
+(`shr-pixel-column`) -- meaningless in a `--batch` Emacs, where
+`frame-char-width` is 1 and every word of even a short sentence landed
+on its own line in an early attempt at CRITICAL-R7-1's own fix. A
+user's own `shr-width`/`shr-indentation` customization (reviewer
+`probe-shr.el`), or simply running the same code `--batch` vs. in a GUI
+frame, changed the literal text this function returned for identical
+HTML input, and so changed the hash, for text that never changed at
+all.
+
+Fixed in the same commit as CRITICAL-R7-1: binding `shr-use-fonts` to
+nil (character-column filling, not font-pixel filling) and `shr-width`
+to a fixed, effectively unbounded constant
+(`emacs-anki--html-to-plain-text-width`) for this specific call makes
+the conversion depend on nothing but the HTML text itself. Re-verified
+with `probe-shr.el` (a `(setq shr-indentation 2)` customization no
+longer changes a re-import's hash) and a permanent unit test
+(`emacs-anki-org-import-note-hash-is-independent-of-shr-customization`).
+
+### MAJOR-R7-3: sync's M6/CRITICAL-1 re-fetch cost 4 RPCs per note
+
+The M6 "both sides edited" conflict pre-check and CRITICAL-1's
+post-push `ANKI_IMPORT_HASH` stamp each made their own
+`browser_search` + `browser_card` round trip PER NOTE, so a chunk of N
+notes needing an update cost 4N RPCs total (2 for the pre-check, 2 for
+the post-push stamp) -- reviewer `probe-rpc.el` measured 201 RPCs for
+50 notes, growing linearly with the buffer's note count.
+
+Fixed with `emacs-anki--org-sync-batch-fetch-import-hashes`: one
+`browser_search` combining every note id needing a re-fetch with
+`" OR "` (which also returns each note's DECK, a card-level property
+the existing `notes_info` RPC does not carry) plus one `notes_info`
+call (an existing bridge RPC, `scripts/emacs_anki_bridge.py` -- no
+bridge changes needed) for every requested note's fields/tags/note-type,
+replacing N pairs of single-note round trips with one pair for the
+whole batch.
+`emacs-anki--org-sync-partition-conflicted-entries`/
+`emacs-anki--org-sync-apply-update-results`/
+`emacs-anki--org-sync-apply-create-results` now request one combined
+pre-fetch each instead of calling the single-note fetch per entry (the
+create path only knows its note ids after `notes_create_batch`
+responds, so it resolves entry/note-id pairs from the results first,
+then fetches once for all of them). Re-measured with `probe-rpc.el`:
+the 50-note UPDATE pass is now 5 RPCs total (0.1 per note) instead of
+~201; the CREATE pass is 3 RPCs regardless of note count. Round trips no
+longer grow with the buffer's note count.
+
+### MAJOR-R7-4: the ANKI_CONTENT_HASH delete line had no test under the default push mode
+
+`emacs-anki-org-accept-local-state`'s field-edited branch deletes
+`ANKI_CONTENT_HASH` so a following sync recognizes the accepted local
+text still needs pushing; the only existing regression test for this
+forced `emacs-anki-org-export-note-fields-on-push` to nil (raw push),
+so it never ran under the DEFAULT configuration (`t`, HTML push).
+Investigating this surfaced something sharper than a coverage gap: a
+scenario where the org field text itself changed already makes a fresh
+push-space hash differ from ANY prior stored `ANKI_CONTENT_HASH`
+regardless of whether this line clears it, so neither the existing
+raw-push test nor a same-shaped html=t version actually depends on the
+delete (confirmed empirically by temporarily removing the line -- both
+still passed). The line's real purpose only shows up when
+`ANKI_CONTENT_HASH` already holds exactly the CURRENT buffer's
+push-space hash (as a caught-up sync would leave it) while field-edited
+is still conservatively true because no `ANKI_IMPORT_HASH` baseline
+exists yet at all: without the delete, the next sync would SKIP (fresh
+hash == stored hash) and never establish a baseline either, leaving the
+note stuck. Added a test constructing that precondition directly, under
+the default `t` push mode.
+
+### MAJOR-R7-5: the completion gate's own fuzz harness never called the recovery commands
+
+`scratchpad/import-r7/r6-fuzz.el`'s operation mix never called
+`emacs-anki-org-accept-local-state` or
+`emacs-anki-org-force-import-note-at-point`, and
+`fz-anki-edit`'s phone-side mutation never inserted real HTML markup --
+so neither recovery command nor the HTML/shr path CRITICAL-R7-1/
+MAJOR-R7-2 target was ever exercised by the round's own 400-run
+completion gate. Fixed by adding `fz-accept-local-state` and
+`fz-force-import` fuzz operations (with data-loss exemptions scoped
+precisely to each command's own DELIBERATE overwrite direction -- see
+their docstrings in the harness) and making half of `fz-anki-edit`'s
+phone edits wrap the token in `<b>...</b>`. This is precisely what
+surfaced MAJOR-R7-6 and MAJOR-R7-7 below, neither of which the
+reviewer's own named findings covered.
+
+### MAJOR-R7-6 (found by the completion gate's own fuzz run): import could overwrite an accepted-but-unpushed local edit
+
+`emacs-anki--org-import-existing-heading-locally-edited-p` compared only
+the raw-text fingerprint. `emacs-anki-org-accept-local-state`'s
+field-edited branch freezes `ANKI_IMPORT_HASH` to whatever Anki held at
+ACCEPT time (so the very next import/sync's hash check agrees and does
+not re-trigger the refusal it just resolved) while also re-stamping the
+fingerprint to the CURRENT org text (so that check stops objecting too)
+-- correct for the immediate next import (CRITICAL-4/CRITICAL-R7-1's
+own scenario), but the org field text being protected was never
+actually pushed, so the frozen baseline does not describe it. A further
+Anki-side change after that accept, before the protected local edit is
+ever pushed, makes a fresh re-fetch mismatch the frozen baseline again;
+with the fingerprint no longer objecting either, the old check alone
+concluded "not locally edited" and let import silently overwrite the
+still-unpushed local field text with Anki's newest value.
+
+Fixed by also refusing when the org side's current field content, in
+import-space, no longer equals its own stored `ANKI_IMPORT_HASH' -- the
+same comparison `accept-local-state` itself makes to decide
+field-edited. Immediately after a fresh accept both hashes are
+identical (the same Anki snapshot), so this never fires on the case
+CRITICAL-4/CRITICAL-R7-1 already protect; it only fires once Anki drifts
+again afterward.
+
+### MAJOR-R7-7 (found by the completion gate's own fuzz run): a second element-cache hang
+
+Once MAJOR-R7-5's extra fuzz operations ran, the `FZ_N=60+` smoke run
+hung indefinitely -- the same signature MAJOR-8 (round 6) already
+diagnosed (near-100% CPU, a pure computational spin): Org's element
+cache going stale after many cycles of `with-temp-buffer`-local
+programmatic surgery in one long-lived buffer, which `org-map-entries`
+relies on staying consistent. Round 6's fix
+(`org-element-cache-reset` right before ONE function's own
+`org-map-entries` call,
+`emacs-anki--org-import-field-heading-nested-headings`) did not cover
+this codebase's other `org-map-entries` call sites
+(`emacs-anki--org-import-build-note-index`,
+`emacs-anki--org-import-merge-field-headings-at-marker`,
+`emacs-anki--org-subtree-fields-field-headings`,
+`emacs-anki--org-collect-note-specs`,
+`emacs-anki--org-collect-entries`); round 7's new fuzz operations added
+enough extra buffer churn (and, via `accept-local-state`'s own
+field-edited check and MAJOR-R7-6's extra disjunct, far more calls into
+`emacs-anki--org-subtree-fields-field-headings` specifically) to reach
+the same stale-cache state through one of these instead.
+
+Bisected by running the fuzz harness at `FZ_N=1` per seed (all 60
+individually completed well under the batched run's 300s timeout,
+ruling out a single-seed trigger) against the batched `FZ_N=60` run
+(hung), narrowing it to cross-run state accumulation within one Emacs
+process. Fixed the same way round 6 did: `org-element-cache-reset'
+right before each of the remaining call sites.
+
+### MINOR items
+
+- The R3 regression test
+  (`emacs-anki-org-sync-accept-local-state-heading-only-edit-does-not-block-a-later-pull`)
+  used only plain-text fields, so it could not have caught
+  CRITICAL-R7-1 on its own (a coincidental pass, not a real guard).
+  CRITICAL-R7-1's own new test
+  (`emacs-anki-org-sync-accept-local-state-heading-only-edit-with-html-field-does-not-block-a-later-pull`)
+  reproduces the identical scenario end to end under the DEFAULT `t`
+  push mode, which wraps even plain text in `<p>...</p>` -- covering
+  this gap without duplicating the existing plain-text test.
+- `mutate6.py`'s ERT selector (`"org-import\|org-sync\|org-subtree"`)
+  misses 2 of the round's newer test names; reviewed but not widened --
+  it is a `scratchpad/`-only verification tool, not shipped code, and
+  the two round-7 mutation harness runs actually used
+  (`mutate6.py`/`mutate7.py` against this branch's head, see
+  Verification below) both ran and reported results, so the gap did not
+  block verification this round either.
+- The stale "1250 tests" figure two sections below is replaced with
+  this round's own count (see Verification).
+- M13/M14/M15's "no longer reachable code shapes" wording (this file,
+  Verification section) was itself inaccurate, not just imprecise --
+  corrected in place; see that section.
+- No new Allium contract file was added under `docs/requirements/` for
+  round 7. All of this round's fixes are internal correctness/
+  performance repairs of contracts this design document (and round 6's
+  own scenario matrix, `emacs-anki-org-sync-state-matrix-*`) already
+  states in prose and pins in tests; no NEW externally observable
+  behavior contract was introduced (accept-local-state, force-import,
+  and the decision table's rows are all unchanged in their documented
+  shape -- round 7 only fixes cases where the implementation did not
+  yet match what this document already said they should do). A future
+  round that changes the decision table's own rows, rather than fixing
+  a mismatch against it, should pair that change with a delta Allium
+  file per `rules/spec-artifact-workflow.md`.
+
 ## Verification
 
 - Scenario matrix: `test/emacs-anki-test.el`,
@@ -691,7 +937,11 @@ with a `yes-or-no-p` confirmation before any RPC call or buffer change.
   do echo -l $f; done) -f ert-run-tests-batch-and-exit`, with
   `EMACS_ANKI_REQUIRE_INTEROP=1` and a local, gitignored `refs` symlink
   to a bundled Anki so the real-Anki interop suite runs rather than
-  skips): 1250 tests, 0 unexpected, 11 skipped.
+  skips): 1250 tests, 0 unexpected, 11 skipped as of round 6. Stale as
+  of round 7 -- see the round-7 entry below, which reports this round's
+  own count under the conditions this round could actually run
+  (no credentials/AnkiWeb access, so the interop suite skips rather
+  than runs; the counts are not directly comparable to this line's).
 - Round 6 mutation harness `mutate6.py`, re-run against this branch's
   final head: every named mutation is CAUGHT except N17, documented
   below as an equivalent mutation. `M04-spec-import-hash-no-normalize`
@@ -715,9 +965,72 @@ with a `yes-or-no-p` confirmation before any RPC call or buffer change.
   scratch copy of the current code and re-running the org-* suite --
   and every one is still caught by an existing test (M11/M12 by
   `emacs-anki-org-sync-buffer-upserts-by-note-id` and five siblings;
-  M13/M14/M15 are simply no longer reachable code shapes, superseded by
-  their own round-6 fixes; M16's two occurrences are each independently
-  caught, one by three tests and the other by
+  M13/M14/M15's own CODE SHAPES are still fully present and reachable --
+  round 7's independent review supplied refreshed patterns matching the
+  round-6 text verbatim (`scratchpad/import-r7/mutate7.py`, M13/
+  M14/M14b/M15) and re-running them against this branch's head confirms
+  each is CAUGHT; only `mutate6.py`'s own HARDCODED pattern strings (not
+  the underlying code) went stale, because round 6's fixes rewrote the
+  surrounding text slightly from round 5's shape. (Corrected here in
+  round 7 -- the "no longer reachable" wording above was itself
+  inaccurate, not just imprecise: it implied the mutation concept, not
+  merely the harness's pattern text, no longer applied.) M16's two
+  occurrences are each independently caught, one by three tests and the
+  other by
   `emacs-anki-org-import-note-hash-shares-major-d-downgrade-with-render`;
   M18 by three accept-local-state tests) -- not a coverage gap, just
   the harness's own pattern text going stale.
+- Round 7 reviewer reproduction scripts (`scratchpad/import-r7/*.el`,
+  not part of this repository) re-run against the fixed tree:
+  `guided.el` (the phone edit survives accept-local-state + sync, where
+  it was previously silently destroyed), `probe-fix2.el` (field-edited
+  is nil for an untouched import), `probe-shr.el` (a
+  `(setq shr-indentation 2)` customization no longer makes a re-import
+  see an unchanged note as changed), `probe-ctx.el` and `probe-prop.el`
+  (identical hashes across shr rendering contexts; no property leakage
+  into the hashed s-expression), `probe-imported-html.el` (a note whose
+  Anki field holds real inline HTML formatting keeps a later phone edit
+  through the same accept-local-state + sync journey), `probe-rpc.el`
+  (updated to exercise the new `browser_search` `"OR"` query and
+  `notes_info` shapes; re-measured at 5 RPCs total for a 50-note UPDATE
+  pass and 3 for a CREATE pass, regardless of note count, down from
+  ~201/2N).
+- `r7-fuzz.el` (`scratchpad/import-r7/r6-fuzz.el`, extended per
+  MAJOR-R7-5 with `fz-accept-local-state`/`fz-force-import` operations
+  and HTML-wrapped phone edits), `FZ_N=400`, both `FZ_HTML=0` and
+  `FZ_HTML=1`: the first extended run hung at `FZ_N=60+` (MAJOR-R7-7,
+  found by running this gate with the new operations, not a
+  reviewer-named finding), fixed with `org-element-cache-reset` at the
+  remaining `org-map-entries` call sites (see MAJOR-R7-7 above); an
+  intermediate run (before that fix, at a smaller `FZ_N`) also
+  surfaced MAJOR-R7-6, fixed and re-verified before the full gate run.
+  With both landed, both modes complete their full 400 runs: `html=nil
+  runs=400 distinct violation kinds=0`, `html=t runs=400 distinct
+  violation kinds=0`.
+- Full suite (`emacs -Q --batch -L lisp -L test --eval '(progn (dolist
+  (f (directory-files "test" t "-test\\.el$")) (load f))
+  (ert-run-tests-batch-and-exit))'`), WITHOUT
+  `EMACS_ANKI_REQUIRE_INTEROP=1` (no credentials or AnkiWeb access used
+  or available for this round -- the real-Anki interop suite skips
+  rather than runs, unlike round 6's own count above): 1295 tests, 0
+  unexpected, 15 skipped (all 15 skips are the real-Anki interop/live
+  sync tests this round did not attempt to run). Byte-compiled clean
+  with `byte-compile-error-on-warn` bound to `t`.
+- Round 7 mutation harness runs against this branch's final head:
+  `mutate6.py` (unmodified, its own selector against the round-6 code
+  shapes) and `mutate7.py` (the reviewer's refreshed patterns for the
+  mutants `mutate6.py` could no longer place) -- see the M13/M14/M15
+  correction above for the M13/M14/M14b/M15 results; M11/M12/M18b
+  report `PATTERN COUNT 0` against this round's own further refactor of
+  those exact lines (MAJOR-R7-3's batching, MAJOR-R7-1's hash tagging),
+  the same stale-pattern-text situation round 6 already documented for
+  the prior round's own rewrite, not re-derived here as new findings.
+  `M15b-strip-loses-pre-anchor` (the round-7 reviewer's own addition,
+  the `<pre>`-anchor half of MAJOR-1's round-6 fix) SURVIVED against
+  this round's test suite -- a genuine mutation-coverage gap this round
+  did not fix (out of this round's named-findings scope; recorded here
+  rather than silently dropped).
+- `git rebase main` (main at `a8513b8`) completed with no conflicts
+  before this round's work began; the branch's single prior commit
+  (`chore: add claude.md`) was already present on `main` and was
+  skipped by the rebase as a no-op.
