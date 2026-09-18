@@ -3783,6 +3783,9 @@ transform to actually fire."
     (should (equal sync-side import-side))))
 
 (ert-deftest emacs-anki-org-sync-set-import-hash-at-marker-widens-before-writing ()
+  "Also pins round 7's `emacs-anki--org-import-hash-tag' write behavior:
+the stored value carries `emacs-anki--org-import-hash-version' (CRITICAL-R7-1),
+not the raw hash verbatim."
   (with-temp-buffer
     (insert "* One\n:PROPERTIES:\n:END:\nBody one\n")
     (insert "* Two\n:PROPERTIES:\n:END:\nBody two\n")
@@ -3800,7 +3803,8 @@ transform to actually fire."
       (goto-char (point-min))
       (search-forward "* One")
       (org-back-to-heading t)
-      (should (equal (org-entry-get (point) "ANKI_IMPORT_HASH") "deadbeef"))
+      (should (equal (org-entry-get (point) "ANKI_IMPORT_HASH")
+                      (concat emacs-anki--org-import-hash-version "deadbeef")))
       (goto-char (point-min))
       (search-forward "* Two")
       (org-back-to-heading t)
@@ -7271,6 +7275,52 @@ Anki's field value in."
      (should (= 1 (plist-get import-result :updated))))
    (should (string-search "A2" (buffer-string)))
    (should (string-match-p "^:ID: +abc-123" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-accept-local-state-heading-only-edit-with-html-field-does-not-block-a-later-pull ()
+  "CRITICAL-R7-1 (round 7, reviewer guided.el): the field-edited check
+inside `emacs-anki-org-accept-local-state' (`stored-import-hash' vs
+`current-field-hash', `emacs-anki--org-entry-import-hash' vs
+`emacs-anki--org-import-current-content-hash') must not treat a
+HEADING-ONLY edit as a field edit just because the note's Anki-side
+field text is HTML.  Runs with the DEFAULT push configuration
+(`emacs-anki-org-export-note-fields-on-push' left at its default, `t',
+which wraps even plain text in `<p>...</p>' on push -- so every note's
+Anki-side field is HTML by the time a later sync re-fetches it, not
+only a note whose org text itself contained markup).  Before this fix,
+`stored-import-hash' was computed by hashing shr's rendered text WITH
+shr's own text properties still attached (`emacs-anki--html-to-plain-text'),
+which can never again equal `current-field-hash' (always read via
+`buffer-substring-no-properties'), so `field-edited' was always t and
+`accept-local-state' always re-froze `ANKI_IMPORT_HASH' to whatever
+Anki held at that moment -- discarding the org side's own outstanding
+protection and letting the very next sync push the org side's stale
+field text right over the phone's edit."
+  (emacs-anki-test--r6-scenario
+   (insert (concat "* Capital of France\n"
+                    ":PROPERTIES:\n"
+                    ":ANKI_DECK: Default\n"
+                    ":ANKI_NOTE_TYPE: Basic\n"
+                    ":ANKI_STYLE: field-headings\n"
+                    ":END:\n"
+                    "** Front\nWhat is the capital of France?\n"
+                    "** Back\nParis\n"))
+   (emacs-anki-test--r6-sync)
+   (let ((note-id (car (hash-table-keys emacs-anki-test--r6-anki))))
+     ;; A heading-only edit: no field touched.
+     (goto-char (point-min))
+     (org-entry-put (point) "ID" "org-roam-uuid-1234")
+     ;; Meanwhile, on the phone, the answer is corrected.
+     (emacs-anki-test--r6-put
+      note-id "Basic"
+      `(("Front" . "What is the capital of France?")
+        ("Back" . "Paris (pop. 2.1M)")))
+     ;; Import refuses (local heading edit since the last agreed
+     ;; fingerprint) and tells the user to run accept-local-state.
+     (should (= 1 (plist-get (emacs-anki-test--r6-import (list note-id)) :failed)))
+     (goto-char (point-min))
+     (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+     (emacs-anki-test--r6-sync)
+     (should (string-search "2.1M" (emacs-anki-test--r6-card-for-back note-id))))))
 
 (provide 'emacs-anki-test)
 

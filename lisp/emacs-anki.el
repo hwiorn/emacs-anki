@@ -714,6 +714,50 @@ Meaningful only for the two styles import itself renders,
 `emacs-anki--org-content-hash-property', matching its pre-round-5
 behavior for that case.")
 
+(defconst emacs-anki--org-import-hash-version "v2:"
+  "Prefix on every `ANKI_IMPORT_HASH' value written by the CURRENT hash
+algorithm (`emacs-anki--org-import-note-hash'/
+`emacs-anki--org-spec-import-hash', via `emacs-anki--org-import-hash-tag').
+
+CRITICAL-R7-1 (round 7): before this version, the shr-based HTML->plain-text
+step inside `emacs-anki--org-import-html-to-org' returned shr's rendered
+text with shr's own text properties (`face', wrap/line-prefix from
+`shr-indentation', and similar) still attached, and
+`emacs-anki--org-content-hash' hashes `prin1-to-string' of its input, which
+serializes those properties right alongside the text. Any field that had
+ever gone through that path -- in practice most fields, since
+`emacs-anki-org-export-note-fields-on-push' wraps even plain text in
+`<p>...</p>' by default -- got a hash that could never again equal one
+computed from the org side's always-property-free
+`buffer-substring-no-properties' read
+(`emacs-anki--org-import-current-content-hash'), even moments after being
+stamped with nothing edited in between. Fixed at the source
+(`emacs-anki--html-to-plain-text' now reads the shr buffer with
+`buffer-substring-no-properties').
+
+That source fix changes the hash space for any field that ever exercised
+the shr path: a value already on disk, computed under the OLD
+(property-poisoned) algorithm, can never again equal a freshly computed
+one, even though the underlying text never changed. Tagging every hash
+this version computes with this prefix, and treating a stored value that
+does not carry it as though `ANKI_IMPORT_HASH' were simply absent (see
+`emacs-anki--org-entry-import-hash'), routes every such note through the
+SAME already-safe \"no baseline yet\" paths this code already has for a
+note that never had the property at all (MAJOR-C's bootstrap-on-skip; M6's
+own \"nothing to detect a conflict against\"; import's own legacy
+`ANKI_CONTENT_HASH' fallback) -- so upgrading to this fix costs each
+previously-affected note exactly one push/pull cycle to acquire a freshly
+tagged baseline, not a permanent refusal loop (an untagged value is never
+compared against a fresh one, so it can never mismatch forever) and not
+silent data loss (the same conflict/local-edit protections that already
+guard a baseline-less note keep guarding it during that one cycle).")
+
+(defun emacs-anki--org-import-hash-tag (hash)
+  "Prefix HASH with `emacs-anki--org-import-hash-version', or return nil
+unchanged. Every writer of `ANKI_IMPORT_HASH' must route its computed
+value through this function; see that constant's docstring."
+  (and hash (concat emacs-anki--org-import-hash-version hash)))
+
 (defconst emacs-anki--org-fingerprint-property "ANKI_ORG_FINGERPRINT"
   "Property holding a note subtree's deterministic org-text fingerprint.
 
@@ -5416,7 +5460,46 @@ Search runs asynchronously over known org files."
     ((or "mchoice" "mc" "multiple-choice") 'mchoice)
     (_ emacs-anki-org-import-note-style)))
 
+(defconst emacs-anki--html-to-plain-text-width 100000
+  "`shr-width' used by `emacs-anki--html-to-plain-text', fixed and huge
+enough that ordinary field text never wraps (MAJOR-R7-2). See that
+function's docstring.")
+
 (defun emacs-anki--html-to-plain-text (value)
+  "Render HTML VALUE to plain text via `shr-insert-document', property-free
+and independent of the caller's environment or `shr' customization.
+
+CRITICAL-R7-1 (round 7): `shr-insert-document' attaches its own text
+properties to the text it inserts (`face', wrap/line-prefix from
+`shr-indentation', and similar rendering state). Returning the buffer
+WITH those properties (formerly `(buffer-string)') let them leak into
+every caller downstream, including `emacs-anki--org-content-hash'
+(which hashes `prin1-to-string' of its input, serializing properties
+right alongside the text) -- making the hash a function of shr's
+rendering context, not just of the text, and permanently unable to
+match a hash computed from the org buffer's own always-property-free
+`buffer-substring-no-properties' reads. `buffer-substring-no-properties'
+here returns only the rendered text, matching every other buffer read
+this file's hash-relevant code paths already use.
+
+MAJOR-R7-2 (round 7): stripping properties alone was not enough --
+`shr-insert-document' also chooses where to insert LITERAL, hard
+newlines to wrap long text, and where it wraps depends on `shr-width'
+(the ambient window/frame width, when unset) and, when `shr-use-fonts'
+is non-nil (the default), on actual font pixel metrics queried from a
+live window (`shr-pixel-column'), which do not exist in a `--batch'
+Emacs and are close to meaningless there -- every word of even a short
+sentence landed on its own line in an early attempt at this fix,
+purely because `frame-char-width' is 1 in `--batch'. Any of these --
+the user's own `shr-width'/`shr-indentation' customization (reviewer
+probe-shr.el), the frame this happens to run in, `--batch' vs a GUI
+frame -- changed the literal text this function returns for identical
+HTML, and so changed the hash, for text that never changed at all.
+Binding `shr-use-fonts' to nil (character-column filling, not
+font-pixel filling) and `shr-width' to
+`emacs-anki--html-to-plain-text-width' (fixed and effectively
+unbounded, so ordinary field text never wraps) for this call makes the
+conversion depend on nothing but VALUE itself."
   (let ((text (or value "")))
     (if (and (string-match-p "<[[:alpha:]][^>]*>" text)
              (fboundp 'libxml-parse-html-region))
@@ -5426,8 +5509,11 @@ Search runs asynchronously over known org files."
           (condition-case _
               (let ((dom (libxml-parse-html-region (point-min) (point-max))))
                 (erase-buffer)
-                (shr-insert-document dom)
-                (string-trim (buffer-string)))
+                (let ((shr-use-fonts nil)
+                      (shr-width emacs-anki--html-to-plain-text-width)
+                      (shr-indentation 0))
+                  (shr-insert-document dom))
+                (string-trim (buffer-substring-no-properties (point-min) (point-max))))
             (error (string-trim text))))
       (string-trim text))))
 
@@ -5486,12 +5572,26 @@ Search runs asynchronously over known org files."
           (org-entry-put (point) emacs-anki--org-content-hash-property content-hash))))))
 
 (defun emacs-anki--org-entry-import-hash (&optional point)
+  "Return the current `ANKI_IMPORT_HASH' baseline at POINT, or nil.
+
+Also returns nil for a stored value that does not carry
+`emacs-anki--org-import-hash-version' -- a hash stamped by the
+pre-round-7 (CRITICAL-R7-1) property-poisoned algorithm, or by any
+future incompatible change to the hash's inputs. Treating it as absent
+routes the note through this code's own existing \"no baseline yet\"
+paths instead of comparing two hashes that were never computed the same
+way; see that constant's docstring for the full reasoning."
   (let ((raw (org-entry-get (or point (point)) emacs-anki--org-import-hash-property t)))
     (let ((value (string-trim (or raw ""))))
       (unless (string-empty-p value)
-        value))))
+        (and (string-prefix-p emacs-anki--org-import-hash-version value)
+             (substring value (length emacs-anki--org-import-hash-version)))))))
 
 (defun emacs-anki--org-set-import-hash-at-marker (marker import-hash)
+  "Stamp IMPORT-HASH (a raw hash, as `emacs-anki--org-import-note-hash' or
+`emacs-anki--org-spec-import-hash' returns it) at MARKER, tagged with
+`emacs-anki--org-import-hash-version' so `emacs-anki--org-entry-import-hash'
+recognizes it as computed by the current algorithm."
   (when (and (markerp marker)
              (marker-buffer marker)
              (stringp import-hash)
@@ -5504,7 +5604,8 @@ Search runs asynchronously over known org files."
           (widen)
           (goto-char marker)
           (org-back-to-heading t)
-          (org-entry-put (point) emacs-anki--org-import-hash-property import-hash))))))
+          (org-entry-put (point) emacs-anki--org-import-hash-property
+                          (emacs-anki--org-import-hash-tag import-hash)))))))
 
 (defun emacs-anki--org-spec-import-hash (spec style)
   "Compute the `emacs-anki--org-import-hash-property' value a later import
@@ -6850,7 +6951,8 @@ a trailing count.  Returns nil for an empty REASONS."
                               (org-entry-put (point) emacs-anki--org-fingerprint-property
                                              (emacs-anki--org-subtree-fingerprint))
                               (when (and (stringp note-hash) (not (string-empty-p note-hash)))
-                                (org-entry-put (point) emacs-anki--org-import-hash-property note-hash))
+                                (org-entry-put (point) emacs-anki--org-import-hash-property
+                                               (emacs-anki--org-import-hash-tag note-hash)))
                               (when (and (numberp note-id) (> note-id 0))
                                 (puthash note-id (point-marker) existing-index)))))))
                       (setq imported (1+ imported))))))
@@ -6983,7 +7085,8 @@ scenario R3)."
                  (import-hash (and note-id-num
                                     (emacs-anki--org-sync-fetch-import-hash note-id-num style))))
             (when import-hash
-              (org-entry-put (point) emacs-anki--org-import-hash-property import-hash)))))
+              (org-entry-put (point) emacs-anki--org-import-hash-property
+                              (emacs-anki--org-import-hash-tag import-hash))))))
       (message "Accepted current org text as the synced baseline for note %s" note-id))))
 
 (defun emacs-anki--org-import-card-id-for-note (note-id)
