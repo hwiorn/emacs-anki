@@ -1,20 +1,25 @@
-# Org<->Anki sync state design (ORG-IMPORT-UPSERT-1, round 5)
+# Org<->Anki sync state design (ORG-IMPORT-UPSERT-1, round 6)
 
-Three review rounds in a row found "new data loss next to the fix". This
+Four review rounds in a row found "new data loss next to the fix". This
 document is the state model those rounds kept re-deriving ad hoc: what each
 property on a note heading means, who writes it, and what condition makes
 import or sync skip / update / refuse. Round 5's fixes are implemented
 against this table, and the matrix test in `test/emacs-anki-test.el`
 (`emacs-anki-org-sync-state-matrix-*`) pins it down as scenarios instead of
-prose.
+prose. Round 6 (this revision) fixes the round-5 diff's own new bugs,
+found by an independent review (job `0c672f15-c069-4d7c-a740-bd94f01aac68`):
+see "Round 6" below for the full list. The Properties and Decision table
+sections below are updated in place to describe the current (round-6)
+behavior; where round 6 changed something round 5's own text asserted,
+the "Round 6" section explains what was wrong and why.
 
 ## Properties
 
 | Property | Space | Written by | Meaning |
 |---|---|---|---|
 | `ANKI_NOTE_ID` | -- | sync (create), import (new note) | The Anki note this heading owns. Read without inheritance for ownership checks: an inherited value would also match a heading nested under some other note. |
-| `ANKI_CONTENT_HASH` | **push** (raw org text, or HTML-exported if `emacs-anki-org-export-note-fields-on-push`) | sync only | Hash of the fields *as sync last pushed them*. Sync's own skip check (`emacs-anki--org-sync-select-update-entries`) compares a fresh push-space hash against this; equal means "nothing to push". Import never writes this property (round 5; previously import also wrote it using an import-space hash -- see CRITICAL-A). |
-| `ANKI_IMPORT_HASH` | **import** (raw org text after `emacs-anki--org-import-normalize-fields`, i.e. the shape `browser_card` would hand back) | sync (after a push) and import (after a pull) | Hash of the fields *in the representation import compares itself against*. New in round 5. Sync computes it from the exact value it just sent, run through the same html-to-org normalization import applies to a card fetched from Anki -- so if Anki stores the pushed value unchanged, a later import's freshly fetched note-hash equals this. Import stamps it too, from the `note-hash` it already computed for the note it just wrote, so a repeated import with no Anki-side change also skips without needing an intervening sync. |
+| `ANKI_CONTENT_HASH` | **push** (raw org text, or HTML-exported if `emacs-anki-org-export-note-fields-on-push`) | sync only | Hash of the fields *as sync last pushed them*. Sync's own skip check (`emacs-anki--org-sync-select-update-entries`) compares a fresh push-space hash against this; equal means "nothing to push". Import never writes this property (round 5's stated intent; round 5's *code* still did, mislabeling its own import-space `note-hash` under this property's name -- fixed in round 6, CRITICAL-2; see below). `emacs-anki-org-accept-local-state` clears it (round 6, CRITICAL-4) so the next sync recognizes the accepted local text still needs pushing. |
+| `ANKI_IMPORT_HASH` | **import** (raw org text after `emacs-anki--org-import-normalize-fields`, i.e. the shape `browser_card` would hand back) | sync (after a push) and import (after a pull, and after `emacs-anki-org-accept-local-state`) | Hash of the fields *in the representation import compares itself against*. New in round 5. **Round 6 (CRITICAL-1):** sync no longer predicts this from the pushed spec's own field set -- `browser_card` always echoes back every field the note type defines, in the type's own order, regardless of which fields (or what order) the org heading wrote, so a prediction from the spec alone diverged whenever those differed. Sync now re-fetches the note after the push (`browser_search` + `browser_card`, the same round trip `emacs-anki-org-force-import-note-at-point` already used) and hashes the real result with `emacs-anki--org-import-note-hash` -- the exact function import itself calls on a freshly fetched card -- falling back to the old prediction only if the re-fetch itself fails. Import stamps it too, from the `note-hash` it already computed for the note it just wrote, so a repeated import with no Anki-side change also skips without needing an intervening sync. `emacs-anki-org-accept-local-state` also re-fetches and stamps this (round 6, CRITICAL-4; see below). |
 | `ANKI_ORG_FINGERPRINT` | **org text** (heading + drawer + body, verbatim, minus the properties this table's own writers rewrite) | sync (create/update) and import (new/updated) | A snapshot of "what the user's org text looked like the moment sync/import last agreed with Anki". Compared against a fresh one to answer "did the user edit this heading's org text since" -- independent of both push and import hash spaces, so it needs no re-export and carries none of Org HTML export's per-call nondeterminism (a fresh `id="org..."` on every export -- CRITICAL-3, round 4). |
 
 `ANKI_CONTENT_HASH` and `ANKI_IMPORT_HASH` deliberately never substitute for
@@ -38,15 +43,36 @@ freedom this round does not attempt to make hash-symmetric.
 
 | Actor | Condition | Action | What it writes |
 |---|---|---|---|
-| sync | note has no `ANKI_NOTE_ID` | create | `ANKI_NOTE_ID`, `ANKI_CONTENT_HASH`, `ANKI_IMPORT_HASH` (if style supports it), `ANKI_ORG_FINGERPRINT` -- but only if the heading is still where it was collected from (`emacs-anki--org-sync-entry-still-there-p`); otherwise nothing (a message names the heading that moved) |
-| sync | note has `ANKI_NOTE_ID`; fresh push-space hash == `ANKI_CONTENT_HASH` | skip (no RPC) | `ANKI_ORG_FINGERPRINT`, but **only if absent** (bootstrap; see MAJOR-C below) |
-| sync | note has `ANKI_NOTE_ID`; fresh push-space hash != `ANKI_CONTENT_HASH` | update (RPC push) | `ANKI_CONTENT_HASH`, `ANKI_IMPORT_HASH` (if style supports it), `ANKI_ORG_FINGERPRINT` -- but only if the marker still owns that exact `ANKI_NOTE_ID` at apply time (`emacs-anki--org-sync-update-entry-owns-marker-p`); the fingerprint stamped is the one **collected before the push**, not one recomputed against the buffer at apply time (CRITICAL-B) |
+| sync | note has no `ANKI_NOTE_ID` | create | `ANKI_NOTE_ID`, `ANKI_CONTENT_HASH`, `ANKI_IMPORT_HASH` (if style supports it, via a real re-fetch -- round 6, CRITICAL-1), `ANKI_ORG_FINGERPRINT` -- but only if the heading is still where it was collected from (`emacs-anki--org-sync-entry-still-there-p`); otherwise nothing (a message names the heading that moved) |
+| sync | note has `ANKI_NOTE_ID`; fresh push-space hash == `ANKI_CONTENT_HASH` | skip (no RPC) | `ANKI_ORG_FINGERPRINT`, but **only if absent** (bootstrap; see MAJOR-C below); never bootstraps for an entry that instead falls into the update row (round 6, M25) |
+| sync | note has `ANKI_NOTE_ID`; fresh push-space hash != `ANKI_CONTENT_HASH`; a re-fetch of the note (only when a prior `ANKI_IMPORT_HASH` baseline exists) matches that baseline -- Anki has **not** changed since the last agreed sync | update (RPC push) | `ANKI_CONTENT_HASH`, `ANKI_IMPORT_HASH` (if style supports it, via a real re-fetch **after** the push -- round 6, CRITICAL-1), `ANKI_ORG_FINGERPRINT` -- but only if the marker still owns that exact `ANKI_NOTE_ID` at apply time (`emacs-anki--org-sync-update-entry-owns-marker-p`, which reads `ANKI_NOTE_ID` without inheritance -- round 6, M23); the fingerprint stamped is the one **collected before the push**, not one recomputed against the buffer at apply time (CRITICAL-B) |
+| sync | note has `ANKI_NOTE_ID`; fresh push-space hash != `ANKI_CONTENT_HASH`; a re-fetch of the note does **not** match the prior `ANKI_IMPORT_HASH` baseline -- Anki has also changed ("both sides edited") | refuse (no RPC) | nothing (failure reason recorded; message names `emacs-anki-org-accept-local-state` / `emacs-anki-org-force-import-note-at-point` -- round 6, M6, new row) |
 | import | note-id matches an indexed heading; `ANKI_IMPORT_HASH` present and equals the freshly fetched note-hash (or, when absent, legacy fallback: `ANKI_CONTENT_HASH` equals it) | skip | nothing |
-| import | note-id matches; hash differs; heading holds a nested `ANKI_NOTE_ID` or an unrecognized heading import would delete | refuse | nothing (failure reason recorded) |
+| import | note-id matches; hash differs; heading holds a nested `ANKI_NOTE_ID` (even when its title matches a field/style-body name, or -- for `field-headings` -- when the matched field HEADING itself owns an `ANKI_NOTE_ID` -- round 6 keeps this check, reviewer S8) or an unrecognized heading import would delete | refuse | nothing (failure reason recorded) |
 | import | note-id matches; hash differs; no foreign headings; org text edited since last agreed fingerprint (or, absent a fingerprint, the `ANKI_CONTENT_HASH`/current-content-hash fallback disagrees) | refuse | nothing (message names `emacs-anki-org-accept-local-state` / `emacs-anki-org-force-import-note-at-point`) |
-| import | note-id matches; hash differs; no foreign headings; not locally edited | update | replaces subtree; stamps `ANKI_NOTE_ID` (unchanged), `ANKI_IMPORT_HASH`, `ANKI_ORG_FINGERPRINT` |
+| import | note-id matches; hash differs; no foreign headings; not locally edited | update | **Round 6 (CRITICAL-3): merges, does not replace.** For `field-headings` style (and only when the existing subtree is already in that style -- otherwise falls back to a full replace, the same as a MAJOR-D downgrade already did): a child heading whose title exactly matches a field name has only its own body replaced; a field with no matching heading is appended; everything else -- heading title, TODO state, priority, headline tags, planning line (`SCHEDULED`/`DEADLINE`), every property this update does not itself manage (`:ID:`, a user's own), and any org-authored text above the first field heading -- is left exactly as written. For every other style, only the body region below the drawer is replaced; the heading line, planning line, and drawer are still preserved. Both paths merge only the Anki-managed properties (`ANKI_DECK`/`ANKI_NOTE_TYPE`/`ANKI_TAGS`/`ANKI_STYLE`/overlap and ovcloze settings/`ANKI_AUTHOR`) in place. Stamps `ANKI_IMPORT_HASH`, `ANKI_ORG_FINGERPRINT` (`ANKI_NOTE_ID` is never touched by an update, since it cannot change) |
 | import | note-id absent from the index, or its marker no longer owns it and no heading anywhere else in the (widened) buffer does either | insert as new | new subtree with `ANKI_NOTE_ID`, `ANKI_IMPORT_HASH`, `ANKI_ORG_FINGERPRINT` |
 | import | note-id's marker stale, but some heading in the buffer does own it | relocate (reuse that heading as `existing-marker`) | (falls into the update/skip rows above) |
+
+Known, documented (not solved) gaps in this table, both MINOR:
+
+- **S1**: a batch import whose job style differs from a note's own current
+  `ANKI_STYLE` still rewrites that note under the job's requested style
+  (e.g. a note the user switched to `heading-body` reverts to
+  `field-headings` if a `field-headings` import job later updates it).
+  The job's style parameter is a deliberate, explicit choice for that run;
+  a user who wants a specific note to keep a different style can re-run
+  import with a matching style, or avoid including that note in a
+  mismatched-style batch. Not fixed in round 6.
+- **S2**: a field heading the user deleted (`** Back` removed entirely) is
+  resurrected on the next import that touches that field, the same as a
+  brand new note gets that field rendered. This was previously masked by
+  CRITICAL-1's own bug (a mispredicted `ANKI_IMPORT_HASH` made this
+  specific case skip instead of update, in the reviewer's own r6-style.el
+  reproduction); round 6's real-re-fetch fix (CRITICAL-1) resolves that
+  masking, so the resurrection is now the update path's own, consistent
+  behavior, matching what CRITICAL-3's field-append-when-missing rule
+  does for a brand-new field. Recorded as a known behavior, not solved.
 
 ## CRITICAL-A: import's skip check compared the wrong hash space
 
@@ -238,6 +264,395 @@ relocation in that batch; later edits in the same batch keep the index
 valid because it is built from real markers, which Emacs moves with
 buffer edits the same way `existing-note-index` already relies on.
 
+## Round 6
+
+An independent review (job `0c672f15-c069-4d7c-a740-bd94f01aac68`) found
+five CRITICAL, seven MAJOR, and three MINOR issues in round 5's own diff.
+All are fixed or documented below; each has a dedicated regression test
+in `test/emacs-anki-test.el` and, where the reviewer supplied a
+reproduction script (`scratchpad/import-r6/r6-*.el`), was re-run against
+the fixed tree.
+
+### CRITICAL-1 (round 6): ANKI_IMPORT_HASH predicted, not fetched
+
+Sync predicted the hash a later import would compute from the
+org-authored spec's own `fields` alist (`emacs-anki--org-spec-import-hash`),
+assuming that alist already matched what `browser_card` would echo back
+in field name, order, and count. It does not: `browser_card` (and the
+bridge's `notes_update_batch`/`notes_create_batch`) always return every
+field the note TYPE defines, in the type's own order, regardless of
+which fields the org heading mentioned or what order it wrote them in.
+Whenever a heading's field order differed from the model (`Back` written
+before `Front`), `ANKI_NOTE_TYPE` was omitted (so the note's actual type
+differed from what the spec assumed), or the model had a field the
+heading did not mention (Cloze's `Back Extra`, `BasicX`'s `Extra`), the
+predicted hash never matched a later import's freshly fetched note-hash.
+Import's skip check then missed, and import replaced the subtree from
+Anki's own HTML-exported echo of it -- discarding org-only markup
+(tables, source blocks, comments) the user's original text held
+(reviewer r6-scen1.el, scenario P1).
+
+Fixed by re-fetching the note after a push (`browser_search` +
+`browser_card`) and hashing the real result with
+`emacs-anki--org-import-note-hash`, agreeing with import by construction
+instead of by prediction. Falls back to the prediction only when the
+re-fetch itself fails.
+
+### CRITICAL-2 (round 6): import wrote ANKI_CONTENT_HASH after all
+
+Despite round 5's own stated rule ("Import never writes this
+property"), `emacs-anki--org-import-render-note` wrote its import-space
+`note-hash` into the property named `ANKI_CONTENT_HASH` -- a
+sync-only, push-space property. Whether a later sync's push-space
+comparison happened to agree with that mislabeled value (and so
+skipped, coincidentally preserving whatever changed on the Anki side
+between the import and that sync) depended entirely on
+`emacs-anki-org-export-note-fields-on-push`: raw push left push-space
+and import-space coincidentally equal for simple content; HTML push did
+not, so sync always pushed, clobbering the Anki-side edit (reviewer
+r6-scen1.el/r6-ae.el, AE1/AE3).
+
+Fixed by dropping the `content-hash` parameter from
+`emacs-anki--org-import-render-note` and
+`emacs-anki--org-import-note-properties` entirely. A freshly imported
+note now has no `ANKI_CONTENT_HASH` at all; its first sync legitimately
+pushes once to establish that baseline (an accepted, documented cost --
+see `emacs-anki-org-sync-state-matrix-3-*`), consistently across both
+push modes instead of by accident in only one of them.
+
+### CRITICAL-3 (round 6): update replaced the whole subtree
+
+Import's update path replaced an existing note's ENTIRE subtree with a
+freshly rendered one, discarding every bit of org-only content Anki has
+no way to send back: a heading title different from the Front field,
+`TODO` state, headline tags, planning lines (`SCHEDULED`/`DEADLINE`), a
+user-added `:ID:`, every other property, and any org-authored paragraph
+above the first field heading (reviewer r6-orgonly.el, scenario OO1).
+
+Fixed with a field-by-field merge for `field-headings` style: a child
+heading whose title exactly matches a field name has only its own body
+replaced; everything else in the subtree is left untouched. A field
+with no matching child heading is appended at the end (see S2 above).
+For every other style, only the body region below the drawer is
+replaced, still preserving the heading line, planning line, and every
+property the update does not itself manage. Both paths merge only the
+Anki-managed properties via `org-entry-put`, in place. A note mid a
+MAJOR-D style downgrade (or otherwise not already in the shape the
+merge expects) falls back to a full subtree replace, matching this
+code's pre-round-6 behavior for that case.
+
+Foreign-heading protection is preserved, scoped to what each path
+actually touches: a matched field heading that itself owns an
+`ANKI_NOTE_ID` (reviewer S8) is still refused, and so is any heading
+nested under a field or (off the merge path) anywhere in the body
+region -- but an unmatched sibling heading the merge simply never
+visits is no longer at risk at all.
+
+### CRITICAL-4 (round 6): accept-local-state didn't actually stick
+
+`emacs-anki-org-accept-local-state` re-stamped only
+`ANKI_ORG_FINGERPRINT`, clearing the "locally edited" refusal -- but the
+note's stale `ANKI_IMPORT_HASH` (from before the accepted edit) stayed
+in place. The very next import, no longer refused, still compared that
+stale hash against Anki's current fields, saw them as different, and
+pulled them in right over the local edit the command was supposed to
+keep (reviewer r6-scen2.el, scenario R2). `ANKI_CONTENT_HASH` was
+likewise left at whatever sync last pushed, so a sync run right after
+accepting never noticed the local text needed pushing either.
+
+Fixed by having `emacs-anki-org-accept-local-state` also re-fetch the
+note's current Anki-side value and stamp the hash it computes as
+`ANKI_IMPORT_HASH` (so the next import's skip check agrees with the
+state the user just accepted), and clear `ANKI_CONTENT_HASH` (so the
+next sync recognizes the accepted local text as unpushed and sends it).
+Both are best-effort: an RPC failure re-fetching the import hash does
+not fail the command, since the fingerprint stamp (which resolves the
+refusal itself) already succeeded.
+
+**Follow-up regression, found while re-running the reviewer's own R3
+scenario end to end (not just the isolated unit assertions the first
+fix was tested against):** doing the re-fetch-and-freeze
+unconditionally broke the case the fix's own docstring already named as
+`accept-local-state`'s primary use -- a HEADING-ONLY edit (`:ID:`
+added, `org-indent-region`, a tag). Freezing `ANKI_IMPORT_HASH` to
+whatever Anki happened to hold at that moment, then clearing
+`ANKI_CONTENT_HASH`, made the very next sync push the org side's STALE
+field text over a field change Anki-side that sync had not even had a
+chance to detect yet -- silently discarding it, the same class of bug
+this whole round exists to fix, introduced by this round's own first
+attempt.
+
+Fixed by making the re-fetch-and-freeze conditional: only when the
+note's FIELD content has itself diverged from the last agreed
+import-space baseline (compared via
+`emacs-anki--org-import-current-content-hash` against the existing
+`ANKI_IMPORT_HASH`) does accepting re-fetch and freeze it, protecting a
+real field edit the way R2 needs. A heading-only edit (fields
+unchanged) leaves both hashes alone: the existing `ANKI_IMPORT_HASH'
+baseline stays comparable, so a later import can still detect and pull
+a genuine Anki-side field change, and sync's own M6 conflict check
+(below) still refuses to push the unrelated, unedited local field text
+over it instead of clobbering it. With no prior baseline to compare
+against, or no comparable current hash (a style import does not
+render), the field is treated conservatively as edited -- the original,
+protective behavior.
+
+### CRITICAL-5 (round 6 regression): escape broke inline emphasis
+
+`emacs-anki--org-import-escape-leading-stars` escaped ANY line-leading
+`*`, not only one shaped like an Org heading (`^\*+[ \t]`). A field body
+starting a line with Org's own bold emphasis (`*bold*`, no space after
+the opening `*`) got the marker inserted between the `*` and the word
+it wraps on an HTML-exporting push; Org's emphasis parser requires
+whitespace, certain punctuation, or a line start immediately before the
+opening marker with nothing else in between, so the marker broke that
+match and the pushed HTML held literal asterisks instead of
+`<b>bold</b>`.
+
+Fixed by requiring the same shape Org's own heading regexp and the
+import machinery's plain heading-scan already require. A line whose
+leading `*` is not in that shape needs no protection either way, so it
+is left alone. The marker's own self-escaping (MINOR-2) stays
+unconditional. A heading-shaped leading star is escaped exactly as
+before, so an existing note's push hash is unaffected by this fix.
+
+### MAJOR-1 (round 6): src block's own opening line leaked the marker
+
+`emacs-anki--org-import-strip-leading-star-marker` only stripped a
+marker anchored to a true line start (right after a newline). Org's
+HTML exporter places a paragraph's text starting on the line after its
+opening `<p>` tag, but a `#+begin_src`/`#+begin_example` block's own
+first line of content on the SAME line as the opening `<pre
+class="...">` tag instead. A heading-shaped first line of such a block
+is still escaped for the same reason any other heading-shaped line is,
+but the marker then sits right after the opening tag, not after a
+newline, so the line-start anchor missed it and it leaked into the HTML
+pushed to Anki.
+
+Fixed by also stripping a marker that immediately follows a `<pre ...>`
+opening tag, alongside the existing line-start case.
+
+### MAJOR-2 (round 6): legacy U+200B marker never migrated
+
+Round 5 replaced the escape marker (U+200B -> U+E000, MINOR-2) but
+`emacs-anki--org-import-unescape-leading-stars` only ever recognized the
+current marker afterward. A note escaped under round 4's convention,
+and never re-imported or re-pushed since, still has the old marker on
+disk; pushing it raw leaked the invisible zero-width space straight
+into the field value sent to Anki (reviewer r6-pua.el, "legacy
+U+200B-escaped note (round 4) raw push").
+
+Fixed by having the unescape function strip either marker -- the
+current one or `emacs-anki--org-import-legacy-leading-star-marker`
+(U+200B) -- exactly one per line. Escaping still only ever writes the
+current marker; this is read-side migration only.
+
+### MAJOR-3 (round 6): MAJOR-D downgrade repeated every cycle
+
+`emacs-anki--org-import-note-hash` computed its hash under the style AS
+REQUESTED, unadjusted, while `emacs-anki--org-import-note-plan` (and the
+render it drives) silently downgrades `heading-body` to
+`field-headings` when a card's Front value contains an embedded newline
+(MAJOR-D). The hash bakes the style name into its input, so a
+downgraded note's stamped `ANKI_IMPORT_HASH` and a later re-fetch's
+freshly computed note-hash disagreed purely from that label mismatch,
+even when the note's fields never changed -- looping update/skip every
+cycle (reviewer r6-scen1.el, scenario P5).
+
+Fixed by applying the same downgrade check note-plan uses before
+building the hash spec.
+
+### MAJOR-4 (round 6): the update-path ownership test had no discriminating assertion
+
+`emacs-anki-org-sync-update-path-refuses-to-stamp-a-marker-that-no-longer-owns-the-note`
+collected an entry whose marker sits on `* Two` but whose `:note-id` is
+`1` -- exactly the chunk-boundary-deletion scenario
+`emacs-anki--org-sync-update-entry-owns-marker-p` exists to guard
+against -- but asserted on `* One` instead of `* Two`. Since nothing was
+ever going to be written to `* One` either way, the assertion passed
+regardless of whether the ownership guard ran at all; removing the
+guard entirely still passed this test.
+
+Fixed by asserting on the heading the marker actually points at. No
+production code change was needed -- the guard itself was already
+correct.
+
+### MAJOR-5 (round 6): mutation survivors
+
+`mutate6.py`, re-run against this branch's fixed tree, still left these
+mutations of already-fixed code SURVIVED because no test exercised the
+exact behavior they remove: **M09**/**M10**/**M20** (import's update
+path, new-note path, and force-import must each stamp
+`ANKI_IMPORT_HASH` -- a test checking only that SOME value is present
+did not catch removing the update-path stamp specifically, since the
+earlier create-path stamp is still there, just stale); **M22**
+(`emacs-anki--org-set-raw-fingerprint-at-marker` must widen before
+writing); **M23** (`emacs-anki--org-sync-update-entry-owns-marker-p`
+must not read `ANKI_NOTE_ID` with inheritance); **M24**
+(`emacs-anki--org-spec-import-hash` must hash under the style it is
+given, not a fixed one); **M25** (`emacs-anki--org-sync-select-update-entries`
+must not bootstrap an entry's fingerprint at selection time when the
+entry still needs a push). All six now have a dedicated regression test,
+re-confirmed CAUGHT by `mutate6.py`.
+
+**N17-relocate-no-puthash** remains a survivor, and is an equivalent
+mutation: it removes the `puthash` that updates `existing-index` after
+`emacs-anki--org-import-process-next` relocates a stale-indexed note via
+`relocation-index`. This only matters for a note-id referenced more
+than once within a single import batch (otherwise unusual -- a repeated
+card id in one search result, say). Even then, the second reference
+still resolves correctly through `relocation-index` (built once per
+batch and reused), whose cached markers stay valid via Emacs's own
+marker auto-adjustment regardless of whether `existing-index` itself
+was updated; the only effect of the mutation is one extra
+`emacs-anki--org-import-existing-heading-owns-note-p` check before
+falling through to `relocation-index` again, not a data-correctness
+difference. No test added; documented here instead.
+
+### MAJOR-6 (round 6): no row for "both sides edited"
+
+Import already refuses when org was locally edited while Anki also
+changed (a genuine conflict). Sync had no such check at all: an update
+candidate (org content differs from the last pushed
+`ANKI_CONTENT_HASH`) was always pushed, silently discarding whatever
+had also changed on the Anki side since the last agreed sync, with no
+warning and no recovery path -- the decision table's missing row,
+asymmetric with import's own behavior.
+
+Fixed by re-fetching each update candidate's note (reusing the same
+round trip CRITICAL-1's fix uses) and comparing it against the entry's
+stored `ANKI_IMPORT_HASH` baseline before pushing: a mismatch means
+Anki's fields changed since that baseline, so the entry is excluded
+from the push batch and reported as a failure whose message names the
+same recovery commands import's own local-edit refusal already points
+at. A note with no import-hash baseline yet is unaffected -- there is
+nothing to detect a conflict against.
+
+### MAJOR-7 (round 6): match-data clobber corrupted src-block conversion
+
+`emacs-anki--org-import-html-to-org`'s `<pre><code
+class="language-...">` -> `#+begin_src` loop captured `attrs` and
+`raw-code` via `match-string`, then computed the language with a nested
+`string-match` on `attrs` and the code via
+`emacs-anki--html-unescape-basic` (itself regex-based) before finally
+calling `replace-match`/`match-beginning` on the ORIGINAL match. Emacs
+match data is a single global slot, not scoped per string, so both
+nested calls silently overwrote it; `replace-match`/`match-beginning`
+then used whatever the last nested search left behind -- offsets into
+the short `attrs` string -- applied to the whole `text`, corrupting the
+conversion. With two consecutive blocks in one call, the corrupted
+`start` the loop continued from could make it never advance past the
+first block, looping forever. Existing tests missed this because they
+only checked that the desired strings appeared somewhere in the
+(garbled) output, which they still did.
+
+Fixed by capturing `match-beginning`/`match-end` as plain integers
+immediately, before any nested regex call can run, and splicing the
+replacement with `substring`/`concat` instead of relying on
+`replace-match`'s implicit dependency on match data surviving untouched
+through the rest of the loop body.
+
+### MAJOR-8 (round 6, found by the completion gate's own fuzz run): field-heading-nested-headings could hang indefinitely
+
+Not one of the reviewer's named findings -- surfaced only by actually
+running `scratchpad/import-r6/r6-fuzz.el` for 400+ runs per push mode,
+one of this round's own completion criteria. Both runs hung
+indefinitely (`ps`/`strace` confirmed ~98% CPU, zero syscalls -- a pure
+computational spin, not I/O-bound). Bisected with an instrumented copy
+of the fuzz script (seed/step markers, then entry/exit logging on every
+helper `emacs-anki--org-import-process-next` calls) down to a chunked
+(chunk-size 1) import interleaving a subtree relocation (`fz-move`,
+`org-cut-subtree` + `org-paste-subtree`) between chunks; the hang was
+inside `emacs-anki--org-import-field-heading-nested-headings`'s inner
+`(while (re-search-forward "^\*+ " field-end t) ...)` loop.
+
+Confirmed by wrapping the exact original function body, byte for byte,
+with only outer entry/exit prints: it hung at the identical point every
+time, while a minimal isolated buffer holding the exact same text,
+bound, and starting position did not hang at all -- ruling out the
+regex, bound, and content themselves and pointing at the call context
+instead. This `re-search-forward` runs against the live buffer while
+`org-map-entries` is itself still walking that same buffer to drive the
+outer scan: the same class of bug as MAJOR-7 (a nested regex operation
+corrupting state a still-in-flight outer regex-driven scan depends on),
+one level further from the buffer this time -- nested inside
+`org-map-entries`'s own traversal rather than inside a manual loop.
+Genuinely a heisenbug in the strict sense: several otherwise-inert
+instrumentation changes (an extra `princ`, an extra `org-get-heading`
+call) made it stop reproducing, consistent with corrupted shared
+match-data/scan state rather than a logic error in the search's own
+bound or pattern.
+
+First fix: extracting the field body's text once with
+`buffer-substring-no-properties` and scanning that independent STRING
+with `string-match`, instead of re-searching the live buffer a second
+time while `org-map-entries`'s own buffer-level scan is still in
+progress -- removing the nested live-buffer search entirely rather than
+relying on the regex engine staying reentrant across it. Two
+correctness tests confirm the rewrite is behaviorally identical to the
+original (a nested non-note heading is still reported; a nested heading
+that itself owns an `ANKI_NOTE_ID` is still reported too, reviewer S8).
+
+That alone was not the whole story: re-running the completion gate's
+400-run fuzz harness against the fix still hung, on the exact same
+seed. Re-bisected with the same technique (entry/exit tracing, then
+wrapping the exact fixed body byte for byte) down to `org-map-entries`
+itself hanging advancing between two headings of a plain, unremarkable
+two-field subtree; `(save-match-data ...)` around the whole callback
+did not help either. Traced to Org's element cache (on by default
+since Org 9.6): by the time this runs the subtree has been through many
+cycles of `with-temp-buffer`-local programmatic surgery the fuzz
+harness performs (direct `org-entry-put` calls, raw `insert`, repeated
+`org-cut-subtree`/`org-paste-subtree` pairs relocating other notes),
+none of which is guaranteed to keep that cache consistent the way
+normal interactive editing does, and `org-map-entries` relies on it.
+Binding `org-element-use-cache` to nil for the call reliably avoided
+the hang, but silently changed `org-map-entries`'s own traversal for a
+note nested below the top level, breaking 8 existing tests (a field
+heading one level deeper than the default, `** Five` / `*** Front`, was
+no longer visited). Replaced with `(org-element-cache-reset)` called
+once right before `org-map-entries`: forcing a fresh, consistent
+rebuild instead of disabling the cache fixed the hang without changing
+traversal behavior.
+
+A `with-timeout`-guarded test on a multi-note buffer shaped like the
+fuzz scenario stands in as a regression guard, since the exact hang
+itself is not reliably pinned to one deterministic unit test (it did
+not reproduce at all against a hand-built buffer shaped the same way,
+only against the fuzz harness's own accumulated buffer history) -- the
+400-run fuzz gate this round already requires is the real regression
+protection for this class of bug, and both push modes now complete
+their full 400 iterations with zero distinct violation kinds.
+
+### MINOR (round 6): user-typed U+E000 is indistinguishable from the marker
+
+A user who directly types or pastes a Private Use Area character (a
+Nerd Font icon glyph -- the Pomicons set in particular maps several
+icons into this exact block -- or any other PUA-codepoint text a font
+or input method produces) at the start of a field-body line gets it
+silently stripped on push, the same as an orphaned escape marker would
+be. This is a genuine, unavoidable ambiguity of a marker-based scheme:
+`emacs-anki--org-import-unescape-leading-stars` cannot tell "the user's
+own PUA character" apart from "import's escape marker" without
+additional state this design does not keep. MINOR-2's own text
+overstated the marker's rarity ("no keyboard, IME, or document format
+produces it in ordinary use") -- Nerd Font icon insertion, a genuinely
+common Emacs practice (`all-the-icons`, `doom-modeline`,
+`org-modern` bullets, and similar), can and does produce PUA
+codepoints, including ones in the U+E000 range specifically. Recorded
+here as a corrected, honest account of the trade-off (not "no
+keyboard/IME produces it", but "rare enough in field-body first
+characters that the marker's alternative -- staying ambiguous forever
+with round <= 4's comma convention, MINOR-1 -- was worse"); not solved
+in round 6.
+
+### MINOR (round 6): force-import had no confirmation
+
+`emacs-anki-org-force-import-note-at-point` overwrites the org subtree
+at point with Anki's current fields, discarding whatever local text or
+edits it held -- destructive, with no confirmation prompt at all. Fixed
+with a `yes-or-no-p` confirmation before any RPC call or buffer change.
+
 ## Verification
 
 - Scenario matrix: `test/emacs-anki-test.el`,
@@ -245,9 +660,64 @@ buffer edits the same way `existing-note-index` already relies on.
   import/sync cycles per scenario).
 - Full suite: `emacs -Q --batch -L lisp -L test -l test/emacs-anki-test.el
   --eval '(ert-run-tests-batch-and-exit "org-import\|org-sync\|org-subtree")'`.
-- Reviewer reproduction scripts re-run against the fixed tree: r5-loop,
-  r5-loop2, r5-midsync, r5-zwsp, r5-adjust, r5-owner, r5-stuck (round 5);
+- Round 5 reviewer reproduction scripts re-run against the fixed tree:
+  r5-loop, r5-loop2, r5-midsync, r5-zwsp, r5-adjust, r5-owner, r5-stuck;
   r4-* (round 4), for regression.
-- Mutation harness `mutate5.py`, including the three survivors the review
-  named (N11, N16, N19) and the two the round-5 diff itself did not yet
-  cover (N17, N18) where a matching regression test was cheap to add.
+- Round 5 mutation harness `mutate5.py`, including the three survivors
+  the review named (N11, N16, N19) and the two the round-5 diff itself
+  did not yet cover (N17, N18) where a matching regression test was
+  cheap to add.
+- Round 6 reviewer reproduction scripts (`scratchpad/import-r6/r6-*.el`,
+  not part of this repository) re-run against the fixed tree: r6-scen1
+  (P1-P5), r6-scen2 (C1, R1-R5), r6-scen3 (R1b, AE1-AE2), r6-ae (AE1,
+  AE3), r6-orgonly (OO1), r6-pua/r6-pua2 (marker round-trips), r6-style
+  (S1, S2), r6-m11 (U1) -- all resolve as intended; the reviewer's own
+  `:ID: kept` check in r6-scen2.el R1/R3 and r6-style.el R1b prints
+  `nil` even though the property IS preserved (confirmed directly with
+  `org-entry-get`), because Org's property-drawer alignment pads the
+  stored value with extra spaces the reviewer's literal single-space
+  string match does not allow for -- a false negative in the reproduction
+  script, not a data-loss bug.
+- `r6-fuzz.el`, `FZ_N=400`, both `FZ_HTML=0` and `FZ_HTML=1`: the first
+  full run of each hung indefinitely (MAJOR-8, found by running this
+  gate for the first time, not a reviewer-named finding); the first fix
+  for that (string-based nested-heading scan) resolved the specific
+  match-data risk it targeted but the gate still hung on the same seed,
+  tracked to Org's element cache and fixed with `org-element-cache-reset`
+  instead (see MAJOR-8 above for the full story). With that landed, both
+  modes complete their full 400 runs: `html=t runs=400 distinct
+  violation kinds=0`, `html=nil runs=400 distinct violation kinds=0`.
+- Full suite (`emacs -Q --batch -L lisp -L test $(for f in test/*-test.el;
+  do echo -l $f; done) -f ert-run-tests-batch-and-exit`, with
+  `EMACS_ANKI_REQUIRE_INTEROP=1` and a local, gitignored `refs` symlink
+  to a bundled Anki so the real-Anki interop suite runs rather than
+  skips): 1250 tests, 0 unexpected, 11 skipped.
+- Round 6 mutation harness `mutate6.py`, re-run against this branch's
+  final head: every named mutation is CAUGHT except N17, documented
+  below as an equivalent mutation. `M04-spec-import-hash-no-normalize`
+  -- not named by the review or the earlier M5 pass -- SURVIVED on the
+  first post-fix full re-run (the only existing test for
+  `emacs-anki--org-spec-import-hash` used plain-text fields, for which
+  the HTML-to-org normalization it must apply is a no-op, so it could
+  not tell a normalized hash from an unnormalized one apart); fixed with
+  a sibling test using a field value the transform actually changes
+  (`<br>` -> a newline), confirmed CAUGHT afterward. Six of this file's
+  own mutation definitions (M11, M12, M13, M14, M15, M18) report
+  `PATTERN COUNT 0` and one (M16) reports `PATTERN COUNT 2`: the
+  round-6 fixes themselves (C1's real re-fetch replacing the old
+  unconditional stamp for M11/M12; C5/M2/M1 rewriting the exact code
+  shapes M13/M14/M15 targeted; M3 intentionally sharing one check
+  between two functions for M16; CRITICAL-4's added field-edited branch
+  for M18) changed the surrounding code enough that these mutations'
+  hardcoded search-and-replace text no longer matches verbatim, so the
+  harness cannot even apply them to test against. Each was checked by
+  hand instead -- manually applying the same mutation intent to a
+  scratch copy of the current code and re-running the org-* suite --
+  and every one is still caught by an existing test (M11/M12 by
+  `emacs-anki-org-sync-buffer-upserts-by-note-id` and five siblings;
+  M13/M14/M15 are simply no longer reachable code shapes, superseded by
+  their own round-6 fixes; M16's two occurrences are each independently
+  caught, one by three tests and the other by
+  `emacs-anki-org-import-note-hash-shares-major-d-downgrade-with-render`;
+  M18 by three accept-local-state tests) -- not a coverage gap, just
+  the harness's own pattern text going stale.
