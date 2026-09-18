@@ -8826,9 +8826,25 @@ response) is simply left out of the result, the same as
     (when ids
       (condition-case nil
           (let* ((query (mapconcat (lambda (id) (format "nid:%d" id)) ids " OR "))
+                 (initial-limit (length ids))
                  (search (emacs-anki--rpc "browser_search"
-                                          `((query . ,query) (limit . ,(length ids)))
+                                          `((query . ,query) (limit . ,initial-limit))
                                           20))
+                 (total (or (alist-get 'total search nil nil #'equal) 0))
+                 ;; CRITICAL-R8-2: `browser_search' slices by CARD, not by
+                 ;; note (`scripts/emacs_anki_bridge.py's `find_cards'), so
+                 ;; `limit . (length ids)' under-fetches whenever a note in
+                 ;; this batch has more than one card -- a later note then
+                 ;; silently falls off the slice instead of resolving.
+                 ;; `total' reports the true pre-slice card count
+                 ;; regardless of LIMIT; when it exceeds what was just
+                 ;; requested, one more round trip asking for exactly that
+                 ;; many rows is guaranteed to cover every matching card.
+                 (search (if (> total initial-limit)
+                             (emacs-anki--rpc "browser_search"
+                                              `((query . ,query) (limit . ,total))
+                                              20)
+                           search))
                  (rows (alist-get 'rows search nil nil #'equal))
                  (deck-by-id (make-hash-table :test 'eql))
                  (info (emacs-anki--rpc "notes_info" `((notes . ,ids)) 20))
@@ -8871,18 +8887,34 @@ built for every candidate entry in this sync's batch (MAJOR-R7-3, round
 7: this used to make its OWN `browser_search'/card round trip per
 entry) -- against its stored `ANKI_IMPORT_HASH', the baseline sync or
 import last agreed Anki held; a mismatch means Anki's fields changed
-since. With no baseline to compare against (no `ANKI_NOTE_ID', no
-stored `ANKI_IMPORT_HASH' yet, or PREFETCHED having no entry for this
-NOTE-ID -- the re-fetch itself failed or could not resolve it) this
-returns nil: pushing is not knowingly overwriting a DETECTED edit, the
-same as it always did for a note this check cannot say anything about."
+since. With no baseline to compare against at all (no `ANKI_NOTE_ID' or
+no stored `ANKI_IMPORT_HASH' yet) this returns nil: pushing is not
+knowingly overwriting a DETECTED edit, the same as it always did for a
+note this check has nothing to compare.
+
+CRITICAL-R8-2 (round 8): a NOTE-ID that DOES have both -- meaning this
+check WAS asked to verify it -- but has no entry in PREFETCHED is
+different: it means the re-fetch could not confirm Anki's current
+fields for a note sync is about to overwrite (the whole prefetch round
+trip failing, or -- before the round-8 fix to
+`emacs-anki--org-sync-batch-fetch-import-hashes' -- a multi-card note
+elsewhere in the same batch silently pushing this one off a
+too-small `browser_search' slice). The old behavior treated that the
+same as \"no baseline\" and let the push through fail-open; this
+returns t instead (fail SAFE, the same as a DETECTED conflict) so the
+user resolves it through the same recovery commands
+`emacs-anki--org-sync-conflict-message' already points at, rather than
+silently overwriting an Anki-side change this code was simply unable
+to see."
   (let* ((marker (plist-get entry :marker))
          (note-id (plist-get entry :note-id))
          (stored (and marker (marker-buffer marker)
                       (emacs-anki--org-entry-import-hash marker))))
     (when (and stored note-id)
       (let ((fresh (gethash note-id prefetched)))
-        (and fresh (not (equal fresh stored)))))))
+        (if fresh
+            (not (equal fresh stored))
+          t)))))
 
 (defun emacs-anki--org-sync-entries-import-requests (entries)
   "Return ENTRIES as a list of (NOTE-ID . STYLE), the shape

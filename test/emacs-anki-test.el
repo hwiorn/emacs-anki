@@ -7628,9 +7628,13 @@ every JSON object, list arrays, no null/false substitution."
 RPC handler below round-trips it through real JSON before returning it,
 which is what actually converts those keys the way production does.")
 
-(defun emacs-anki-test--r8-put (id type fields &optional tags deck)
+(defun emacs-anki-test--r8-put (id type fields &optional tags deck cards)
+  "Put note ID into the fake backend.  CARDS, when given, is the list of
+this note's own card ids (round 8, CRITICAL-R8-2: a multi-card note,
+e.g. \"Basic (and reversed card)\" or a multi-index cloze); it defaults
+to a single synthetic card id equal to the note id."
   (puthash id (list :type type :fields fields :tags (or tags [])
-                     :deck (or deck "Default"))
+                     :deck (or deck "Default") :cards (or cards (list id)))
            emacs-anki-test--r8-anki))
 
 (defun emacs-anki-test--r8-rpc (api args &optional _timeout)
@@ -7643,19 +7647,31 @@ which is what actually converts those keys the way production does.")
           (noteType . ,(plist-get n :type)) (tags . ,(plist-get n :tags))
           (fields . ,(plist-get n :fields))))))
     ("browser_search"
-     (let ((query (alist-get 'query args)) (start 0) ids)
+     ;; CRITICAL-R8-2: `browser_search' slices by CARD (the real bridge's
+     ;; `col.find_cards' returns card ids, not note ids), and `total'
+     ;; reports the true pre-slice count -- exactly the shape a caller
+     ;; needs to detect and recover from an under-sized `limit'.
+     (let ((query (alist-get 'query args))
+           (limit (or (alist-get 'limit args) 200))
+           (start 0) ids)
        (while (string-match "nid:\\([0-9]+\\)" query start)
          (push (string-to-number (match-string 1 query)) ids)
          (setq start (match-end 0)))
-       (let ((rows (delq nil
-                          (mapcar
-                           (lambda (id)
-                             (let ((n (gethash id emacs-anki-test--r8-anki)))
-                               (when n
-                                 `((cardId . ,id) (noteId . ,id)
-                                   (deck . ,(plist-get n :deck))))))
-                           (nreverse ids)))))
-         (emacs-anki-test--r8-json `((total . ,(length rows)) (rows . ,rows))))))
+       (let* ((all-rows
+               (apply #'append
+                      (mapcar
+                       (lambda (id)
+                         (let ((n (gethash id emacs-anki-test--r8-anki)))
+                           (when n
+                             (mapcar
+                              (lambda (card-id)
+                                `((cardId . ,card-id) (noteId . ,id)
+                                  (deck . ,(plist-get n :deck))))
+                              (plist-get n :cards)))))
+                       (nreverse ids))))
+              (sliced (seq-take all-rows limit)))
+         (emacs-anki-test--r8-json
+          `((total . ,(length all-rows)) (rows . ,sliced))))))
     ("notes_info"
      (emacs-anki-test--r8-json
       (vconcat
@@ -7749,6 +7765,49 @@ after a real Anki-side change must UPDATE, not be refused."
      (should (= 1 (plist-get import2 :updated)))
      (should (= 0 (plist-get import2 :failed))))
    (should (string-search "A1-changed" (buffer-string)))))
+
+(ert-deftest emacs-anki-org-sync-batch-fetch-import-hashes-resolves-every-note-even-with-multi-card-notes ()
+  "CRITICAL-R8-2 (round 8): `emacs-anki--org-sync-batch-fetch-import-
+hashes' asked `browser_search' for `limit . (length ids)' -- a limit on
+NOTE count -- but the real bridge's `browser_search' slices by CARD
+(`col.find_cards' returns card ids, not note ids).  A note with more
+than one card (e.g. \"Basic (and reversed card)\", or a multi-index
+cloze) then eats more than one slot, silently dropping a later note in
+the same batch from the result instead of resolving it -- and the
+caller reads a missing entry as \"no conflict\" (fail-open, M6 blind)."
+  (emacs-anki-test--r8-scenario
+   (emacs-anki-test--r8-put
+    101 "Basic" '(("Front" . "Q1") ("Back" . "A1")) nil "Default" '(1001 1002))
+   (emacs-anki-test--r8-put
+    102 "Basic" '(("Front" . "Q2") ("Back" . "A2")) nil "Default" '(2001 2002))
+   (emacs-anki-test--r8-put
+    103 "Basic" '(("Front" . "Q3") ("Back" . "A3")) nil "Default" '(3001 3002))
+   (let ((hashes (emacs-anki-test--r8-with-rpc
+                  (emacs-anki--org-sync-batch-fetch-import-hashes
+                   '((101 . field-headings) (102 . field-headings)
+                     (103 . field-headings))))))
+     (dolist (id '(101 102 103))
+       (should (gethash id hashes))))))
+
+(ert-deftest emacs-anki-org-sync-entry-anki-conflict-p-fails-safe-when-prefetch-cannot-resolve-a-baselined-note ()
+  "CRITICAL-R8-2 (round 8): when PREFETCHED has no entry for a note-id
+this check WAS asked to verify -- ENTRY has both a stored
+`ANKI_IMPORT_HASH' baseline and a `:note-id' -- that is not \"nothing to
+detect a conflict against\"; it means the re-fetch could not confirm
+Anki's current fields for a note sync is about to overwrite (a
+truncated batch `browser_search', or the whole prefetch round trip
+failing).  Treating that as fail-open (no conflict, the old behavior)
+let sync silently push org's version over an undetected Anki-side
+edit; it must fail SAFE (treat it as a conflict) instead."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Q\n:PROPERTIES:\n:ANKI_NOTE_ID: 5\n:END:\n")
+    (goto-char (point-min))
+    (org-entry-put (point) "ANKI_IMPORT_HASH"
+                   (concat emacs-anki--org-import-hash-version "deadbeef"))
+    (let ((entry (list :marker (point-marker) :note-id 5)))
+      (should (emacs-anki--org-sync-entry-anki-conflict-p
+               entry (make-hash-table :test 'eql))))))
 
 (provide 'emacs-anki-test)
 
