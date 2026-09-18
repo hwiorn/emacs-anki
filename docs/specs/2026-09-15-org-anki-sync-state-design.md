@@ -1018,10 +1018,35 @@ CRITICAL-R8-2's PREFETCHED-miss case) -- costing the note one manual
 at-point` resolution during the migration window, not a silent loss.
 This is a real, accepted behavior change for that transitional window:
 a pre-v2-baseline note that is due for a sync UPDATE and has NOT
-actually changed on the Anki side will now also be refused once
-(matching the same one-cycle-cost pattern CRITICAL-R7-1's own docstring
-already documents for import), converging to a v2-tagged baseline on
-the very next successful sync/accept/force-import.
+actually changed on the Anki side will now also be refused.
+
+**Correction (round 9, MAJOR-R9-3):** this section previously claimed
+that refusal converges the note to a v2-tagged baseline "on the very
+next successful sync/accept/force-import" -- as if plain SYNC alone,
+repeated, eventually gets there on its own. It does not. The refusal
+path stamps nothing: `emacs-anki--org-sync-entry-anki-conflict-reason`
+(round 9) returning `'untagged-legacy` only adds the note to
+`conflicted-entries`, and neither `emacs-anki--org-sync-run-entries` nor
+anything it calls writes `ANKI_IMPORT_HASH` for a refused entry. Running
+sync again re-reads the same untagged property and refuses again,
+unchanged, indefinitely -- confirmed against `probe-r9.el` scenario D
+(4 consecutive syncs, all refused, `ANKI_IMPORT_HASH` byte-for-byte
+identical after each one) and reproduced directly against this
+codebase's own `r6-` test harness (6 consecutive syncs, same result).
+The three real escapes are:
+
+- `emacs-anki-org-accept-local-state`, which stamps a fresh, correctly
+  tagged `ANKI_IMPORT_HASH` without contacting Anki when the field
+  content has not itself changed, or re-fetches and stamps one when it
+  has (see that command's own docstring).
+- `emacs-anki-org-force-import-note-at-point`, which overwrites the org
+  subtree from Anki's current fields and stamps a fresh tagged hash.
+- A *successful* IMPORT of the same note -- but only when the org side
+  was not also edited: import has its own, symmetric local-edit
+  refusal, so a note edited on both sides is refused by both commands
+  until one of the first two above resolves it manually.
+
+Sync alone, however many times it is run, is not one of the three.
 
 Verified against all four of the reviewer's `probe-mig.el` scenarios:
 A (migration, nothing edited -- one harmless drift then stable, import-
