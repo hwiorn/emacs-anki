@@ -563,6 +563,56 @@ refusing every group that started from a split."
               (should (= (alist-get 'total result) 2)))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-case-insensitive-or-combines-groups ()
+  "MAJOR-R11-2 (reviewer probe-search.el, scenario S4): Anki's own search
+grammar reads `or\=' and `OR\=' as the same combinator (case-insensitive),
+but `emacs-anki-elisp--search-split-or\=' only recognized the exact
+string `OR\=', so a lowercase `alpha or delta\=' silently compiled `or\='
+as a third AND'd text term instead of splitting into two groups --
+returning FEWER notes than the query described, with no error at all to
+say so.  A lowercase, uppercase, or mixed-case `or\=' must now split
+exactly like the existing uppercase-only case already does."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (dolist (query '("alpha or delta" "alpha Or delta" "alpha oR delta"))
+              (let ((result (emacs-anki-elisp-dispatch
+                             "browser_search" `((query . ,query)))))
+                (should (= (alist-get 'total result) 2))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-bare-and-is-refused-not-a-text-term ()
+  "MAJOR-R11-2 (reviewer probe-search.el, scenario S4): a bare, unquoted
+`AND\=' (or lowercase `and\=') is Anki's OTHER combinator -- already the
+implicit join between terms inside one AND-group here -- but before this
+fix it fell through the ordinary term branch and compiled as a literal
+text search for the word \"AND\=\", so `tag:kanji AND deck:JP::Core\='
+silently searched for notes whose FIELDS contain the text \"AND\=\"
+\(almost always none) joined with the tag/deck terms, instead of the
+conjunction the query actually described -- returning FEWER notes with
+no error to say the query could not be honoured.  Refused by name now,
+the same policy this module already applies to a dangling `OR\=' and to
+everything else it cannot compile (`emacs-anki-elisp--search-refuse')."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (dolist (query '("tag:kanji AND deck:JP::Core" "alpha and delta"))
+              (let ((err (should-error
+                          (emacs-anki-elisp-dispatch
+                           "browser_search" `((query . ,query)))
+                          :type 'emacs-anki-unsupported)))
+                (should (cl-some (lambda (part)
+                                   (and (stringp part)
+                                        (string-match-p "AND" part)))
+                                 (cdr err)))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-search-large-nid-or-chain-does-not-exceed-sqlite-expression-depth ()
   "MAJOR-R10-4 (reviewer probe-e.el): `emacs-anki--org-sync-batch-fetch-
 import-hashes' compiles a whole sync batch's ids into one `nid:A OR
