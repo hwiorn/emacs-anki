@@ -353,6 +353,129 @@ back to the parent so "built but unreachable" could be checked in one place.
   legacy `,*`-escaped notes are not auto-migrated (MINOR-1); the escape
   marker is not human-searchable (MINOR-2); OWN1's copy/delete race
   (round 5).
+  Round six: independent review (job `0c672f15-c069-4d7c-a740-bd94f01aac68`)
+  of the round-5 diff (`e8bb332`) found five CRITICAL, seven MAJOR, and
+  three MINOR issues — see `docs/specs/2026-09-15-org-anki-sync-state-design.md`'s
+  "Round 6" section for the full account of each. Summary: CRITICAL-1
+  sync predicted `ANKI_IMPORT_HASH` from the org-authored spec's own field
+  set instead of what `browser_card` actually echoes back (field order/
+  omitted `ANKI_NOTE_TYPE`/model fields the org heading never mentioned all
+  diverged the prediction), so import's skip check missed and replaced the
+  subtree from Anki's own HTML-exported echo, discarding org-only markup
+  every cycle — fixed with a real post-push re-fetch, agreeing with import
+  by construction. CRITICAL-2: import still wrote `ANKI_CONTENT_HASH`
+  (push-space, sync-only) under its own import-space value despite round
+  5's stated rule, so whether a phone edit between an import and the next
+  sync survived depended by accident on the HTML-push toggle — fixed by
+  dropping the parameter entirely. CRITICAL-3: the update path replaced a
+  note's whole subtree, discarding every bit of org-only content around
+  the fields (title, TODO, tags, `SCHEDULED`, `:ID:`, a private paragraph)
+  — fixed with a field-by-field merge for `field-headings` (only a matched
+  field heading's own body is touched) and a body-only replace for every
+  other style. CRITICAL-4: `emacs-anki-org-accept-local-state` re-stamped
+  only the fingerprint, so a later import still pulled Anki's differing
+  value over the local edit it was supposed to protect — fixed by also
+  re-fetching and freezing `ANKI_IMPORT_HASH` and clearing
+  `ANKI_CONTENT_HASH`, but **only when the field content itself changed**:
+  an early, unconditional version of this fix broke the heading-only-edit
+  case (a genuinely outstanding Anki-side field change got silently
+  pushed over), caught by re-running the reviewer's own R3 scenario end to
+  end and fixed before landing. CRITICAL-5 (regression): the leading-star
+  escape blanket-escaped any line-leading `*`, breaking Org's own inline
+  bold emphasis (`*bold*`) on HTML push — fixed by requiring the
+  heading-shape `^\*+[ \t]`. MAJOR-1: the marker leaked into pushed HTML
+  when a heading-shaped line was a `#+begin_src` block's own first line
+  (Org places such a block's content on the SAME line as the opening
+  `<pre>` tag, unlike a paragraph) — fixed by also stripping there.
+  MAJOR-2: round 4's legacy U+200B marker was never migrated on read —
+  fixed by recognizing it alongside the current marker in unescape.
+  MAJOR-3: `ANKI_IMPORT_HASH` didn't share MAJOR-D's style-downgrade
+  decision with render, so a downgraded note looped update/skip forever —
+  fixed by sharing the same check. MAJOR-4: a marker-ownership regression
+  test asserted on the wrong heading, passing even with the guard removed
+  entirely — fixed (no production change needed, the guard was already
+  correct). MAJOR-5: `mutate6.py` survivors M09/M10/M20 (import/force-import
+  must each stamp `ANKI_IMPORT_HASH`), M22 (raw-fingerprint widen), M23 (no
+  inherited `ANKI_NOTE_ID` for sync's ownership check), M24 (spec-import-hash
+  must use the given style), M25 (no premature fingerprint bootstrap) —
+  each now has a discriminating test, re-confirmed CAUGHT; N17 documented
+  as an equivalent mutation (reasoning in the design doc). MAJOR-6: sync
+  had no row for "both sides edited" (silently pushed org over an Anki-side
+  change, no warning) — fixed by a pre-push re-fetch + conflict refusal,
+  symmetric with import's own. MAJOR-7: a nested `string-match` inside the
+  src-block conversion loop clobbered the outer match data Emacs keeps in
+  one global slot, corrupting `<pre><code class="language-...">` conversion
+  and, with two blocks in one call, looping forever — fixed by capturing
+  `match-beginning`/`match-end` as plain integers before any nested regex
+  call runs. MINOR: force-import had no confirmation — added `yes-or-no-p`.
+  MINOR: MINOR-2's own doc text overstated the marker's rarity ("no
+  keyboard/IME produces it") — corrected to name Nerd Font icon insertion
+  (Pomicons in particular) as a real source of PUA characters; not solved,
+  documented honestly. MINOR (S1, documented not fixed): a batch import
+  job's requested style can revert a note the user switched to a different
+  `ANKI_STYLE`. MINOR (S2, resolved as a side effect of CRITICAL-1's real
+  re-fetch): a deleted field heading is resurrected on the next touching
+  import — the review's own reproduction showed this had been masked by
+  CRITICAL-1's bug making it skip instead; now it is the update path's
+  consistent behavior, matching a brand-new field, and is documented as
+  such rather than solved.
+  Twenty commits (`b5fac32`..`d3b744b` plus this entry's own commit),
+  each with a RED test confirmed against the pre-fix code (or, for
+  MAJOR-4, against the original test's own blind spot; or, for M04 and
+  MAJOR-8, against a scratch/reverted copy since the review's own named
+  findings did not cover them) and a mutation-reversion or direct
+  re-reproduction check before landing. Round-6 reviewer scripts
+  (`r6-scen1/2/3`, `r6-ae`, `r6-orgonly`, `r6-pua`/`r6-pua2`, `r6-style`,
+  `r6-m11`) all re-run against the fixed tree; every named scenario now
+  resolves as intended except the documented S1/N17 gaps (S2 resolves
+  as noted above). One reviewer assertion (`:ID: kept` in r6-scen2.el
+  R1/R3 and r6-style.el R1b) reads `nil` even though the property IS
+  correctly preserved — confirmed by `org-entry-get` directly — because
+  Org's own property-drawer alignment pads the value with extra spaces
+  the reviewer's literal single-space string match does not allow for;
+  not a data-loss bug.
+
+  Two findings surfaced only by actually running this round's own
+  completion gates, not named by the review: (1) the final `mutate6.py`
+  re-run found `M04-spec-import-hash-no-normalize` SURVIVED — the only
+  existing test for `emacs-anki--org-spec-import-hash` used plain-text
+  fields for which its HTML-to-org normalization is a no-op, so it
+  could not tell a normalized hash apart from an unnormalized one;
+  fixed with a sibling test using a field value the transform actually
+  changes. (2) MAJOR-8: `r6-fuzz.el` (`FZ_N=400`) hung indefinitely in
+  both push modes — confirmed via `ps`/`strace` as a pure CPU spin, not
+  a slow run. Bisected to `emacs-anki--org-import-field-heading-nested-headings`,
+  first to a nested live-buffer regex search inside `org-map-entries`'s
+  own callback (the same match-data-clobbering class of bug as MAJOR-7,
+  fixed by scanning an extracted string instead); after that fix the
+  gate *still* hung on the same seed, re-bisected to `org-map-entries`
+  itself hanging on a stale Org element cache (the harness's heavy
+  `with-temp-buffer` programmatic surgery — direct `org-entry-put`, raw
+  `insert`, repeated cut/paste relocations — does not keep it consistent
+  the way interactive editing does). Disabling the cache outright fixed
+  the hang but silently broke 8 existing tests by changing
+  `org-map-entries`'s own traversal for a nested-level note; replaced
+  with `(org-element-cache-reset)` right before the call, which fixed
+  the hang without changing behavior.
+
+  Final verification, all against the fully fixed tree: `r6-fuzz.el`
+  `FZ_N=400` — `html=t runs=400 distinct violation kinds=0`, `html=nil
+  runs=400 distinct violation kinds=0`. `mutate6.py`'s full re-run: every
+  named mutation CAUGHT except the documented N17 equivalent; six of the
+  harness's own mutation definitions (M11–M15, M18) report `PATTERN
+  COUNT 0` and one (M16) `PATTERN COUNT 2` because this round's own
+  fixes changed the exact code shapes those mutations target — each
+  checked by hand (manually applying the same mutation intent to a
+  scratch copy and re-running the suite) and confirmed still caught by
+  an existing test, not a coverage gap. Full suite, with
+  `EMACS_ANKI_REQUIRE_INTEROP=1` against a bundled Anki (a local,
+  gitignored `refs` symlink, not committed): 1250 tests, 0 unexpected,
+  11 skipped. No `docs/requirements/*.allium` file exists yet for org
+  import/sync — checked `note-editing.allium`, `sync-upload.allium`, and
+  the full directory listing; none cover ANKI_IMPORT_HASH/accept-local-state/
+  force-import. Not created this round given the volume of remediation
+  already in flight; flagged here rather than silently left uncovered.
+  README.md updated to match round-6 behavior. Awaiting review.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
