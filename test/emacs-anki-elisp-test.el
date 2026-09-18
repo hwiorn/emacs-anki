@@ -488,6 +488,81 @@ treated as an unresolved conflict, not just a single-note batch."
               (should (equal ids (sort (list id1 id2) #'<))))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-quoted-or-is-a-literal-not-a-combinator ()
+  "MAJOR-R10-2 (reviewer probe-a-search.el, scenario A2): a QUOTED `OR'
+must stay a text term, the same as Anki's own search grammar (quoting
+makes it literal).  Before this fix the tokenizer stripped the quote
+marks without remembering a token had been quoted, so `\"OR\"' read
+back identically to a bare combinator `OR' and the whole query silently
+compiled to match-all instead of the one note whose Front literally
+contains the word."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (let* ((result (emacs-anki-elisp-dispatch "browser_search" '((query . "\"OR\""))))
+                   (fronts (mapcar (lambda (r) (alist-get 'front r)) (alist-get 'rows result))))
+              (should (= (alist-get 'total result) 1))
+              (should (equal fronts '("beta OR gamma"))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-quoted-phrase-containing-or-still-matches-literally ()
+  "A quoted PHRASE that happens to contain `OR' (`\"beta OR gamma\"') is
+one multi-word text term, same as any other quoted phrase -- must keep
+matching the note it always matched, not be affected by the quoted-`OR'
+fix at all."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" nil 0) ("beta OR gamma" nil 0) ("delta" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "\"beta OR gamma\"")))))
+              (should (= (alist-get 'total result) 1)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-dangling-or-is-refused-not-match-all ()
+  "MAJOR-R10-2 (reviewer probe-a-search.el, scenarios A4/A6/A7; Anki
+itself treats a dangling `OR' as a syntax error): a trailing, leading,
+lone, or doubled bare `OR' leaves an empty AND-group on one side of the
+split.  Before this fix `emacs-anki-elisp--compile-and-group' compiled
+an empty group to the unconditional-true SQL literal `1\=', which OR'd
+with any other group is still unconditional-true -- silently returning
+the whole collection instead of refusing a query this backend cannot
+make sense of, the same way it already refuses anything else it cannot
+compile (`emacs-anki-elisp--search-refuse')."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (dolist (query '("deck:JP::Core OR" "OR deck:JP::Core" "OR"
+                              "tag:kanji OR OR tag:vocab"))
+              (should-error (emacs-anki-elisp-dispatch "browser_search" `((query . ,query)))
+                            :type 'emacs-anki-unsupported))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-plain-or-between-two-terms-still-works ()
+  "The ordinary, non-dangling case -- `OR\=' with a real group on both
+sides -- must keep working exactly as
+`emacs-anki-elisp-test-search-nid-or-nid-combines-two-notes' already
+pins for `nid:\=': the dangling-OR refusal must not overreach into
+refusing every group that started from a split."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" ("kanji") 0) ("beta OR gamma" nil 0) ("delta" ("vocab") 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "tag:kanji OR tag:vocab")))))
+              (should (= (alist-get 'total result) 2)))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape

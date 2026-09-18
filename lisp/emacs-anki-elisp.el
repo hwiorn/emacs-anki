@@ -1004,25 +1004,36 @@ Without this a tag or word containing % or _ would match more than itself."
   (replace-regexp-in-string "[\\%_]" "\\\\\\&" text))
 
 (defun emacs-anki-elisp--search-tokens (query)
-  "Split QUERY into terms, keeping double-quoted runs whole.
+  "Split QUERY into (TEXT . QUOTED-P) pairs, keeping double-quoted runs whole.
 
 A quoted phrase split on its spaces would quietly become several independent
 terms and match fewer notes than were asked for, so quoting is honoured here.
-An unclosed quote is refused rather than guessed at."
-  (let ((tokens nil) (current nil) (quoted nil) (i 0) (n (length query)))
+An unclosed quote is refused rather than guessed at.
+
+QUOTED-P is non-nil when the token was written inside double quotes --
+even the literal word `OR' (MAJOR-R10-2: quoting makes it a text term,
+not the `OR' combinator `emacs-anki-elisp--search-split-or' looks for,
+the same as Anki's own search grammar; without this flag a quoted
+`\"OR\"' read back indistinguishable from a bare combinator once the
+quote marks were stripped)."
+  (let ((tokens nil) (current nil) (current-quoted nil) (quoted nil)
+        (i 0) (n (length query)))
     (while (< i n)
       (let ((ch (aref query i)))
         (cond
          ((eq ch ?\")
           (setq quoted (not quoted))
+          (setq current-quoted t)
           (unless current (setq current "")))
          ((and (memq ch '(?\s ?\t ?\n)) (not quoted))
-          (when current (push current tokens) (setq current nil)))
+          (when current
+            (push (cons current current-quoted) tokens)
+            (setq current nil current-quoted nil)))
          (t (setq current (concat (or current "") (char-to-string ch))))))
       (cl-incf i))
     (when quoted
       (emacs-anki-elisp--search-refuse (concat "\"" (or current ""))))
-    (when current (push current tokens))
+    (when current (push (cons current current-quoted) tokens))
     (nreverse tokens)))
 
 (defun emacs-anki-elisp--search-deck-ids (db name)
@@ -1084,17 +1095,21 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (list (format "%%%s%%" (emacs-anki-elisp--search-escape term)))))))
 
 (defun emacs-anki-elisp--search-split-or (tokens)
-  "Split TOKENS into groups on a bare `OR' keyword.
+  "Split TOKENS -- (TEXT . QUOTED-P) pairs from
+`emacs-anki-elisp--search-tokens' -- into text-only groups on a bare,
+UNQUOTED `OR' keyword.
 
 Each group is AND-joined on its own and the groups themselves are OR'd
 together, the same as Anki's own search grammar reads `A OR B'.  A query
 with no `OR' in it -- the common case -- comes back as the single group
-it always was."
+it always was.  A QUOTED token spelled `OR' is never treated as this
+combinator (MAJOR-R10-2) -- only its own QUOTED-P flag, not a second
+guess at the text, decides that."
   (let (groups current)
     (dolist (token tokens)
-      (if (equal token "OR")
+      (if (and (not (cdr token)) (equal (car token) "OR"))
           (progn (push (nreverse current) groups) (setq current nil))
-        (push token current)))
+        (push (car token) current)))
     (push (nreverse current) groups)
     (nreverse groups)))
 
@@ -1124,16 +1139,30 @@ then OR'd together -- the one boolean combinator
 `emacs-anki--org-sync-batch-fetch-import-hashes' needs to resolve more
 than one note's `nid:' in a single round trip (CRITICAL-R9-1: `nid:A OR
 nid:B OR ...'). A query with no `OR' in it stays a single AND-group, as
-it always was."
+it always was.
+
+MAJOR-R10-2: a QUERY that DOES split on `OR' but leaves an empty group
+on one side -- a leading, trailing, doubled, or otherwise dangling `OR'
+-- is refused by name instead of silently compiling that empty group to
+`emacs-anki-elisp--compile-and-group's unconditional-true SQL literal,
+which OR'd with anything is still unconditional-true (reviewer
+probe-a-search.el, scenarios A4/A6/A7; Anki itself treats a dangling
+`OR' as a syntax error).  A QUERY with no `OR' at all -- including the
+empty string, meaning \"everything\" -- still reaches
+`--compile-and-group' with its single, un-split group exactly as
+before: only a group that came from an actual split can be dangling."
   (let* ((groups (emacs-anki-elisp--search-split-or
                   (emacs-anki-elisp--search-tokens (or query ""))))
-         (compiled (mapcar (lambda (group)
-                             (emacs-anki-elisp--compile-and-group db group))
-                            groups)))
-    (if (cdr compiled)
-        (cons (mapconcat (lambda (c) (format "(%s)" (car c))) compiled " or ")
-              (apply #'append (mapcar #'cdr compiled)))
-      (car compiled))))
+         (split-p (cdr groups)))
+    (when (and split-p (seq-some #'null groups))
+      (emacs-anki-elisp--search-refuse "OR"))
+    (let* ((compiled (mapcar (lambda (group)
+                               (emacs-anki-elisp--compile-and-group db group))
+                              groups)))
+      (if (cdr compiled)
+          (cons (mapconcat (lambda (c) (format "(%s)" (car c))) compiled " or ")
+                (apply #'append (mapcar #'cdr compiled)))
+        (car compiled)))))
 
 (defun emacs-anki-elisp--browser-search (args)
   "Answer `browser_search' for ARGS in the shape the browser reads.
