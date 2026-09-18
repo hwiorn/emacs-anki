@@ -1469,6 +1469,97 @@ depth error logged.
   AnkiConnect surface, not the sync path CRITICAL-R9-1/R10-1 depend on;
   left as scope for a future round.
 
+## Round 11
+
+No CRITICAL findings this round -- the lightest verdict of the eleven
+rounds so far. Two MAJOR issues (review job
+`b743237d-5598-453c-8ba9-840474ab9ba7`), both fixed.
+
+### MAJOR-R11-1: accept-local-state's docstring contradicted CRITICAL-R10-1 (round 10)
+
+`emacs-anki-org-accept-local-state`'s docstring still opened with "without
+contacting Anki" and called its field-edited re-fetch "best-effort; an
+RPC failure here does not fail the command" -- true before round 10, but
+CRITICAL-R10-1 (round 10, `eb44a2b`) changed exactly that: a re-fetch
+this command DOES attempt now signals `user-error` instead of proceeding
+to report "Accepted..." success, as the CRITICAL-R10-1 paragraph
+appended later in the SAME docstring already said. Round 10 only updated
+that trailing paragraph; the opening framing it contradicted was left in
+place, and the CRITICAL-R10-1 paragraph's own "the best-effort framing
+above" cross-reference would have gone dangling once that framing was
+removed.
+
+Fixed (`c1c1bb0`, docstring only, no code change): "without contacting
+Anki" is now scoped to the case where it is actually true (no field
+edit, so the fingerprint restamp is the only work done); the
+"best-effort ... does not fail the command" framing is removed and
+replaced with a pointer to CRITICAL-R10-1 for what a failed required
+re-fetch does; and CRITICAL-R10-1's own cross-reference is reworded so
+it no longer points at removed text. Cross-checked directly against the
+code: `emacs-anki-org-accept-local-state` signals `user-error` when
+`refetchable` is non-nil and the re-fetch returns nil, before writing
+anything -- matching the corrected docstring, not the old one.
+
+Verification: a new regression test,
+`emacs-anki-org-sync-accept-local-state-docstring-does-not-contradict-critical-r10-1`,
+asserts the docstring no longer contains "best-effort" or "does not
+fail the command", still scopes "without contacting Anki" to the
+no-field-edit case, and still carries the CRITICAL-R10-1 explanation it
+must not contradict -- confirmed RED against the pre-fix docstring and
+GREEN after; manually reverting the docstring back to the old wording
+reproduced the RED failure again. All 11 `accept-local-state` tests
+pass; checkdoc reports no new warnings for this function.
+
+### MAJOR-R11-2: a bare `AND` or lowercase `or` silently returned fewer notes, no error
+
+`emacs-anki-elisp--search-split-or` only recognized the exact string
+`"OR"` (uppercase, MAJOR-R10-2's own fix) as the OR combinator, but
+Anki's own search grammar reads `or` and `OR` the same way
+(case-insensitive) -- a lowercase `alpha or delta` silently compiled
+`or` as a third AND'd text term instead of splitting into two groups,
+returning FEWER notes than the query asked for, with no error at all to
+say so. Separately, `AND` (Anki's other combinator, already this
+backend's implicit within-group join) fell through the same plain-text
+branch in either case, so `tag:kanji AND deck:JP::Core` silently
+searched for notes whose fields contain the literal text "AND" instead
+of the tag/deck conjunction the query described -- again fewer notes,
+no error (reviewer probe-search.el, scenario S4; round 10's own MINOR
+list at "Comma-separated `nid:1,2` lists and case-insensitive `or`"
+above had named this exact gap and deferred it).
+
+Fixed (`df2fc18`): `emacs-anki-elisp--search-split-or` now compares an
+unquoted token's downcased text against `"or"`, so any case of `or`
+splits a group, matching the existing uppercase-only behavior for every
+other shape (quoted `"OR"` still a literal, dangling-OR still refused,
+`nid:` OR-chain fast path still applies). A bare, unquoted `AND` (any
+case) is refused by name via `emacs-anki-elisp--search-refuse` instead
+of compiling as a text term -- the same policy this module already
+applies to a dangling `OR` and to everything else it cannot compile --
+rather than implemented as a second combinator, since `AND` is already
+the implicit join within one group here.
+
+Verification: two new tests,
+`emacs-anki-elisp-test-search-case-insensitive-or-combines-groups` and
+`emacs-anki-elisp-test-search-bare-and-is-refused-not-a-text-term`,
+confirmed RED against the pre-fix code (lowercase `or` returned 0 of 2
+expected notes; `AND` queries returned a plausible-looking empty/short
+result instead of signalling `emacs-anki-unsupported`) and GREEN after;
+manually reverting the fix reproduced both RED failures again. Full
+`test/emacs-anki-elisp-test.el` suite: 61/61, 0 unexpected, no
+regression in the existing OR scenarios (multi-group OR, quoted OR,
+dangling OR, `nid:` OR-chain fast path).
+
+### MINOR items (round 11)
+
+Left for a future round, per the reviewer's own triage (none of these
+change scope beyond the two MAJOR fixes above): cards sort order, the
+documented `IN`-list SQLite variable-count limit, a raw DB error on a
+large non-`nid:` OR chain, the style gate's own rationale not being
+documented inline, offline `accept-local-state` test coverage without a
+baseline, the deleted-vs-transient-failure message still not fully
+distinguished in one remaining case, and a grammar-error message
+occasionally misattributing which term was at fault.
+
 ## Verification
 
 - Scenario matrix: `test/emacs-anki-test.el`,
@@ -1764,3 +1855,49 @@ depth error logged.
   landed entirely in `emacs-anki-elisp.el`, `emacs-anki-connect.el`
   itself unchanged) all byte-compile clean with
   `byte-compile-error-on-warn' bound to `t'.
+- Round 11 reviewer reproduction scripts
+  (`scratchpad/import-r11/probe/p-search.el`, `p-accept.el`, not part of
+  this repository) re-run against the fixed tree: `p-search.el`'s S4
+  `\"lowercase: alpha or delta\"` scenario now returns both notes
+  instead of one; its `\"tag:kanji AND deck:JP::Core\"` and `\"alpha
+  AND delta\"` scenarios now signal `emacs-anki-unsupported` naming
+  `AND` instead of silently compiling a plausible-looking but wrong
+  result. S5's parenthesised-group query,
+  `\"tag:kanji OR (deck:JP::Core AND tag:vocab)\"`, tokenizes to a bare
+  `AND` too (this backend does not special-case parentheses, so
+  `\"(deck:JP::Core\"` and `\"tag:vocab)\"` are just two more literal
+  tokens) and is now ALSO refused by name for the same reason -- before
+  this fix it silently compiled `AND` as a third literal text term,
+  which is exactly the failure mode MAJOR-R11-2 targets, so this is the
+  fix reaching correctly, not a regression. Every OR-only scenario in
+  the file (S1 normal multi-group OR, S2 quoted OR, S3 dangling OR,
+  S6/S7/S8 the `nid:` OR-chain fast path and its edge cases, S9 the
+  1000/1500-id depth scenarios) is unchanged from round 10's own
+  passing state. `p-accept.el`'s D1-D8 branch matrix is unaffected --
+  this round's MAJOR-R11-1 fix touched only the docstring, not the
+  branches D1-D8 already pin.
+- Both of this round's commits (`df2fc18` MAJOR-R11-2, `c1c1bb0`
+  MAJOR-R11-1) were built with a RED test confirmed failing against the
+  pre-fix code, then GREEN after the minimal fix, then the fix manually
+  reverted to confirm the new test fails again (RED) before restoring
+  it -- documented per-finding above.
+- Full suite (`test/*-test.el`, 46 files), WITH
+  `EMACS_ANKI_REQUIRE_INTEROP=1` against a bundled Anki (the same
+  local, gitignored `refs` -> `refs/anki-linux` symlink to the main
+  checkout's own bundled Anki round 6/9/10 used, not committed, no
+  credentials or AnkiWeb access involved -- this worktree needed the
+  symlink re-created, the same as round 10 already noted a fresh `git
+  worktree` checkout requires): 1332 tests, 1321 as expected, 0
+  unexpected, 11 skipped (all 11 are
+  `emacs-anki-elisp-sync-live-test-*`, which need real AnkiWeb
+  credentials; none used or available this round). `lisp/emacs-anki.el`
+  and `lisp/emacs-anki-elisp.el` (the only two files this round
+  touched) byte-compile clean with `byte-compile-error-on-warn' bound
+  to `t'; a whole-tree batch compile surfaces five pre-existing
+  warnings in files this round did not touch
+  (`emacs-anki-io-editor.el`, `emacs-anki-ir-backend-pdf.el`,
+  `emacs-anki-ir-dashboard.el`, `emacs-anki-ir.el`,
+  `emacs-anki-mchoice.el`) -- an optional-dependency (`pdf-tools`) and
+  pre-existing docstring-width/obsolete-function warnings unrelated to
+  this round's two findings, left untouched as out of scope, the same
+  narrower-scope treatment round 10 gave `emacs-anki-connect.el`.
