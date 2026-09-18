@@ -6985,6 +6985,48 @@ stale value sync last pushed before the edit."
      (emacs-anki-test--r6-sync)
      (should (equal (emacs-anki-test--r6-card-for-back 7) "MY LOCAL EDIT")))))
 
+(ert-deftest emacs-anki-org-sync-accept-local-state-clears-a-content-hash-that-already-matches-under-html-push ()
+  "MAJOR-R7-4 (round 7): the sibling test above
+\(`emacs-anki-org-sync-accept-local-state-invalidates-the-content-hash-so-sync-pushes')
+pins the `ANKI_CONTENT_HASH' invalidation only with
+`emacs-anki-org-export-note-fields-on-push' forced to nil (raw push),
+and only for a scenario where the org text itself changed -- which
+already makes a fresh push-space hash differ from ANY prior stored
+`ANKI_CONTENT_HASH' regardless of whether this line deletes it, so
+that test (and a same-shaped one under html=t) passes whether or not
+`emacs-anki--org-content-hash-property' is actually cleared here;
+removing the `org-entry-delete' line does not fail either of them.
+
+The line's own purpose only shows up when `ANKI_CONTENT_HASH' already
+holds exactly the push-space hash the CURRENT buffer text computes (as
+a normal sync would leave it once caught up) while `field-edited' is
+still conservatively true because no `ANKI_IMPORT_HASH' baseline
+exists yet at all (the \"can't confirm the field was untouched --
+treat conservatively as if it was\" branch this function's own
+docstring names): without deleting the stale-but-coincidentally-equal
+`ANKI_CONTENT_HASH', the very next sync would SKIP (fresh hash ==
+stored hash, nothing to push), never re-establishing an
+`ANKI_IMPORT_HASH' baseline either, leaving the note permanently in
+the same unconfirmed state this command exists to resolve."
+  (let ((emacs-anki-org-export-note-fields-on-push t))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_NOTE_ID: 7\n:ANKI_STYLE: field-headings\n:END:\n** Front\nQ\n** Back\nA1\n")
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      ;; Stamp ANKI_CONTENT_HASH with exactly the push-space hash the
+      ;; CURRENT buffer already computes -- as if a prior sync had
+      ;; already caught it up -- but leave ANKI_IMPORT_HASH unset.
+      (org-entry-put (point) "ANKI_CONTENT_HASH"
+                      (emacs-anki--org-spec-content-hash
+                       (emacs-anki--org-subtree-note-spec)))
+      (should-not (org-entry-get (point) "ANKI_IMPORT_HASH"))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api &rest _) (pcase api ("browser_search" '((rows . nil))))))
+                ((symbol-function 'emacs-anki--org-ensure-context) #'ignore))
+        (emacs-anki-org-accept-local-state))
+      (should-not (org-entry-get (point) "ANKI_CONTENT_HASH")))))
+
 (ert-deftest emacs-anki-org-import-escape-leading-stars-only-escapes-heading-shaped-lines ()
   "C5 (round 6, regression): only a line shaped like an Org heading --
 one or more literal `*' immediately followed by a space or tab -- needs
