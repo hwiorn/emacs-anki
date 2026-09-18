@@ -7896,6 +7896,19 @@ two happen to coincide."
     (should-not (string-search "has changed in Anki since it was last synced" message))
     (should (string-search "again" message))))
 
+(ert-deftest emacs-anki-org-sync-conflict-message-unresolved-does-not-promise-a-deleted-note-will-clear-on-retry ()
+  "MINOR (round 10): the `unresolved' message names both possible causes
+-- a transient re-fetch failure, or the note having been deleted in
+Anki -- but a deleted note is never transient, so a blanket \"retry
+usually clears this\" is only true for one of the two causes it just
+named and misleads the other.  The retry advice must be scoped to the
+transient case, not stated as if it applied unconditionally."
+  (let ((message (emacs-anki--org-sync-conflict-message
+                  (list :note-id 5) 'unresolved)))
+    (should (string-search "deleted" message))
+    (should (string-search "again" message))
+    (should-not (string-search "usually clears on its own" message))))
+
 (ert-deftest emacs-anki-org-sync-conflict-message-names-the-untagged-legacy-cause ()
   "The `untagged-legacy' message says why the check could not run (an
 un-migrated baseline it cannot compare against), distinct from asserting

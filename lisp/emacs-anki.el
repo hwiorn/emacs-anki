@@ -9078,7 +9078,7 @@ was -- see `emacs-anki--org-sync-entry-anki-conflict-reason' for why
 that recommendation is actively dangerous there (reviewer probe D)."
   (pcase reason
     ('unresolved
-     (format "Note %s's Anki-side state could not be confirmed (the re-fetch failed, or the note no longer resolves in Anki -- it may have been deleted); sync left it alone rather than guess.  Try syncing again first, since this usually clears on its own.  Only run `emacs-anki-org-accept-local-state' on this heading if you have separately confirmed Anki's side did not also change, since it pushes the local text regardless; `emacs-anki-org-force-import-note-at-point' asks for confirmation before it overwrites anything"
+     (format "Note %s's Anki-side state could not be confirmed (the re-fetch failed, or the note no longer resolves in Anki -- it may have been deleted); sync left it alone rather than guess.  Try syncing again first: a transient re-fetch failure usually clears that way, but a genuinely deleted note will not.  Only run `emacs-anki-org-accept-local-state' on this heading if you have separately confirmed Anki's side did not also change, since it pushes the local text regardless; `emacs-anki-org-force-import-note-at-point' asks for confirmation before it overwrites anything"
              (plist-get entry :note-id)))
     ('untagged-legacy
      (format "Note %s carries a pre-migration ANKI_IMPORT_HASH baseline that cannot be compared to a fresh one, so sync cannot confirm Anki's side did not also change; sync left it alone to avoid a silent overwrite.  Run `emacs-anki-org-accept-local-state' on this heading to keep the local text and push it, or `emacs-anki-org-force-import-note-at-point' to overwrite it with Anki's current value"
