@@ -4224,18 +4224,37 @@ back nil now signals `user-error' instead of proceeding to report
 \"Accepted...\" success, as the CRITICAL-R10-1 paragraph appended later
 in the SAME docstring already says.  Only the CRITICAL-R10-1 paragraph
 was updated in round 10; the opening framing it contradicts was left
-as-is.  This pins the docstring text against that self-contradiction."
+as-is.  This pins the docstring text against that self-contradiction.
+
+MAJOR-R12-1 (12th independent review): this test's own regexes were too
+loose to catch that contradiction reappearing -- reverting the opening
+paragraph to its pre-round-11 wording wholesale (\"raw-text fingerprint,
+without contacting Anki, ...\", stated unconditionally again) still
+passed the whole suite, because the \"content has not\" assertion below
+matched an unrelated, always-present later sentence (\"the field content
+has NOT changed\") under batch Emacs's case-insensitive `string-match-p'
+instead of the paragraph it meant to pin.  A direct, exact-text
+assertion against the actually-forbidden unconditional phrase is added,
+and the CRITICAL-R10-1 assertion is narrowed to that paragraph's own
+head so it cannot be satisfied by an unrelated in-body cross-reference
+either."
   (let ((doc (documentation 'emacs-anki-org-accept-local-state)))
     ;; The old, now-false \"best-effort, never fails\" framing must be gone.
     (should-not (string-match-p "best-effort" doc))
     (should-not (string-match-p "does not fail the command" doc))
+    ;; MAJOR-R12-1: the unconditional pre-round-11 phrasing must be gone
+    ;; outright, checked by its own exact substring rather than a regex
+    ;; general enough to accidentally match something else in the doc.
+    (should-not (string-match-p "fingerprint, without contacting Anki" doc))
     ;; \"without contacting Anki\" must be scoped to the case where it is
     ;; actually true (no field edit), not stated as this command's
     ;; unconditional behavior -- a field-edited accept DOES contact Anki.
     (should (string-match-p "field.*content has not\\|not itself changed\\|no field" doc))
     ;; What it must not contradict -- the CRITICAL-R10-1 explanation --
-    ;; must still be present and unweakened.
-    (should (string-match-p "CRITICAL-R10-1" doc))
+    ;; must still be present and unweakened, at that paragraph's own head
+    ;; (MAJOR-R12-1: not just anywhere `CRITICAL-R10-1' is mentioned, such
+    ;; as the earlier in-body cross-reference to it).
+    (should (string-match-p "CRITICAL-R10-1 (round 10)" doc))
     (should (string-match-p "refused by name\\|refuses by name" doc))))
 
 (ert-deftest emacs-anki-org-import-force-import-note-at-point-overwrites-a-locally-edited-note ()
