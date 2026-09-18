@@ -5587,6 +5587,24 @@ way; see that constant's docstring for the full reasoning."
         (and (string-prefix-p emacs-anki--org-import-hash-version value)
              (substring value (length emacs-anki--org-import-hash-version)))))))
 
+(defun emacs-anki--org-entry-import-hash-present-untagged-p (&optional point)
+  "Return non-nil when `ANKI_IMPORT_HASH' is present at POINT but does
+not carry `emacs-anki--org-import-hash-version' -- a legacy pre-v2
+baseline `emacs-anki--org-entry-import-hash' treats as absent.
+
+MAJOR-R8-3 (round 8): distinguishing this from a genuinely absent
+property matters to `emacs-anki--org-sync-entry-anki-conflict-p' (M6):
+\"no baseline was ever recorded\" has nothing to detect a conflict
+against and is safe to skip; \"a baseline WAS recorded but this code
+cannot read it\" is unknown, and must not silently skip the check
+either -- an untagged baseline is not comparable to a fresh hash (the
+whole reason it is versioned), but that makes it unverifiable, not
+trustworthy."
+  (let ((raw (org-entry-get (or point (point)) emacs-anki--org-import-hash-property t)))
+    (let ((value (string-trim (or raw ""))))
+      (and (not (string-empty-p value))
+           (not (string-prefix-p emacs-anki--org-import-hash-version value))))))
+
 (defun emacs-anki--org-set-import-hash-at-marker (marker import-hash)
   "Stamp IMPORT-HASH (a raw hash, as `emacs-anki--org-import-note-hash' or
 `emacs-anki--org-spec-import-hash' returns it) at MARKER, tagged with
@@ -5974,9 +5992,32 @@ not something this module wrote -- untouched (MINOR-2, bug b)."
    (concat "\\(^\\|<pre\\b[^>]*>\\)" (regexp-quote emacs-anki--org-import-leading-star-marker))
    "\\1" (or text "")))
 
+(defun emacs-anki--org-field-name-to-string (name)
+  "Return field-alist key NAME as a string.
+
+CRITICAL-R8-1 (round 8): a `browser_card' RPC result's `fields' alist
+is JSON parsed by `emacs-anki--consume-line' with `:object-type
+\\='alist', which interns each field name into a SYMBOL, while
+`emacs-anki--org-sync-notes-info-fields' (the `notes_info' batch path)
+explicitly re-strings its own field names, and an org-buffer read
+(`emacs-anki--org-subtree-fields-field-headings') always produces
+STRING keys too.  Hashing (`emacs-anki--org-content-hash' hashes
+`prin1-to-string' of its input) two field alists that hold the exact
+same names and values but disagree only on whether a key is the symbol
+`Front' or the string \"Front\" produces two DIFFERENT hashes -- so a
+note fetched through `browser_card' never agreed with the same note's
+`notes_info' or org-buffer hash, permanently refusing import or
+looping sync's M6 conflict check on a note nobody ever edited.  Used
+by `emacs-anki--org-import-normalize-fields', the single point every
+`fields' alist passes through before hashing or rendering, so all
+three sources land in the same string key space."
+  (cond ((stringp name) name)
+        ((symbolp name) (symbol-name name))
+        (t (format "%s" name))))
+
 (defun emacs-anki--org-import-normalize-fields (fields &optional media-target-dir)
   (mapcar (lambda (pair)
-            (cons (car pair)
+            (cons (emacs-anki--org-field-name-to-string (car pair))
                   (emacs-anki--org-import-html-to-org (cdr pair) media-target-dir)))
           fields))
 
@@ -7823,6 +7864,25 @@ When QUERY is non-nil, set the browser query before refreshing."
       (emacs-anki--org-import-unescape-leading-stars
        (string-trim-right (buffer-substring-no-properties start end))))))
 
+(defvar emacs-anki--org-batch-cache-reset-active nil
+  "Non-nil while an outer batch scan has already reset the org-element
+cache once for its own traversal (MINOR, round 8: see
+`emacs-anki--org-collect-entries').
+
+Several per-note field readers reset the cache themselves (MAJOR-R7-7)
+so their own NESTED `org-map-entries' call sees a fresh one. Called
+once per note from inside an outer `org-map-entries' scan, that reset
+also invalidates the cache the outer scan itself relies on for its own
+traversal, forcing a full rebuild on every note instead of once for
+the whole scan (17-58% slower on a 50-400 note buffer, reviewer
+probe-perf.el). An outer scan that never mutates the buffer between
+notes can instead reset once up front and bind this to t for its
+duration; a reader that checks it then skips its own redundant reset.
+Left unbound (nil) everywhere else, so a reader invoked on its own --
+or from a scan that DOES mutate the buffer between notes, where a
+stale cache would be unsafe, not just slower -- keeps resetting on
+every call exactly as before.")
+
 (defun emacs-anki--org-subtree-fields-field-headings ()
   (save-excursion
     (org-back-to-heading t)
@@ -7832,7 +7892,8 @@ When QUERY is non-nil, set the browser query before refreshing."
       ;; function backs `emacs-anki--org-import-current-content-hash',
       ;; called far more often once `emacs-anki-org-accept-local-state'
       ;; and MAJOR-R7-6's own extra check both call it too.
-      (org-element-cache-reset)
+      (unless emacs-anki--org-batch-cache-reset-active
+        (org-element-cache-reset))
       (org-map-entries
        (lambda ()
          (when (= (org-outline-level) (1+ base-level))
@@ -8661,15 +8722,21 @@ STYLE must be one of:
                (push entry entries))))
           (_
            ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'.
+           ;; MINOR (round 8): this scan never mutates the buffer between
+           ;; notes (it only reads), so it can safely claim the reset for
+           ;; its own run via `emacs-anki--org-batch-cache-reset-active'
+           ;; instead of letting each note's own field reader invalidate
+           ;; the cache this outer `org-map-entries' is itself relying on.
            (org-element-cache-reset)
-           (org-map-entries
-            (lambda ()
-              (let ((entry (emacs-anki--org-skipping-non-notes
-                            (lambda () (emacs-anki--org-subtree-entry t)))))
-                (when entry
-                  (push entry entries))))
-            nil
-            nil)))))
+           (let ((emacs-anki--org-batch-cache-reset-active t))
+             (org-map-entries
+              (lambda ()
+                (let ((entry (emacs-anki--org-skipping-non-notes
+                              (lambda () (emacs-anki--org-subtree-entry t)))))
+                  (when entry
+                    (push entry entries))))
+              nil
+              nil))))))
     (nreverse entries)))
 
 (defun emacs-anki--org-sync-buffer ()
@@ -8801,11 +8868,27 @@ response) is simply left out of the result, the same as
   (let ((hashes (make-hash-table :test 'eql))
         (ids (delete-dups (mapcar #'car requests))))
     (when ids
-      (condition-case nil
+      (condition-case err
           (let* ((query (mapconcat (lambda (id) (format "nid:%d" id)) ids " OR "))
+                 (initial-limit (length ids))
                  (search (emacs-anki--rpc "browser_search"
-                                          `((query . ,query) (limit . ,(length ids)))
+                                          `((query . ,query) (limit . ,initial-limit))
                                           20))
+                 (total (or (alist-get 'total search nil nil #'equal) 0))
+                 ;; CRITICAL-R8-2: `browser_search' slices by CARD, not by
+                 ;; note (`scripts/emacs_anki_bridge.py's `find_cards'), so
+                 ;; `limit . (length ids)' under-fetches whenever a note in
+                 ;; this batch has more than one card -- a later note then
+                 ;; silently falls off the slice instead of resolving.
+                 ;; `total' reports the true pre-slice card count
+                 ;; regardless of LIMIT; when it exceeds what was just
+                 ;; requested, one more round trip asking for exactly that
+                 ;; many rows is guaranteed to cover every matching card.
+                 (search (if (> total initial-limit)
+                             (emacs-anki--rpc "browser_search"
+                                              `((query . ,query) (limit . ,total))
+                                              20)
+                           search))
                  (rows (alist-get 'rows search nil nil #'equal))
                  (deck-by-id (make-hash-table :test 'eql))
                  (info (emacs-anki--rpc "notes_info" `((notes . ,ids)) 20))
@@ -8814,6 +8897,15 @@ response) is simply left out of the result, the same as
               (let ((nid (alist-get 'noteId row nil nil #'equal)))
                 (when (and nid (not (gethash nid deck-by-id)))
                   (puthash nid (alist-get 'deck row nil nil #'equal) deck-by-id))))
+            ;; MINOR (round 8): parallel `for' clauses stop silently at
+            ;; whichever list is shorter, dropping every id past that
+            ;; point from ROW-BY-ID with no signal -- a real bridge always
+            ;; answers `notes_info' with one row per requested id (see
+            ;; this function's own docstring), so a mismatch means the
+            ;; backend did not honor that contract.
+            (unless (= (length ids) (length info))
+              (message "emacs-anki: notes_info returned %d row(s) for %d requested id(s)"
+                       (length info) (length ids)))
             (cl-loop for id in ids
                      for note-row in info
                      do (when (and note-row (alist-get 'noteId note-row nil nil #'equal))
@@ -8833,7 +8925,13 @@ response) is simply left out of the result, the same as
                                      (fields . ,(emacs-anki--org-sync-notes-info-fields row))))
                              (hash (emacs-anki--org-import-note-hash card style nil)))
                         (when hash (puthash note-id hash hashes)))))))))
-        (error nil)))
+        ;; MINOR (round 8): this used to be a bare `(error nil)' -- one
+        ;; bad id invalidated the ENTIRE batch's re-fetch (every caller
+        ;; sees PREFETCHED as simply empty) with no way to tell "nothing
+        ;; needed re-fetching" from "the re-fetch itself failed".
+        (error (message "emacs-anki: batch import-hash prefetch failed: %s"
+                        (error-message-string err))
+               nil)))
     hashes))
 
 (defun emacs-anki--org-sync-entry-anki-conflict-p (entry prefetched)
@@ -8848,18 +8946,54 @@ built for every candidate entry in this sync's batch (MAJOR-R7-3, round
 7: this used to make its OWN `browser_search'/card round trip per
 entry) -- against its stored `ANKI_IMPORT_HASH', the baseline sync or
 import last agreed Anki held; a mismatch means Anki's fields changed
-since. With no baseline to compare against (no `ANKI_NOTE_ID', no
-stored `ANKI_IMPORT_HASH' yet, or PREFETCHED having no entry for this
-NOTE-ID -- the re-fetch itself failed or could not resolve it) this
-returns nil: pushing is not knowingly overwriting a DETECTED edit, the
-same as it always did for a note this check cannot say anything about."
+since. With no baseline to compare against at all (no `ANKI_NOTE_ID' or
+no stored `ANKI_IMPORT_HASH' yet) this returns nil: pushing is not
+knowingly overwriting a DETECTED edit, the same as it always did for a
+note this check has nothing to compare.
+
+CRITICAL-R8-2 (round 8): a NOTE-ID that DOES have both -- meaning this
+check WAS asked to verify it -- but has no entry in PREFETCHED is
+different: it means the re-fetch could not confirm Anki's current
+fields for a note sync is about to overwrite (the whole prefetch round
+trip failing, or -- before the round-8 fix to
+`emacs-anki--org-sync-batch-fetch-import-hashes' -- a multi-card note
+elsewhere in the same batch silently pushing this one off a
+too-small `browser_search' slice). The old behavior treated that the
+same as \"no baseline\" and let the push through fail-open; this
+returns t instead (fail SAFE, the same as a DETECTED conflict) so the
+user resolves it through the same recovery commands
+`emacs-anki--org-sync-conflict-message' already points at, rather than
+silently overwriting an Anki-side change this code was simply unable
+to see.
+
+MAJOR-R8-3 (round 8): a note whose stored `ANKI_IMPORT_HASH' is
+PRESENT but untagged (a pre-v2 legacy baseline,
+`emacs-anki--org-entry-import-hash-present-untagged-p') is a third
+case this same reasoning applies to. `emacs-anki--org-entry-import-hash'
+reads it as `stored' = nil, and `(and stored note-id)' used to make
+that indistinguishable from \"no baseline was ever recorded\" -- so a
+note migrating through the v2 hash-version upgrade window, edited on
+BOTH sides, skipped M6 entirely and lost its Anki-side edit silently.
+An untagged baseline cannot be compared to a fresh hash either (that
+mismatch is exactly what versioning exists to avoid), so, like the
+PREFETCHED-miss case above, the only safe answer is unknown -> treat
+as a conflict; it costs the note one manual
+`emacs-anki-org-accept-local-state'/`emacs-anki-org-force-import-note-
+at-point' resolution during the migration window, not a silent loss."
   (let* ((marker (plist-get entry :marker))
          (note-id (plist-get entry :note-id))
          (stored (and marker (marker-buffer marker)
                       (emacs-anki--org-entry-import-hash marker))))
-    (when (and stored note-id)
+    (cond
+     ((and stored note-id)
       (let ((fresh (gethash note-id prefetched)))
-        (and fresh (not (equal fresh stored)))))))
+        (if fresh
+            (not (equal fresh stored))
+          t)))
+     ((and note-id marker (marker-buffer marker)
+           (emacs-anki--org-entry-import-hash-present-untagged-p marker))
+      t)
+     (t nil))))
 
 (defun emacs-anki--org-sync-entries-import-requests (entries)
   "Return ENTRIES as a list of (NOTE-ID . STYLE), the shape
