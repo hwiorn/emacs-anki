@@ -6350,7 +6350,9 @@ way."
 
 (defun emacs-anki--org-import-existing-heading-locally-edited-p (marker)
   "Return non-nil when the heading at MARKER was edited since it was last
-stamped with `emacs-anki--org-set-fingerprint-at-marker'.
+stamped with `emacs-anki--org-set-fingerprint-at-marker', OR its current
+field content no longer agrees with its own `ANKI_IMPORT_HASH' baseline
+(round 7, see the second disjunct's own paragraph below).
 
 The fingerprint import and sync stamp is a snapshot of the subtree's own
 literal org text -- heading, drawer, and body -- taken right after they
@@ -6366,7 +6368,35 @@ ANKI_CONTENT_HASH-based comparison, so a note imported or synced before
 this fingerprint existed keeps behaving exactly as it did before (an
 imperfect signal -- see CRITICAL-1 -- but not a new regression for a
 note this run has not touched) until it is next imported or synced,
-which stamps one going forward."
+which stamps one going forward.
+
+Round 7 (found by the round-7 completion gate's own fuzz run, extended
+to exercise `emacs-anki-org-accept-local-state'/
+`emacs-anki-org-force-import-note-at-point'; not one of the reviewer's
+named findings): a fingerprint match ALONE is not enough once
+`emacs-anki-org-accept-local-state' has run. Its field-edited branch
+freezes `ANKI_IMPORT_HASH' to whatever ANKI held at accept time (so the
+very next import/sync's M6 check agrees and does not re-trigger the
+refusal it just resolved) while ALSO re-stamping the fingerprint to the
+CURRENT org text (so THAT check stops objecting too) -- but the org
+field text accept-local-state is protecting was never actually pushed,
+so the frozen import-hash baseline does not describe it. A further
+Anki-side change after that accept (before the protected local edit is
+ever pushed) makes a fresh re-fetch mismatch the frozen baseline again;
+with the fingerprint no longer objecting either, THIS function alone
+would say \"not locally edited\" and let import overwrite the
+still-unpushed local field text with Anki's newest value, discarding it
+silently. Also refusing when the CURRENT org field content (import-
+space, via `emacs-anki--org-import-current-content-hash') no longer
+equals the stored `ANKI_IMPORT_HASH' -- the same comparison
+`emacs-anki-org-accept-local-state' itself makes to decide
+field-edited -- catches exactly this: the org side's field content is
+provably different from whatever import-space value was last agreed,
+independent of whether the raw text happens to match a fingerprint
+taken at some point in between. Immediately after a fresh accept (no
+further Anki change yet), this disjunct also matches -- both hashes are
+identical (each represents the SAME Anki snapshot) -- so it never fires
+false; it only fires once Anki has drifted again."
   (when (and (markerp marker) (marker-buffer marker))
     (with-current-buffer (marker-buffer marker)
       (save-excursion
@@ -6374,13 +6404,18 @@ which stamps one going forward."
           (widen)
           (goto-char marker)
           (when (ignore-errors (org-back-to-heading t) t)
-            (let ((stored-fingerprint (emacs-anki--org-entry-fingerprint (point))))
-              (if stored-fingerprint
-                  (not (equal stored-fingerprint
-                              (ignore-errors (emacs-anki--org-subtree-fingerprint))))
-                (let ((stored (emacs-anki--org-entry-content-hash (point)))
-                      (current (ignore-errors (emacs-anki--org-import-current-content-hash))))
-                  (and stored current (not (equal stored current))))))))))))
+            (or
+             (let ((stored-fingerprint (emacs-anki--org-entry-fingerprint (point))))
+               (if stored-fingerprint
+                   (not (equal stored-fingerprint
+                               (ignore-errors (emacs-anki--org-subtree-fingerprint))))
+                 (let ((stored (emacs-anki--org-entry-content-hash (point)))
+                       (current (ignore-errors (emacs-anki--org-import-current-content-hash))))
+                   (and stored current (not (equal stored current))))))
+             (let ((stored-import-hash (emacs-anki--org-entry-import-hash (point)))
+                   (current-field-hash (ignore-errors (emacs-anki--org-import-current-content-hash))))
+               (and stored-import-hash current-field-hash
+                    (not (equal stored-import-hash current-field-hash)))))))))))
 
 (defun emacs-anki--org-import-existing-heading-owns-note-p (marker note-id)
   "Return non-nil when the heading at MARKER's own ANKI_NOTE_ID is NOTE-ID.

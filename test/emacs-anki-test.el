@@ -7462,6 +7462,54 @@ field text right over the phone's edit."
      (emacs-anki-test--r6-sync)
      (should (string-search "2.1M" (emacs-anki-test--r6-card-for-back note-id))))))
 
+(ert-deftest emacs-anki-org-import-refuses-a-later-anki-change-after-accept-local-state-protected-an-unpushed-edit ()
+  "MAJOR-R7-6 (round 7, found by the completion gate's own fuzz run --
+r6-fuzz.el extended to exercise `emacs-anki-org-accept-local-state'/
+`emacs-anki-org-force-import-note-at-point', not one of the reviewer's
+named findings): `emacs-anki--org-import-existing-heading-locally-
+edited-p' used to compare only the raw-text fingerprint. Its own
+docstring already explained why: `ANKI_CONTENT_HASH'/`ANKI_IMPORT_HASH'
+live in different hash spaces and a bare cross-space comparison is
+\"imperfect\" -- but that reasoning assumed those properties were only
+ever pushed by SYNC or stamped by IMPORT's own fetch, both of which
+agree with Anki by construction.
+`emacs-anki-org-accept-local-state''s field-edited branch breaks that
+assumption on purpose: it freezes `ANKI_IMPORT_HASH' to whatever ANKI
+held at ACCEPT time (so the very next import/sync agrees and does not
+re-trigger the refusal it just resolved), not to the org side's own
+text, while ALSO re-stamping the fingerprint to the CURRENT org text
+so THAT check stops objecting too -- correct for the immediate next
+import (see the sibling test
+`emacs-anki-org-sync-accept-local-state-stamps-a-real-import-hash-so-the-next-import-skips'),
+but if Anki changes AGAIN before the protected local edit is ever
+actually pushed, a fresh re-fetch mismatches the frozen baseline once
+more, and with the fingerprint no longer objecting either, the
+pre-round-7 check alone said \"not locally edited\" -- letting import
+silently overwrite the still-unpushed local field text with Anki's
+newest value.
+
+Fixed by ALSO refusing when the org side's current field content, in
+import-space, no longer equals its own stored `ANKI_IMPORT_HASH' -- the
+same comparison `emacs-anki-org-accept-local-state' itself makes to
+decide field-edited."
+  (emacs-anki-test--r6-scenario
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A0")))
+   (emacs-anki-test--r6-import '(7))
+   (goto-char (point-min))
+   (re-search-forward "^A0$")
+   (replace-match "A0 ORGEDIT")
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A0 PHONE1")))
+   (should (= 1 (plist-get (emacs-anki-test--r6-import '(7)) :failed)))
+   (goto-char (point-min))
+   (emacs-anki-test--r6-with-rpc (emacs-anki-org-accept-local-state))
+   ;; So far this exactly matches the immediate-next-import sibling
+   ;; test. The difference: Anki changes AGAIN here, with no
+   ;; intervening org edit and no successful push.
+   (emacs-anki-test--r6-put 7 "Basic" '(("Front" . "Q") ("Back" . "A0 PHONE1 PHONE2")))
+   (let ((result (emacs-anki-test--r6-import '(7))))
+     (should (= 0 (plist-get result :updated))))
+   (should (string-search "ORGEDIT" (buffer-string)))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
