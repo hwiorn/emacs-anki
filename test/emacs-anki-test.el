@@ -7919,6 +7919,44 @@ fresh cache every time), it must keep resetting exactly as before."
         (emacs-anki--org-subtree-fields-field-headings)
         (should (= 1 calls))))))
 
+(ert-deftest emacs-anki-org-sync-batch-fetch-import-hashes-logs-when-the-round-trip-fails ()
+  "MINOR (round 8): `emacs-anki--org-sync-batch-fetch-import-hashes'
+wraps its whole `browser_search'/`notes_info' round trip in a single
+`condition-case', so one bad id used to invalidate the ENTIRE batch's
+re-fetch silently -- the caller could not tell \"nothing needed
+re-fetching\" from \"the re-fetch itself failed\". It must still
+return (an empty) hash table rather than signal, but must also log
+that the round trip failed."
+  (let (logged)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "boom")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) logged))))
+      (let ((hashes (emacs-anki--org-sync-batch-fetch-import-hashes
+                     '((1 . field-headings)))))
+        (should (= 0 (hash-table-count hashes)))))
+    (should (seq-some (lambda (line) (string-search "boom" line)) logged))))
+
+(ert-deftest emacs-anki-org-sync-batch-fetch-import-hashes-logs-a-notes-info-length-mismatch ()
+  "MINOR (round 8): `notes_info' is requested for exactly IDS, in order,
+so a REAL bridge always answers with one row per id (`{}' at a missing
+id's own position, per `emacs-anki--org-sync-batch-fetch-import-
+hashes''s own docstring). A fake or misbehaving backend that instead
+returns fewer rows makes `cl-loop's parallel `for' clauses silently
+stop at the shorter list, dropping every id past that point from the
+result with no signal at all; this must at least log the mismatch."
+  (let (logged)
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (pcase api
+                   ("browser_search" '((total . 0) (rows . nil)))
+                   ("notes_info" '(nil)))))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) logged))))
+      (emacs-anki--org-sync-batch-fetch-import-hashes
+       '((1 . field-headings) (2 . field-headings))))
+    (should (seq-some (lambda (line) (string-search "notes_info" line)) logged))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here

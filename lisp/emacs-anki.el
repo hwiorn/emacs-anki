@@ -8868,7 +8868,7 @@ response) is simply left out of the result, the same as
   (let ((hashes (make-hash-table :test 'eql))
         (ids (delete-dups (mapcar #'car requests))))
     (when ids
-      (condition-case nil
+      (condition-case err
           (let* ((query (mapconcat (lambda (id) (format "nid:%d" id)) ids " OR "))
                  (initial-limit (length ids))
                  (search (emacs-anki--rpc "browser_search"
@@ -8897,6 +8897,15 @@ response) is simply left out of the result, the same as
               (let ((nid (alist-get 'noteId row nil nil #'equal)))
                 (when (and nid (not (gethash nid deck-by-id)))
                   (puthash nid (alist-get 'deck row nil nil #'equal) deck-by-id))))
+            ;; MINOR (round 8): parallel `for' clauses stop silently at
+            ;; whichever list is shorter, dropping every id past that
+            ;; point from ROW-BY-ID with no signal -- a real bridge always
+            ;; answers `notes_info' with one row per requested id (see
+            ;; this function's own docstring), so a mismatch means the
+            ;; backend did not honor that contract.
+            (unless (= (length ids) (length info))
+              (message "emacs-anki: notes_info returned %d row(s) for %d requested id(s)"
+                       (length info) (length ids)))
             (cl-loop for id in ids
                      for note-row in info
                      do (when (and note-row (alist-get 'noteId note-row nil nil #'equal))
@@ -8916,7 +8925,13 @@ response) is simply left out of the result, the same as
                                      (fields . ,(emacs-anki--org-sync-notes-info-fields row))))
                              (hash (emacs-anki--org-import-note-hash card style nil)))
                         (when hash (puthash note-id hash hashes)))))))))
-        (error nil)))
+        ;; MINOR (round 8): this used to be a bare `(error nil)' -- one
+        ;; bad id invalidated the ENTIRE batch's re-fetch (every caller
+        ;; sees PREFETCHED as simply empty) with no way to tell "nothing
+        ;; needed re-fetching" from "the re-fetch itself failed".
+        (error (message "emacs-anki: batch import-hash prefetch failed: %s"
+                        (error-message-string err))
+               nil)))
     hashes))
 
 (defun emacs-anki--org-sync-entry-anki-conflict-p (entry prefetched)
