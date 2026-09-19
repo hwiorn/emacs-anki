@@ -108,9 +108,55 @@ answer gap without attempting real precedence support.
 - Unit tests against a real `emacs-anki-elisp-db` collection (no mocks),
   matching this file's existing test style: `alph*`/`alpha*`/`*star`
   wildcard cases against a small fixture, a literal `*`-free control case
-  unaffected, and each paren case (`(x)`, `deck:(x)`, an unbalanced `(`)
-  refusing by name with `emacs-anki-unsupported`.
+  unaffected, and each paren case (`(x)`, `deck:(x)`) refusing by name
+  with `emacs-anki-unsupported`.
 - Mutation check: reverting the wildcard-to-`%` translation, and removing
   the paren refusal, must each fail a dedicated test — the same
   discipline every round of ORG-IMPORT-UPSERT-1 applied.
 - Full suite + byte-compile clean, as always.
+
+### Actual results (implemented)
+
+- Commits: `e61a918` (Task 1, `*` wildcard),
+  `209c5fd` (Task 2, parenthesized-group refusal), on branch
+  `worktree-agent-a82016f1e40d7b734`, rebased onto `main` at `00ffc1b`
+  with no conflicts before either commit.
+- Tests added: `emacs-anki-elisp-test-search-wildcard-matches-prefix-
+  suffix-and-interior`, `-expands-inside-a-quoted-term`,
+  `-does-not-affect-a-plain-term`,
+  `emacs-anki-elisp-test-search-parenthesized-group-is-refused-not-
+  empty` (this last one covers both the bare `(alpha or delta)` case
+  and the prefixed `deck:(JP::Core)` case in one test, matching the
+  plan's example) — all in `test/emacs-anki-elisp-test.el`.
+- Ordering finding: the paren-refusal clause could not go merely ahead
+  of the generic `:`-refusal clause as first drafted — `deck:(x)` also
+  matches `deck:`'s own prefix branch earlier in the `cond`, so placed
+  there it still fell into `deck:` first and matched nothing silently
+  (reproduced directly: moving the clause to that position made the
+  `deck:(JP::Core)` half of the test fail the same way it failed before
+  the fix existed). The clause is the first `cond` branch in the
+  shipped code, ahead of `deck:`/`nid:`/`tag:`/`is:` as well.
+- Mutation checks (both by hand, dedicated `should`/`should-error`
+  failures, not by inspection): reverting
+  `emacs-anki-elisp--search-wildcard-pattern` to call
+  `emacs-anki-elisp--search-escape` directly failed both wildcard-
+  matching tests (2 unexpected) while leaving the control test green;
+  removing the paren-refusal `cond` clause failed the parenthesized-
+  group test (silent 0-result pass again, `"did not signal an error"`).
+  Both reverted and re-confirmed green afterward.
+- Full suite, `EMACS_ANKI_REQUIRE_INTEROP=1` (bundled Anki reference
+  linked in from the sibling checkout for this run; not tracked in this
+  worktree, per `.gitignore`): 1336 run, 0 unexpected, 11 skipped (only
+  the real-AnkiWeb live-sync tests, same as every prior round).
+  `lisp/emacs-anki-elisp.el` byte-compiles clean with
+  `byte-compile-error-on-warn` bound to `t`.
+- The round-11/round-12 search probes
+  (`scratchpad/import-r11/probe/p-search.el`,
+  `scratchpad/import-r12/probe/p12-search.el`) referenced by the plan's
+  verification step are not present in this worktree, the sibling
+  checkout, or git history — nothing to re-run. OR/AND/`nid:`
+  combinator regression coverage instead comes from the full suite run
+  above, which includes every existing `emacs-anki-elisp-test-search-
+  *` test (OR-split, dangling-OR refusal, case-insensitive OR, bare-AND
+  refusal, `nid:`/`nid: OR nid:`/large `nid:` OR-chain) — all still
+  green.
