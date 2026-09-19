@@ -1003,6 +1003,22 @@ set with no way to tell it is the wrong one."
 Without this a tag or word containing % or _ would match more than itself."
   (replace-regexp-in-string "[\\%_]" "\\\\\\&" text))
 
+(defun emacs-anki-elisp--search-wildcard-pattern (term)
+  "Return a SQL LIKE pattern for TERM, with `*' as Anki's own wildcard.
+
+Escapes the three characters SQL LIKE already treats specially (`\\',
+`%', `_', via `emacs-anki-elisp--search-escape') first, so a literal
+`%'/`_'/`\\' in TERM stays literal; only THEN replaces every remaining
+(now-guaranteed-literal) `*' with SQL's own `%' -- the escape step
+never introduces a `*', so this order has no ambiguity.  Quoting TERM
+does not suppress this (ELISP-SEARCH-WILDCARD-1): measured against the
+bundled Anki, `\"alph*\"' still wildcards, matching Anki's own grammar;
+only a backslash immediately before `*' suppresses it there, which
+this function does not parse (documented, deferred divergence -- see
+the design doc's Non-goals)."
+  (replace-regexp-in-string
+   "\\*" "%" (emacs-anki-elisp--search-escape term)))
+
 (defun emacs-anki-elisp--search-tokens (query)
   "Split QUERY into (TEXT . QUOTED-P) pairs, keeping double-quoted runs whole.
 
@@ -1092,7 +1108,7 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
     (emacs-anki-elisp--search-refuse term))
    (t
     (cons "n.flds like ? escape '\\'"
-          (list (format "%%%s%%" (emacs-anki-elisp--search-escape term)))))))
+          (list (format "%%%s%%" (emacs-anki-elisp--search-wildcard-pattern term)))))))
 
 (defun emacs-anki-elisp--search-split-or (tokens)
   "Split TOKENS -- (TEXT . QUOTED-P) pairs from

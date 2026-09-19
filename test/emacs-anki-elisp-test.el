@@ -646,6 +646,52 @@ note in the batch refusing forever.  An id count comfortably above
                              (sort (copy-sequence ids) #'<))))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-wildcard-matches-prefix-suffix-and-interior ()
+  "ELISP-SEARCH-WILDCARD-1: `*\=' compiles as a SQL wildcard, the same as
+Anki's own grammar (measured: `alph*\=' -> 2, `alpha*\=' -> 1, `*star\=' ->
+1 against the bundled Anki, docs/specs/2026-09-19-elisp-search-
+wildcard-design.md)."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha star" nil 0) ("alph*literal" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should (= 2 (alist-get 'total (emacs-anki-elisp-dispatch
+                                            "browser_search" '((query . "alph*"))))))
+            (should (= 1 (alist-get 'total (emacs-anki-elisp-dispatch
+                                            "browser_search" '((query . "alpha*"))))))
+            (should (= 1 (alist-get 'total (emacs-anki-elisp-dispatch
+                                            "browser_search" '((query . "*star"))))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-wildcard-expands-inside-a-quoted-term ()
+  "Quoting a term does not suppress `*\=' expansion (measured: `\"alph*\"\=
+still matches 2 against the bundled Anki -- only a backslash does,
+Non-goals in the design doc)."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha star" nil 0) ("alph*literal" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should (= 2 (alist-get 'total (emacs-anki-elisp-dispatch
+                                            "browser_search" '((query . "\"alph*\""))))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-wildcard-does-not-affect-a-plain-term ()
+  "A term with no `*\=' compiles exactly as before -- no accidental
+widening."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha star" nil 0) ("beta" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should (= 1 (alist-get 'total (emacs-anki-elisp-dispatch
+                                            "browser_search" '((query . "alpha"))))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape
