@@ -872,7 +872,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   rewrapping — both fail loudly with a clear diagnostic if that
   happens, so not acted on. See **ELISP-SEARCH-WILDCARD-1** below for
   the one item carried forward.
-- 🏗 **ELISP-SEARCH-WILDCARD-1** Carried forward from ORG-IMPORT-UPSERT-1
+- ✅ **ELISP-SEARCH-WILDCARD-1** Carried forward from ORG-IMPORT-UPSERT-1
   round 12 (MAJOR-R12-2, not blocking that task's closure): the pure
   Emacs search compiler (`emacs-anki-elisp--compile-query` and its
   helpers) silently returns zero results instead of compiling or
