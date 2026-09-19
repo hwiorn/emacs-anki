@@ -720,7 +720,18 @@ representation for real nested precedence (design doc, Approach 2)."
 quoted the way the browser actually builds it -- `deck:\"NAME\"\=',
 `emacs-anki.el\=' and `emacs-anki-ir.el\=' -- must not be refused as a
 structural paren group; only an UNQUOTED paren is structural (design
-doc, Approach 2)."
+doc, Approach 2).
+
+MINOR-R2-1 (round-2 review): also covers the negated form,
+`-deck:\"NAME\"\=' -- `--compile-and-group\=''s docstring claims
+QUOTED-P travels with its term into `--search-term' even across a
+leading `-\=', but nothing exercised that claim: a mutation dropping
+QUOTED-P whenever the term is negated (`(and quoted (not negated))')
+passed the full suite unnoticed.  Asserting this compiles without
+signalling closes that gap -- a stripped QUOTED-P would send the
+unquoted-paren-looking text to `--search-term\=' with QUOTED nil,
+which refuses it as a structural group the same way `-(alpha)\=' is
+refused."
   (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
@@ -736,7 +747,12 @@ doc, Approach 2)."
             (let ((result (emacs-anki-elisp-dispatch
                            "browser_search"
                            '((query . "deck:\"JP (Core 2k)\"")))))
-              (should (= 1 (alist-get 'total result))))))
+              (should (= 1 (alist-get 'total result))))
+            (let ((negated-result
+                   (emacs-anki-elisp-dispatch
+                    "browser_search"
+                    '((query . "-deck:\"JP (Core 2k)\"")))))
+              (should (= 0 (alist-get 'total negated-result))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-quoted-text-and-tag-parens-are-literal ()
@@ -774,6 +790,60 @@ QUOTED-P flag exempts a term, never a leading `-\='."
             (should-error (emacs-anki-elisp-dispatch
                            "browser_search" '((query . "-(alpha)")))
                           :type 'emacs-anki-unsupported)))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-paren-is-refused ()
+  "MAJOR-R2-1 (round-2 review): `--search-tokens\=' used to record
+QUOTED-P as \"this token had a quote character somewhere\", not
+\"this paren sat inside an active quote\" -- so a closing quote
+followed with no space by an unquoted paren
+\(`deck:\"JP (Core 2k)\"(alpha)\=', a shape the browser can build
+combining a deck search with a parenthesized group) let that
+trailing, genuinely-unquoted paren ride along as quoted and skip the
+paren refusal entirely, silently compiling `deck:\='s substring to a
+deck name nothing has (SQL `\"0\"\=') instead of refusing by name.
+Measured against the bundled Anki: `deck:\"JP (Core 2k)\"(alpha)\='
+matches 3 notes there (it splits the token at the closing quote and
+ANDs the trailing group in); this module has no representation for
+that split (documented Non-goal, same as real nested-precedence
+groups), so it now refuses this shape by name instead of silently
+returning 0. The empty-quote variant (`\"\"(alpha)\=') is refused the
+same way -- the bundled Anki itself rejects it outright (empty double
+quotes) rather than returning a plausible count, so refusing here is
+no less correct than before, only no longer silent. A pure literal
+with every paren INSIDE the quotes (`\"(alpha or delta)\"\=') has no
+unquoted paren at all and still compiles as ordinary literal text,
+unaffected (CRITICAL-1, round-1 review)."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha one" nil 0) ("alpha two" nil 0)
+                     ("no match here" nil 0) ("just delta" nil 0)
+                     ("(alpha)" nil 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute
+             db "update col set decks = ?"
+             (list (replace-regexp-in-string
+                    "JP::Core" "JP (Core 2k)"
+                    (caar (sqlite-select db "select decks from col")))))
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search"
+                           '((query . "deck:\"JP (Core 2k)\"(alpha)")))
+                          :type 'emacs-anki-unsupported)
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "\"\"(alpha)")))
+                          :type 'emacs-anki-unsupported)
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "\"alpha\"(delta)")))
+                          :type 'emacs-anki-unsupported)
+            (let ((literal-result
+                   (emacs-anki-elisp-dispatch
+                    "browser_search"
+                    '((query . "\"(alpha or delta)\"")))))
+              (should (= 0 (alist-get 'total literal-result))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-nid-or-chain-with-parens-is-refused ()

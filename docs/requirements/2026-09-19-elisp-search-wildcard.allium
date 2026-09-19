@@ -27,12 +27,29 @@ entity EmacsAnkiElisp paren-quoted-literal: a search term contains a
   (`deck:"JP (Core 2k)"`) and covers a quoted plain-text or `tag:` term
   holding one (`"smile (happy)"`, `tag:"foo(bar)"`)
 
+entity EmacsAnkiElisp quoted-token-loose-paren-refused: a token holds
+  both a quoted span and a paren consumed while NOT inside an active
+  quote, e.g. a closing quote followed with no space by a paren
+  (`deck:"JP (Core 2k)"(alpha)`, round-2 review MAJOR-R2-1) → the whole
+  token is refused by name, the same as an unquoted structural paren
+  already is, instead of the trailing paren riding along as quoted and
+  silently compiling to a lookup nothing matches. A pure literal with
+  every paren INSIDE the quotes (`"(alpha or delta)"`) has no such
+  loose paren and is unaffected — only paren-quoted-literal applies
+
 entity EmacsAnkiElisp nid-or-chain-paren-refused: an `OR`-chain of
   `nid:` terms (the fast path `nid:A OR nid:B OR ...` compiles to
   `c.nid in (...)`) has any `nid:` term containing a literal `(` or `)`
   (round-1 review, MAJOR-1) → the whole query is refused by name, the
   same as a lone paren-holding `nid:` term already is, instead of the
-  fast path silently compiling it to `c.nid in (0, ...)`
+  fast path silently compiling it to `c.nid in (0, ...)`. Note
+  (MINOR-R2-2, round-2 review): a QUOTED `nid:` term holding a paren,
+  e.g. `nid:"(1)"`, is untouched by this rule or by MAJOR-R2-1's
+  trailing-unquoted-paren refusal — the paren is quoted, so
+  `string-to-number` on the stripped text finds no leading digit and
+  this still compiles to `c.nid = 0`, silently, the same pre-existing,
+  already-documented class as a non-numeric `nid:abc` (round-12), not
+  a new gap introduced by round 2
 
 rule refusal-is-named: every refusal from this contract identifies the
   specific term or character that could not be compiled, the same as
@@ -130,3 +147,40 @@ default no-silent-mismatch: a search query this backend cannot compile
 #   refuses, every quoted-literal paren now matches, the nid: OR-chain
 #   bypass is closed. Non-goals records the one remaining, deliberately
 #   deferred divergence (an unquoted mid-term paren, e.g. `note(1)').
+#
+# --- round-2 independent review remediation, validated 2026-09-19 -------
+#
+# Full suite (EMACS_ANKI_REQUIRE_INTEROP=1, bundled Anki linked in from
+# the sibling checkout via a gitignored refs symlink): 1341 run, 0
+# unexpected, 11 skipped (only the real-AnkiWeb live-sync tests -- no
+# network or credential access was made). Byte-compile clean with
+# byte-compile-error-on-warn bound to t. Commits e83f05d (MAJOR-R2-1),
+# 72489c6 (MINOR-R2-1, test-only), 1f8bd8d (MINOR-R2-2, docs-only).
+#
+# ✓ quoted-token-loose-paren-refused  emacs-anki-elisp-test-search-
+#   quoted-token-with-trailing-unquoted-paren-is-refused: the fused
+#   `deck:"JP (Core 2k)"(alpha)', `""(alpha)', and `"alpha"(delta)'
+#   cases all refuse by name; `"(alpha or delta)"' (every paren inside
+#   the quotes) is unaffected. Mutation check: reverting
+#   --search-tokens's loose-paren tracking at both token-boundary sites
+#   fails the test again ("did not signal an error"); restored green.
+# ✓ paren-quoted-literal   re-verified unchanged: emacs-anki-elisp-
+#   test-search-quoted-parens-in-deck-name-are-literal now also
+#   asserts `-deck:"JP (Core 2k)"' compiles without signalling
+#   (MINOR-R2-1). Mutation check: stripping QUOTED-P whenever the term
+#   is negated fails the new assertion ("cannot compile `deck:JP
+#   (Core 2k)' in a search"); reverting the mutation restores green
+#   with no production-code diff -- this finding needed only the
+#   missing coverage, not a fix.
+# ✓ nid-or-chain-paren-refused  unchanged; its new note records that a
+#   QUOTED `nid:' paren (`nid:"(1)"') still compiles to `c.nid = 0'
+#   (MINOR-R2-2, confirmed by direct probe, not assumed) -- the same
+#   pre-existing `nid:abc'-class divergence, not a new gap.
+# ✓ refusal-is-named       the new refusing test asserts :type
+#   'emacs-anki-unsupported, naming the offending token.
+# ✓ no-silent-mismatch     reviewer's probe2.el/probe3.el (round-2
+#   scratchpad) re-run against this worktree confirm no case answers a
+#   silently-wrong result: every fused quoted+loose-paren shape now
+#   refuses by name instead of compiling to 0 or a wrong lookup; every
+#   already-correct case (negation, OR-chains, wildcards, dangling-OR,
+#   quoted OR/AND-as-literal) is unchanged from round 1.
