@@ -1031,8 +1031,22 @@ even the literal word `OR' (MAJOR-R10-2: quoting makes it a text term,
 not the `OR' combinator `emacs-anki-elisp--search-split-or' looks for,
 the same as Anki's own search grammar; without this flag a quoted
 `\"OR\"' read back indistinguishable from a bare combinator once the
-quote marks were stripped)."
+quote marks were stripped).
+
+QUOTED-P describes the whole token, not any one character in it
+(MAJOR-R2-1, round-2 review): a token can hold quoted and unquoted
+spans back to back, e.g. `deck:\"JP (Core 2k)\"(alpha)' -- the closing
+quote and the opening `(' sit with no space between them, so both
+spans land in the same token.  If that token also holds a paren
+consumed while NOT inside an active quote, the whole token is refused
+by name here rather than handed on as quoted: downstream
+`emacs-anki-elisp--search-term' only sees the final QUOTED-P bit, with
+no way to tell that one of the parens inside was never actually
+quoted, and would otherwise treat that trailing, genuinely-unquoted
+paren as literal -- silently compiling it away instead of refusing
+the structural group this module still has no representation for."
   (let ((tokens nil) (current nil) (current-quoted nil) (quoted nil)
+        (current-loose-paren nil)
         (i 0) (n (length query)))
     (while (< i n)
       (let ((ch (aref query i)))
@@ -1043,13 +1057,21 @@ quote marks were stripped)."
           (unless current (setq current "")))
          ((and (memq ch '(?\s ?\t ?\n)) (not quoted))
           (when current
+            (when (and current-quoted current-loose-paren)
+              (emacs-anki-elisp--search-refuse current))
             (push (cons current current-quoted) tokens)
-            (setq current nil current-quoted nil)))
-         (t (setq current (concat (or current "") (char-to-string ch))))))
+            (setq current nil current-quoted nil current-loose-paren nil)))
+         (t
+          (when (and (not quoted) (memq ch '(?\( ?\))))
+            (setq current-loose-paren t))
+          (setq current (concat (or current "") (char-to-string ch))))))
       (cl-incf i))
     (when quoted
       (emacs-anki-elisp--search-refuse (concat "\"" (or current ""))))
-    (when current (push (cons current current-quoted) tokens))
+    (when current
+      (when (and current-quoted current-loose-paren)
+        (emacs-anki-elisp--search-refuse current))
+      (push (cons current current-quoted) tokens))
     (nreverse tokens)))
 
 (defun emacs-anki-elisp--search-deck-ids (db name)
