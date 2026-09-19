@@ -880,7 +880,37 @@ back to the parent so "built but unreachable" could be checked in one place.
   parenthesized group (real Anki: explicit precedence) — confirmed
   against the bundled Anki's own parser as ground truth. Reachable from
   org import's free-text search prompt, the interactive browser search,
-  and AnkiConnect's `findNotes`/`findCards` passthrough. Not started.
+  and AnkiConnect's `findNotes`/`findCards` passthrough. Design:
+  `docs/specs/2026-09-19-elisp-search-wildcard-design.md` · Allium:
+  `docs/requirements/2026-09-19-elisp-search-wildcard.allium` · Plan:
+  `docs/plans/2026-09-19-elisp-search-wildcard-plan.md`. Both planned
+  tasks implemented via TDD, each its own commit: `e61a918` (`*`
+  compiles as SQL `%` in the plain-text branch, scoped to that one
+  catch-all `cond` clause; `deck:`/`tag:`/`is:`/`nid:` untouched) and
+  `209c5fd` (a term containing `(` or `)` is refused by name instead of
+  silently compiling to zero results — placed as the *first* `cond`
+  clause in `emacs-anki-elisp--search-term`, ahead of `deck:` as well as
+  the generic `:`-refusal clause, because `deck:(JP::Core)` matches
+  `deck:`'s own prefix check first otherwise and still returns an empty
+  result silently; confirmed by trying the plan draft's original
+  placement — just ahead of the `:` clause — and reproducing that exact
+  failure before moving it earlier). Each fix has a dedicated mutation
+  check (revert → dedicated test fails → restore → passes again). Full
+  suite with `EMACS_ANKI_REQUIRE_INTEROP=1`: 1336 run, 0 unexpected, 11
+  skipped (only the real-AnkiWeb live-sync tests, same as every prior
+  round). `lisp/emacs-anki-elisp.el` byte-compiles clean with
+  `byte-compile-error-on-warn` bound to `t`. `git rebase main` (main at
+  `00ffc1b`) completed with no conflicts before this round's work began.
+  Every existing `emacs-anki-elisp-test-search-*` test (OR-split,
+  dangling-OR refusal, case-insensitive OR, bare-AND refusal, `nid:`
+  filtering and OR-chaining) still passes unchanged. The round-11/
+  round-12 search probes the plan's verification step names
+  (`scratchpad/import-r11/probe/p-search.el`,
+  `scratchpad/import-r12/probe/p12-search.el`) are not present in this
+  worktree, the sibling checkout, or git history, so nothing to re-run
+  there; the full suite above covers the same OR/AND/`nid:` combinator
+  behavior those rounds fixed. **Not done until independently
+  reviewed** — kept 🏗, not flipped to ✅.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by

@@ -26,3 +26,53 @@ rule refusal-is-named: every refusal from this contract identifies the
 default no-silent-mismatch: a search query this backend cannot compile
   faithfully → refused by name, never silently compiled to a query that
   answers a different question than the one asked
+
+# --- validated 2026-09-19 -----------------------------------------------
+#
+# EMACS_ANKI_REQUIRE_INTEROP=1, full suite: 1336 run, 0 unexpected, 11
+# skipped (only the real-AnkiWeb live-sync tests). Byte-compile clean
+# with byte-compile-error-on-warn bound to t. Commits e61a918 (Task 1)
+# and 209c5fd (Task 2).
+#
+# ✓ wildcard-glob     emacs-anki-elisp-test-search-wildcard-matches-
+#   prefix-suffix-and-interior (test/emacs-anki-elisp-test.el):
+#   `alph*' -> 2, `alpha*' -> 1, `*star' -> 1 against a two-note
+#   fixture, matching the design doc's measured table. Mutation check:
+#   reverting emacs-anki-elisp--search-wildcard-pattern to call
+#   emacs-anki-elisp--search-escape directly (dropping the `*'->`%'
+#   translation) fails this test.
+# ✓ wildcard-quoted   emacs-anki-elisp-test-search-wildcard-expands-
+#   inside-a-quoted-term: `"alph*"' still matches 2, same as the
+#   unquoted case -- quoting does not suppress expansion.
+# ✓ wildcard-scope    not independently retested by a new case; this
+#   contract holds structurally, not by a new assertion: the fix
+#   touches only the catch-all (t) branch of
+#   emacs-anki-elisp--search-term, and every existing deck:/tag:/is:/
+#   nid: test (emacs-anki-elisp-test-search-filters-by-deck,
+#   -filters-by-tag-and-text, -filters-by-note-id, and the whole
+#   is:-state suite) still passes unchanged against the post-fix code,
+#   so a `*' in a qualified term reaches the same branch it always
+#   did.
+# ✓ paren-refused     emacs-anki-elisp-test-search-parenthesized-
+#   group-is-refused-not-empty, covering both a bare `(alpha or
+#   delta)' term and a prefixed `deck:(JP::Core)' term in the same
+#   test. The paren check runs as the first cond clause in
+#   emacs-anki-elisp--search-term, ahead of deck:/nid:/tag:/is: as
+#   well as the generic `:'-refusal clause -- placing it only ahead of
+#   the `:' clause (the plan draft's first suggestion) was tried and
+#   found insufficient: `deck:(JP::Core)' still matched `deck:''s own
+#   prefix branch first and returned an empty result silently: same
+#   failure as before the fix. Mutation check: removing the paren
+#   cond clause reproduces that same silent-0-result failure.
+# ✓ refusal-is-named  same as paren-refused, plus verified directly
+#   (not by a dedicated assertion) by calling
+#   emacs-anki-elisp--search-term on each case: the signalled
+#   emacs-anki-unsupported carries
+#   "the pure Emacs backend cannot compile `(alpha or delta)' in a
+#   search" and "...`deck:(JP::Core)' in a search" respectively --
+#   each names the exact offending term, the same as every other
+#   refusal this module already issues.
+# ✓ no-silent-mismatch  the combination of the four entities above:
+#   both previously-silent-zero-result cases (`*' and parens) now
+#   either compile faithfully (wildcard) or refuse by name (parens);
+#   no test asserts a silent wrong answer remains for either.
