@@ -117,7 +117,7 @@ back to the parent so "built but unreachable" could be checked in one place.
   reachability test names the five commands and the two study-path functions.
   **Not wired:** `emacs-anki-palace-note-type-spec` has no caller — there is
   no path to create a palace.
-- 🏗 **ABSORB-REVIEW** Re-review (2026-09-15) of the remediation: first-round
+- ✅ **ABSORB-REVIEW** Re-review (2026-09-15) of the remediation: first-round
   findings resolved on real sockets, but REQUEST CHANGES on new ones — R1 a
   request re-entered while waiting on the RPC creates the note twice; R2 the
   idle timer drops a connection mid-request after the note is written; E1 a
@@ -128,8 +128,18 @@ back to the parent so "built but unreachable" could be checked in one place.
   card; `v` uses the side on screen). Round three: REQUEST CHANGES on one
   regression (an interrupted answer leaked its connection) and test gaps —
   fixed in `16509ae` (unwind-protect close; whole second request; slots come
-  back) and `d91372f` (showing-number key; back-side record test). Awaiting
-  the next round.
+  back) and `d91372f` (showing-number key; back-side record test).
+  Audited (2026-09-19): no further round was ever recorded, and no
+  regression against R1/R2/E1/E2/the round-3 fix has landed since. Verified
+  directly against current `main`, not just by reading commit messages:
+  `emacs-anki-connect-test-two-connections-racing-addnote-create-only-one-
+  note`, `emacs-anki-connect-test-an-interrupted-answer-closes-its-
+  connection`, `emacs-anki-study-ovcloze-keeps-an-answered-deletion-
+  revealed`, and `emacs-anki-study-answering-an-ovcloze-card-records-the-
+  reveal` all still pass; removing `emacs-anki-connect--serving`'s set (the
+  cross-connection serialization CONNECT-YOMITAN-1's own MAJOR-A later
+  reinforced in the same function) reproduces the duplicate-note failure,
+  confirming the protection is still load-bearing, not just present.
   Original round: three-lens review returned **REQUEST CHANGES** from all
   three. RM reproduced a web page writing a note into the collection through
   the AnkiConnect endpoint. EM reproduced an answered cloze deletion outside
