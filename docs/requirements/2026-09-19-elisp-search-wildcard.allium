@@ -35,7 +35,20 @@ entity EmacsAnkiElisp quoted-token-loose-paren-refused: a token holds
   already is, instead of the trailing paren riding along as quoted and
   silently compiling to a lookup nothing matches. A pure literal with
   every paren INSIDE the quotes (`"(alpha or delta)"`) has no such
-  loose paren and is unaffected — only paren-quoted-literal applies
+  loose paren and is unaffected — only paren-quoted-literal applies.
+  Note (MAJOR-R3-2, round-3 review): this entity covers only a fused
+  token that holds a loose PAREN. A fused token with NO paren at all —
+  a closing quote followed with no space by ordinary unquoted text,
+  e.g. `deck:"JP (Core 2k)"alpha` or `tag:"foo"alpha` — has nothing to
+  trip this refusal (there is no loose paren to find) and reaches
+  `deck:`/`tag:` as one fused literal string, matching nothing and
+  returning 0 silently. Measured against the bundled Anki: both
+  examples above match 2 notes there (same closing-quote split-and-AND
+  behavior as the paren case, just with plain text instead of a
+  group). Not a new gap from round 2's or round 3's fix — reproduced
+  identically with no production-code change this round; deliberately
+  deferred, same as the paren case, documented in the design doc's
+  Non-goals
 
 entity EmacsAnkiElisp nid-or-chain-paren-refused: an `OR`-chain of
   `nid:` terms (the fast path `nid:A OR nid:B OR ...` compiles to
@@ -163,7 +176,19 @@ default no-silent-mismatch: a search query this backend cannot compile
 #   cases all refuse by name; `"(alpha or delta)"' (every paren inside
 #   the quotes) is unaffected. Mutation check: reverting
 #   --search-tokens's loose-paren tracking at both token-boundary sites
-#   fails the test again ("did not signal an error"); restored green.
+#   at once fails the test again ("did not signal an error"); restored
+#   green. CORRECTED 2026-09-19 (round-3 review, MAJOR-R3-1): that
+#   combined mutation check does not show each site is independently
+#   covered -- every case above put the fused token at the very end of
+#   the query, so only the end-of-string site was ever exercised;
+#   reverting just the whitespace-boundary site alone left the full
+#   suite green. Closed by
+#   emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-
+#   paren-is-refused-mid-query, which puts the fused token in a
+#   non-terminal position (`deck:"JP (Core 2k)"(alpha) beta'), forcing
+#   whitespace-boundary finalization; reverting that site alone now
+#   fails this test too ("did not signal an error"), confirming both
+#   sites are independently covered.
 # ✓ paren-quoted-literal   re-verified unchanged: emacs-anki-elisp-
 #   test-search-quoted-parens-in-deck-name-are-literal now also
 #   asserts `-deck:"JP (Core 2k)"' compiles without signalling
@@ -184,3 +209,48 @@ default no-silent-mismatch: a search query this backend cannot compile
 #   refuses by name instead of compiling to 0 or a wrong lookup; every
 #   already-correct case (negation, OR-chains, wildcards, dangling-OR,
 #   quoted OR/AND-as-literal) is unchanged from round 1.
+#
+# --- round-3 independent review remediation, validated 2026-09-19 -------
+#
+# Test-only + docs-only round (no production-code change in
+# lisp/emacs-anki-elisp.el).
+#
+# ✓ quoted-token-loose-paren-refused  MAJOR-R3-1 (test-only): every
+#   round-2 test for this refusal put the fused token at the very end of
+#   the query, so only the end-of-string finalization site in
+#   --search-tokens was ever exercised -- reverting just the
+#   whitespace-boundary site alone left the full suite green. Closed by
+#   emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-
+#   paren-is-refused-mid-query (`deck:"JP (Core 2k)"(alpha) beta`, a
+#   non-terminal fused token), which forces whitespace-boundary
+#   finalization. Mutation check, each site reverted independently:
+#   reverting only the whitespace-boundary site fails the new mid-query
+#   test alone (the original end-of-string test stays green); reverting
+#   only the end-of-string site fails the original end-of-string test
+#   alone (the new mid-query test stays green) -- confirming both sites
+#   are now independently covered, not just covered in combination. The
+#   round-2 note above describing a combined-revert mutation check is
+#   corrected in place (not removed) to record this distinction.
+# ✓ quoted-token-loose-paren-refused  MAJOR-R3-2 (docs-only, no code
+#   fix -- reviewer accepted documentation): a fused quoted token with
+#   NO paren, followed with no space by more unquoted text
+#   (`deck:"JP (Core 2k)"alpha`, `tag:"foo"alpha`) has no loose paren to
+#   trip the refusal above and still silently returns 0. Measured
+#   against the bundled Anki (26.08.1): both examples match 2 notes
+#   there. Confirmed reproducible with no production-code change this
+#   round (same as `0bc9f3d` and `8920a8e`) -- a pre-existing
+#   divergence, not a regression. Recorded as a new Note on this entity
+#   and in the design doc's Non-goals, the same precedent MINOR-R2-2
+#   set for the analogous quoted-`nid:` gap.
+# ✓ refusal-is-named       unaffected; the new mid-query test asserts
+#   :type 'emacs-anki-unsupported, naming the offending fused token.
+# ✓ no-silent-mismatch     MAJOR-R3-1 closes a coverage gap on an
+#   already-correct refusal (no behavior change); MAJOR-R3-2 documents,
+#   rather than silently leaves undocumented, the one remaining
+#   deliberately-deferred divergence in this area.
+#
+# EMACS_ANKI_REQUIRE_INTEROP=1, full suite: 1342 run, 0 unexpected, 11
+# skipped (only the real-AnkiWeb live-sync tests -- no network or
+# credential access was made). Byte-compile clean with
+# byte-compile-error-on-warn bound to t. git rebase main (main at
+# 8920a8e) completed with no conflicts before this round's work began.

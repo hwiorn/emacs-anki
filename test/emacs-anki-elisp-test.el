@@ -846,6 +846,38 @@ unaffected (CRITICAL-1, round-1 review)."
               (should (= 0 (alist-get 'total literal-result))))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-paren-is-refused-mid-query ()
+  "MAJOR-R3-1 (round-3 review): `--search-tokens\=' finalizes a token at
+two sites -- a whitespace boundary (mid-query) and end-of-string (the
+query's last token) -- and both apply the same
+\(current-quoted . current-loose-paren) refusal.  Every round-2 test for
+this refusal
+\(`emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-paren-is-refused\=')
+put the fused token at the very end of the query, so only the
+end-of-string site (MAJOR-R2-1) was ever exercised; deleting the
+whitespace-boundary check left the full suite green. This test puts the
+fused token in a NON-terminal position, followed by another search term,
+so the query must be finalized at the whitespace boundary instead --
+exercising the other site."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha one" nil 0) ("alpha two" nil 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute
+             db "update col set decks = ?"
+             (list (replace-regexp-in-string
+                    "JP::Core" "JP (Core 2k)"
+                    (caar (sqlite-select db "select decks from col")))))
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search"
+                           '((query . "deck:\"JP (Core 2k)\"(alpha) beta")))
+                          :type 'emacs-anki-unsupported)))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-search-nid-or-chain-with-parens-is-refused ()
   "MAJOR-1 (round-1 review): `nid:(1) OR nid:(2)\=' must refuse by name,
 the same as a lone `nid:(1)\=' already does.  The OR-chain fast path
