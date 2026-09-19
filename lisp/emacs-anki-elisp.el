@@ -1068,6 +1068,14 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
 (defun emacs-anki-elisp--search-term (db term)
   "Compile one search TERM against DB into a (SQL . PARAMS) cons."
   (cond
+   ;; Checked first, ahead of every prefix branch below: a term like
+   ;; `deck:(x)' also matches `deck:''s own prefix check, and would
+   ;; otherwise fall into that branch, look up a deck literally named
+   ;; "(x)", find none, and silently return an empty result instead of
+   ;; refusing the parenthesized group by name (ELISP-SEARCH-WILDCARD-1).
+   ;; This module has no representation for real nested precedence.
+   ((string-match-p "[()]" term)
+    (emacs-anki-elisp--search-refuse term))
    ((string-prefix-p "deck:" term)
     (let ((ids (emacs-anki-elisp--search-deck-ids db (substring term 5))))
       ;; A name no deck has is an empty result rather than an error: asking

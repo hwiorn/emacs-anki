@@ -692,6 +692,24 @@ widening."
                                             "browser_search" '((query . "alpha"))))))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-parenthesized-group-is-refused-not-empty ()
+  "ELISP-SEARCH-WILDCARD-1: a paren-grouped term is refused by name
+instead of silently matching nothing -- this module's compiler has no
+representation for real nested precedence (design doc, Approach 2)."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" nil 0) ("delta" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "(alpha or delta)")))
+                          :type 'emacs-anki-unsupported)
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "deck:(JP::Core)")))
+                          :type 'emacs-anki-unsupported)))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape
