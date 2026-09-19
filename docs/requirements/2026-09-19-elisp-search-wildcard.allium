@@ -163,7 +163,19 @@ default no-silent-mismatch: a search query this backend cannot compile
 #   cases all refuse by name; `"(alpha or delta)"' (every paren inside
 #   the quotes) is unaffected. Mutation check: reverting
 #   --search-tokens's loose-paren tracking at both token-boundary sites
-#   fails the test again ("did not signal an error"); restored green.
+#   at once fails the test again ("did not signal an error"); restored
+#   green. CORRECTED 2026-09-19 (round-3 review, MAJOR-R3-1): that
+#   combined mutation check does not show each site is independently
+#   covered -- every case above put the fused token at the very end of
+#   the query, so only the end-of-string site was ever exercised;
+#   reverting just the whitespace-boundary site alone left the full
+#   suite green. Closed by
+#   emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-
+#   paren-is-refused-mid-query, which puts the fused token in a
+#   non-terminal position (`deck:"JP (Core 2k)"(alpha) beta'), forcing
+#   whitespace-boundary finalization; reverting that site alone now
+#   fails this test too ("did not signal an error"), confirming both
+#   sites are independently covered.
 # ✓ paren-quoted-literal   re-verified unchanged: emacs-anki-elisp-
 #   test-search-quoted-parens-in-deck-name-are-literal now also
 #   asserts `-deck:"JP (Core 2k)"' compiles without signalling
@@ -184,3 +196,25 @@ default no-silent-mismatch: a search query this backend cannot compile
 #   refuses by name instead of compiling to 0 or a wrong lookup; every
 #   already-correct case (negation, OR-chains, wildcards, dangling-OR,
 #   quoted OR/AND-as-literal) is unchanged from round 1.
+#
+# --- round-3 independent review remediation, validated 2026-09-19 -------
+#
+# Test-only + docs-only round (no production-code change in
+# lisp/emacs-anki-elisp.el).
+#
+# ✓ quoted-token-loose-paren-refused  MAJOR-R3-1 (test-only): every
+#   round-2 test for this refusal put the fused token at the very end of
+#   the query, so only the end-of-string finalization site in
+#   --search-tokens was ever exercised -- reverting just the
+#   whitespace-boundary site alone left the full suite green. Closed by
+#   emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-
+#   paren-is-refused-mid-query (`deck:"JP (Core 2k)"(alpha) beta`, a
+#   non-terminal fused token), which forces whitespace-boundary
+#   finalization. Mutation check, each site reverted independently:
+#   reverting only the whitespace-boundary site fails the new mid-query
+#   test alone (the original end-of-string test stays green); reverting
+#   only the end-of-string site fails the original end-of-string test
+#   alone (the new mid-query test stays green) -- confirming both sites
+#   are now independently covered, not just covered in combination. The
+#   round-2 note above describing a combined-revert mutation check is
+#   corrected in place (not removed) to record this distinction.

@@ -291,3 +291,28 @@ the fix commits.
   clean with `byte-compile-error-on-warn` bound to `t`. `git rebase
   main` (main at `0bc9f3d`) completed with no conflicts before this
   round's work began.
+
+### Round-3 independent review remediation
+
+- Test-only + docs-only round: no change to `lisp/emacs-anki-elisp.el`.
+- **MAJOR-R3-1** (test-only): every round-2 test for the
+  `quoted-token-loose-paren-refused` refusal put the fused token at the
+  very end of the query, so `--search-tokens`'s end-of-string
+  finalization site was the only one ever exercised -- deleting the
+  whitespace-boundary (mid-query) finalization site's check left the
+  full suite green. Closed with a test-only fix: the new test puts the
+  fused token in a non-terminal position
+  (`deck:"JP (Core 2k)"(alpha) beta`), forcing whitespace-boundary
+  finalization. Mutation check, each site reverted independently and
+  confirmed by hand: reverting only the whitespace-boundary site fails
+  the new mid-query test alone (the original end-of-string test stays
+  green); reverting only the end-of-string site fails the original
+  end-of-string test alone (the new mid-query test stays green) --
+  confirming both sites are now independently covered. The
+  round-2 remediation section's mutation-check note above and the
+  Allium's matching validation note are both corrected in place (not
+  removed) to record this distinction rather than the combined-revert
+  check that missed it. No production-code change: both finalization
+  sites already carried the correct `(and current-quoted
+  current-loose-paren)` check; only the missing coverage needed
+  closing.
