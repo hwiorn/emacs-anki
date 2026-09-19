@@ -15,9 +15,24 @@ entity EmacsAnkiElisp wildcard-scope: a `deck:`, `tag:`, `is:`, or `nid:`
   expansion applies to the plain-text (unqualified) branch only
 
 entity EmacsAnkiElisp paren-refused: a search term contains a literal `(`
-  or `)`, anywhere in the term, qualified or not → the query is refused
-  by name (`emacs-anki-unsupported`, naming the offending term) rather
-  than silently compiling to a query that matches nothing
+  or `)` anywhere UNQUOTED in the term, qualified or not → the query is
+  refused by name (`emacs-anki-unsupported`, naming the offending term)
+  rather than silently compiling to a query that matches nothing
+
+entity EmacsAnkiElisp paren-quoted-literal: a search term contains a
+  literal `(` or `)` but the term was written inside double quotes
+  (round-1 review, CRITICAL-1/MAJOR-3) → the paren compiles as an
+  ordinary literal character, not a refusal — this is what the browser
+  itself builds for a deck whose real name has one
+  (`deck:"JP (Core 2k)"`) and covers a quoted plain-text or `tag:` term
+  holding one (`"smile (happy)"`, `tag:"foo(bar)"`)
+
+entity EmacsAnkiElisp nid-or-chain-paren-refused: an `OR`-chain of
+  `nid:` terms (the fast path `nid:A OR nid:B OR ...` compiles to
+  `c.nid in (...)`) has any `nid:` term containing a literal `(` or `)`
+  (round-1 review, MAJOR-1) → the whole query is refused by name, the
+  same as a lone paren-holding `nid:` term already is, instead of the
+  fast path silently compiling it to `c.nid in (0, ...)`
 
 rule refusal-is-named: every refusal from this contract identifies the
   specific term or character that could not be compiled, the same as
@@ -68,11 +83,50 @@ default no-silent-mismatch: a search query this backend cannot compile
 #   (not by a dedicated assertion) by calling
 #   emacs-anki-elisp--search-term on each case: the signalled
 #   emacs-anki-unsupported carries
-#   "the pure Emacs backend cannot compile `(alpha or delta)' in a
-#   search" and "...`deck:(JP::Core)' in a search" respectively --
-#   each names the exact offending term, the same as every other
-#   refusal this module already issues.
+#   "the pure Emacs backend cannot compile `deck:(JP::Core)' in a
+#   search" -- naming the exact offending term. CORRECTED 2026-09-19
+#   (round-1 review, MINOR): the `(alpha or delta)' case's message was
+#   recorded wrong here -- browser_search's own dispatch path calls
+#   emacs-anki-elisp--search-tokens first, which splits the query on
+#   whitespace before any compiling happens, so the term actually
+#   reaching --search-term (and named in the signal) is only the first
+#   whitespace-delimited token, `(alpha', not the original full query
+#   text `(alpha or delta)'. Re-verified by calling browser_search
+#   (not --search-term directly, which skips tokenizing) against the
+#   fixture: the signal reads "...cannot compile `(alpha' in a
+#   search".
 # ✓ no-silent-mismatch  the combination of the four entities above:
 #   both previously-silent-zero-result cases (`*' and parens) now
 #   either compile faithfully (wildcard) or refuse by name (parens);
 #   no test asserts a silent wrong answer remains for either.
+#
+# --- round-1 independent review remediation, validated 2026-09-19 -------
+#
+# Full suite (no EMACS_ANKI_REQUIRE_INTEROP -- no local `anki' Python
+# package in this environment, no AnkiWeb credentials used): 1340 run,
+# 0 unexpected, 15 skipped (interop/live-sync tests only). Byte-compile
+# clean with byte-compile-error-on-warn bound to t. Commits 56164d0
+# (CRITICAL-1/MAJOR-3) and 74ec831 (MAJOR-1).
+#
+# ✓ paren-refused          re-verified unchanged (unquoted paren still
+#   refuses): emacs-anki-elisp-test-search-parenthesized-group-is-
+#   refused-not-empty and the new -negated-unquoted-parens-still-
+#   refused (`-(alpha)') both pass.
+# ✓ paren-quoted-literal   emacs-anki-elisp-test-search-quoted-parens-
+#   in-deck-name-are-literal (`deck:"JP (Core 2k)"' matches instead of
+#   refusing) and -quoted-text-and-tag-parens-are-literal
+#   (`"smile (happy)"', `tag:"foo(bar)"'). Mutation check: reverting
+#   --search-term's quoted-aware cond clause to the unconditional
+#   `(string-match-p "[()]" term)' fails both tests again.
+# ✓ nid-or-chain-paren-refused  emacs-anki-elisp-test-search-nid-or-
+#   chain-with-parens-is-refused (`nid:(1) OR nid:(2)'). Mutation
+#   check: reverting --compile-nid-or-chain's added paren guard fails
+#   this test again ("did not signal an error").
+# ✓ refusal-is-named       both new refusing tests assert
+#   :type 'emacs-anki-unsupported, naming the offending term.
+# ✓ no-silent-mismatch     reviewer's probe1.el/probe_deck.el/
+#   probe_e2e.el re-run against this worktree confirm no case answers
+#   a silently-wrong result: every structural/unquoted paren still
+#   refuses, every quoted-literal paren now matches, the nid: OR-chain
+#   bypass is closed. Non-goals records the one remaining, deliberately
+#   deferred divergence (an unquoted mid-term paren, e.g. `note(1)').
