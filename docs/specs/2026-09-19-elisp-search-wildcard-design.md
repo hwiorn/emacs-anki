@@ -136,6 +136,36 @@ the fix commits.
   `nid:abc` (round-12). Not a new defect from round 2's fix; recorded
   here (MINOR-R2-2, round-2 review) because it is easy to mistake for
   one.
+- **A quoted token with NO paren followed with no space by more
+  unquoted text** (as opposed to MAJOR-R2-1's paren-holding case,
+  which now refuses), e.g. `deck:"JP (Core 2k)"alpha` or
+  `tag:"foo"alpha` (round-3 review, MAJOR-R3-2). `--search-tokens`
+  finalizes this as one fused, quoted token -- there is no unquoted
+  paren to trip `quoted-token-loose-paren-refused`, so nothing refuses
+  it -- and the whole fused string (quotes and trailing text together)
+  reaches the `deck:`/`tag:` branch, which finds no deck or tag by
+  that literal name and returns zero, silently. Measured against the
+  bundled Anki (26.08.1, `refs/anki-linux/python/bin/python3.13`):
+  `deck:"JP (Core 2k)"alpha` matches 2 notes there (a deck named
+  `JP (Core 2k)` holding two notes with "alpha" in a field) --
+  same closing-quote split-and-AND behavior as MAJOR-R2-1's paren
+  case, just with plain trailing text instead of a trailing group --
+  and `tag:"foo"alpha` matches 2 notes there the same way. (A
+  space-containing tag such as `tag:"foo bar"alpha` is not a usable
+  example: Anki does not support a literal tag with an embedded space
+  in the first place -- `tag:"foo bar"` alone matches 0 even with a
+  note whose raw `tags` field literally contains `foo bar`, confirmed
+  by direct probe -- so it cannot demonstrate this gap; `tag:"foo"`
+  was used instead.) This backend returns `total: 0` for both queries,
+  confirmed by direct probe against this worktree's `browser_search`
+  dispatch. Reproduced identically before and after this round's test
+  and documentation changes (no production code in
+  `lisp/emacs-anki-elisp.el` was touched this round) -- a real,
+  pre-existing divergence, not a regression introduced by round 2's
+  `deck:"JP (Core 2k)"(alpha)` fix or round 3's remediation.
+  Deliberately deferred for the same reason as the paren case above:
+  this module has no representation for Anki's closing-quote token
+  split, and adding one is out of proportion to this task's scope.
 
 ## Testing
 
@@ -316,3 +346,41 @@ the fix commits.
   sites already carried the correct `(and current-quoted
   current-loose-paren)` check; only the missing coverage needed
   closing.
+- **MAJOR-R3-2** (docs only, no code fix -- the finding is accepted as
+  a documented, deliberately deferred divergence, not a defect to
+  fix): a fused quoted token with NO paren, followed with no space by
+  more unquoted text (`deck:"JP (Core 2k)"alpha`, `tag:"foo"alpha`),
+  has no loose paren to trip `quoted-token-loose-paren-refused` and
+  still silently returns 0 -- the same class of silent-zero-result gap
+  as MAJOR-R2-1's paren case, just with plain trailing text instead of
+  a trailing group, and untouched by that fix because there is no
+  paren for it to find. Measured against the bundled Anki (26.08.1,
+  `refs/anki-linux/python/bin/python3.13`, linked in the same way as
+  every prior round): `deck:"JP (Core 2k)"alpha` matches 2 notes there
+  and `tag:"foo"alpha` matches 2 notes there -- both the same
+  closing-quote split-and-AND behavior MAJOR-R2-1 already documented
+  for the paren case. A space-containing tag such as
+  `tag:"foo bar"alpha` (the shape named in the brief) turned out not to
+  be a usable example: measured directly, `tag:"foo bar"` alone
+  matches 0 in the bundled Anki even against a note whose raw `tags`
+  database field literally contains ` foo bar `, because Anki does not
+  support a single tag with an embedded space in the first place (a
+  space-joined `note.tags` list is stored, and matched, as separate
+  single-word tags) -- an unrelated Anki quirk, not this backend's
+  gap, so it cannot demonstrate the divergence; `tag:"foo"alpha` was
+  measured instead. Confirmed reproducible with no production-code
+  change this round, the same as before it: this backend's
+  `browser_search` returns `total: 0` for both queries, confirmed by
+  direct probe against this worktree's dispatch, not assumed. A real,
+  pre-existing divergence carried unchanged through rounds 1 and 2 (not
+  a regression introduced by either), recorded here and in the
+  Allium's `quoted-token-loose-paren-refused` entity, the same
+  precedent MINOR-R2-2 set for the analogous quoted-`nid:` gap.
+- Full suite with `EMACS_ANKI_REQUIRE_INTEROP=1` (bundled Anki linked
+  in via a gitignored `refs` symlink, the same arrangement as every
+  prior round): 1342 run, 0 unexpected, 11 skipped (only the
+  real-AnkiWeb live-sync tests -- no network or credential access was
+  made). `lisp/emacs-anki-elisp.el` byte-compiles clean with
+  `byte-compile-error-on-warn` bound to `t`. `git rebase main` (main at
+  `8920a8e`, this task's own prior merge) completed with no conflicts
+  before this round's work began.
