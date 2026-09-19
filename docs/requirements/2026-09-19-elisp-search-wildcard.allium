@@ -32,7 +32,14 @@ entity EmacsAnkiElisp nid-or-chain-paren-refused: an `OR`-chain of
   `c.nid in (...)`) has any `nid:` term containing a literal `(` or `)`
   (round-1 review, MAJOR-1) → the whole query is refused by name, the
   same as a lone paren-holding `nid:` term already is, instead of the
-  fast path silently compiling it to `c.nid in (0, ...)`
+  fast path silently compiling it to `c.nid in (0, ...)`. Note
+  (MINOR-R2-2, round-2 review): a QUOTED `nid:` term holding a paren,
+  e.g. `nid:"(1)"`, is untouched by this rule or by MAJOR-R2-1's
+  trailing-unquoted-paren refusal — the paren is quoted, so
+  `string-to-number` on the stripped text finds no leading digit and
+  this still compiles to `c.nid = 0`, silently, the same pre-existing,
+  already-documented class as a non-numeric `nid:abc` (round-12), not
+  a new gap introduced by round 2
 
 rule refusal-is-named: every refusal from this contract identifies the
   specific term or character that could not be compiled, the same as

@@ -127,6 +127,15 @@ the fix commits.
   `tag:"foo(bar)"`) works today. A real remaining, deliberately
   deferred divergence, reproduced with the round-1 reviewer's
   `probe1.el` (`text-with-parens`/`tag-with-parens` cases).
+- **A quoted `nid:` term holding a paren**, e.g. `nid:"(1)"`. The paren
+  is quoted, so it is not refused by `paren-refused`/MAJOR-R2-1's
+  trailing-unquoted-paren refusal either; it falls straight to the
+  `nid:` branch, where `string-to-number` on `"(1)"` reads no leading
+  digit and returns 0, silently compiling to `c.nid = 0` -- the same
+  pre-existing, already-documented behavior as an unrelated non-numeric
+  `nid:abc` (round-12). Not a new defect from round 2's fix; recorded
+  here (MINOR-R2-2, round-2 review) because it is easy to mistake for
+  one.
 
 ## Testing
 
