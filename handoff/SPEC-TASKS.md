@@ -52,7 +52,7 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   still passed. Assertions now compare with `equal`, and all four mutations
   (register, blank, controls, checksum) are caught. Gate: **762 tests, 0
   unexpected, 0 skipped** with both variables forced; byte-compile exit 0.
-- 🏗 **NOTE-EDIT-1-REREVIEW-3** Round three (2026-09-15) returned REQUEST
+- ✅ **NOTE-EDIT-1-REREVIEW-3** Round three (2026-09-15) returned REQUEST
   CHANGES, measured field by field against Anki 26.08.1. Fixed with the rules
   taken from rslib source (text.rs, template.rs, cloze.rs, cardgen.rs) and
   pinned by recorded corpora: `07e72fa` entities all-or-nothing (the CRITICAL
@@ -62,7 +62,7 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   card placement and no-op edits. Known gaps in the editing allium. Full
   gate after all of it, with interop, live sync and tesseract forced:
   955 tests, 0 unexpected, 0 skipped. Round four returned REQUEST CHANGES.
-- 🏗 **NOTE-EDIT-1-REREVIEW-4** Round four (2026-09-15) REQUEST CHANGES —
+- ✅ **NOTE-EDIT-1-REREVIEW-4** Round four (2026-09-15) REQUEST CHANGES —
   C1 exponential media regex, M1 edit last deck from model `did`, M2 add not
   remembering lastDeck/lastNotetype/curModel, M3 control characters, M4 deck
   names, nine minors. All fixed, each measured against Anki 26.08.1 or read
@@ -80,7 +80,8 @@ Task status for `emacs-anki`. This is the status source of truth; the plans in
   media tags by reachability sweep (40,012 fuzzed fields equal to Anki,
   40KB malformed shapes under 0.5s, (?x) class, case folding), `446845b`
   padding pin and deck-parent difference recorded. MAJOR-2 in the
-  note_type_ensure fix branch. Awaiting round six.
+  note_type_ensure fix branch. Rounds six through nine continue under the
+  top-level **NOTE-EDIT-1** entry above, which records the final approval.
 
 ## Slice: Absorbing four addon capabilities (2026-09-14)
 
@@ -1356,13 +1357,14 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   and recorded, including the two findings that shape the design: a note that
   earns no card is still given card 0, and `due` is a position taken from the
   collection once per note rather than once per card.
-- 🏗 **NOTE-CREATE-1-IMPLEMENT** `note_create` and `notes_delete` served by the
+- ✅ **NOTE-CREATE-1-IMPLEMENT** `note_create` and `notes_delete` served by the
   pure Emacs backend (`d397bf2` guid, `5d3ba82` create/delete, `e6789c7`
   handlers, `0645d63` interop). Deck by name created with its parents in the
   row shape Anki 26.08.1 writes (measured and recorded); card 0 for a note
   earning none; one position per note; graves at usn -1. Anki's check finds
   nothing to repair; 5 unit and 4 interop mutations caught. Batches followed
-  in `d0c38d8`. Review pending (folded into NOTE-EDIT-1 round five).
+  in `d0c38d8`. Folded into NOTE-EDIT-1 round five and carried through to
+  that entry's final approval (round nine, `5197103`).
 - ✅ **NATIVE-NOTE-TYPE-ENSURE** `note_type_ensure` served by the pure Emacs
   backend, and `noteTypeSpec` on `note_create`: `7b68e07` template parser and
   `req` (35 recorded cases), `826ef63`/`04b4cc7` create and text/css update
