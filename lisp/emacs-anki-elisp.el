@@ -1065,16 +1065,23 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
-(defun emacs-anki-elisp--search-term (db term)
-  "Compile one search TERM against DB into a (SQL . PARAMS) cons."
+(defun emacs-anki-elisp--search-term (db term &optional quoted)
+  "Compile one search TERM against DB into a (SQL . PARAMS) cons.
+
+QUOTED is non-nil when TERM came from a quoted token (see
+`emacs-anki-elisp--search-tokens'); a paren inside a quoted term is a
+literal character, not a structural group (CRITICAL-1, round-1
+review: `deck:\"JP (Core 2k)\"' is exactly what the browser builds for
+a deck whose real name has parens, `emacs-anki.el' and
+`emacs-anki-ir.el', and the unconditional refusal below broke it)."
   (cond
-   ;; Checked first, ahead of every prefix branch below: a term like
-   ;; `deck:(x)' also matches `deck:''s own prefix check, and would
+   ;; Checked first, ahead of every prefix branch below: an UNQUOTED term
+   ;; like `deck:(x)' also matches `deck:''s own prefix check, and would
    ;; otherwise fall into that branch, look up a deck literally named
    ;; "(x)", find none, and silently return an empty result instead of
    ;; refusing the parenthesized group by name (ELISP-SEARCH-WILDCARD-1).
    ;; This module has no representation for real nested precedence.
-   ((string-match-p "[()]" term)
+   ((and (not quoted) (string-match-p "[()]" term))
     (emacs-anki-elisp--search-refuse term))
    ((string-prefix-p "deck:" term)
     (let ((ids (emacs-anki-elisp--search-deck-ids db (substring term 5))))
@@ -1142,7 +1149,13 @@ literal text term would silently search for the word \"AND\" itself and
 return fewer notes than a query like `tag:kanji AND deck:JP::Core'
 described, the same over-narrow silent-wrong-answer failure mode this
 module already refuses everything else it cannot compile against
-\(`emacs-anki-elisp--search-refuse')."
+\(`emacs-anki-elisp--search-refuse').
+
+A group's members stay full (TEXT . QUOTED-P) pairs, not just TEXT
+\(CRITICAL-1, round-1 review): dropping QUOTED-P here left
+`emacs-anki-elisp--compile-and-group' with no way to pass it on to
+`emacs-anki-elisp--search-term', so a quoted literal paren and an
+unquoted structural one compiled identically -- both refused."
   (let (groups current)
     (dolist (token tokens)
       (let ((downcased (and (not (cdr token)) (downcase (car token)))))
@@ -1151,21 +1164,27 @@ module already refuses everything else it cannot compile against
           (push (nreverse current) groups) (setq current nil))
          ((equal downcased "and")
           (emacs-anki-elisp--search-refuse (car token)))
-         (t (push (car token) current)))))
+         (t (push token current)))))
     (push (nreverse current) groups)
     (nreverse groups)))
 
 (defun emacs-anki-elisp--compile-and-group (db tokens)
-  "Compile TOKENS -- one `OR' group -- into a (SQL . PARAMS) cons.
+  "Compile TOKENS -- one `OR' group of (TEXT . QUOTED-P) pairs -- into a
+\(SQL . PARAMS) cons.
 
 Terms are joined with AND, as Anki joins them within a group, and a term
 may be negated with a leading `-'.  Anything this backend cannot compile
-is refused by name."
+is refused by name.  QUOTED-P travels with its term into
+`emacs-anki-elisp--search-term' even across a leading `-' (CRITICAL-1,
+round-1 review): negation only strips the `-' from TEXT, it never
+changes whether the term itself was quoted."
   (let ((clauses nil) (params nil))
     (dolist (token tokens)
-      (let* ((negated (and (> (length token) 1) (string-prefix-p "-" token)))
-             (body (if negated (substring token 1) token))
-             (compiled (emacs-anki-elisp--search-term db body)))
+      (let* ((text (car token))
+             (quoted (cdr token))
+             (negated (and (> (length text) 1) (string-prefix-p "-" text)))
+             (body (if negated (substring text 1) text))
+             (compiled (emacs-anki-elisp--search-term db body quoted)))
         (push (if negated (format "not (%s)" (car compiled)) (car compiled))
               clauses)
         (setq params (append params (cdr compiled)))))
@@ -1190,14 +1209,27 @@ is a `defcustom' a user can raise, and
 parity tests call directly) still failed outright, and CRITICAL-R10-1's
 \"a failed prefetch reads as nothing needed re-fetching\" turned that
 into every note in the batch refusing forever.  An `in' list is flat,
-not nested, and carries no such limit no matter how many ids it holds."
+not nested, and carries no such limit no matter how many ids it holds.
+
+CRITICAL-1 (round-1 review): a group's one token is now a (TEXT .
+QUOTED-P) pair, not a bare string (`--search-split-or' keeps QUOTED-P
+for `--search-term' to see), so the shape check reads TEXT via `caar'
+instead of `car'.
+
+MAJOR-1 (round-1 review): also refuses a `nid:' term that itself
+contains a paren, e.g. `nid:(1) OR nid:(2)' -- without this, this fast
+path ran ahead of `emacs-anki-elisp--search-term's own paren refusal
+and silently compiled `c.nid in (0, 0)': the same lone `nid:(1)' that
+`--search-term' refuses by name compiled clean once wrapped in `OR',
+a self-contradiction (reviewer probe1.el)."
   (when (and (cdr groups)
              (cl-every (lambda (group)
                          (and (= (length group) 1)
-                              (string-prefix-p "nid:" (car group))))
+                              (string-prefix-p "nid:" (caar group))
+                              (not (string-match-p "[()]" (caar group)))))
                        groups))
     (let ((ids (mapcar (lambda (group)
-                         (string-to-number (substring (car group) 4)))
+                         (string-to-number (substring (caar group) 4)))
                        groups)))
       (cons (format "c.nid in (%s)" (mapconcat (lambda (_) "?") ids ", "))
             ids))))

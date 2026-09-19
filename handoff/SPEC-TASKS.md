@@ -911,6 +911,48 @@ back to the parent so "built but unreachable" could be checked in one place.
   there; the full suite above covers the same OR/AND/`nid:` combinator
   behavior those rounds fixed. **Not done until independently
   reviewed** — kept 🏗, not flipped to ✅.
+  **Round 1 remediation** (independent review job
+  `12ac4d2c-4b26-4632-9bc3-d2b9555e1c59`): CRITICAL-1 (blocking) --
+  the round-12 paren refusal above was a regression: it refused any
+  term containing a paren ANYWHERE, including a QUOTED literal one, so
+  `deck:"JP (Core 2k)"` -- exactly what `emacs-anki.el`/
+  `emacs-anki-ir.el` build for a deck whose real name has parens --
+  broke. Root cause: `emacs-anki-elisp--search-tokens` already computed
+  a (TEXT . QUOTED-P) pair per token, but `--search-split-or` discarded
+  QUOTED-P before `--compile-and-group` could pass it to
+  `--search-term`. Fixed (`56164d0`) by threading QUOTED-P through both
+  functions and across negation; `--search-term` now refuses only an
+  UNQUOTED paren. MAJOR-3 (same root cause, same commit): a quoted
+  text term or `tag:` value holding a literal paren
+  (`"smile (happy)"`, `tag:"foo(bar)"`) was broken the same way, fixed
+  the same way. MAJOR-1 (`74ec831`): `--compile-nid-or-chain`'s
+  `nid:A OR nid:B OR ...` fast path (CRITICAL-R9-1/MAJOR-R10-4) ran
+  ahead of the ordinary paren refusal, so `nid:(1) OR nid:(2))` --
+  which a lone `nid:(1)` already refuses -- silently compiled to
+  `c.nid in (0, 0)`; fixed by requiring the fast path's `nid:` term
+  hold no paren. Each finding TDD per the harness's discipline: a
+  dedicated failing test first, minimal fix, then a reverting variant
+  re-failed the same test (`emacs-anki-elisp-test-search-quoted-
+  parens-in-deck-name-are-literal`, `-quoted-text-and-tag-parens-are-
+  literal`, `-negated-unquoted-parens-still-refused` regression guard,
+  `-nid-or-chain-with-parens-is-refused`). `git rebase main` (main at
+  `9d8751d`, this task's own prior merge) completed with no conflicts
+  before this round's work began. Full suite (no
+  `EMACS_ANKI_REQUIRE_INTEROP` -- no local `anki` Python package in
+  this environment; no AnkiWeb credentials used): 1340 run, 0
+  unexpected, 15 skipped (interop/live-sync only). Byte-compile clean
+  with `byte-compile-error-on-warn` bound to `t`. Reviewer's
+  `probe1.el`/`probe_deck.el`/`probe_e2e.el` re-run against this
+  worktree's code confirm every scenario matches the design doc's
+  round-1 remediation section. MINOR items also applied: design doc
+  Non-goals now documents that an UNQUOTED mid-term paren (`note(1)`,
+  `tag:foo(bar)`) remains a deliberately deferred divergence even after
+  this fix, and the Allium `refusal-is-named` validation note's
+  example message corrected to what `browser_search` actually signals
+  (`emacs-anki-elisp--search-tokens` splits on whitespace before
+  compiling, so `(alpha or delta)` refuses naming only its first
+  token, `(alpha`, not the full original query text). Still **not
+  done until independently reviewed** -- kept 🏗.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by

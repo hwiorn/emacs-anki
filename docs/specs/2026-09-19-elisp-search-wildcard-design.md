@@ -86,6 +86,19 @@ fallback, so `(grouped)` and `deck:(A)` both refuse instead of silently
 searching for the parenthesis characters. This closes the silent-wrong-
 answer gap without attempting real precedence support.
 
+**Round-1 review correction (CRITICAL-1/MAJOR-3):** "anywhere" above was
+too broad — it also refused a QUOTED literal paren, the exact shape the
+browser itself builds for a deck whose real name has one
+(`deck:"JP (Core 2k)"`, `emacs-anki.el`/`emacs-anki-ir.el`'s
+`(format "deck:\"%s\"" deck)`), and a quoted text term or `tag:` value
+holding one (`"smile (happy)"`, `tag:"foo(bar)"`). The refusal now reads
+"anywhere UNQUOTED": `emacs-anki-elisp--search-term` takes an optional
+QUOTED flag from `emacs-anki-elisp--search-tokens`'s already-computed
+QUOTED-P (which `emacs-anki-elisp--search-split-or` and
+`emacs-anki-elisp--compile-and-group` now carry through instead of
+dropping), and only an unquoted paren refuses. See "Actual results" for
+the fix commits.
+
 ## Non-goals (measured, deliberately deferred)
 
 - **`\*` → literal asterisk.** Anki's own grammar lets a backslash
@@ -102,6 +115,18 @@ answer gap without attempting real precedence support.
   it without a ground-truthed failing case would be scope creep.
 - **Real nested-precedence grouping.** See above — refused by name
   instead of implemented.
+- **An UNQUOTED paren inside a term's own text**, e.g. `note(1)` or
+  `tag:foo(bar)` with no surrounding quotes. Measured against the
+  bundled Anki: `note(1)` matches 1 note there (the paren is just a
+  literal character mid-word), but this backend still refuses it after
+  the round-1 fix — only a QUOTED term is exempted from the paren
+  refusal (CRITICAL-1/MAJOR-3), because QUOTED-P is the only signal
+  `emacs-anki-elisp--search-tokens` gives this compiler that a paren is
+  literal rather than a structural-group open/close; an unquoted one
+  carries no such signal. Quoting the term (`"note(1)"`,
+  `tag:"foo(bar)"`) works today. A real remaining, deliberately
+  deferred divergence, reproduced with the round-1 reviewer's
+  `probe1.el` (`text-with-parens`/`tag-with-parens` cases).
 
 ## Testing
 
@@ -160,3 +185,38 @@ answer gap without attempting real precedence support.
   *` test (OR-split, dangling-OR refusal, case-insensitive OR, bare-AND
   refusal, `nid:`/`nid: OR nid:`/large `nid:` OR-chain) — all still
   green.
+
+### Round-1 independent review remediation
+
+- **CRITICAL-1/MAJOR-3** (`56164d0`): the paren refusal above broke the
+  browser's own `deck:"JP (Core 2k)"`-shaped queries (regression) and
+  any quoted text/`tag:` term holding a literal paren. Fixed by
+  threading `--search-tokens`'s QUOTED-P through `--search-split-or`
+  and `--compile-and-group` into `--search-term`, which now refuses
+  only an UNQUOTED paren. `--compile-nid-or-chain` adapted to the
+  group token's new (TEXT . QUOTED-P) shape (`caar` instead of `car`)
+  in the same commit, to keep the `nid:` OR-chain fast path working.
+- **MAJOR-1** (`74ec831`): that same fast path ran ahead of the
+  ordinary paren refusal, so `nid:(1) OR nid:(2)` -- which a lone
+  `nid:(1)` already refuses -- silently compiled to `c.nid in (0, 0)`.
+  Fixed by requiring the fast path's `nid:` term hold no paren; a
+  paren-holding OR-chain now falls through to the ordinary compiler,
+  which refuses it.
+- Tests added: `emacs-anki-elisp-test-search-quoted-parens-in-deck-
+  name-are-literal`, `-quoted-text-and-tag-parens-are-literal`,
+  `-negated-unquoted-parens-still-refused` (regression guard),
+  `-nid-or-chain-with-parens-is-refused`, all in
+  `test/emacs-anki-elisp-test.el`. Each pinned RED before its fix and
+  re-failed when the fix was reverted (TDD, per finding).
+- Reviewer's `probe1.el`/`probe_deck.el`/`probe_e2e.el` re-run against
+  this worktree's code after both commits: every scenario matches the
+  design above (structural parens still refused; `nid:(1) OR nid:(2)`
+  now refused; `deck:"JP (Core 2k)"` and `"smile (happy)"` now match
+  instead of refusing; unquoted `note(1)`/`tag:foo(bar)` remain a
+  documented divergence, see Non-goals).
+- Full suite: 1340 run (1336 plus the 4 tests above), 0 unexpected, 15
+  skipped (interop/live-sync tests requiring a local `anki` Python
+  package or AnkiWeb credentials, neither available in this
+  environment -- no network or credential access was made).
+  `lisp/emacs-anki-elisp.el` byte-compiles clean with
+  `byte-compile-error-on-warn` bound to `t`.
