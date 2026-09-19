@@ -1214,11 +1214,19 @@ not nested, and carries no such limit no matter how many ids it holds.
 CRITICAL-1 (round-1 review): a group's one token is now a (TEXT .
 QUOTED-P) pair, not a bare string (`--search-split-or' keeps QUOTED-P
 for `--search-term' to see), so the shape check reads TEXT via `caar'
-instead of `car'."
+instead of `car'.
+
+MAJOR-1 (round-1 review): also refuses a `nid:' term that itself
+contains a paren, e.g. `nid:(1) OR nid:(2)' -- without this, this fast
+path ran ahead of `emacs-anki-elisp--search-term's own paren refusal
+and silently compiled `c.nid in (0, 0)': the same lone `nid:(1)' that
+`--search-term' refuses by name compiled clean once wrapped in `OR',
+a self-contradiction (reviewer probe1.el)."
   (when (and (cdr groups)
              (cl-every (lambda (group)
                          (and (= (length group) 1)
-                              (string-prefix-p "nid:" (caar group))))
+                              (string-prefix-p "nid:" (caar group))
+                              (not (string-match-p "[()]" (caar group)))))
                        groups))
     (let ((ids (mapcar (lambda (group)
                          (string-to-number (substring (caar group) 4)))

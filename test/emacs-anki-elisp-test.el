@@ -776,6 +776,23 @@ QUOTED-P flag exempts a term, never a leading `-\='."
                           :type 'emacs-anki-unsupported)))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-nid-or-chain-with-parens-is-refused ()
+  "MAJOR-1 (round-1 review): `nid:(1) OR nid:(2)\=' must refuse by name,
+the same as a lone `nid:(1)\=' already does.  The OR-chain fast path
+\(`emacs-anki-elisp--compile-nid-or-chain\=') used to run ahead of the
+ordinary paren refusal and silently compile it to `c.nid in (0, 0)\=' --
+wrapping the same refused term in `OR\=' made the refusal disappear."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("n1" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search"
+                           '((query . "nid:(1) OR nid:(2)")))
+                          :type 'emacs-anki-unsupported)))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape
