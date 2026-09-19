@@ -1,7 +1,7 @@
 # Pure Emacs search compiler: `*` wildcard and parenthesized groups
 
 **Spec:** this file
-**Allium:** `docs/requirements/2026-09-19-elisp-search-wildcard.allium`
+**Allium:** `docs/requirements/2026-09-19-elisp-search-wildcard.allium` ✓
 **Carried forward from:** ORG-IMPORT-UPSERT-1 round 12 (MAJOR-R12-2)
 
 ## Problem

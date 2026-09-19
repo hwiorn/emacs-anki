@@ -1,0 +1,28 @@
+# pure Emacs search compiler: wildcard and parenthesized-group requirements
+
+entity EmacsAnkiElisp wildcard-glob: a plain-text search term contains an
+  unescaped `*` → the `*` compiles as a substring-position-preserving
+  wildcard (SQL `%`), matching a prefix, suffix, or interior position the
+  same as the bundled Anki's own search grammar
+
+entity EmacsAnkiElisp wildcard-quoted: a plain-text search term contains
+  `*` and was written inside double quotes → the `*` still compiles as a
+  wildcard (quoting a term does not suppress wildcard expansion, matching
+  measured Anki behavior)
+
+entity EmacsAnkiElisp wildcard-scope: a `deck:`, `tag:`, `is:`, or `nid:`
+  qualified term contains `*` → unaffected by this contract; wildcard
+  expansion applies to the plain-text (unqualified) branch only
+
+entity EmacsAnkiElisp paren-refused: a search term contains a literal `(`
+  or `)`, anywhere in the term, qualified or not → the query is refused
+  by name (`emacs-anki-unsupported`, naming the offending term) rather
+  than silently compiling to a query that matches nothing
+
+rule refusal-is-named: every refusal from this contract identifies the
+  specific term or character that could not be compiled, the same as
+  every other refusal this module already issues
+
+default no-silent-mismatch: a search query this backend cannot compile
+  faithfully → refused by name, never silently compiled to a query that
+  answers a different question than the one asked
