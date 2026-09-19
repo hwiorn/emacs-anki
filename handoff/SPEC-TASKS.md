@@ -953,6 +953,52 @@ back to the parent so "built but unreachable" could be checked in one place.
   compiling, so `(alpha or delta)` refuses naming only its first
   token, `(alpha`, not the full original query text). Still **not
   done until independently reviewed** -- kept 🏗.
+  **Round 2 remediation** (independent review job
+  `f14e761d-e3b4-4630-84ea-407ed9840246`): MAJOR-R2-1 (`e83f05d`,
+  blocking) -- `--search-tokens`'s QUOTED-P meant "this token had a
+  quote character somewhere", not "this paren sat inside an active
+  quote", so a closing quote followed with no space by an unquoted
+  paren (`deck:"JP (Core 2k)"(alpha)`, a shape the browser can build
+  combining a deck search with a parenthesized group) let that
+  trailing, genuinely-unquoted paren ride along as quoted and skip the
+  paren refusal, silently compiling `deck:`'s substring to a deck name
+  nothing has. Measured against the bundled Anki: that query matches 3
+  notes there; this module still has no representation for that split
+  (documented Non-goal), so the fix refuses the whole token by name
+  instead of returning 0. Fixed by having `--search-tokens` track, per
+  token, whether a paren was consumed while not inside an active
+  quote, and refusing at token-finalization when a token is both
+  ever-quoted and holds one. Distinguished three fused shapes by
+  measuring the bundled Anki directly rather than guessing: the fused
+  `deck:"JP (Core 2k)"(alpha)`/`"alpha"(delta)` and the empty-quote
+  `""(alpha)` (bundled Anki itself rejects this one outright, an
+  invalid empty-quotes search, so refusing is no less correct, only no
+  longer silent) all now refuse; the pure literal `"(alpha or delta)"`
+  (every paren inside the quotes) has no unquoted paren and is
+  unaffected. MINOR-R2-1: `--compile-and-group`'s docstring claims
+  QUOTED-P travels with its term across a leading `-`, but nothing
+  exercised that claim -- a mutation stripping QUOTED-P whenever the
+  term is negated passed the full suite unnoticed. Closed by extending
+  `emacs-anki-elisp-test-search-quoted-parens-in-deck-name-are-literal`
+  (`72489c6`, test-only) with an assertion that `-deck:"JP (Core 2k)"`
+  compiles without signalling; the described mutation now fails that
+  assertion, reverting restores green with no production-code diff --
+  this finding needed only the missing coverage, not a fix. MINOR-R2-2
+  (`1f8bd8d`, docs-only): recorded that a QUOTED `nid:` term holding a
+  paren (`nid:"(1)"`) is untouched by either refusal and still
+  compiles to `c.nid = 0`, the same pre-existing `nid:abc`-class
+  divergence, confirmed by direct probe rather than assumed. `git
+  rebase main` (main at `0bc9f3d`) completed with no conflicts before
+  this round's work began. Reviewer's `probe2.el`/`probe3.el` (round-2
+  scratchpad) re-run against this worktree's code after all three
+  commits confirm every case matches the design doc's round-2
+  remediation section. Full suite with `EMACS_ANKI_REQUIRE_INTEROP=1`
+  (bundled Anki linked in from the sibling checkout via a gitignored
+  `refs` symlink): 1341 run, 0 unexpected, 11 skipped (only the
+  real-AnkiWeb live-sync tests -- no network or credential access was
+  made). `lisp/emacs-anki-elisp.el` byte-compiles clean with
+  `byte-compile-error-on-warn` bound to `t`. Still **not done until
+  independently reviewed** -- kept 🏗.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by

@@ -229,3 +229,65 @@ the fix commits.
   environment -- no network or credential access was made).
   `lisp/emacs-anki-elisp.el` byte-compiles clean with
   `byte-compile-error-on-warn` bound to `t`.
+
+### Round-2 independent review remediation
+
+- **MAJOR-R2-1** (`e83f05d`, blocking): a closing quote followed with
+  no space by an unquoted paren (`deck:"JP (Core 2k)"(alpha)`) was one
+  token whose QUOTED-P read "this token had a quote character
+  somewhere" rather than "this paren sat inside an active quote" --
+  so the trailing, genuinely-unquoted paren rode along as quoted, skipped
+  the paren refusal, and `deck:`'s substring lookup for a deck literally
+  named `JP (Core 2k)(alpha)` matched nothing, silently. Measured
+  against the bundled Anki: that query matches 3 notes there (it splits
+  the token at the closing quote and ANDs the trailing group in); this
+  module still has no representation for that split (same documented
+  Non-goal as real nested-precedence groups), so the fix refuses the
+  whole token by name instead of returning 0. `--search-tokens` now
+  tracks, per token, whether a paren was consumed while not inside an
+  active quote, and refuses at token-finalization when a token is both
+  ever-quoted and holds one. Reproduced and distinguished by shape
+  (not by Korean gloss alone; measured against the bundled Anki
+  directly, `refs/anki-linux/python/bin/python3.13`): the fused
+  `deck:"JP (Core 2k)"(alpha)` and `"alpha"(delta)` cases (paren
+  genuinely outside the quote) now refuse; the empty-quote variant
+  `""(alpha)` also refuses under the same rule (the bundled Anki
+  itself rejects it outright, as an invalid empty-quotes search, so
+  refusing here is no less correct, only no longer silent); the pure
+  literal `"(alpha or delta)"` (every paren INSIDE the quotes) has no
+  unquoted paren at all and is unaffected.
+- **MINOR-R2-1**: `--compile-and-group`'s docstring claims QUOTED-P
+  travels with its term into `--search-term` even across a leading
+  `-`, but nothing exercised that claim -- a mutation stripping
+  QUOTED-P whenever the term is negated passed the full suite
+  unnoticed. `emacs-anki-elisp-test-search-quoted-parens-in-deck-
+  name-are-literal` (`72489c6`) now also asserts `-deck:"JP (Core
+  2k)"` compiles without signalling and returns the complement count;
+  confirmed by applying the described mutation directly (the new
+  assertion then fails: "cannot compile `deck:JP (Core 2k)' in a
+  search") and reverting it (green again, no production-code diff --
+  this finding needed no fix, only the missing coverage).
+- **MINOR-R2-2** (`1f8bd8d`, docs only): recorded in this file's
+  Non-goals and the Allium's `nid-or-chain-paren-refused` entity that
+  a QUOTED `nid:` term holding a paren (`nid:"(1)"`) is untouched by
+  either refusal -- it still compiles to `c.nid = 0`, silently, the
+  same pre-existing, already-documented class as a non-numeric
+  `nid:abc`. Confirmed by direct probe against this worktree's
+  `--search-tokens`/`--search-term` rather than assumed.
+- Reviewer's `probe2.el`/`probe3.el` (round-2 scratchpad) re-run
+  against this worktree's code after all three commits: every case
+  matches the design above -- `deck:"JP (Core 2k)"(alpha)`,
+  `""(alpha)`, `deck:"JP"(Core)`, and `"alpha"(delta)` all now signal
+  by name instead of compiling to an empty or wrong result;
+  `"(alpha or delta)"`, `-deck:"JP (Core 2k)"`, `-"smile (happy)"`,
+  `tag:"foo (bar)"`, `nid:"(1)"`, `nid:"(1)" OR nid:"(2)"`, and every
+  OR/AND/dangling-OR/wildcard case probed unchanged from round 1.
+- Full suite with `EMACS_ANKI_REQUIRE_INTEROP=1` (bundled Anki linked
+  in from the sibling checkout for this run via a gitignored `refs`
+  symlink, the same arrangement noted for the original implementation
+  round; not tracked in this worktree): 1341 run, 0 unexpected, 11
+  skipped (only the real-AnkiWeb live-sync tests -- no network or
+  credential access was made). `lisp/emacs-anki-elisp.el` byte-compiles
+  clean with `byte-compile-error-on-warn` bound to `t`. `git rebase
+  main` (main at `0bc9f3d`) completed with no conflicts before this
+  round's work began.
