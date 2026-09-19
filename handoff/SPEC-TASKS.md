@@ -999,6 +999,48 @@ back to the parent so "built but unreachable" could be checked in one place.
   made). `lisp/emacs-anki-elisp.el` byte-compiles clean with
   `byte-compile-error-on-warn` bound to `t`. Still **not done until
   independently reviewed** -- kept 🏗.
+  **Round 3 remediation** (independent review job
+  `913f1ff0-8907-449e-b68f-d9f119f42a11`): test-only + docs-only round,
+  no change to `lisp/emacs-anki-elisp.el`. MAJOR-R3-1 (test-only,
+  `e7faf32`): every round-2 test for the `quoted-token-loose-paren-
+  refused` refusal put the fused token at the very end of the query, so
+  `--search-tokens`'s whitespace-boundary (mid-query) finalization site
+  was never exercised -- only the end-of-string site was, and deleting
+  the whitespace-boundary check left the full suite green. Closed by
+  `emacs-anki-elisp-test-search-quoted-token-with-trailing-unquoted-
+  paren-is-refused-mid-query` (`deck:"JP (Core 2k)"(alpha) beta`, a
+  non-terminal fused token). Confirmed by reverting each site
+  independently: the whitespace-boundary site alone fails only the new
+  test; the end-of-string site alone fails only the original test --
+  both sites are now independently covered. The round-2 Allium note
+  claiming a combined-revert mutation check (`fc79899`, docs-only)
+  corrected in place, not removed, to record this distinction rather
+  than overstate it. MAJOR-R3-2 (docs-only, `e0cde4b`, no code fix --
+  accepted as a documented, deliberately deferred divergence): a fused
+  quoted token with NO paren, followed with no space by more unquoted
+  text (`deck:"JP (Core 2k)"alpha`, `tag:"foo"alpha`), has no loose
+  paren to trip the refusal above and still silently returns 0 --
+  measured against the bundled Anki (26.08.1): both examples match 2
+  notes there, the same closing-quote split-and-AND behavior MAJOR-R2-1
+  already documented for the paren case. `tag:"foo bar"alpha`, the
+  shape named in the review, was not a usable example -- Anki does not
+  support a literal tag with an embedded space at all (`tag:"foo bar"`
+  alone matches 0 there even against a note whose raw `tags` field
+  literally holds `foo bar`, confirmed by direct probe) -- so
+  `tag:"foo"alpha` was measured instead. Reproduced identically with no
+  production-code change this round, the same as at `0bc9f3d` and
+  `8920a8e` -- confirmed pre-existing, not a regression. Recorded in
+  the design doc's Non-goals and the Allium's `quoted-token-loose-
+  paren-refused` entity, the same precedent MINOR-R2-2 set. `git rebase
+  main` (main at `8920a8e`, this task's own prior merge) completed with
+  no conflicts before this round's work began. Full suite with
+  `EMACS_ANKI_REQUIRE_INTEROP=1` (bundled Anki linked in via a
+  gitignored `refs` symlink, same arrangement as every prior round):
+  1342 run, 0 unexpected, 11 skipped (only the real-AnkiWeb live-sync
+  tests -- no network or credential access was made).
+  `lisp/emacs-anki-elisp.el` byte-compiles clean with
+  `byte-compile-error-on-warn` bound to `t`. Still **not done until
+  independently reviewed** -- kept 🏗.
 - ✅ **ABSORB-OPEN** Which AnkiConnect actions Yomitan needs — researched from
   Yomitan's source (`docs/research/2026-09-15-yomitan-ankiconnect-actions.md`):
   19 actions; the basic add + duplicate badge + media flow is blocked by
