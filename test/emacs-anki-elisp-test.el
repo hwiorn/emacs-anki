@@ -715,6 +715,67 @@ representation for real nested precedence (design doc, Approach 2)."
                           :type 'emacs-anki-unsupported)))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-search-quoted-parens-in-deck-name-are-literal ()
+  "CRITICAL-1 (round-1 review): a deck name holding literal parens,
+quoted the way the browser actually builds it -- `deck:\"NAME\"\=',
+`emacs-anki.el\=' and `emacs-anki-ir.el\=' -- must not be refused as a
+structural paren group; only an UNQUOTED paren is structural (design
+doc, Approach 2)."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("front" nil 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute
+             db "update col set decks = ?"
+             (list (replace-regexp-in-string
+                    "JP::Core" "JP (Core 2k)"
+                    (caar (sqlite-select db "select decks from col")))))
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search"
+                           '((query . "deck:\"JP (Core 2k)\"")))))
+              (should (= 1 (alist-get 'total result))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-quoted-text-and-tag-parens-are-literal ()
+  "MAJOR-3 (round-1 review), the same root cause as CRITICAL-1: a quoted
+text term or a quoted `tag:\=' value holding literal parens must match,
+not refuse -- `--search-split-or\=' used to drop the QUOTED-P flag
+`--search-tokens\=' already computed, leaving `--search-term\=' no way
+to tell a quoted literal paren from an unquoted structural one."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("smile (happy)" ("foo(bar)") 0)))
+          (emacs-anki-elisp-test--searching path
+            (let ((text-result (emacs-anki-elisp-dispatch
+                                 "browser_search"
+                                 '((query . "\"smile (happy)\""))))
+                  (tag-result (emacs-anki-elisp-dispatch
+                               "browser_search"
+                               '((query . "tag:\"foo(bar)\"")))))
+              (should (= 1 (alist-get 'total text-result)))
+              (should (= 1 (alist-get 'total tag-result))))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-search-negated-unquoted-parens-still-refused ()
+  "Regression guard for CRITICAL-1's fix: negation must not let an
+UNQUOTED, structural paren group slip past the refusal -- only the
+QUOTED-P flag exempts a term, never a leading `-\='."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("alpha" nil 0) ("delta" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "-(alpha)")))
+                          :type 'emacs-anki-unsupported)))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-notes-info-shape-matches-the-bridge ()
   "`notes_info\=' reports fields (with each one's order), tags and the
 notetype name for every requested id, in the shape
