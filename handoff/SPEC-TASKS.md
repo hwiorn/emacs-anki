@@ -1775,3 +1775,68 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
   longer matches after this pass's refactors (the same class of drift
   round 3 saw from its own predecessor's mutants).
   Review pending.
+
+## Slice: Three remaining addons from the original absorption list (2026-09-19)
+
+Named in the original mission request alongside Enhanced Cloze (done,
+`ABSORB-CLOZE-IN-CARD`) and AnkiConnect (done, `CONNECT-YOMITAN-1`), these
+three were never registered as tasks and have no code, tests, or docs in
+this repository (confirmed by a full-repo audit: zero hits for
+`mindmap`/`controller`/`learn.text` across `lisp/`, `test/`, `README.md`,
+and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
+`planning` before implementation; none has a design doc or a plan yet.
+
+- 🏗 **CONTROLLER-INTEGRATION-1** Let a game controller/gamepad drive
+  review actions (answer grades, show-answer, deck browser navigation)
+  without keyboard or mouse. Reference addon identified and confirmed by
+  fetching its AnkiWeb page: **Contanki — Controller Support for Anki**
+  (`https://ankiweb.net/shared/info/1898790263`,
+  `github.com/roxgib/anki-contanki`) — maps buttons to Anki actions with
+  separate, reassignable bindings per context (reviewer, deck browser,
+  global), popular for hands-free/no-mouse review. This repo already
+  targets both a Python-bridge backend and a pure-Elisp backend with a
+  terminal-first UX (`AGENTS.md`); a controller almost certainly needs an
+  OS-level input layer Emacs can read (a device file, an external helper
+  process feeding key events, or an existing Emacs gamepad package) --
+  which of those is available in a terminal Emacs session (vs. only
+  under a window system) is an open question for the design phase, not
+  resolved here. Not started.
+- 🏗 **LEARN-TEXTS-1** Named "Learn Texts with Anki" in the original
+  request (`https://ankiweb.net/shared/info/907186589`). That AnkiWeb
+  page renders its content client-side in JavaScript; two fetch attempts
+  (`wiki_fetch`, a `web-fetch` agent) both returned HTTP 200 with 0
+  bytes of text, and web search did not surface an independent
+  description, author, or source repo for this specific addon id.
+  **Its exact scope is unconfirmed** -- the name suggests something in
+  the incremental-reading family (this repo already has one,
+  `emacs-anki-ir*.el`, absorbing `jdlorimer/incremental-reading` and
+  related unofficial clones per the original request's separate IR
+  bullet), but "Learn Texts" naming it apart from that bullet in the
+  original request implies a distinct feature, not simply more IR work.
+  First step before any design work: resolve what `907186589` actually
+  is (the user may be able to open the page directly, or name the addon
+  by author/description) so `brainstorming` starts from a real target
+  instead of a guess. Not started.
+- 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
+  answering to "MindMap" with no single canonical one named in the
+  original request, so which one this repo should emulate is itself an
+  open decision, not a known fact:
+  - **Mindmap — Visual Learning & Card Linking**
+    (`https://ankiweb.net/shared/info/905917130`) -- a visual
+    mind-mapping interface inside Anki with bidirectional linking
+    between map nodes and flashcards.
+  - **Anki X Markdown X MindMap**
+    (`https://ankiweb.net/shared/info/728482867`,
+    `github.com/zjulyx/AnkiXMarkdownXMindMap`) -- write Markdown, preview
+    it as a mind map.
+  - **Anki-Freeplane Pro** (`https://ankiweb.net/shared/info/1554342344`)
+    -- syncs an external Freeplane mind map file to Anki cards.
+  - `github.com/RisingOrange/anki-mindmap` -- a fourth, separate
+    implementation.
+  None of these pages were fetched for full content (same AnkiWeb
+  client-rendering issue as `LEARN-TEXTS-1`); titles/descriptions above
+  are from search-result snippets only. First step: pick which of these
+  (or a synthesis) this repo targets, most likely during `brainstorming`
+  by asking the user which behavior they actually want (in-buffer Org
+  visual map vs. Markdown-authored map vs. external-tool sync). Not
+  started.
