@@ -720,7 +720,18 @@ representation for real nested precedence (design doc, Approach 2)."
 quoted the way the browser actually builds it -- `deck:\"NAME\"\=',
 `emacs-anki.el\=' and `emacs-anki-ir.el\=' -- must not be refused as a
 structural paren group; only an UNQUOTED paren is structural (design
-doc, Approach 2)."
+doc, Approach 2).
+
+MINOR-R2-1 (round-2 review): also covers the negated form,
+`-deck:\"NAME\"\=' -- `--compile-and-group\=''s docstring claims
+QUOTED-P travels with its term into `--search-term' even across a
+leading `-\=', but nothing exercised that claim: a mutation dropping
+QUOTED-P whenever the term is negated (`(and quoted (not negated))')
+passed the full suite unnoticed.  Asserting this compiles without
+signalling closes that gap -- a stripped QUOTED-P would send the
+unquoted-paren-looking text to `--search-term\=' with QUOTED nil,
+which refuses it as a structural group the same way `-(alpha)\=' is
+refused."
   (let ((path (emacs-anki-elisp-fixture-make 11)))
     (unwind-protect
         (progn
@@ -736,7 +747,12 @@ doc, Approach 2)."
             (let ((result (emacs-anki-elisp-dispatch
                            "browser_search"
                            '((query . "deck:\"JP (Core 2k)\"")))))
-              (should (= 1 (alist-get 'total result))))))
+              (should (= 1 (alist-get 'total result))))
+            (let ((negated-result
+                   (emacs-anki-elisp-dispatch
+                    "browser_search"
+                    '((query . "-deck:\"JP (Core 2k)\"")))))
+              (should (= 0 (alist-get 'total negated-result))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-quoted-text-and-tag-parens-are-literal ()
