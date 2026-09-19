@@ -657,12 +657,15 @@ wildcard-design.md)."
           (emacs-anki-elisp-test--add-notes
            path 2 '(("alpha star" nil 0) ("alph*literal" nil 0)))
           (emacs-anki-elisp-test--searching path
-            (should (= 2 (alist-get 'total (emacs-anki-elisp-dispatch
-                                            "browser_search" '((query . "alph*"))))))
-            (should (= 1 (alist-get 'total (emacs-anki-elisp-dispatch
-                                            "browser_search" '((query . "alpha*"))))))
-            (should (= 1 (alist-get 'total (emacs-anki-elisp-dispatch
-                                            "browser_search" '((query . "*star"))))))))
+            (let ((r1 (emacs-anki-elisp-dispatch
+                       "browser_search" '((query . "alph*"))))
+                  (r2 (emacs-anki-elisp-dispatch
+                       "browser_search" '((query . "alpha*"))))
+                  (r3 (emacs-anki-elisp-dispatch
+                       "browser_search" '((query . "*star")))))
+              (should (= 2 (alist-get 'total r1)))
+              (should (= 1 (alist-get 'total r2)))
+              (should (= 1 (alist-get 'total r3))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-wildcard-expands-inside-a-quoted-term ()
@@ -675,8 +678,9 @@ Non-goals in the design doc)."
           (emacs-anki-elisp-test--add-notes
            path 2 '(("alpha star" nil 0) ("alph*literal" nil 0)))
           (emacs-anki-elisp-test--searching path
-            (should (= 2 (alist-get 'total (emacs-anki-elisp-dispatch
-                                            "browser_search" '((query . "\"alph*\""))))))))
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "\"alph*\"")))))
+              (should (= 2 (alist-get 'total result))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-wildcard-does-not-affect-a-plain-term ()
@@ -688,8 +692,9 @@ widening."
           (emacs-anki-elisp-test--add-notes
            path 2 '(("alpha star" nil 0) ("beta" nil 0)))
           (emacs-anki-elisp-test--searching path
-            (should (= 1 (alist-get 'total (emacs-anki-elisp-dispatch
-                                            "browser_search" '((query . "alpha"))))))))
+            (let ((result (emacs-anki-elisp-dispatch
+                           "browser_search" '((query . "alpha")))))
+              (should (= 1 (alist-get 'total result))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-parenthesized-group-is-refused-not-empty ()
