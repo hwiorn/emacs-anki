@@ -98,8 +98,10 @@ the well-formed line is still returned."
         (should (equal (alist-get :word entry) "ship"))))))
 
 (ert-deftest emacs-anki-lwt-dict-test-tsv-lookup-returns-entries-by-surface-form ()
-  "After load, lookup by surface form returns the entry; an absent
-surface returns nil."
+  "After load, lookup by surface form returns a list of entries
+(or nil when the surface is absent).  A singleton list is the
+common case; multiple senses produce a longer list, so callers
+must iterate."
   (emacs-anki-lwt-dict-test--with-source
       "cat\t\t고양이\t\ndog\t/\t개\tanimal\n"
     (emacs-anki-lwt-dict-load)
@@ -107,10 +109,13 @@ surface returns nil."
           (dog (emacs-anki-lwt-dict-lookup "dog"))
           (absent (emacs-anki-lwt-dict-lookup "absent")))
       (should (consp cat))
-      (should (equal (alist-get :word cat) "cat"))
-      (should (equal (alist-get :translation cat) "고양이"))
+      (should (= (length cat) 1))
+      (let ((cat-entry (car cat)))
+        (should (equal (alist-get :word cat-entry) "cat"))
+        (should (equal (alist-get :translation cat-entry) "고양이")))
       (should (consp dog))
-      (should (equal (alist-get :word dog) "dog"))
+      (let ((dog-entry (car dog)))
+        (should (equal (alist-get :word dog-entry) "dog")))
       (should (null absent)))))
 
 (ert-deftest emacs-anki-lwt-dict-test-edict-load-parses-kanji-line ()
@@ -173,8 +178,9 @@ still load."
       (should (equal (alist-get :word (car entries)) "食べる")))))
 
 (ert-deftest emacs-anki-lwt-dict-test-edict-lookup-matches-kanji-and-kana ()
-  "After load, lookup by kanji form or kana form both return the
-same entry (kana-only lines register under the kana)."
+  "After load, lookup by kanji form or kana form both return a
+list of one entry (kana-only lines register under the kana).
+Callers iterate the list; here we extract with `car'."
   (emacs-anki-lwt-dict-test--with-edict
       "食べる 喰べる [たべる] /(v1,vt) to eat/\nあめ [あめ] /(n) candy/\n"
     (emacs-anki-lwt-dict-load)
@@ -182,24 +188,32 @@ same entry (kana-only lines register under the kana)."
           (kuu (emacs-anki-lwt-dict-lookup "喰べる"))
           (ame (emacs-anki-lwt-dict-lookup "あめ")))
       (should (consp tabe))
-      (should (equal (alist-get :word tabe) "食べる"))
+      (let ((tabe-entry (car tabe)))
+        (should (equal (alist-get :word tabe-entry) "食べる")))
       (should (consp kuu))
-      (should (equal (alist-get :word kuu) "食べる"))
+      (let ((kuu-entry (car kuu)))
+        (should (equal (alist-get :word kuu-entry) "食べる")))
       (should (consp ame))
-      (should (equal (alist-get :word ame) "あめ")))))
+      (let ((ame-entry (car ame)))
+        (should (equal (alist-get :word ame-entry) "あめ"))))))
 
 (ert-deftest emacs-anki-lwt-dict-test-dispatch-uses-selected-backend-symbol ()
   "When `emacs-anki-lwt-dict-backend' is set to a custom symbol and
-a `cl-defmethod emacs-anki-lwt-dict-lookup' is registered for it,
-the lookup dispatches to that method (not the default tsv/edict)."
+a `cl-defmethod emacs-anki-lwt-dict-lookup--raw' is registered for it,
+the lookup dispatches to that method (not the default tsv/edict).
+The custom method returns a single entry alist; the public
+`emacs-anki-lwt-dict-lookup' wraps it in a one-element list so
+callers always iterate the same shape."
   (let ((emacs-anki-lwt-dict-backend 'custom-foo))
-    (cl-defmethod emacs-anki-lwt-dict-lookup
-        (surface &optional (_ (eql custom-foo)))
+    (cl-defmethod emacs-anki-lwt-dict-lookup--raw
+        (surface (_ (eql custom-foo)))
       (list :custom surface))
     (let ((result (emacs-anki-lwt-dict-lookup "hello")))
       (should (consp result))
-      (should (eq (car result) :custom))
-      (should (equal (cadr result) "hello")))))
+      (should (= (length result) 1))
+      (let ((entry (car result)))
+        (should (eq (car entry) :custom))
+        (should (equal (cadr entry) "hello"))))))
 
 (ert-deftest emacs-anki-lwt-dict-test-dispatch-rejects-unregistered-backend ()
   "When `emacs-anki-lwt-dict-backend' is set to a symbol with no
