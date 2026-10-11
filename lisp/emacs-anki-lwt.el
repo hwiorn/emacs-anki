@@ -6,12 +6,16 @@
 ;; Spec:     docs/specs/2026-10-11-lwt-learning-with-texts-design.md
 ;; Plan:     docs/plans/2026-10-11-lwt-learning-with-texts-plan.md
 ;;
-;; v1 ships the reader only: `emacs-anki-lwt-lookup-at-point' (and
-;; the region/minibuffer entry points that share its renderer)
-;; open `*LWT-Lookup*' with the dict entries for the surface and
-;; let the user navigate between them.  Push bindings (`P',
-;; `1'..`5') are bound to `ignore' in v1 and replaced with a real
-;; Anki-side push in Task 6; status sync follows in Task 7.
+;; v1 ships the reader and the push path.  The reader
+;; (`emacs-anki-lwt-lookup-at-point' and the region/minibuffer
+;; entry points that share its renderer) opens `*LWT-Lookup*'
+;; with the dict entries for the surface and lets the user
+;; navigate between them.  Push bindings (`P', `1'..`5') call
+;; `emacs-anki-lwt--do-push' which issues `note_type_ensure'
+;; (first-use only) and `note_create' directly via
+;; `emacs-anki--rpc', then `emacs-anki-lwt-status-update' (a
+;; Task 7 stub) and `emacs-anki-ir-register-term' (the IR
+;; round-trip seam, also a stub for v1).
 ;;
 ;; The reader depends on `emacs-anki-lwt-dict' for lookups.  The
 ;; split keeps the test surface narrow: dict tests parse fixture
@@ -23,6 +27,7 @@
 
 (require 'cl-lib)
 (require 'thingatpt)
+(require 'emacs-anki-ir)
 
 (defgroup emacs-anki-lwt nil
   "Learn-with-Texts (LWT) reader and push path."
@@ -47,6 +52,14 @@ nil means the surface had no entry in the dictionary.")
 (defvar emacs-anki-lwt-lookup--surface nil
   "The surface form (string) whose entries are currently shown.")
 
+(defvar emacs-anki-lwt--notetype-registered nil
+  "Non-nil when `note_type_ensure' has been issued for `LWT-Term'.
+The push path uses this to gate the first-use RPC: the first
+push in a session issues `note_type_ensure', and subsequent
+pushes skip it.  Reset by `emacs-anki-lwt-test--reset-rpc-capture'
+in tests; production code does not need to reset it because the
+LWT-Term definition is durable in the Anki collection.")
+
 (defvar emacs-anki-lwt-lookup-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
@@ -56,16 +69,16 @@ nil means the surface had no entry in the dictionary.")
     (define-key map (kbd "TAB") 'emacs-anki-lwt-lookup-next-entry)
     (define-key map (kbd "<backtab>") 'emacs-anki-lwt-lookup-prev-entry)
     (define-key map (kbd "l") 'emacs-anki-lwt-lookup-switch-back)
-    ;; Push bindings: Task 5 binds them to `ignore' so the keymap
-    ;; is in place but no RPC fires.  Task 6 replaces `ignore' with
-    ;; `emacs-anki-lwt-push-term' (for P) and
-    ;; `emacs-anki-lwt-mark-status' (for 1..5).
-    (define-key map (kbd "P") 'ignore)
-    (define-key map (kbd "1") 'ignore)
-    (define-key map (kbd "2") 'ignore)
-    (define-key map (kbd "3") 'ignore)
-    (define-key map (kbd "4") 'ignore)
-    (define-key map (kbd "5") 'ignore)
+    ;; Push bindings: P pushes with status 1; 1..5 push with the
+    ;; chosen status.  All six commands share
+    ;; `emacs-anki-lwt--do-push' under the hood and are inert
+    ;; when the buffer is in the `no entry for SURFACE' state.
+    (define-key map (kbd "P") 'emacs-anki-lwt-push-term)
+    (define-key map (kbd "1") 'emacs-anki-lwt-mark-status-1)
+    (define-key map (kbd "2") 'emacs-anki-lwt-mark-status-2)
+    (define-key map (kbd "3") 'emacs-anki-lwt-mark-status-3)
+    (define-key map (kbd "4") 'emacs-anki-lwt-mark-status-4)
+    (define-key map (kbd "5") 'emacs-anki-lwt-mark-status-5)
     map)
   "Keymap for `emacs-anki-lwt-lookup-mode'.")
 
@@ -77,8 +90,8 @@ Bindings:
   n / TAB   move to next entry (wraps at last)
   p / S-TAB move to previous entry (wraps at first)
   l         bury this buffer and return to the source
-  P         (Task 5) inert; (Task 6) push entry to Anki
-  1..5      (Task 5) inert; (Task 6) push entry with status 1..5"
+  P         push entry to Anki with status 1
+  1..5      push entry to Anki with status 1..5"
   (setq buffer-read-only t)
   (setq show-trailing-whitespace nil)
   (setq truncate-lines t))
@@ -236,6 +249,88 @@ lookup buffer was popped to a new window, and the buffer is
 buried when it shared the source's window."
   (interactive)
   (quit-window))
+
+;;; Push to Anki (Task 6)
+
+(defun emacs-anki-lwt-status-update (note-id status)
+  "Update `LWT-Term' note NOTE-ID with the chosen STATUS (1-5).
+Stub: Task 7 replaces this body with the field+tag sequence
+that re-syncs the Anki-side `Status' field and the `LWT-*'
+tags.  The signature is fixed here so the push path can call
+it now without a later edit."
+  (ignore note-id status)
+  nil)
+
+(defun emacs-anki-lwt--do-push (status)
+  "Push the entry at point to Anki with the chosen STATUS.
+Issues `note_type_ensure' (first-use only) and `note_create',
+then calls `emacs-anki-lwt-status-update' with the chosen
+status and `emacs-anki-ir-register-term' with the new note id.
+Renders a `card #N created' line in the lookup buffer.
+Inert when the buffer is in the `no entry for SURFACE' state
+(`emacs-anki-lwt-lookup--entries' is nil) or when the entry
+at point cannot be located."
+  (let* ((entries emacs-anki-lwt-lookup--entries)
+         (idx (or (emacs-anki-lwt-lookup--current-entry-index) 0))
+         (entry (and entries (nth idx entries))))
+    (when entry
+      (unless emacs-anki-lwt--notetype-registered
+        (setq emacs-anki-lwt--notetype-registered t)
+        (emacs-anki--rpc
+         "note_type_ensure"
+         (list :name "LWT-Term"
+               :fields '("Word" "Reading" "Translation"
+                         "Context" "Status" "Session"))))
+      (let* ((fields
+              (list (cons 'Word        (or (alist-get :word entry) ""))
+                    (cons 'Reading     (or (alist-get :reading entry) ""))
+                    (cons 'Translation (or (alist-get :translation entry) ""))
+                    (cons 'Context     (or (alist-get :context entry) ""))
+                    (cons 'Status      status)
+                    (cons 'Session     "")))
+             (created (emacs-anki--rpc
+                       "note_create"
+                       (list (cons 'modelName "LWT-Term")
+                             (cons 'fields fields))))
+             (note-id (alist-get 'noteId created)))
+        (when note-id
+          (emacs-anki-lwt-status-update note-id status)
+          (emacs-anki-ir-register-term note-id)
+          (let ((inhibit-read-only t))
+            (goto-char (point-max))
+            (insert (format "\ncard #%d created\n" note-id))))))))
+
+(defun emacs-anki-lwt-push-term ()
+  "Push the entry at point in `*LWT-Lookup*' to Anki with status 1.
+Bound to P in the lookup buffer.  Inert in the `no entry for
+SURFACE' state."
+  (interactive)
+  (emacs-anki-lwt--do-push 1))
+
+(defun emacs-anki-lwt-mark-status-1 ()
+  "Push the entry at point with status 1.  Inert in no-entry state."
+  (interactive)
+  (emacs-anki-lwt--do-push 1))
+
+(defun emacs-anki-lwt-mark-status-2 ()
+  "Push the entry at point with status 2.  Inert in no-entry state."
+  (interactive)
+  (emacs-anki-lwt--do-push 2))
+
+(defun emacs-anki-lwt-mark-status-3 ()
+  "Push the entry at point with status 3.  Inert in no-entry state."
+  (interactive)
+  (emacs-anki-lwt--do-push 3))
+
+(defun emacs-anki-lwt-mark-status-4 ()
+  "Push the entry at point with status 4.  Inert in no-entry state."
+  (interactive)
+  (emacs-anki-lwt--do-push 4))
+
+(defun emacs-anki-lwt-mark-status-5 ()
+  "Push the entry at point with status 5.  Inert in no-entry state."
+  (interactive)
+  (emacs-anki-lwt--do-push 5))
 
 (provide 'emacs-anki-lwt)
 ;;; emacs-anki-lwt.el ends here
