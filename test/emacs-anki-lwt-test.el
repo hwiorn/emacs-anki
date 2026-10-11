@@ -12,7 +12,11 @@
 ;; (`emacs-anki-lwt-status-update').  Task 8 adds two more
 ;; reader entry points — `emacs-anki-lwt-lookup-region' and
 ;; `emacs-anki-lwt-lookup-minibuffer' — and the context-hint
-;; line in the lookup buffer.  Both RPC and IR hooks are
+;; line in the lookup buffer.  Task 9 adds the source-side
+;; minor mode `emacs-anki-lwt-mode' (binds `C-c . l' to
+;; `emacs-anki-lwt-lookup-at-point' on a per-buffer basis)
+;; and `emacs-anki-lwt-session-id' (returns
+;; `<file-basename>@<timestamp>').  Both RPC and IR hooks are
 ;; stubbed via `cl-letf' (the established pattern in
 ;; `test/emacs-anki-test.el'); the hash is injected via the
 ;; test-only fixture installer in `emacs-anki-lwt-dict' (gated
@@ -43,6 +47,8 @@ is a no-op and the value is the one set here (nil).")
                   (note-id status))
 (declare-function emacs-anki-lwt-lookup-region "emacs-anki-lwt" ())
 (declare-function emacs-anki-lwt-lookup-minibuffer "emacs-anki-lwt" ())
+(declare-function emacs-anki-lwt-mode "emacs-anki-lwt" (&optional arg))
+(declare-function emacs-anki-lwt-session-id "emacs-anki-lwt" ())
 
 (defconst emacs-anki-lwt-test--root
   (file-name-directory
@@ -783,6 +789,82 @@ type into Anki for the first time."
          (let ((contents (buffer-string)))
            (should (string-match-p "Schadenfreude" contents))
            (should (string-match-p "악의적 쾌락" contents))))))))
+
+(ert-deftest test-lwt-mode-binds-lookup-at-point ()
+  "`emacs-anki-lwt-mode 1' binds `C-c . l' to
+`emacs-anki-lwt-lookup-at-point' in the buffer;
+`emacs-anki-lwt-mode 0' removes the binding.  This is
+the only user-facing key the LWT minor mode adds in
+v1 (the lookup-region / lookup-minibuffer entry points
+are reached via M-x)."
+  (with-temp-buffer
+    (emacs-anki-lwt-mode 1)
+    (should (eq (key-binding (kbd "C-c . l"))
+                'emacs-anki-lwt-lookup-at-point))
+    (emacs-anki-lwt-mode 0)
+    (should-not (key-binding (kbd "C-c . l")))))
+
+(ert-deftest test-lwt-mode-is-buffer-local ()
+  "`emacs-anki-lwt-mode' enabled in one buffer does NOT
+enable it in another buffer.  The mode uses
+`define-minor-mode' (`:global nil' is the default), so
+`emacs-anki-lwt-mode' as a variable holds the per-buffer
+state."
+  (let ((buf-a (generate-new-buffer " *lwt-test-a*"))
+        (buf-b (generate-new-buffer " *lwt-test-b*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf-a
+            (emacs-anki-lwt-mode 1)
+            (should emacs-anki-lwt-mode))
+          (with-current-buffer buf-b
+            (should-not emacs-anki-lwt-mode))
+          (with-current-buffer buf-a
+            (should emacs-anki-lwt-mode)))
+      (when (buffer-live-p buf-a)
+        (with-current-buffer buf-a
+          (when emacs-anki-lwt-mode
+            (emacs-anki-lwt-mode 0)))
+        (kill-buffer buf-a))
+      (when (buffer-live-p buf-b)
+        (kill-buffer buf-b)))))
+
+(ert-deftest test-session-id-includes-source-file-and-timestamp ()
+  "In a buffer with `buffer-file-name' set to
+`/tmp/lwt-session-test-foo.org', the session id from
+`emacs-anki-lwt-session-id' contains the file basename
+(`lwt-session-test-foo.org') and a timestamp string
+(at least 4 digits, to catch a YYYYMMDD-style stamp
+or a full RFC3339 stamp)."
+  (with-temp-buffer
+    (setq buffer-file-name "/tmp/lwt-session-test-foo.org")
+    (let ((id (emacs-anki-lwt-session-id)))
+      (should (stringp id))
+      (should (string-match-p "lwt-session-test-foo\\.org" id))
+      (should (string-match-p "[0-9]\\{4,\\}" id)))))
+
+(ert-deftest test-session-id-stable-across-lookups ()
+  "Two consecutive calls to `emacs-anki-lwt-session-id'
+in the same buffer return ids with the same source
+identifier.  Timestamps may be equal at second
+resolution (the session id's timestamp uses
+`format-time-string' with no sub-second field, so two
+calls within the same second return equal stamps; a
+second-boundary cross is acceptable too — only the
+source identifier is required to be stable)."
+  (with-temp-buffer
+    (setq buffer-file-name "/tmp/lwt-session-test-bar.org")
+    (let ((id1 (emacs-anki-lwt-session-id))
+          (id2 (emacs-anki-lwt-session-id)))
+      (should (string-match-p "lwt-session-test-bar\\.org" id1))
+      (should (string-match-p "lwt-session-test-bar\\.org" id2))
+      ;; The source identifier is the substring up to the
+      ;; first '@' (or whatever separator the impl uses).
+      ;; Pull it out of each id and compare.
+      (let* ((sep "@")
+             (src1 (substring id1 0 (or (string-match sep id1) (length id1))))
+             (src2 (substring id2 0 (or (string-match sep id2) (length id2)))))
+        (should (string= src1 src2))))))
 
 (provide 'emacs-anki-lwt-test)
 ;;; emacs-anki-lwt-test.el ends here

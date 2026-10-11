@@ -452,5 +452,68 @@ SURFACE' state."
   (interactive)
   (emacs-anki-lwt--do-push 5))
 
+;;; Minor mode and session id (Task 9)
+;;
+;; `emacs-anki-lwt-mode' is a per-buffer minor mode that
+;; binds `C-c . l' to `emacs-anki-lwt-lookup-at-point'.
+;; The region and minibuffer entry points are reached via
+;; M-x so the prefix stays short and discoverable; the
+;; design spec's "any buffer" claim is satisfied by the
+;; minor mode (the user enables it in source buffers
+;; they want to read with LWT).  `emacs-anki-lwt-session-id'
+;; returns `<file-basename>@<timestamp>' — the same
+;; timestamp is returned for two calls within the same
+;; second (no sub-second field) so a session has a
+;; stable id during rapid lookups; the timestamp changes
+;; at the second boundary so two lookups a minute apart
+;; can still be told apart.  For buffers with no
+;; `buffer-file-name' (e.g. `*scratch*'), the source
+;; portion is the buffer name.
+
+(defvar emacs-anki-lwt-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c . l") 'emacs-anki-lwt-lookup-at-point)
+    map)
+  "Keymap for `emacs-anki-lwt-mode'.
+Only `C-c . l' is bound — to
+`emacs-anki-lwt-lookup-at-point', which honors an active
+region when one is set.  The region and minibuffer entry
+points are reached via M-x.")
+
+(define-minor-mode emacs-anki-lwt-mode
+  "Minor mode for the Learn-with-Texts reader and push path.
+When enabled in a buffer,
+\\<emacs-anki-lwt-mode-map>\\[emacs-anki-lwt-lookup-at-point]
+looks up the word at point (or the active region) in the
+LWT dictionary and opens `*LWT-Lookup*'.  The mode is
+buffer-local: enabling it in one buffer does not enable
+it in another.  Pair it with
+`emacs-anki-lwt-lookup-region' / -minibuffer (reached
+via M-x) for the wider surface-form entry points."
+  :init-value nil
+  :keymap emacs-anki-lwt-mode-map
+  ())
+
+(defun emacs-anki-lwt-session-id ()
+  "Return a string identifying the current LWT session.
+Format: `<source>@<timestamp>' where:
+  - SOURCE is the basename of `buffer-file-name' (or the
+    buffer name when `buffer-file-name' is nil — e.g.
+    `*scratch*'), and
+  - TIMESTAMP is `format-time-string \"%Y%m%d%H%M%S\"'
+    at call time (no sub-second field, so two calls in
+    the same second return equal ids).
+
+Used to populate the `Session' field of every LWT-Term
+note pushed from this buffer (the push path in
+`emacs-anki-lwt--do-push' reads the id at push time;
+v1 writes an empty Session field — the id is plumbed
+end-to-end in a follow-up task)."
+  (let* ((source (or (and (buffer-file-name)
+                           (file-name-nondirectory (buffer-file-name)))
+                      (buffer-name)))
+         (stamp (format-time-string "%Y%m%d%H%M%S")))
+    (concat source "@" stamp)))
+
 (provide 'emacs-anki-lwt)
 ;;; emacs-anki-lwt.el ends here
