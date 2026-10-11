@@ -1725,5 +1725,12 @@ emacs-anki properties but no corresponding IR Meta card."
         (message "IR Repair: fixed %d item(s)" fixed)
       (message "IR Repair: nothing to fix"))))
 
+(defun emacs-anki-ir-register-term (note-id)
+  "Stub: priority-queue insert is a follow-up task.
+The signature is fixed here so LWT can call it now
+without a later edit."
+  (ignore note-id)
+  nil)
+
 (provide 'emacs-anki-ir)
 ;;; emacs-anki-ir.el ends here

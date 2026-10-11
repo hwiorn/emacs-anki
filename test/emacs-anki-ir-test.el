@@ -17,6 +17,11 @@
 ;; wrappers undefined.
 (require 'emacs-anki)
 
+;; Forward-declared so the byte compiler does not warn while the function
+;; is still a RED-phase stub in `emacs-anki-ir.el'.  LWT Task 4 will
+;; define `emacs-anki-ir-register-term' in the GREEN step.
+(declare-function emacs-anki-ir-register-term "emacs-anki-ir" '(note-id))
+
 (ert-deftest emacs-anki-ir-test-due-cards-rpc ()
   "Test ir_due_cards RPC call returns expected structure."
   (let ((emacs-anki-ir-deck "IR"))
@@ -343,6 +348,36 @@ Priority is stored in Anki, not in org properties."
                       queue)))
       (should (= (length filtered) 1))
       (should (equal (alist-get 'irType (car filtered)) "article")))))
+
+(ert-deftest emacs-anki-ir-test-register-term-is-defined ()
+  "`emacs-anki-ir-register-term' is bound and accepts a
+note-id argument without signaling `void-function'.
+
+LWT can call this stub now without editing the signature later
+when the priority-queue insert is implemented."
+  (should (fboundp 'emacs-anki-ir-register-term))
+  (condition-case nil
+      (let ((result (emacs-anki-ir-register-term 99999)))
+        (should (null result)))
+    (void-function
+     (ert-fail "`emacs-anki-ir-register-term' is not defined"))))
+
+(ert-deftest emacs-anki-ir-test-register-term-is-a-no-op ()
+  "`emacs-anki-ir-register-term' returns nil and leaves no
+visible side effects.  In v1 the body is a no-op stub; later
+versions replace the body with a priority-queue insert
+without changing the signature.
+
+Verified by spying on `emacs-anki--rpc' — the only
+side-effecting function an LWT call could plausibly reach —
+and asserting it was not invoked."
+  (let ((rpc-called nil))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _)
+                 (setq rpc-called t)
+                 nil)))
+      (should (null (emacs-anki-ir-register-term 99999)))
+      (should (null rpc-called)))))
 
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here
