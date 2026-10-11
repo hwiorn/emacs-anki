@@ -188,5 +188,26 @@ same entry (kana-only lines register under the kana)."
       (should (consp ame))
       (should (equal (alist-get :word ame) "あめ")))))
 
+(ert-deftest emacs-anki-lwt-dict-test-dispatch-uses-selected-backend-symbol ()
+  "When `emacs-anki-lwt-dict-backend' is set to a custom symbol and
+a `cl-defmethod emacs-anki-lwt-dict-lookup' is registered for it,
+the lookup dispatches to that method (not the default tsv/edict)."
+  (let ((emacs-anki-lwt-dict-backend 'custom-foo))
+    (cl-defmethod emacs-anki-lwt-dict-lookup
+        (surface &optional (_ (eql custom-foo)))
+      (list :custom surface))
+    (let ((result (emacs-anki-lwt-dict-lookup "hello")))
+      (should (consp result))
+      (should (eq (car result) :custom))
+      (should (equal (cadr result) "hello")))))
+
+(ert-deftest emacs-anki-lwt-dict-test-dispatch-rejects-unregistered-backend ()
+  "When `emacs-anki-lwt-dict-backend' is set to a symbol with no
+`cl-defmethod' registered, the lookup signals `emacs-anki-unsupported'
+naming the variable and the missing method."
+  (let ((emacs-anki-lwt-dict-backend 'bogus-backend))
+    (should-error (emacs-anki-lwt-dict-lookup "x")
+                  :type 'emacs-anki-unsupported)))
+
 (provide 'emacs-anki-lwt-dict-test)
 ;;; emacs-anki-lwt-dict-test.el ends here

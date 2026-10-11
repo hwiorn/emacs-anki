@@ -15,6 +15,21 @@
 ;;   `emacs-anki-lwt-dict-lookup'    -> entry-alist or nil
 ;;   `emacs-anki-lwt-dict-source'    (defcustom path)
 ;;   `emacs-anki-lwt-dict-backend'   (defcustom symbol, default `edict')
+;;
+;; Both `emacs-anki-lwt-dict-load' and `emacs-anki-lwt-dict-lookup'
+;; are `cl-defgeneric'.  An `:around' method on each defaults the
+;; optional BACKEND argument from the defcustom and signals
+;; `emacs-anki-unsupported' when no primary `cl-defmethod' matches.
+;; Custom backends register their own methods without editing
+;; this file.
+;;
+;; The `:around' method recurses with the resolved backend rather
+;; than calling `cl-call-next-method' with explicit arguments.
+;; Under Emacs's `cl-lib', `cl-call-next-method' with explicit
+;; arguments does not re-dispatch; the original (potentially
+;; default-less) arguments are used, and the eql specializer on
+;; the optional backend parameter does not match.  The recursive
+;; call forces a fresh dispatch where the specializer matches.
 
 ;;; Code:
 
@@ -48,56 +63,71 @@ Set by `emacs-anki-lwt-dict-load'; consulted by
 (defvar emacs-anki-lwt-dict--refused 0
   "Last load's refused-line count.")
 
-(defun emacs-anki-lwt-dict-load ()
-  "Load the configured dictionary file.
+(cl-defgeneric emacs-anki-lwt-dict-load (&optional backend)
+  "Load the dictionary for BACKEND (default: `emacs-anki-lwt-dict-backend').
 Returns a cons cell (ENTRIES . REFUSED) where ENTRIES is a
 list of entry alists and REFUSED is the number of lines
 the parser refused.
 
-Signals an error if `emacs-anki-lwt-dict-source' is nil or
-the path does not exist, or if `emacs-anki-lwt-dict-backend'
-is not a known symbol."
+Signals `emacs-anki-unsupported' if `emacs-anki-lwt-dict-source' is
+nil or the path is not readable, or if no `cl-defmethod' is
+registered for the chosen backend.")
+
+(cl-defmethod emacs-anki-lwt-dict-load :around (&optional backend)
+  "Validate the source path, default BACKEND from the defcustom
+by re-calling, and signal `emacs-anki-unsupported' if the
+recursion finds no primary method.  On a successful dispatch,
+the primary returns the per-line parse function; this :around
+owns the file I/O loop, the refused-line counter, the surface
+hash table, and the public (ENTRIES . REFUSED) return shape."
   (unless (and emacs-anki-lwt-dict-source
                (file-readable-p emacs-anki-lwt-dict-source))
-    (error "emacs-anki-lwt-dict: source not set or unreadable; configure `emacs-anki-lwt-dict-source'"))
-  (let* ((parsed (emacs-anki-lwt-dict--read-lines
-                  #'emacs-anki-lwt-dict--parse-line))
-         (entries (car parsed))
-         (refused (cdr parsed)))
-    (setq emacs-anki-lwt-dict--hash (make-hash-table :test 'equal)
-          emacs-anki-lwt-dict--refused refused)
-    (dolist (entry entries)
-      (dolist (form (alist-get :forms entry))
-        (puthash form entry emacs-anki-lwt-dict--hash)))
-    (cons (nreverse entries) refused)))
+    (signal 'emacs-anki-unsupported
+            (list (format "emacs-anki-lwt-dict: source not set or unreadable; configure `emacs-anki-lwt-dict-source'")
+                  :source emacs-anki-lwt-dict-source
+                  :variable 'emacs-anki-lwt-dict-source
+                  :backend (or backend emacs-anki-lwt-dict-backend))))
+  (if backend
+      (condition-case nil
+          (let* ((parse-fn (cl-call-next-method))
+                 (entries '())
+                 (refused 0))
+            (with-temp-buffer
+              (insert-file-contents emacs-anki-lwt-dict-source)
+              (goto-char (point-min))
+              (while (not (eobp))
+                (let* ((line-end (line-end-position))
+                       (line (buffer-substring-no-properties (point) line-end))
+                       (parsed (funcall parse-fn line)))
+                  (if parsed
+                      (push parsed entries)
+                    (unless (string= line "")
+                      (setq refused (1+ refused))))
+                  (forward-line 1))))
+            (setq emacs-anki-lwt-dict--hash (make-hash-table :test 'equal)
+                  emacs-anki-lwt-dict--refused refused)
+            (dolist (entry entries)
+              (dolist (form (alist-get :forms entry))
+                (puthash form entry emacs-anki-lwt-dict--hash)))
+            (cons (nreverse entries) refused))
+        (cl-no-next-method
+         (signal 'emacs-anki-unsupported
+                 (list (format "emacs-anki-lwt-dict: no cl-defmethod for backend %S"
+                               backend)
+                       :backend backend
+                       :variable 'emacs-anki-lwt-dict-backend
+                       :method 'emacs-anki-lwt-dict-load))))
+    (emacs-anki-lwt-dict-load emacs-anki-lwt-dict-backend)))
 
-(defun emacs-anki-lwt-dict--read-lines (parse-fn)
-  "Read the source file line by line, calling PARSE-FN on each.
-Returns (ENTRIES . REFUSED)."
-  (let ((entries '())
-        (refused 0))
-    (with-temp-buffer
-      (insert-file-contents emacs-anki-lwt-dict-source)
-      (goto-char (point-min))
-      (while (not (eobp))
-        (let* ((line-end (line-end-position))
-               (line (buffer-substring-no-properties (point) line-end))
-               (parsed (funcall parse-fn line)))
-          (if parsed
-              (push parsed entries)
-            (unless (string= line "")
-              (setq refused (1+ refused))))
-          (forward-line 1))))
-    (cons (nreverse entries) refused)))
+(cl-defmethod emacs-anki-lwt-dict-load ((_ (eql tsv)))
+  "Return the per-line parse function for the TSV backend.
+The :around method drives the file I/O and counts refused lines."
+  #'emacs-anki-lwt-dict--parse-tsv-line)
 
-(defun emacs-anki-lwt-dict--parse-line (line)
-  "Dispatch to the backend parser for LINE.
-Returns an entry alist, or nil if the line is refused."
-  (pcase emacs-anki-lwt-dict-backend
-    ('tsv (emacs-anki-lwt-dict--parse-tsv-line line))
-    ('edict (emacs-anki-lwt-dict--parse-edict-line line))
-    (_ (error "emacs-anki-lwt-dict: unknown backend %S"
-              emacs-anki-lwt-dict-backend))))
+(cl-defmethod emacs-anki-lwt-dict-load ((_ (eql edict)))
+  "Return the per-line parse function for the EDICT (JMDict) backend.
+The :around method drives the file I/O and counts refused lines."
+  #'emacs-anki-lwt-dict--parse-edict-line)
 
 (defun emacs-anki-lwt-dict--parse-tsv-line (line)
   "Parse a single TSV line. Returns an alist or nil if malformed."
@@ -138,10 +168,38 @@ When the marker is absent, the gloss is returned unchanged."
       (substring raw (match-end 0))
     raw))
 
-(defun emacs-anki-lwt-dict-lookup (surface)
-  "Look up SURFACE in the loaded dictionary.
+(cl-defgeneric emacs-anki-lwt-dict-lookup (surface &optional backend)
+  "Look up SURFACE in the dictionary for BACKEND.
+BACKEND defaults to `emacs-anki-lwt-dict-backend'.
 Returns the entry alist, or nil if the surface is not found.
-Signals an error if the dictionary has not been loaded."
+
+Signals `emacs-anki-unsupported' when no `cl-defmethod' is
+registered for the chosen backend.")
+
+(cl-defmethod emacs-anki-lwt-dict-lookup :around (surface &optional backend)
+  "Default BACKEND from the defcustom by re-calling, and
+signal `emacs-anki-unsupported' if the recursion finds no
+primary method."
+  (if backend
+      (condition-case nil
+          (cl-call-next-method)
+        (cl-no-next-method
+         (signal 'emacs-anki-unsupported
+                 (list (format "emacs-anki-lwt-dict: no cl-defmethod for backend %S"
+                               backend)
+                     :backend backend
+                     :variable 'emacs-anki-lwt-dict-backend
+                     :method 'emacs-anki-lwt-dict-lookup))))
+    (emacs-anki-lwt-dict-lookup surface emacs-anki-lwt-dict-backend)))
+
+(cl-defmethod emacs-anki-lwt-dict-lookup (surface (_ (eql tsv)))
+  "Hash lookup for the TSV backend."
+  (unless emacs-anki-lwt-dict--hash
+    (error "emacs-anki-lwt-dict: dictionary not loaded; call `emacs-anki-lwt-dict-load' first"))
+  (gethash surface emacs-anki-lwt-dict--hash))
+
+(cl-defmethod emacs-anki-lwt-dict-lookup (surface (_ (eql edict)))
+  "Hash lookup for the EDICT backend."
   (unless emacs-anki-lwt-dict--hash
     (error "emacs-anki-lwt-dict: dictionary not loaded; call `emacs-anki-lwt-dict-load' first"))
   (gethash surface emacs-anki-lwt-dict--hash))
