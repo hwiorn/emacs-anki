@@ -1,0 +1,73 @@
+# JP-Vocab lookup (Yomisama absorption) requirements
+
+default lookup-word: a JP-Vocab lookup is invoked
+  → renders the result in `*JP-Lookup*` for the user to read
+    (surface form, reading, gloss list), with `c` to create a card
+    from the entry under point and `q` to close the buffer
+
+default lookup-word-at-point: `M-x emacs-anki-jp-lookup-word-at-point`
+  in any buffer → takes the word at point, runs the same lookup
+  pipeline as `lookup-word`
+
+default lookup-region: `M-x emacs-anki-jp-lookup-region` with an
+  active region → uses the region as the surface form, and if the
+  `*JP-Lookup*` "Sentence" hint is empty, prefills it with the same
+  region so a single follow-up `c` keypress produces a Sentence
+  field that the user explicitly selected
+
+default lookup-minibuffer: `M-x emacs-anki-jp-lookup-minibuffer`
+  → reads a surface form from the minibuffer and runs the same
+  pipeline as `lookup-word`
+
+default card-create: `c` pressed in `*JP-Lookup*` on a non-empty
+  entry → creates a note of type `JP-Vocab` with fields
+  (Expression, Reading, Meaning, Sentence) populated from the
+  entry under point and the Sentence hint, and the user sees a
+  confirmation in the `*JP-Lookup*` buffer (e.g. "card #N created")
+
+default card-create-needs-type: `c` pressed when the `JP-Vocab`
+  note type is not in the collection → registers the type via the
+  existing `emacs-anki-elisp-notetype-ensure` and then creates the
+  note, all in the same keypress; the user does not see a separate
+  registration dialog
+
+entity EmacsAnkiJpDict missing-file: `emacs-anki-jp-dict-file` is
+  nil or its path does not exist → the lookup signals
+  `emacs-anki-unsupported` naming the variable to set, never a
+  silent empty `*JP-Lookup*`
+
+entity EmacsAnkiJpDict missing-surface: the looked-up surface form
+  is not in the loaded dictionary → the `*JP-Lookup*` shows "no
+  entry for X" and `c` is inert (no note created, no error
+  propagated)
+
+entity EmacsAnkiJpDict malformed-line: an EDICT line in the file
+  does not match the expected shape → the load refuses that line,
+  reports the refused-line count in the load result, and still
+  completes successfully with the well-formed lines; the user
+  sees both numbers
+
+default create-card-uses-existing-path: the `c` keypress creates
+  a card through the existing `emacs-anki-note-create` →
+  the bridge sees the same call it would see from any other
+  card-creation path; no new RPC, no separate code path for
+  JP-Vocab
+
+default card-shape: a JP-Vocab card has fields (Expression,
+  Reading, Meaning, Sentence) populated from the entry under
+  point and the Sentence hint, and a single forward card →
+  matches what a user with one sentence in front of them expects
+
+default no-network: no JP-Vocab lookup path issues a network call
+  → audio, remote lookups, and "fetch a definition we did not
+  find" are out of scope, by design, until a non-network or
+  explicit-opt-in path is added
+
+default language-scope: the dictionary reader and the lookup UI
+  are for Japanese only in v1 → Chinese (CC-CEDICT) is a
+  documented future task, not a silently absent feature
+
+default safe-default-overridable: every safe default documented in
+  the design doc (note type name, fields, lookup triggers, file
+  path) is overridable through a defcustom → users with a
+  different setup do not have to fork the module
