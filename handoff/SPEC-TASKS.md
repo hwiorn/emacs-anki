@@ -1847,14 +1847,26 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   or dependency. The design spec carries a `## Reference
   implementation: refs/emacs-lwot/` section that names the
   features LWOT has and v1 defers. **Progress (2026-10-11)**:
-  brainstorming + design + Allium + plan complete. Tasks 1-3
+  brainstorming + design + Allium + plan complete. Tasks 1-5
   shipped: TSV dict reader (3ac2e27), EDICT backend (358bd6a),
   pluggable dispatch + counter in `:around` (8c9f35d), IR hook
-  stub `emacs-anki-ir-register-term` (ea93592). v1 now has the
-  round-trip seam: LWT can call `emacs-anki-ir-register-term`
-  today; the IR-side priority-queue insert is a follow-up
-  task. Verification scripts `scripts/verify-lwt-task-{1..4}.sh`
-  cover all shipped tasks.
+  stub `emacs-anki-ir-register-term` (ea93592), reader
+  (`*LWT-Lookup*` mode + lookup-at-point, region priority,
+  n/p/TAB navigation, inert push bindings for v1) (988eec0).
+  v1 has the round-trip seam: LWT can call
+  `emacs-anki-ir-register-term` today; the IR-side
+  priority-queue insert is a follow-up task. The reader is
+  also dispatch-ready for Task 6: push bindings P, 1-5 are
+  bound to `ignore` so the keymap is stable, and the
+  underlying `emacs-anki-lwt-dict-lookup` now returns a list
+  of entry alists so the renderer iterates every sense of a
+  surface (registry split:
+  `emacs-anki-lwt-dict-{load,lookup}--{parse-fn,raw}`).
+  Verification scripts `scripts/verify-lwt-task-{1..5}.sh`
+  cover all shipped tasks; the latest
+  `scripts/verify-lwt-task-5.sh` byte-compiles 4 files
+  (warnings as errors) and runs 11 dict + 4 lwt = 15/15
+  GREEN.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
