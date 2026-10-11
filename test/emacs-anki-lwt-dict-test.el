@@ -43,6 +43,16 @@ Implemented as a macro so the body forms splice in at expansion time."
          (progn ,@body)
        (delete-file path))))
 
+(defmacro emacs-anki-lwt-dict-test--with-edict (contents &rest body)
+  "Write CONTENTS to a temp EDICT file, bind as source with
+`emacs-anki-lwt-dict-backend' set to `edict', then run BODY."
+  `(let* ((path (emacs-anki-lwt-dict-test--write-temp-tsv ,contents))
+          (emacs-anki-lwt-dict-source path)
+          (emacs-anki-lwt-dict-backend 'edict))
+     (unwind-protect
+         (progn ,@body)
+       (delete-file path))))
+
 (ert-deftest emacs-anki-lwt-dict-test-tsv-load-reads-four-column-rows ()
   "A well-formed TSV line parses to one entry with all four fields."
   (emacs-anki-lwt-dict-test--with-source
@@ -102,6 +112,81 @@ surface returns nil."
       (should (consp dog))
       (should (equal (alist-get :word dog) "dog"))
       (should (null absent)))))
+
+(ert-deftest emacs-anki-lwt-dict-test-edict-load-parses-kanji-line ()
+  "A single-kanji line with multiple glosses parses to one entry
+whose :translation joins the glosses with ` | '."
+  (emacs-anki-lwt-dict-test--with-edict
+      "食べる [たべる] /(v1,vt) to eat/(v1,vt) to live on (e.g. a salary)/\n"
+    (let* ((result (emacs-anki-lwt-dict-load))
+           (entries (car result))
+           (refused (cdr result)))
+      (should (= refused 0))
+      (should (= (length entries) 1))
+      (let ((entry (car entries)))
+        (should (equal (alist-get :word entry) "食べる"))
+        (should (equal (alist-get :reading entry) "たべる"))
+        (should (equal (alist-get :translation entry)
+                       "to eat | to live on (e.g. a salary)"))))))
+
+(ert-deftest emacs-anki-lwt-dict-test-edict-load-parses-kana-only-line ()
+  "A kana-only line (no kanji forms before the bracket) parses with
+the kana serving as both :word and :reading."
+  (emacs-anki-lwt-dict-test--with-edict
+      "あめ [あめ] /(n) candy/(n) rain/\n"
+    (let* ((result (emacs-anki-lwt-dict-load))
+           (entries (car result))
+           (refused (cdr result)))
+      (should (= refused 0))
+      (should (= (length entries) 1))
+      (let ((entry (car entries)))
+        (should (equal (alist-get :word entry) "あめ"))
+        (should (equal (alist-get :reading entry) "あめ"))
+        (should (equal (alist-get :translation entry) "candy | rain"))))))
+
+(ert-deftest emacs-anki-lwt-dict-test-edict-load-parses-multiple-kanji-form-line ()
+  "A line with multiple kanji forms (space-separated) parses to one
+entry whose :word is the first form and :forms lists every form."
+  (emacs-anki-lwt-dict-test--with-edict
+      "食べる 喰べる [たべる] /(v1,vt) to eat/\n"
+    (let* ((result (emacs-anki-lwt-dict-load))
+           (entries (car result))
+           (refused (cdr result)))
+      (should (= refused 0))
+      (should (= (length entries) 1))
+      (let ((entry (car entries)))
+        (should (equal (alist-get :word entry) "食べる"))
+        (should (equal (alist-get :reading entry) "たべる"))
+        (should (equal (alist-get :translation entry) "to eat"))
+        (should (equal (alist-get :forms entry) '("食べる" "喰べる")))))))
+
+(ert-deftest emacs-anki-lwt-dict-test-edict-load-refuses-malformed-lines ()
+  "A line missing the [reading] block is refused; well-formed lines
+still load."
+  (emacs-anki-lwt-dict-test--with-edict
+      "食べる 喰べる /(v1,vt) to eat no reading/\n食べる [たべる] /(v1,vt) to eat/\n"
+    (let* ((result (emacs-anki-lwt-dict-load))
+           (entries (car result))
+           (refused (cdr result)))
+      (should (= (length entries) 1))
+      (should (= refused 1))
+      (should (equal (alist-get :word (car entries)) "食べる")))))
+
+(ert-deftest emacs-anki-lwt-dict-test-edict-lookup-matches-kanji-and-kana ()
+  "After load, lookup by kanji form or kana form both return the
+same entry (kana-only lines register under the kana)."
+  (emacs-anki-lwt-dict-test--with-edict
+      "食べる 喰べる [たべる] /(v1,vt) to eat/\nあめ [あめ] /(n) candy/\n"
+    (emacs-anki-lwt-dict-load)
+    (let ((tabe (emacs-anki-lwt-dict-lookup "食べる"))
+          (kuu (emacs-anki-lwt-dict-lookup "喰べる"))
+          (ame (emacs-anki-lwt-dict-lookup "あめ")))
+      (should (consp tabe))
+      (should (equal (alist-get :word tabe) "食べる"))
+      (should (consp kuu))
+      (should (equal (alist-get :word kuu) "食べる"))
+      (should (consp ame))
+      (should (equal (alist-get :word ame) "あめ")))))
 
 (provide 'emacs-anki-lwt-dict-test)
 ;;; emacs-anki-lwt-dict-test.el ends here
