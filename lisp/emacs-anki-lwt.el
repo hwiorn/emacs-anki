@@ -250,16 +250,65 @@ buried when it shared the source's window."
   (interactive)
   (quit-window))
 
-;;; Push to Anki (Task 6)
+;;; Push to Anki (Tasks 6 + 7)
 
 (defun emacs-anki-lwt-status-update (note-id status)
-  "Update `LWT-Term' note NOTE-ID with the chosen STATUS (1-5).
-Stub: Task 7 replaces this body with the field+tag sequence
-that re-syncs the Anki-side `Status' field and the `LWT-*'
-tags.  The signature is fixed here so the push path can call
-it now without a later edit."
-  (ignore note-id status)
-  nil)
+  "Converge the Anki-side Status field and the LWT::status::N
+tag of the LWT-Term note NOTE-ID to STATUS (1-5).
+
+The Status field is set to the string form of STATUS, and
+every `LWT::status::M' (M != N) tag the note currently
+carries is removed while the new `LWT::status::N' tag is
+added.  Field and tag agree after this single Lisp call —
+no half-state is observable to the user between the
+field write and the tag writes.  This is the
+user-visible atomicity the Allium contract's
+`status-update' rule requires; it is not a database
+transaction.
+
+The field write is conditional: when the existing Status
+field already equals the new value, no `note_update'
+fires (this keeps the note's csum/mtime low for
+repeated status touches that do not change the value).
+
+The tag write is also conditional: only stale
+`LWT::status::*' tags are removed, and the new tag is
+added only when not already present.
+
+STATUS must be an integer in 1..5 (the Allium
+`status-in-range' rule).  Out-of-range values signal
+`wrong-type-argument' with a message naming the value,
+BEFORE any RPC fires — the validation is in the Lisp
+layer, not at the collection level."
+  (unless (and (integerp status) (>= status 1) (<= status 5))
+    (signal 'wrong-type-argument
+            (list '(integer 1 5) status)))
+  (let* ((new-tag (format "LWT::status::%d" status))
+         (new-field (number-to-string status))
+         (info (emacs-anki--rpc "notes_info"
+                                (list (cons 'notes (list note-id)))))
+         (row (and (consp info) (car info)))
+         (current-field (alist-get 'Status (alist-get 'fields row)))
+         (current-tags (alist-get 'tags row))
+         (stale-tags (cl-remove-if-not
+                      (lambda (tag) (and (stringp tag)
+                                         (string-prefix-p "LWT::status::" tag)
+                                         (not (string= tag new-tag))))
+                      current-tags)))
+    (when (not (equal current-field new-field))
+      (emacs-anki--rpc "note_update"
+                       (list (cons 'noteId note-id)
+                             (cons 'fields
+                                   (list (cons 'Status new-field))))))
+    (dolist (tag stale-tags)
+      (emacs-anki--rpc "note_tags_remove"
+                       (list (cons 'noteIds (list note-id))
+                             (cons 'tags (list tag)))))
+    (unless (member new-tag current-tags)
+      (emacs-anki--rpc "note_tags_add"
+                       (list (cons 'noteIds (list note-id))
+                             (cons 'tags (list new-tag)))))
+    nil))
 
 (defun emacs-anki-lwt--do-push (status)
   "Push the entry at point to Anki with the chosen STATUS.

@@ -484,5 +484,203 @@ and does not gain a `card #N created' line."
      (should (string-match-p "no entry for xyzzy" (buffer-string)))
      (should-not (string-match-p "card #" (buffer-string))))))
 
+;; ---------------------------------------------------------------------------
+;; Task 7 — status sync: field + tag in one call
+;;
+;; `emacs-anki-lwt-status-update' is the seam that converges
+;; the Anki-side `Status' field and the `LWT::status::N' tag
+;; for an existing LWT-Term note.  The push path calls it
+;; right after a successful `note_create'; re-pushing the
+;; same note (or touching its status from another tool) must
+;; leave field and tag in agreement after a single call.
+;;
+;; The tests stub `emacs-anki--rpc' (the bridge seam) and
+;; do NOT stub `emacs-anki-lwt-status-update' itself — the
+;; real impl runs, so the assertions below prove its
+;; behaviour.  `emacs-anki-lwt-test--note-info-response'
+;; controls what `notes_info' returns; that single read is
+;; how the impl sees the current field and tags before
+;; issuing any write RPCs.
+;; ---------------------------------------------------------------------------
+
+(defvar emacs-anki-lwt-test--note-info-response nil
+  "Alist the test RPC stub returns from `notes_info'.
+Tests set this to control what current fields/tags the
+`emacs-anki-lwt-status-update' implementation sees.  Default
+nil means the stub returns a single empty row (empty
+Status field, no tags), which the impl interprets as a
+fresh note with an empty Status field and no
+LWT::status::* tags.")
+
+(defun emacs-anki-lwt-test--capture-rpc-status-update (api &optional args _timeout)
+  "Capture API/ARGS, then return a canned response for the
+status-update tests.  The four APIs the impl uses (notes_info,
+note_update, note_tags_add, note_tags_remove) all have canned
+responses here; the bridge-side `note_type_ensure' and
+`note_create' from the push path are NOT needed in these
+tests because the status update runs against an already-existing
+note.  Anything else errors so the test sees a clear failure
+if the impl issues an unexpected RPC."
+  (push (list api args) emacs-anki-lwt-test--rpc-calls)
+  (pcase api
+    ("notes_info"       (or emacs-anki-lwt-test--note-info-response
+                              ;; Default: a single empty row.  Empty
+                              ;; Status field, no tags, so any status
+                              ;; write takes the full effect (field
+                              ;; write + new tag add, no stale-tag
+                              ;; remove).
+                              (list (list (cons 'noteId 0)
+                                          (cons 'fields
+                                                (list (cons 'Status "")))
+                                          (cons 'tags '())))))
+    ("note_update"      t)
+    ("note_tags_add"    t)
+    ("note_tags_remove" t)
+    (_                 (error "emacs-anki-lwt-test: unexpected RPC %s" api))))
+
+(defmacro emacs-anki-lwt-test--with-status-update-capture (&rest body)
+  "Reset the status-update capture state, then run BODY with
+`emacs-anki--rpc' stubbed to the new canned-response stub.
+Unlike the push-capture macro, this one does NOT stub
+`emacs-anki-lwt-status-update' — the real impl runs.
+
+The test's outer `let' binding of
+`emacs-anki-lwt-test--note-info-response' is preserved: the
+macro only resets the RPC-capture list, not the canned
+response, so each test can supply its own `notes_info'
+response via a `let' around the call to this macro."
+  (declare (indent 0))
+  `(progn
+     (setq emacs-anki-lwt-test--rpc-calls '())
+     (cl-letf (((symbol-function 'emacs-anki--rpc)
+                #'emacs-anki-lwt-test--capture-rpc-status-update))
+       ,@body)))
+
+(ert-deftest test-status-update-sets-field-and-tag ()
+  "Given an existing LWT-Term note with an empty Status field
+and no current tags, `emacs-anki-lwt-status-update' with
+status 2 issues a `notes_info' read, a `note_update' write
+that sets the Status field to `\"2\"', and a `note_tags_add'
+for `LWT::status::2'.  No `note_tags_remove' fires because
+no stale `LWT::status::*' tag is present."
+  (let ((emacs-anki-lwt-test--note-info-response
+         (list (list (cons 'noteId 1234)
+                     (cons 'fields (list (cons 'Status "")))
+                     (cons 'tags '())))))
+    (emacs-anki-lwt-test--with-status-update-capture
+      (emacs-anki-lwt-status-update 1234 2))
+    (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
+           (info-call (assoc "notes_info" ordered))
+           (update-call (assoc "note_update" ordered))
+           (add-call (assoc "note_tags_add" ordered))
+           (remove-call (assoc "note_tags_remove" ordered)))
+      ;; notes_info ran first (read-before-write), then the writes.
+      (should info-call)
+      (should (string= "notes_info" (car (nth 0 ordered))))
+      (should update-call)
+      (should add-call)
+      (should-not remove-call)
+      ;; note_update shape: ((noteId . 1234) (fields . ((Status . "2"))))
+      (let ((update-args (cadr update-call)))
+        (should (equal (alist-get 'noteId update-args) 1234))
+        (should (equal (alist-get 'fields update-args)
+                       (list (cons 'Status "2")))))
+      ;; note_tags_add shape: ((noteIds . (1234)) (tags . ("LWT::status::2")))
+      (let ((add-args (cadr add-call)))
+        (should (equal (alist-get 'noteIds add-args) '(1234)))
+        (should (equal (alist-get 'tags add-args) '("LWT::status::2")))))))
+
+(ert-deftest test-status-update-removes-stale-tags ()
+  "When the note already carries stale `LWT::status::1' and
+`LWT::status::2' tags and the Status field is already \"3\",
+`emacs-anki-lwt-status-update' with status 3 issues one
+`note_tags_remove' per stale tag and one `note_tags_add'
+for `LWT::status::3'.  No `note_update' fires because the
+field is already correct — the convergence is tag-only."
+  (let ((emacs-anki-lwt-test--note-info-response
+         (list (list (cons 'noteId 1234)
+                     (cons 'fields (list (cons 'Status "3")))
+                     (cons 'tags (list "LWT::status::1"
+                                       "LWT::status::2"))))))
+    (emacs-anki-lwt-test--with-status-update-capture
+      (emacs-anki-lwt-status-update 1234 3))
+    (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
+           (info-call (assoc "notes_info" ordered))
+           (update-call (assoc "note_update" ordered))
+           (add-call (assoc "note_tags_add" ordered))
+           (remove-calls (seq-filter (lambda (c)
+                                      (string= (car c)
+                                               "note_tags_remove"))
+                                    ordered)))
+      (should info-call)
+      (should (string= "notes_info" (car (nth 0 ordered))))
+      (should-not update-call)
+      (should add-call)
+      ;; One remove per stale tag.  Each remove call carries a
+      ;; single-tag list (the impl removes one tag at a time
+      ;; so the bridge's note_tags_remove audit trail stays
+      ;; clear), so we extract the car of each tags list.
+      (should (= 2 (length remove-calls)))
+      (let ((removed-tags (mapcar (lambda (c)
+                                     (car (alist-get 'tags (cadr c))))
+                                   remove-calls)))
+        (should (member "LWT::status::1" removed-tags))
+        (should (member "LWT::status::2" removed-tags)))
+      ;; Each remove targets the right note id.
+      (dolist (c remove-calls)
+        (should (equal (alist-get 'noteIds (cadr c)) '(1234))))
+      ;; note_tags_add carries the new tag.
+      (let ((add-args (cadr add-call)))
+        (should (equal (alist-get 'noteIds add-args) '(1234)))
+        (should (equal (alist-get 'tags add-args) '("LWT::status::3")))))))
+
+(ert-deftest test-status-update-converges-divergent-state ()
+  "When the field already says \"4\" but the tags carry no
+`LWT::status::*' member (a divergent state left by another
+tool, a legacy import, or a partial write), the call with
+status 4 issues only a `note_tags_add' for `LWT::status::4'.
+No `note_update' fires because the field is already correct.
+The convergence guarantee is: after this call, field and
+tag agree — no half-state is observable to the user."
+  (let ((emacs-anki-lwt-test--note-info-response
+         (list (list (cons 'noteId 1234)
+                     (cons 'fields (list (cons 'Status "4")))
+                     (cons 'tags '())))))
+    (emacs-anki-lwt-test--with-status-update-capture
+      (emacs-anki-lwt-status-update 1234 4))
+    (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
+           (info-call (assoc "notes_info" ordered))
+           (update-call (assoc "note_update" ordered))
+           (add-call (assoc "note_tags_add" ordered))
+           (remove-call (assoc "note_tags_remove" ordered)))
+      (should info-call)
+      (should (string= "notes_info" (car (nth 0 ordered))))
+      (should-not update-call)
+      (should add-call)
+      (should-not remove-call)
+      (let ((add-args (cadr add-call)))
+        (should (equal (alist-get 'noteIds add-args) '(1234)))
+        (should (equal (alist-get 'tags add-args) '("LWT::status::4")))))))
+
+(ert-deftest test-status-update-rejects-out-of-range ()
+  "Calling `emacs-anki-lwt-status-update' with status 0 or
+6 (outside the 1..5 range mandated by the Allium
+`status-in-range' rule) signals `wrong-type-argument' BEFORE
+any RPC fires.  The error message names the offending value
+so the user can see what went wrong.  No bridge call is
+issued — the validation is in the Lisp layer, not at the
+collection level."
+  (let ((emacs-anki-lwt-test--rpc-calls '()))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args _timeout)
+                 (push (list api args) emacs-anki-lwt-test--rpc-calls)
+                 (error "out-of-range-test: unexpected RPC %s" api))))
+      (should-error (emacs-anki-lwt-status-update 1234 0)
+                    :type 'wrong-type-argument)
+      (should-error (emacs-anki-lwt-status-update 1234 6)
+                    :type 'wrong-type-argument)
+      ;; No RPC fired for either call.
+      (should (null emacs-anki-lwt-test--rpc-calls)))))
+
 (provide 'emacs-anki-lwt-test)
 ;;; emacs-anki-lwt-test.el ends here
