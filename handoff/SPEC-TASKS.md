@@ -1795,28 +1795,49 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   separate, reassignable bindings per context (reviewer, deck browser,
   global), popular for hands-free/no-mouse review. This repo already
   targets both a Python-bridge backend and a pure-Elisp backend with a
-  terminal-first UX (`AGENTS.md`); a controller almost certainly needs an
-  OS-level input layer Emacs can read (a device file, an external helper
-  process feeding key events, or an existing Emacs gamepad package) --
-  which of those is available in a terminal Emacs session (vs. only
-  under a window system) is an open question for the design phase, not
-  resolved here. Not started.
+  terminal-first UX (`AGENTS.md`). **User direction (2026-10-11)**:
+  prefer an **external helper process** that reads the OS-level input
+  layer (Xbox/general gamepads) and feeds events into Emacs, since
+  Emacs itself has no native gamepad reader in a terminal session and
+  Anki's reference path is built on top of Python's `inputs`/SDL/WGI
+  bindings, which we cannot use from pure Elisp. Concretely the
+  helper would read `/dev/input/js*` (Linux) or `pygame.joystick`/
+  `SDL_GameController` (cross-platform) and emit either lines to a
+  subprocess filter or a small JSON stream that Emacs parses, then the
+  Elisp layer maps the events to the same action vocabulary Contanki
+  exposes (grade again/hard/good/easy, show answer, undo, deck browser
+  up/down/select). Whether the helper ships as a small Python script
+  under `scripts/` (consistent with the `anki-native` bridge) or a
+  standalone binary the user installs, and whether the binding to
+  Emacs is `make-process` + filter or a UNIX-domain socket, is the
+  design-phase question. Not started.
 - 🏗 **LEARN-TEXTS-1** Named "Learn Texts with Anki" in the original
   request (`https://ankiweb.net/shared/info/907186589`). That AnkiWeb
-  page renders its content client-side in JavaScript; two fetch attempts
-  (`wiki_fetch`, a `web-fetch` agent) both returned HTTP 200 with 0
-  bytes of text, and web search did not surface an independent
-  description, author, or source repo for this specific addon id.
-  **Its exact scope is unconfirmed** -- the name suggests something in
-  the incremental-reading family (this repo already has one,
-  `emacs-anki-ir*.el`, absorbing `jdlorimer/incremental-reading` and
-  related unofficial clones per the original request's separate IR
-  bullet), but "Learn Texts" naming it apart from that bullet in the
-  original request implies a distinct feature, not simply more IR work.
-  First step before any design work: resolve what `907186589` actually
-  is (the user may be able to open the page directly, or name the addon
-  by author/description) so `brainstorming` starts from a real target
-  instead of a guess. Not started.
+  page still renders client-side and returns 0 bytes on plain fetch.
+  **Strong likelihood the link is the wrong addon for the name** (needs
+  user confirmation before any design work, but evidence so far is
+  unanimous against the name match): a targeted web search for
+  `anki addon 907186589 "Learn Texts"` returned zero results, a search
+  for `anki "learn text" OR "learntext" reading passage` likewise
+  returned nothing, and two separate `907186589`-focused searches gave
+  conflicting attributions (one said the id is "Mini 380: Refresh
+  Fields" by `ijgnd` at `github.com/ijgnd/anki20__refresh_fields`, the
+  other said that title belongs to id `2135109075`; the first GitHub
+  URL returned 404). So we have *no* independent confirmation that
+  addon `907186589` is called "Learn Texts" with Anki or anything like
+  it, and the searches disagree about what it actually is. The
+  closest sibling this repo already has is the `emacs-anki-ir*.el`
+  incremental-reading family (absorbing `jdlorimer/incremental-reading`
+  and clones per the original request's separate IR bullet); if the
+  original request meant "another incremental-reading-style addon for
+  passages of text", the IR module may be the home for it, but the
+  request listed IR and "Learn Texts" as separate bullets, so a
+  distinct feature is implied. **Open question for the user before
+  brainstorming can start from a real target**: (a) open the AnkiWeb
+  page directly and paste the addon title/author/description, or
+  (b) name the addon by description if it is not on AnkiWeb at id
+  907186589, or (c) confirm the link was a typo and the real target
+  is e.g. a different id. Not started.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
