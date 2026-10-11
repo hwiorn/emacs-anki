@@ -1903,16 +1903,39 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `machine' and `Schadenfreude' so the new tests have
   surfaces (the installer REPLACES the hash, so one
   call carries every entry the suite needs).
+  Task 9 shipped: minor mode and session id (<commit>)
+  — adds `emacs-anki-lwt-mode', a per-buffer minor mode
+  built with `define-minor-mode' (`:global nil' is the
+  default, so the mode stays buffer-local — enabling it
+  in one source buffer does NOT enable it in another).
+  The mode binds `C-c . l' to
+  `emacs-anki-lwt-lookup-at-point' via
+  `emacs-anki-lwt-mode-map'; the region and minibuffer
+  entry points are reached via M-x so the prefix stays
+  short and discoverable.  The mode's `define-minor-mode'
+  body is empty — the keymap alone is the v1 contract
+  (no lighter, no message, no hooks).  Also adds
+  `emacs-anki-lwt-session-id', which returns
+  `<source>@<timestamp>' where SOURCE is the basename
+  of `buffer-file-name' (or `buffer-name' as a fallback
+  for buffers without a file, e.g. `*scratch*') and
+  TIMESTAMP is `format-time-string "%Y%m%d%H%M%S"'
+  (no sub-second field, so two calls in the same
+  second return equal ids — a session is stable during
+  rapid lookups).  v1 does NOT yet wire the session
+  id into the push path: `emacs-anki-lwt--do-push'
+  still writes an empty `Session' field; the id is
+  plumbed end-to-end in a follow-up task.
   v1 has the round-trip seam: LWT can call
   `emacs-anki-ir-register-term` today; the IR-side
   priority-queue insert is a follow-up task. The underlying
   `emacs-anki-lwt-dict-lookup` returns a list of entry alists
   so the renderer iterates every sense of a surface (registry
   split: `emacs-anki-lwt-dict-{load,lookup}--{parse-fn,raw}`).
-  Verification scripts `scripts/verify-lwt-task-{1..8}.sh`
+  Verification scripts `scripts/verify-lwt-task-{1..9}.sh`
   cover all shipped tasks; the latest
-  `scripts/verify-lwt-task-8.sh` byte-compiles 6 files
-  (warnings as errors) and runs 11 dict + 16 lwt = 27/27
+  `scripts/verify-lwt-task-9.sh` byte-compiles 6 files
+  (warnings as errors) and runs 11 dict + 20 lwt = 31/31
   GREEN.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
