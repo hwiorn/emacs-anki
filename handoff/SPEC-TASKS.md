@@ -1846,26 +1846,35 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   is a **study target** for v1, not a competing implementation
   or dependency. The design spec carries a `## Reference
   implementation: refs/emacs-lwot/` section that names the
-  features LWOT has and v1 defers. **Progress (2026-10-11)**:
+  features LWOT has and v1 defers. **Progress (2026-10-11 → 2026-10-12)**:
   brainstorming + design + Allium + plan complete. Tasks 1-5
   shipped: TSV dict reader (3ac2e27), EDICT backend (358bd6a),
   pluggable dispatch + counter in `:around` (8c9f35d), IR hook
   stub `emacs-anki-ir-register-term` (ea93592), reader
   (`*LWT-Lookup*` mode + lookup-at-point, region priority,
   n/p/TAB navigation, inert push bindings for v1) (988eec0).
+  Task 6 shipped: push to Anki via P and 1..5 keys
+  (<commit>) — the inert `ignore` bindings are replaced with
+  `emacs-anki-lwt-push-term` and `emacs-anki-lwt-mark-status-N`
+  (N ∈ {1..5}); all six commands share
+  `emacs-anki-lwt--do-push` which calls `note_type_ensure`
+  (first-use only, gated by
+  `emacs-anki-lwt--notetype-registered`) and `note_create`
+  directly via `emacs-anki--rpc`, then
+  `emacs-anki-lwt-status-update` (still the Task 7 stub) and
+  `emacs-anki-ir-register-term`. The push path renders a
+  `card #N created` line in the lookup buffer and is inert in
+  the `no entry for SURFACE' state.
   v1 has the round-trip seam: LWT can call
   `emacs-anki-ir-register-term` today; the IR-side
-  priority-queue insert is a follow-up task. The reader is
-  also dispatch-ready for Task 6: push bindings P, 1-5 are
-  bound to `ignore` so the keymap is stable, and the
-  underlying `emacs-anki-lwt-dict-lookup` now returns a list
-  of entry alists so the renderer iterates every sense of a
-  surface (registry split:
-  `emacs-anki-lwt-dict-{load,lookup}--{parse-fn,raw}`).
-  Verification scripts `scripts/verify-lwt-task-{1..5}.sh`
+  priority-queue insert is a follow-up task. The underlying
+  `emacs-anki-lwt-dict-lookup` returns a list of entry alists
+  so the renderer iterates every sense of a surface (registry
+  split: `emacs-anki-lwt-dict-{load,lookup}--{parse-fn,raw}`).
+  Verification scripts `scripts/verify-lwt-task-{1..6}.sh`
   cover all shipped tasks; the latest
-  `scripts/verify-lwt-task-5.sh` byte-compiles 4 files
-  (warnings as errors) and runs 11 dict + 4 lwt = 15/15
+  `scripts/verify-lwt-task-6.sh` byte-compiles 6 files
+  (warnings as errors) and runs 11 dict + 9 lwt = 20/20
   GREEN.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
