@@ -9,12 +9,17 @@
 ;; Tests for `lisp/emacs-anki-lwt.el'.  Task 5 ships the reader
 ;; and navigation; Task 6 wires the push bindings (P, 1..5) to
 ;; `emacs-anki-lwt-push-term' and the status-key follow-up
-;; (`emacs-anki-lwt-status-update').  Both RPC and IR hooks are
+;; (`emacs-anki-lwt-status-update').  Task 8 adds two more
+;; reader entry points — `emacs-anki-lwt-lookup-region' and
+;; `emacs-anki-lwt-lookup-minibuffer' — and the context-hint
+;; line in the lookup buffer.  Both RPC and IR hooks are
 ;; stubbed via `cl-letf' (the established pattern in
 ;; `test/emacs-anki-test.el'); the hash is injected via the
 ;; test-only fixture installer in `emacs-anki-lwt-dict' (gated
 ;; by `emacs-anki-lwt-dict--test-mode'), so no real dictionary
 ;; file is parsed and no real Anki collection is needed.
+;; `read-string' is stubbed in the Task 8 minibuffer test so
+;; the surface can be supplied deterministically.
 
 ;;; Code:
 
@@ -36,6 +41,8 @@ is a no-op and the value is the one set here (nil).")
 (declare-function emacs-anki-lwt-push-term "emacs-anki-lwt" ())
 (declare-function emacs-anki-lwt-status-update "emacs-anki-lwt"
                   (note-id status))
+(declare-function emacs-anki-lwt-lookup-region "emacs-anki-lwt" ())
+(declare-function emacs-anki-lwt-lookup-minibuffer "emacs-anki-lwt" ())
 
 (defconst emacs-anki-lwt-test--root
   (file-name-directory
@@ -51,8 +58,12 @@ is a no-op and the value is the one set here (nil).")
 (defun emacs-anki-lwt-test--install-cat-fixture ()
   "Install the shared fixture: two senses of `cat' (for
 multi-entry navigation), one sense of `ship' (for region
-priority), and one sense of `the' (so the test that selects
-`ship' can confirm `the' is NOT selected instead)."
+priority), one sense of `the' (so the test that selects
+`ship' can confirm `the' is NOT selected instead), one
+sense of `machine' (for the Task 8 region tests), and one
+sense of `Schadenfreude' (for the Task 8 minibuffer test).
+The dict installer replaces the hash, so this single call
+carries every entry the test suite needs."
   (let ((emacs-anki-lwt-dict--test-mode t))
     (emacs-anki-lwt-dict--install-fixture
      (list
@@ -71,7 +82,16 @@ priority), and one sense of `the' (so the test that selects
       (cons "the" (list (cons :word "the")
                         (cons :reading "")
                         (cons :translation "그")
-                        (cons :context "")))))))
+                        (cons :context "")))
+      (cons "machine" (list (cons :word "machine")
+                            (cons :reading "")
+                            (cons :translation "기계")
+                            (cons :context "")))
+      (cons "Schadenfreude"
+            (list (cons :word "Schadenfreude")
+                  (cons :reading "ˈʃaːdn̩ˌfʁɔʏ̯də")
+                  (cons :translation "악의적 쾌락")
+                  (cons :context "Schaden + Freude")))))))
 
 (defun emacs-anki-lwt-test--kill-lookup-buffer ()
   "Kill `*LWT-Lookup*' if it exists so each test starts fresh."
@@ -681,6 +701,88 @@ collection level."
                     :type 'wrong-type-argument)
       ;; No RPC fired for either call.
       (should (null emacs-anki-lwt-test--rpc-calls)))))
+
+;; ---------------------------------------------------------------------------
+;; Task 8 — reader: region and minibuffer entry points
+;;
+;; Two new public commands share the lookup buffer renderer
+;; with `emacs-anki-lwt-lookup-at-point':
+;;
+;;   * `emacs-anki-lwt-lookup-region' — looks up the active
+;;     region's text.  Signals `user-error' when no region.
+;;   * `emacs-anki-lwt-lookup-minibuffer' — reads a surface
+;;     from the minibuffer and opens the same buffer.
+;;
+;; When the lookup is opened from a region, the renderer
+;; inserts a `Context hint: <region>' line near the top so
+;; the user sees what was selected.  The minibuffer test
+;; stubs `read-string' to supply the surface deterministically.
+
+(ert-deftest test-lookup-region-uses-region-as-surface ()
+  "With a preloaded hash containing a `machine' entry,
+calling `emacs-anki-lwt-lookup-region' from a buffer where
+the region is set to `machine' (chars 18-25 in `the cat
+sat on a machine') opens `*LWT-Lookup*' and renders the
+`machine' / `기계' entry.  This proves the region text is
+the surface source — `at-point' would otherwise resolve
+to the word at point, not the region."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (let ((transient-mark-mode t))
+     (with-temp-buffer
+       (insert "the cat sat on a machine")
+       (goto-char 18)                          ; on `m' of `machine'
+       (set-mark 25)                          ; just after `e' of `machine'
+       (setq mark-active t)
+       (should (use-region-p))
+       (emacs-anki-lwt-lookup-region)
+       (let ((buf (get-buffer emacs-anki-lwt-lookup-buffer-name)))
+         (should (bufferp buf))
+         (with-current-buffer buf
+           (let ((contents (buffer-string)))
+             (should (string-match-p "machine" contents))
+             (should (string-match-p "기계" contents)))))))))
+
+(ert-deftest test-lookup-region-prefills-context-hint ()
+  "When `*LWT-Lookup*' is opened from a region, the buffer
+shows a `Context hint: <region>' line so the user sees
+which text the lookup is anchored to.  The hint is sourced
+from the region (not from the word at point, not from the
+entry's own `context' field) and appears in addition to
+the standard `LWT Lookup: SURFACE' header."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (let ((transient-mark-mode t))
+     (with-temp-buffer
+       (insert "the cat sat on a machine")
+       (goto-char 18)
+       (set-mark 25)
+       (setq mark-active t)
+       (emacs-anki-lwt-lookup-region)
+       (let ((buf (get-buffer emacs-anki-lwt-lookup-buffer-name)))
+         (should (bufferp buf))
+         (with-current-buffer buf
+           (should (string-match-p "Context hint: machine"
+                                   (buffer-string)))))))))
+
+(ert-deftest test-lookup-minibuffer-reads-surface ()
+  "`emacs-anki-lwt-lookup-minibuffer' reads a surface from
+the minibuffer (stubbed here to return `Schadenfreude'),
+opens `*LWT-Lookup*', and renders the entry.  This is the
+only way to look up a word that is neither at point nor
+selected as a region — e.g., a word the user is about to
+type into Anki for the first time."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (cl-letf (((symbol-function 'read-string)
+              (lambda (&rest _args) "Schadenfreude")))
+     (emacs-anki-lwt-lookup-minibuffer)
+     (let ((buf (get-buffer emacs-anki-lwt-lookup-buffer-name)))
+       (should (bufferp buf))
+       (with-current-buffer buf
+         (let ((contents (buffer-string)))
+           (should (string-match-p "Schadenfreude" contents))
+           (should (string-match-p "악의적 쾌락" contents))))))))
 
 (provide 'emacs-anki-lwt-test)
 ;;; emacs-anki-lwt-test.el ends here

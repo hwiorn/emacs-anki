@@ -7,15 +7,20 @@
 ;; Plan:     docs/plans/2026-10-11-lwt-learning-with-texts-plan.md
 ;;
 ;; v1 ships the reader and the push path.  The reader
-;; (`emacs-anki-lwt-lookup-at-point' and the region/minibuffer
-;; entry points that share its renderer) opens `*LWT-Lookup*'
-;; with the dict entries for the surface and lets the user
-;; navigate between them.  Push bindings (`P', `1'..`5') call
+;; (`emacs-anki-lwt-lookup-at-point',
+;; `emacs-anki-lwt-lookup-region', and
+;; `emacs-anki-lwt-lookup-minibuffer' — all sharing the same
+;; renderer) opens `*LWT-Lookup*' with the dict entries for
+;; the surface and lets the user navigate between them.
+;; Region-sourced lookups insert a `Context hint: REGION'
+;; line near the top so the user sees which text was
+;; selected.  Push bindings (`P', `1'..`5') call
 ;; `emacs-anki-lwt--do-push' which issues `note_type_ensure'
 ;; (first-use only) and `note_create' directly via
-;; `emacs-anki--rpc', then `emacs-anki-lwt-status-update' (a
-;; Task 7 stub) and `emacs-anki-ir-register-term' (the IR
-;; round-trip seam, also a stub for v1).
+;; `emacs-anki--rpc', then `emacs-anki-lwt-status-update'
+;; (Task 7: field+tag convergence) and
+;; `emacs-anki-ir-register-term' (the IR round-trip seam,
+;; stubbed for v1).
 ;;
 ;; The reader depends on `emacs-anki-lwt-dict' for lookups.  The
 ;; split keeps the test surface narrow: dict tests parse fixture
@@ -51,6 +56,19 @@ nil means the surface had no entry in the dictionary.")
 
 (defvar emacs-anki-lwt-lookup--surface nil
   "The surface form (string) whose entries are currently shown.")
+
+(defvar emacs-anki-lwt-lookup--context-hint nil
+  "When non-nil, the raw (untrimmed) text of the region
+that opened the current lookup.  Set by
+`emacs-anki-lwt--show-lookup' when called with the
+optional FROM-REGION argument (the region-sourced entry
+points — `emacs-anki-lwt-lookup-region' — pass the raw
+region text).  Read by `emacs-anki-lwt-lookup--render' to
+insert a `Context hint: REGION' line between the header
+and the entries.  nil when the lookup was not opened from
+a region (e.g. from `emacs-anki-lwt-lookup-minibuffer'
+or `emacs-anki-lwt-lookup-at-point' with no active
+region).")
 
 (defvar emacs-anki-lwt--notetype-registered nil
   "Non-nil when `note_type_ensure' has been issued for `LWT-Term'.
@@ -111,6 +129,42 @@ Signals `user-error' when no surface is available."
       (user-error "LWT lookup: no word at point and no active region"))
     (emacs-anki-lwt--show-lookup surface)))
 
+(defun emacs-anki-lwt-lookup-region ()
+  "Look up the active region's text in the dict.
+Opens `*LWT-Lookup*' and renders the surface; a
+`Context hint: REGION' line near the top records which
+text the lookup is anchored to.  The surface is the
+trimmed region text; the hint preserves the original
+(so any leading/trailing whitespace in the user's
+selection is visible).
+Signals `user-error' when no region is active, or when
+the region is empty or whitespace-only."
+  (interactive)
+  (unless (or (use-region-p)
+              (and (mark t) (/= (mark t) (point))))
+    (user-error "LWT lookup-region: no active region"))
+  (let* ((raw (buffer-substring-no-properties
+               (min (point) (mark t)) (max (point) (mark t))))
+         (surface (string-trim raw)))
+    (when (string-empty-p surface)
+      (user-error "LWT lookup-region: region is empty or whitespace"))
+    (emacs-anki-lwt--show-lookup surface raw)))
+
+(defun emacs-anki-lwt-lookup-minibuffer ()
+  "Read a surface from the minibuffer and look it up in the dict.
+Opens `*LWT-Lookup*' and renders the entries.  This is
+the only way to look up a word that is neither at point
+nor selected as a region — e.g. a word the user is about
+to push for the first time.
+Signals `user-error' when the input is empty or
+whitespace-only."
+  (interactive)
+  (let* ((raw (read-string "LWT lookup surface: "))
+         (surface (string-trim raw)))
+    (when (string-empty-p surface)
+      (user-error "LWT lookup-minibuffer: surface is empty or whitespace"))
+    (emacs-anki-lwt--show-lookup surface nil)))
+
 ;;; Surface selection
 
 (defun emacs-anki-lwt--surface-at-point ()
@@ -138,15 +192,22 @@ interactive use follows `region-active-p'."
 
 ;;; Buffer renderer
 
-(defun emacs-anki-lwt--show-lookup (surface)
-  "Open or reuse `*LWT-Lookup*' and render SURFACE's entries there."
+(defun emacs-anki-lwt--show-lookup (surface &optional from-region)
+  "Open or reuse `*LWT-Lookup*' and render SURFACE's entries.
+When FROM-REGION is non-nil, store it as the buffer-local
+`emacs-anki-lwt-lookup--context-hint' so the renderer
+inserts a `Context hint: FROM-REGION' line between the
+header and the entries.  Region-sourced entry points pass
+the raw region text; minibuffer and at-point entry points
+pass nil."
   (let* ((entries (emacs-anki-lwt-dict-lookup surface))
          (buf (get-buffer-create emacs-anki-lwt-lookup-buffer-name)))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (emacs-anki-lwt-lookup-mode)
         (setq emacs-anki-lwt-lookup--entries (or entries nil)
-              emacs-anki-lwt-lookup--surface surface)
+              emacs-anki-lwt-lookup--surface surface
+              emacs-anki-lwt-lookup--context-hint from-region)
         (emacs-anki-lwt-lookup--render)))
     (pop-to-buffer buf)
     (select-window (get-buffer-window buf))))
@@ -155,14 +216,22 @@ interactive use follows `region-active-p'."
   "Render the current surface/entries into the lookup buffer.
 If no entries were found for the surface, prints a single
 `no entry for SURFACE' line and leaves no entry headers
-(so the navigation commands are no-ops)."
+(so the navigation commands are no-ops).  When
+`emacs-anki-lwt-lookup--context-hint' is non-nil, inserts
+a `Context hint: REGION' line between the header and the
+entries (or between the header and the no-entry line in
+the empty-entries case) so the user can see which text
+the lookup was anchored to."
   (let ((inhibit-read-only t)
         (surface emacs-anki-lwt-lookup--surface)
-        (entries emacs-anki-lwt-lookup--entries))
+        (entries emacs-anki-lwt-lookup--entries)
+        (context-hint emacs-anki-lwt-lookup--context-hint))
     (erase-buffer)
     (if (or (null entries) (zerop (length entries)))
         (progn
           (insert (format "LWT Lookup: %s\n" surface))
+          (when context-hint
+            (insert (format "  Context hint: %s\n" context-hint)))
           (insert (make-string 50 ?─) "\n")
           (insert (propertize (format "no entry for %s\n" surface)
                               'face 'font-lock-warning-face)))
@@ -170,6 +239,8 @@ If no entries were found for the surface, prints a single
                       surface
                       (length entries)
                       (if (= (length entries) 1) "" "s")))
+      (when context-hint
+        (insert (format "  Context hint: %s\n" context-hint)))
       (insert (make-string 50 ?─) "\n\n")
       (let ((idx 0)
             (total (length entries)))
