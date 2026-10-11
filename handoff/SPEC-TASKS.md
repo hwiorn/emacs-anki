@@ -1839,8 +1839,15 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `emacs-anki-lwt-status-update`; dictionary backend is pluggable
   with `edict` (JMDict) and `tsv` shipped in v1, user supplies
   the file via `emacs-anki-lwt-dict-source`; no network calls
-  in v1. Brainstorming + design + Allium complete. Plan is the
-  next artifact. Not started.
+  in v1. Reference: `refs/emacs-lwot/` (32 modules, 38 ERT
+  tests, all phases implemented in Doom Emacs) — same author's
+  complete LWT implementation with a different storage
+  architecture (org-mode SoT + SQLite cache + Anki push); it
+  is a **study target** for v1, not a competing implementation
+  or dependency. The design spec carries a `## Reference
+  implementation: refs/emacs-lwot/` section that names the
+  features LWOT has and v1 defers. Brainstorming + design +
+  Allium complete. Plan is the next artifact. Not started.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an

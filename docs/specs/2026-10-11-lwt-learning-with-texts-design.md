@@ -305,3 +305,52 @@ empty fields" (covered by the stubbed-create test) and
   is the final `note_create` call, which already goes
   through the bridge when `emacs-anki-backend` is
   `anki-native`.
+
+## Reference implementation: `refs/emacs-lwot/`
+
+`refs/emacs-lwot/` (same author, 32 modules, 38 ERT
+tests, all phases implemented and verified in Doom
+Emacs) is a complete, working LWT implementation that
+solves the same problem this design solves, with a
+different storage architecture (org-mode files as the
+source of truth, SQLite as a regenerable read-only
+cache, Anki as a sync target via emacs-anki-helper).
+It is **reference material** for this design — a study
+target that informed v1's scope decisions — not a
+competing implementation this module replaces or
+integrates with.
+
+Features `refs/emacs-lwot/` ships that this v1
+deliberately defers (each is a follow-up task; none
+requires re-architecting v1):
+
+- multi-word terms (2-9 tokens), parent/child term
+  relationships, term tags
+- per-language dict / note-type / deck config (LWOT
+  uses `lwot-anki-language-config`; v1 has a single
+  backend symbol but the same shape is reachable via
+  `emacs-anki-lwt-dict-source` overrides)
+- book tracking with reading position
+  (`lwot-book.el` / `lwot-connection.el` for
+  non-LWOT-mode buffers)
+- 5 dict backends (ecdict, goldendict, sdcv, web, +
+  user `cl-defmethod`) — v1 ships edict + tsv
+- 3 TTS backends, 2 translation backends — v1 stays
+  offline
+- vtable dashboard, transient menus, posframe popups,
+  LUTE color palette (`lwot-faces.el`) — v1 has the
+  `*LWT-Lookup*` buffer only
+- 30+ reading-mode keybindings (1-5 status, h/l word
+  navigation, {/} sentence navigation, m multi-word,
+  P parent, . transient, mouse-1/3, RET edit, a push,
+  d dict, t TTS, T translate, M mark rest well-known)
+  — v1 ships `C-c . l` in source buffers and `p` /
+  `1`-`5` / `n` / `TAB` in `*LWT-Lookup*`
+
+The deliberate narrowness is the point: v1 ships the
+LWT-Term-in-Anki-collection path end-to-end so the
+storage, status, and IR-hook contracts are
+exercised in production before any of the above
+expansions land. Each deferred item above is a
+candidate for a future plan in
+`docs/plans/`.
