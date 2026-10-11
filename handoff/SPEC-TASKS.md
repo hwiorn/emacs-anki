@@ -1861,20 +1861,35 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   (first-use only, gated by
   `emacs-anki-lwt--notetype-registered`) and `note_create`
   directly via `emacs-anki--rpc`, then
-  `emacs-anki-lwt-status-update` (still the Task 7 stub) and
+  `emacs-anki-lwt-status-update` and
   `emacs-anki-ir-register-term`. The push path renders a
   `card #N created` line in the lookup buffer and is inert in
   the `no entry for SURFACE' state.
+  Task 7 shipped: status sync (field + tag in one call)
+  (<commit>) — the stub `emacs-anki-lwt-status-update` is
+  replaced with the real convergence impl. The new impl
+  validates STATUS in 1..5 (the Allium `status-in-range`
+  rule, `wrong-type-argument` signalled BEFORE any RPC),
+  reads the note's current `Status` field and tags via
+  `notes_info` (one round-trip), and converges the field
+  and the `LWT::status::N` tag in a single Lisp call. The
+  field write is conditional (no `note_update` when the
+  field is already correct, keeps csum/mtime low) and the
+  tag write is conditional (one `note_tags_remove` per
+  stale `LWT::status::*` tag, one `note_tags_add` for the
+  new tag, both no-ops when already correct). No
+  half-state is observable between the field write and
+  the tag writes (the Allium `status-update` rule).
   v1 has the round-trip seam: LWT can call
   `emacs-anki-ir-register-term` today; the IR-side
   priority-queue insert is a follow-up task. The underlying
   `emacs-anki-lwt-dict-lookup` returns a list of entry alists
   so the renderer iterates every sense of a surface (registry
   split: `emacs-anki-lwt-dict-{load,lookup}--{parse-fn,raw}`).
-  Verification scripts `scripts/verify-lwt-task-{1..6}.sh`
+  Verification scripts `scripts/verify-lwt-task-{1..7}.sh`
   cover all shipped tasks; the latest
-  `scripts/verify-lwt-task-6.sh` byte-compiles 6 files
-  (warnings as errors) and runs 11 dict + 9 lwt = 20/20
+  `scripts/verify-lwt-task-7.sh` byte-compiles 6 files
+  (warnings as errors) and runs 11 dict + 13 lwt = 24/24
   GREEN.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
