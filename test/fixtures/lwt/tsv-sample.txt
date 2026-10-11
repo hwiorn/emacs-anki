@@ -1,0 +1,5 @@
+hello	/	안녕	greeting
+cat		고양이
+ship	/	배	vessel
+malformed-line-no-tabs-here
+dog	/	개	animal
