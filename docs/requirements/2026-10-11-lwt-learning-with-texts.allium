@@ -1,0 +1,144 @@
+# LWT (Learn-with-Texts) requirements
+
+Supersedes `docs/requirements/2026-10-11-jp-vocab-lookup.allium`
+(Yomisama direction; the SPEC-TASKS.md entry for `LEARN-TEXTS-1`
+is rewritten to point here).
+
+default lookup-at-point: `M-x emacs-anki-lwt-lookup-at-point`
+  in any buffer with `emacs-anki-lwt-mode` enabled
+  → takes the word at point, runs the same lookup
+    pipeline as the buffer-local `lookup-region`,
+    opens `*LWT-Lookup*` with the entries listed, and
+    the `p` / `1` ... `5` keypresses in that buffer
+    are bound to push the entry under point as a
+    `LWT-Term` note with the chosen status
+
+default lookup-region: `M-x emacs-anki-lwt-lookup-region` with
+  an active region in any buffer → uses the region as the
+  surface form, and if the `*LWT-Lookup*` "Context" hint is
+  empty, prefills it with the same region so a single
+  follow-up `p` keypress produces a `Context` field that the
+  user explicitly selected
+
+default lookup-minibuffer: `M-x emacs-anki-lwt-lookup-minibuffer`
+  → reads a surface form from the minibuffer and runs the
+  same pipeline as `lookup-at-point`
+
+default term-push: `p` pressed in `*LWT-Lookup*` on a
+  non-empty entry → creates a note of type `LWT-Term` with
+  fields (Word, Reading, Translation, Context, Status,
+  Session) populated from the entry under point and the
+  Context hint, registers the note type via the existing
+  `emacs-anki-elisp-notetype-ensure` on first use, calls
+  the existing `emacs-anki-note-create` path (no new RPC,
+  no separate code path for LWT), calls the
+  `emacs-anki-ir-register-term` hook (no-op in v1), and
+  shows "card #N created" in `*LWT-Lookup*`
+
+default term-push-with-status: `1` ... `5` pressed in
+  `*LWT-Lookup*` on a non-empty entry → identical to `p`
+  except the pushed note's `Status` field is set to the
+  digit and the corresponding `LWT::status::N` tag is
+  added by `emacs-anki-lwt-status-update`; the user
+  does not see a separate registration dialog
+
+default status-update: `emacs-anki-lwt-status-update` is
+  called with a `LWT-Term` note id and a status (1-5)
+  → the `Status` field is set to the value AND the
+  `LWT::status::N` tag is added AND every other
+  `LWT::status::M` (M != N) tag is removed, in a single
+  call, so field and tag converge without a "field and
+  tag disagree" intermediate state
+
+default term-push-uses-existing-path: the push calls the
+  existing `emacs-anki-note-create` → the bridge sees the
+  same call it would see from any other card-creation
+  path; no new RPC, no separate code path for LWT
+
+default term-push-calls-ir-hook: a successful push
+  → `emacs-anki-ir-register-term` is called with the new
+  note id; in v1 the function is a no-op stub that
+  returns nil without erroring, so the push is
+  observable but no IR queueing happens yet
+
+default no-network: no LWT lookup path issues a network
+  call → audio, remote lookups, and "fetch a definition
+  we did not find" are out of scope, by design, until a
+  non-network or explicit-opt-in path is added
+
+default storage: every `LWT-Term` note is stored in the
+  Anki collection via the existing
+  `emacs-anki-note-create` → the term syncs to every
+  AnkiWeb-reachable device the user has, exactly like
+  every other Anki card; no sidecar SQLite, no sidecar
+  session file, no `defcustom` blob
+
+default multi-language: the dictionary reader accepts a
+  user-supplied file in either the EDICT (JMDict) line
+  format or the TSV `word<TAB>reading<TAB>translation<TAB>context`
+  format, selected by `emacs-anki-lwt-dict-backend`
+  → v1 ships both backends; a user with a different
+  format adds a `cl-defmethod` for
+  `emacs-anki-lwt-dict-lookup` and
+  `emacs-anki-lwt-dict-load` and selects their backend
+  by setting the defcustom
+
+default language-scope-not-jp-only: nothing in the
+  reader, the lookup UI, or the term-push path assumes
+  Japanese → a user with a TSV dictionary of English
+  vocabulary uses the same UX without changing any
+  variable; a future language-specific extension (e.g.
+  furigana rendering) is a separate task, not a
+  silently absent feature
+
+default session: a `*LWT-Lookup*` session is identified
+  by a string the reader computes from the source
+  buffer's file name (or a generated id for a buffer
+  with no file) and a start timestamp → every note
+  `push-term` creates in that session has the same
+  `Session` field value, so the user can later filter
+  by `Session` to recover the term list of one read
+
+default safe-default-overridable: every safe default
+  documented in the design doc (note type name, fields,
+  dictionary backend, dictionary source path, lookup
+  trigger) is overridable through a defcustom → users
+  with a different setup do not have to fork the module
+
+entity EmacsAnkiLwtDict missing-file:
+  `emacs-anki-lwt-dict-source` is nil or its path does
+  not exist → the lookup signals
+  `emacs-anki-unsupported` naming the variable to set,
+  never a silent empty `*LWT-Lookup*`
+
+entity EmacsAnkiLwtDict missing-surface: the looked-up
+  surface form is not in the loaded dictionary
+  → `*LWT-Lookup*` shows "no entry for X" and the
+  push keypresses (`p`, `1` ... `5`) are inert (no note
+  created, no error propagated)
+
+entity EmacsAnkiLwtDict malformed-line: a line in the
+  dictionary file does not match the expected shape for
+  the selected backend → the load refuses that line,
+  reports the refused-line count in the load result, and
+  still completes successfully with the well-formed
+  lines; the user sees both numbers
+
+entity EmacsAnkiLwtStatus field-tag-divergence: a
+  `LWT-Term` note exists with a `Status` field that
+  disagrees with the `LWT::status::N` tag it carries
+  (legacy data, another tool touched the note, an import
+  wrote the field without the tag) → the next
+  `emacs-anki-lwt-status-update` call on that note
+  converges the tag to match the field in a single
+  call; there is no intermediate "field says N, tag
+  says M" state after the call returns
+
+rule status-in-range: 1 <= status <= 5
+
+entity EmacsAnkiLwtStatus invalid-status: a
+  `mark-status` or `status-update` call is made with a
+  status value outside 1..5 → the call signals
+  `wrong-type-argument` (or a domain-specific
+  `emacs-anki-lwt-invalid-status`) with a message
+  naming the value, never silently coerces

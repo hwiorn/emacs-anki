@@ -1811,24 +1811,36 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   standalone binary the user installs, and whether the binding to
   Emacs is `make-process` + filter or a UNIX-domain socket, is the
   design-phase question. Not started.
-- 🏗 **LEARN-TEXTS-1** User confirmation 2026-10-11: addon id 907186589
-  is **Yomisama** (the Anki 2.1.x companion to the browser extension
-  Yomichan, authored by Alex Yatskov, with bundled Japanese/Chinese
-  dictionary files) -- not a "Learn Texts" addon (the original request
-  labelled it that, but the link and the name were unrelated). Feature
-  set of the absorbed target: look up a Japanese/Chinese word inside
-  Anki (no browser extension required), see readings + definitions +
-  examples from a bundled dictionary, and create an Anki card from
-  the lookup. Sister to the already-done `CONNECT-YOMITAN-1` (modern
-  Yomitan <-> AnkiConnect bridge; lives in `lisp/emacs-anki-connect.el`
-  per `docs/specs/2026-09-15-connect-yomitan-design.md`): Yomitan mines
-  from the browser, Yomisama is the in-Emacs equivalent for users
-  who don't run a browser extension. No Japanese/dictionary code in
-  this repo yet (`grep -RInE "edict|jmdict|yomichan|yomisama"` finds
-  only the existing Yomitan-connect files), so this is a greenfield
-  add for the pure-Elisp backend. Brainstorming + design + Allium
-  start after CONTROLLER-INTEGRATION-1 lands; the user has signed off
-  on the bundle starting here. Not started.
+- 🏗 **LEARN-TEXTS-1** The original mission's "Learn Texts with Anki"
+  label and the addon URL `907186589` (Yomisama) **disagreed**, and
+  the user clarified on 2026-10-11 that the **label is ground
+  truth**: LEARN-TEXTS-1 absorbs the **Learn-with-Texts (LWT)**
+  methodology, not Yomisama. LWT is the in-Emacs equivalent of the
+  already-shipped `CONNECT-YOMITAN-1`: read a foreign-language
+  text, click an unknown word to look it up, mark a learning
+  status, and push the term to the Anki collection as a
+  `LWT-Term` note. Sister to the existing IR family
+  (`lisp/emacs-anki-ir*.el`, completed under ABSORB-9): in the
+  SuperMemo model, IR **prioritizes** documents and LWT
+  **processes** them -- the two halves round-trip via
+  `emacs-anki-ir-register-term`, which is a no-op stub in v1
+  (IR-side queueing is a follow-up task, signature fixed here so
+  LWT does not change). PAW (`chenyanming/paw`) is the closest
+  in-Emacs prior art but is explicitly **excluded** as anything
+  more than a concept reference: PAW's SQLite storage means no
+  cross-device sync, which the Anki collection already provides;
+  the implementation is built ground-up in `lisp/emacs-anki-lwt.el`
+  and `lisp/emacs-anki-lwt-dict.el`, not on top of PAW or its
+  store. Confirmed safe defaults (2026-10-11, do not silently
+  override): storage in the Anki collection via `LWT-Term` note
+  type with fields `Word`, `Reading`, `Translation`, `Context`,
+  `Status` (1-5), `Session`; `Status` field is the source of
+  truth and `LWT::status::N` tag is auto-derived by
+  `emacs-anki-lwt-status-update`; dictionary backend is pluggable
+  with `edict` (JMDict) and `tsv` shipped in v1, user supplies
+  the file via `emacs-anki-lwt-dict-source`; no network calls
+  in v1. Brainstorming + design + Allium complete. Plan is the
+  next artifact. Not started.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
