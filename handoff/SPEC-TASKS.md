@@ -1811,33 +1811,24 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   standalone binary the user installs, and whether the binding to
   Emacs is `make-process` + filter or a UNIX-domain socket, is the
   design-phase question. Not started.
-- 🏗 **LEARN-TEXTS-1** Named "Learn Texts with Anki" in the original
-  request (`https://ankiweb.net/shared/info/907186589`). That AnkiWeb
-  page still renders client-side and returns 0 bytes on plain fetch.
-  **Strong likelihood the link is the wrong addon for the name** (needs
-  user confirmation before any design work, but evidence so far is
-  unanimous against the name match): a targeted web search for
-  `anki addon 907186589 "Learn Texts"` returned zero results, a search
-  for `anki "learn text" OR "learntext" reading passage` likewise
-  returned nothing, and two separate `907186589`-focused searches gave
-  conflicting attributions (one said the id is "Mini 380: Refresh
-  Fields" by `ijgnd` at `github.com/ijgnd/anki20__refresh_fields`, the
-  other said that title belongs to id `2135109075`; the first GitHub
-  URL returned 404). So we have *no* independent confirmation that
-  addon `907186589` is called "Learn Texts" with Anki or anything like
-  it, and the searches disagree about what it actually is. The
-  closest sibling this repo already has is the `emacs-anki-ir*.el`
-  incremental-reading family (absorbing `jdlorimer/incremental-reading`
-  and clones per the original request's separate IR bullet); if the
-  original request meant "another incremental-reading-style addon for
-  passages of text", the IR module may be the home for it, but the
-  request listed IR and "Learn Texts" as separate bullets, so a
-  distinct feature is implied. **Open question for the user before
-  brainstorming can start from a real target**: (a) open the AnkiWeb
-  page directly and paste the addon title/author/description, or
-  (b) name the addon by description if it is not on AnkiWeb at id
-  907186589, or (c) confirm the link was a typo and the real target
-  is e.g. a different id. Not started.
+- 🏗 **LEARN-TEXTS-1** User confirmation 2026-10-11: addon id 907186589
+  is **Yomisama** (the Anki 2.1.x companion to the browser extension
+  Yomichan, authored by Alex Yatskov, with bundled Japanese/Chinese
+  dictionary files) -- not a "Learn Texts" addon (the original request
+  labelled it that, but the link and the name were unrelated). Feature
+  set of the absorbed target: look up a Japanese/Chinese word inside
+  Anki (no browser extension required), see readings + definitions +
+  examples from a bundled dictionary, and create an Anki card from
+  the lookup. Sister to the already-done `CONNECT-YOMITAN-1` (modern
+  Yomitan <-> AnkiConnect bridge; lives in `lisp/emacs-anki-connect.el`
+  per `docs/specs/2026-09-15-connect-yomitan-design.md`): Yomitan mines
+  from the browser, Yomisama is the in-Emacs equivalent for users
+  who don't run a browser extension. No Japanese/dictionary code in
+  this repo yet (`grep -RInE "edict|jmdict|yomichan|yomisama"` finds
+  only the existing Yomitan-connect files), so this is a greenfield
+  add for the pure-Elisp backend. Brainstorming + design + Allium
+  start after CONTROLLER-INTEGRATION-1 lands; the user has signed off
+  on the bundle starting here. Not started.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
