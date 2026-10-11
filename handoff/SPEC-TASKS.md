@@ -1880,16 +1880,39 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   new tag, both no-ops when already correct). No
   half-state is observable between the field write and
   the tag writes (the Allium `status-update` rule).
+  Task 8 shipped: reader region and minibuffer entry
+  points (<commit>) — adds
+  `emacs-anki-lwt-lookup-region' and
+  `emacs-anki-lwt-lookup-minibuffer' as alternative
+  entry points to `emacs-anki-lwt-lookup-at-point'.
+  The region function requires an active region
+  (signals `user-error' when none, or when the region
+  is empty/whitespace-only) and the minibuffer function
+  reads a surface from the prompt (also signals
+  `user-error' on empty input).  When the lookup is
+  opened from a region, the renderer inserts a
+  `Context hint: REGION' line between the header and
+  the entries, sourced from the raw region text (the
+  surface itself is the trimmed text, so a deliberate
+  selection with surrounding whitespace is visible in
+  the hint but does not pollute the lookup key).
+  Both new entry points share the lookup buffer
+  renderer with `emacs-anki-lwt-lookup-at-point', so
+  the existing navigation (n/p/TAB) and push (P, 1..5)
+  bindings work identically.  The dict fixture gains
+  `machine' and `Schadenfreude' so the new tests have
+  surfaces (the installer REPLACES the hash, so one
+  call carries every entry the suite needs).
   v1 has the round-trip seam: LWT can call
   `emacs-anki-ir-register-term` today; the IR-side
   priority-queue insert is a follow-up task. The underlying
   `emacs-anki-lwt-dict-lookup` returns a list of entry alists
   so the renderer iterates every sense of a surface (registry
   split: `emacs-anki-lwt-dict-{load,lookup}--{parse-fn,raw}`).
-  Verification scripts `scripts/verify-lwt-task-{1..7}.sh`
+  Verification scripts `scripts/verify-lwt-task-{1..8}.sh`
   cover all shipped tasks; the latest
-  `scripts/verify-lwt-task-7.sh` byte-compiles 6 files
-  (warnings as errors) and runs 11 dict + 13 lwt = 24/24
+  `scripts/verify-lwt-task-8.sh` byte-compiles 6 files
+  (warnings as errors) and runs 11 dict + 16 lwt = 27/27
   GREEN.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
