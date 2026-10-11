@@ -1849,12 +1849,12 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   features LWOT has and v1 defers. **Progress (2026-10-11)**:
   brainstorming + design + Allium + plan complete. Tasks 1-3
   shipped: TSV dict reader (3ac2e27), EDICT backend (358bd6a),
-  pluggable dispatch + counter in `:around` (8c9f35d). Task 4
-  in progress: IR hook stub — RED tests written
-  (`emacs-anki-ir-test-register-term-is-defined` +
-  `emacs-anki-ir-test-register-term-is-a-no-op`), verification
-  script `scripts/verify-lwt-task-4.sh` ready, awaiting user
-  verification before GREEN.
+  pluggable dispatch + counter in `:around` (8c9f35d), IR hook
+  stub `emacs-anki-ir-register-term` (ea93592). v1 now has the
+  round-trip seam: LWT can call `emacs-anki-ir-register-term`
+  today; the IR-side priority-queue insert is a follow-up
+  task. Verification scripts `scripts/verify-lwt-task-{1..4}.sh`
+  cover all shipped tasks.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
