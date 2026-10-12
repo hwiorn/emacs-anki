@@ -1810,7 +1810,19 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   under `scripts/` (consistent with the `anki-native` bridge) or a
   standalone binary the user installs, and whether the binding to
   Emacs is `make-process` + filter or a UNIX-domain socket, is the
-  design-phase question. Not started.
+  design-phase question. **Design + Allium shipped** in commit
+  `4eadfb1` (`docs/specs/2026-10-12-controller-integration-design.md`
+  + `docs/requirements/2026-10-12-controller-integration.allium`),
+  IPC chosen by user as **subprocess filter** (recorded
+  `decisions/emacs-anki-483b2109/...-8d2fecb9a68a20c0.org`),
+  reference Contanki captured to wiki
+  (`captures/urls/20261012T110849--contanki...org`),
+  helper platform = Linux only for v1, stdlib-only Python, AGPL-3.0.
+  **Plan shipped** at
+  `docs/plans/2026-10-12-controller-integration-plan.md`:
+  6 tasks (helper, parser, resolver, mode + filter, verify, README),
+  9 unit tests, 2-atomic-commit (feat + docs). Implementation
+  pending.
 - 🏗 **LEARN-TEXTS-1** The original mission's "Learn Texts with Anki"
   label and the addon URL `907186589` (Yomisama) **disagreed**, and
   the user clarified on 2026-10-11 that the **label is ground
