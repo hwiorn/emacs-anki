@@ -349,35 +349,22 @@ Priority is stored in Anki, not in org properties."
       (should (= (length filtered) 1))
       (should (equal (alist-get 'irType (car filtered)) "article")))))
 
-(ert-deftest emacs-anki-ir-test-register-term-is-defined ()
-  "`emacs-anki-ir-register-term' is bound and accepts a
-note-id argument without signaling `void-function'.
+(ert-deftest emacs-anki-ir-test-register-term-delegates ()
+  "`emacs-anki-ir-register-term' is the real implementation
+provided by `emacs-anki-ir-register.el', not the v1 stub.
 
-LWT can call this stub now without editing the signature later
-when the priority-queue insert is implemented."
-  (should (fboundp 'emacs-anki-ir-register-term))
-  (condition-case nil
-      (let ((result (emacs-anki-ir-register-term 99999)))
-        (should (null result)))
-    (void-function
-     (ert-fail "`emacs-anki-ir-register-term' is not defined"))))
-
-(ert-deftest emacs-anki-ir-test-register-term-is-a-no-op ()
-  "`emacs-anki-ir-register-term' returns nil and leaves no
-visible side effects.  In v1 the body is a no-op stub; later
-versions replace the body with a priority-queue insert
-without changing the signature.
-
-Verified by spying on `emacs-anki--rpc' — the only
-side-effecting function an LWT call could plausibly reach —
-and asserting it was not invoked."
-  (let ((rpc-called nil))
-    (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (&rest _)
-                 (setq rpc-called t)
-                 nil)))
-      (should (null (emacs-anki-ir-register-term 99999)))
-      (should (null rpc-called)))))
+The v1 stub returned nil and left no trace; the real impl
+returns the note-id and inserts it into the register queue.
+This test asserts both: the symbol is bound through the IR
+family require chain, and the body has the new behavior.
+Allium: register-term-success, register-term-newest-at-head."
+  (emacs-anki-ir-register--reset)
+  (unwind-protect
+      (progn
+        (should (fboundp 'emacs-anki-ir-register-term))
+        (should (eq 99999 (emacs-anki-ir-register-term 99999)))
+        (should (= 1 (emacs-anki-ir-register--length))))
+    (emacs-anki-ir-register--reset)))
 
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here
