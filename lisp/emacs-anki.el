@@ -9887,6 +9887,9 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-palace)
 (require 'emacs-anki-connect)
 
+;; Mindmap view (read-only Org-native outline over the collection)
+(require 'emacs-anki-mindmap)
+
 ;;;###autoload
 (defun emacs-anki-ir--fetch-due-cards ()
   "Fetch all due cards from the IR deck via bridge."
