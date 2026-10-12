@@ -1872,7 +1872,7 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   (`*LWT-Lookup*` mode + lookup-at-point, region priority,
   n/p/TAB navigation, inert push bindings for v1) (988eec0).
   Task 6 shipped: push to Anki via P and 1..5 keys
-  (<commit>) — the inert `ignore` bindings are replaced with
+  (`3046a8c`) — the inert `ignore` bindings are replaced with
   `emacs-anki-lwt-push-term` and `emacs-anki-lwt-mark-status-N`
   (N ∈ {1..5}); all six commands share
   `emacs-anki-lwt--do-push` which calls `note_type_ensure`
@@ -1884,7 +1884,7 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `card #N created` line in the lookup buffer and is inert in
   the `no entry for SURFACE' state.
   Task 7 shipped: status sync (field + tag in one call)
-  (<commit>) — the stub `emacs-anki-lwt-status-update` is
+  (`e0edeae`) — the stub `emacs-anki-lwt-status-update` is
   replaced with the real convergence impl. The new impl
   validates STATUS in 1..5 (the Allium `status-in-range`
   rule, `wrong-type-argument` signalled BEFORE any RPC),
@@ -1899,7 +1899,7 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   half-state is observable between the field write and
   the tag writes (the Allium `status-update` rule).
   Task 8 shipped: reader region and minibuffer entry
-  points (<commit>) — adds
+  points (`9a3f1a4`) — adds
   `emacs-anki-lwt-lookup-region' and
   `emacs-anki-lwt-lookup-minibuffer' as alternative
   entry points to `emacs-anki-lwt-lookup-at-point'.
@@ -1921,7 +1921,7 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `machine' and `Schadenfreude' so the new tests have
   surfaces (the installer REPLACES the hash, so one
   call carries every entry the suite needs).
-  Task 9 shipped: minor mode and session id (<commit>)
+  Task 9 shipped: minor mode and session id (`2798e26`)
   — adds `emacs-anki-lwt-mode', a per-buffer minor mode
   built with `define-minor-mode' (`:global nil' is the
   default, so the mode stays buffer-local — enabling it
@@ -1940,10 +1940,8 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   TIMESTAMP is `format-time-string "%Y%m%d%H%M%S"'
   (no sub-second field, so two calls in the same
   second return equal ids — a session is stable during
-  rapid lookups).  v1 does NOT yet wire the session
-  id into the push path: `emacs-anki-lwt--do-push'
-  still writes an empty `Session' field; the id is
-  plumbed end-to-end in a follow-up task.
+  rapid lookups).  Wiring the id into the push path
+  is recorded as follow-up (c) below.
   v1 has the round-trip seam: LWT can call
   `emacs-anki-ir-register-term` today; the IR-side
   priority-queue insert is a follow-up task. The underlying
@@ -1955,7 +1953,7 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `scripts/verify-lwt-task-9.sh` byte-compiles 6 files
   (warnings as errors) and runs 11 dict + 20 lwt = 31/31
   GREEN.
-  Task 10 shipped: docs + e2e smoke (<commit>) — the
+  Task 10 shipped: docs + e2e smoke (`5322a2d`) — the
   README "Learning with Texts (LWT)" section is in place
   under "Anki modes", this SPEC-TASKS entry is the close-out
   paragraph, and the new `test/emacs-anki-lwt-e2e-test.el`
@@ -1998,11 +1996,8 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `STATUS == '3'`, and `TAGS == ' LWT::status::3 '`.
   Deferred to follow-up tasks: richer card templates
   (audio, hint, context-aware cloze — the LWOT
-  reference has all of these, v1 keeps the four-card
-  template); session id plumbed end-to-end (the field
-  is empty today, follow-up wires
-  `emacs-anki-lwt-session-id` into
-  `emacs-anki-lwt--do-push`); the
+  reference has all of these, v1 keeps the two-card
+  Recognition + Recall template); the
   `docs/requirements/2026-10-11-lwt-learning-with-texts.allium`
   contract should mention the `LWT` deck default (the
   e2e exposed this as an implicit contract — the
@@ -2010,17 +2005,17 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   Allium file does not name the deck). **LEARN-TEXTS-1
   v1 closed: 2026-10-12.**
   Follow-up (a) shipped: `lwt-deck` contract rule
-  (`<commit>`) — the `LWT` deck default is now explicit
+  (`971b568`) — the `LWT` deck default is now explicit
   in the Allium file (`default lwt-deck`); the push
   path's `deck: "LWT"` is the contract, no longer an
   implicit e2e discovery.
   Follow-up (b) shipped: Recognition + Recall cards
-  (`<commit>`) — the LWT-Term note type now declares two
-  card templates: `Recognition` (qfmt `{{Word}}`, afmt
-  `{{Translation}}`) and `Recall` (qfmt `{{Translation}}`,
-  afmt `{{Word}}`). One note exercises both directions
-  of the term; the new unit test
-  `test-push-term-registers-notetype-with-two-cards`
+  (`4608f19` feat + `dc1623a` docs) — the LWT-Term
+  note type now declares two card templates:
+  `Recognition` (qfmt `{{Word}}`, afmt `{{Translation}}`)
+  and `Recall` (qfmt `{{Translation}}`, afmt `{{Word}}`).
+  One note exercises both directions of the term; the
+  new unit test `test-push-term-registers-notetype-with-two-cards`
   asserts the second template (afmt `{{Word}}`) is in
   the `note_type_ensure` spec, and the Allium file
   gains `default lwt-cards` naming the two cards. The
@@ -2032,6 +2027,21 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   fields, status, and tags); the unit test is the
   authoritative gate for the second card. Audio,
   hint, and context-aware cloze remain deferred.
+  Follow-up (c) shipped: session id plumbed end-to-end
+  (`333af3d`) — the deferred item from Task 9's
+  close-out. `emacs-anki-lwt--do-push` now reads a
+  buffer-local `emacs-anki-lwt-lookup--source-buffer`
+  (captured at lookup open time in
+  `emacs-anki-lwt--show-lookup`) and computes the
+  session id against that source context, with a
+  fallback to the lookup buffer's own context for the
+  edge case of a lookup opened with no current buffer.
+  The `Session` field of every pushed `LWT-Term` note
+  is now `<source-basename>@<YYYYMMDDHHMMSS>` (e.g.
+  `file.txt@20261012154500`); the e2e test's
+  read-back now asserts a non-empty `Session` value
+  and confirms the round-trip is real. **LEARN-TEXTS-1
+  follow-ups (a)(b)(c) closed: 2026-10-12.**
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
