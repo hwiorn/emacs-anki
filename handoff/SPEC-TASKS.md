@@ -1786,7 +1786,7 @@ this repository (confirmed by a full-repo audit: zero hits for
 and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
 `planning` before implementation; none has a design doc or a plan yet.
 
-- 🏗 **CONTROLLER-INTEGRATION-1** Let a game controller/gamepad drive
+- ✅ **CONTROLLER-INTEGRATION-1** Let a game controller/gamepad drive
   review actions (answer grades, show-answer, deck browser navigation)
   without keyboard or mouse. Reference addon identified and confirmed by
   fetching its AnkiWeb page: **Contanki — Controller Support for Anki**
@@ -1828,8 +1828,8 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   ERT GREEN (9 parser + 5 resolver + 6 mode), helper smoke OK
   (`STATUS unavailable` on this build host), gate script at
   `scripts/verify-controller-helper.sh`. CONTROLLER-INTEGRATION-1
-  closed.
-- 🏗 **LEARN-TEXTS-1** The original mission's "Learn Texts with Anki"
+  closed: 2026-10-12.
+- ✅ **LEARN-TEXTS-1** The original mission's "Learn Texts with Anki"
   label and the addon URL `907186589` (Yomisama) **disagreed**, and
   the user clarified on 2026-10-11 that the **label is ground
   truth**: LEARN-TEXTS-1 absorbs the **Learn-with-Texts (LWT)**
@@ -2147,26 +2147,3 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `docs/requirements/2026-10-12-mindmap-1.allium` · Plan:
   `docs/plans/2026-10-12-mindmap-1-plan.md`. MINDMAP-1
   closed: 2026-10-12.
-- 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
-  answering to "MindMap" with no single canonical one named in the
-  original request, so which one this repo should emulate is itself an
-  open decision, not a known fact:
-  - **Mindmap — Visual Learning & Card Linking**
-    (`https://ankiweb.net/shared/info/905917130`) -- a visual
-    mind-mapping interface inside Anki with bidirectional linking
-    between map nodes and flashcards.
-  - **Anki X Markdown X MindMap**
-    (`https://ankiweb.net/shared/info/728482867`,
-    `github.com/zjulyx/AnkiXMarkdownXMindMap`) -- write Markdown, preview
-    it as a mind map.
-  - **Anki-Freeplane Pro** (`https://ankiweb.net/shared/info/1554342344`)
-    -- syncs an external Freeplane mind map file to Anki cards.
-  - `github.com/RisingOrange/anki-mindmap` -- a fourth, separate
-    implementation.
-  None of these pages were fetched for full content (same AnkiWeb
-  client-rendering issue as `LEARN-TEXTS-1`); titles/descriptions above
-  are from search-result snippets only. First step: pick which of these
-  (or a synthesis) this repo targets, most likely during `brainstorming`
-  by asking the user which behavior they actually want (in-buffer Org
-  visual map vs. Markdown-authored map vs. external-tool sync). Not
-  started.
