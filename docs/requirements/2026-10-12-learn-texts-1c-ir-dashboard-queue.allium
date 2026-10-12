@@ -1,0 +1,12 @@
+# learn-texts-1c ir-dashboard-queue requirements
+
+default register-stats-line-emitted: emacs-anki-ir-dashboard--stats-string runs → a "Freshly registered: N  (latest: <title>)" line is included in the output, just above the existing "Due today" line
+default register-stats-line-unconditional: emacs-anki-ir-dashboard--stats-string runs AND emacs-anki-ir-register--queue is empty → the line is still emitted with N=0 and latest="—"
+default register-stats-headline-resolved: emacs-anki-ir-dashboard--stats-string runs AND emacs-anki-ir-register--queue is non-empty AND the most-recent noteId is in the cached cards → the latest title is the Title field of the card whose noteId matches
+default register-stats-headline-missing: emacs-anki-ir-dashboard--stats-string runs AND emacs-anki-ir-register--queue is non-empty AND the most-recent noteId is NOT in the cached cards → the latest title is "—"
+default register-stats-headline-truncation: emacs-anki-ir-dashboard--stats-string runs AND the resolved headline is longer than 40 chars → the headline is truncated to 40 chars + "…", matching the dashboard pretty-printer's line-1 width
+default register-stats-no-rpc: emacs-anki-ir-dashboard--stats-string runs → emacs-anki-ir--rpc is not called (the title lookup joins against the already-cached cards)
+default register-stats-no-new-custom: emacs-anki-ir-dashboard surfaces the register queue → no new defcustom is added to the dashboard or the register module
+default register-stats-no-new-keybinding: emacs-anki-ir-dashboard surfaces the register queue → no new keybinding is added to emacs-anki-ir-dashboard-mode-map
+default register-stats-no-new-file: emacs-anki-ir-dashboard surfaces the register queue → no new file is created in lisp/ or test/; the change is one new private function in lisp/emacs-anki-ir-dashboard.el plus one edit to emacs-anki-ir-dashboard--stats-string
+default register-stats-no-new-register-accessor: emacs-anki-ir-dashboard surfaces the register queue → the join point is the existing emacs-anki-ir-register--queue accessor from LEARN-TEXTS-1B; no new accessor is added to the register module

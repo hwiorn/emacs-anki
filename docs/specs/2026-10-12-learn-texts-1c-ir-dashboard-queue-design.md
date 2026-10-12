@@ -47,7 +47,7 @@ two.
 |---|--------------------------------|---------------------------------------------------------|-----------------|
 | 1 | Where to surface               | Stats panel of the IR dashboard                          | `emacs-anki-ir-dashboard--stats-string` already exists at line 369; this is the one-line extension that fits the existing pattern |
 | 2 | What to show                   | Count of registered note-ids + the title of the most recent | A bare count is invisible (the user can't act on a number); a headline title is a clickable pointer to the org source, which is what the dashboard already does (`emacs-anki-ir-dashboard--goto-org`) |
-| 3 | Title source                   | Look up the note's IRTitle field via the existing dashboard card fetch (not a new RPC) | The dashboard already calls `ir_all_cards`; a single extra filter + `alist-get 'fields` is one extra pass, not a new RPC |
+| 3 | Title source                   | Look up the note's `Title` field via the existing dashboard card fetch (not a new RPC) | The dashboard already calls `ir_all_cards`; a single extra filter + `alist-get 'fields` is one extra pass, not a new RPC. The IR cards use field name `Title` (per `lisp/emacs-anki-ir-dashboard.el:74` and `lisp/emacs-anki-ir.el:125`); not `IRTitle` |
 | 4 | Position in the stats panel     | New line, just above "Due today"                        | "Freshly registered" is a freshness signal; surfacing it next to the immediate-action "Due today" reinforces the read-this-first story |
 | 5 | When to show                   | Always, regardless of count                              | A line that says "Freshly registered: 0" is fine — it's stable, low-noise, and matches the other always-shown lines |
 | 6 | Headline title length          | Truncated at 40 chars, ellipsis, matching `--pp` line 1 | The dashboard pretty-printer already truncates titles at 40 chars (line 275); reusing that constant keeps the two surfaces in sync |
@@ -128,7 +128,7 @@ line is still emitted (the count is always shown)."
                                       (lambda (c) (= (alist-get 'noteId c) latest-id))
                                       cards))
                                (fields (and card (alist-get 'fields card))))
-                          (alist-get 'IRTitle fields)))
+                          (alist-get 'Title fields)))
                    "—"))
          (truncated (if (> (length title) 40)
                         (concat (substring title 0 40) "…")
@@ -186,7 +186,7 @@ IR dashboard refresh (NEW: stats line)
       -> NEW: --register-stats
          -> emacs-anki-ir-register--queue            (read-only)
          -> seq-find by noteId in cached cards       (no RPC)
-         -> alist-get 'IRTitle fields                (no RPC)
+         -> alist-get 'Title fields                  (no RPC)
          -> "│ Freshly registered: N  (latest: T) │\n"
 ```
 
@@ -206,7 +206,7 @@ already added in LEARN-TEXTS-1B for exactly this purpose.
   collection since LWT pushed it; the queue is in-memory and not
   pruned against the collection. This is documented and intentional:
   the register queue is a freshness signal, not the source of truth.
-- **Title field missing on the card:** `alist-get 'IRTitle` returns
+- **Title field missing on the card:** `alist-get 'Title` returns
   nil, title becomes "—". Same path as the "note deleted" case.
 - **Cap = 0:** the queue is always empty, the line shows count 0.
   Coherent with the cap-0 documented behavior in the v1 design
@@ -293,7 +293,7 @@ extended to also run the dashboard test file.
   explicitly in section 8.
 - **Ambiguity:** "most recent" is defined concretely as `car` of
   the register queue (newest-first by construction, per the v1
-  design). "Title" is defined as the `IRTitle` field of the card
+  design). "Title" is defined as the `Title` field of the card
   with matching `noteId`, or "—" if no match. The truncation rule
   reuses the dashboard's existing 40-char constant.
 - **Prior-art survey:** N/A. This is an internal data structure
