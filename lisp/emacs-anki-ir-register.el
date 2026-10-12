@@ -27,6 +27,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+
 (defgroup emacs-anki-ir-register nil
   "IR register queue (newest-first, FIFO cap)."
   :group 'emacs-anki-ir)
