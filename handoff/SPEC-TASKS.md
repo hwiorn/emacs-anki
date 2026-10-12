@@ -1937,6 +1937,60 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   `scripts/verify-lwt-task-9.sh` byte-compiles 6 files
   (warnings as errors) and runs 11 dict + 20 lwt = 31/31
   GREEN.
+  Task 10 shipped: docs + e2e smoke (<commit>) — the
+  README "Learning with Texts (LWT)" section is in place
+  under "Anki modes", this SPEC-TASKS entry is the close-out
+  paragraph, and the new `test/emacs-anki-lwt-e2e-test.el`
+  opens a real Anki collection via the pure-Elisp backend,
+  drives the LWT push + status-update path end-to-end, and
+  reads the result back through the bundled Anki Python
+  (`refs/anki-linux/python/bin/python3`). The e2e test is
+  skipped when the bundled Anki is not on disk (hermetic
+  mode) and runs live whenever `refs/anki-linux/` is
+  present (the current env has the bundle, so the regular
+  `bash scripts/verify-lwt-task-10.sh` run includes the
+  live e2e step — 11 dict + 20 lwt + 72 elisp + 1 e2e =
+  104/104 GREEN in `Ran 104 tests, 0 unexpected`). The
+  bundled Anki gate also accepts `EMACS_ANKI_REQUIRE_INTEROP=1`
+  as an explicit opt-in. The verification script now
+  byte-compiles 8 files (warnings as errors) and runs the
+  104-test suite. The e2e smoke caught three
+  contract bugs the unit tests did not surface: (a) the
+  push path's `note_type_ensure` spec was a plist with
+  `:name`/`:fields` keys, but the contract is an alist
+  with a `noteTypeSpec` key whose fields is a vector —
+  the LWT module now uses the contract shape; (b)
+  `note_create` refused to write without `deck` (the
+  elisp backend does not resolve a default deck), so
+  the push path now sends `deck: "LWT"` explicitly;
+  (c) the elisp backend had no `note_tags_add` /
+  `note_tags_remove` RPCs, so the status-update tag
+  write failed in the e2e — the new
+  `emacs-anki-elisp--note-tags-add` and
+  `emacs-anki-elisp--note-tags-remove` implement them
+  via read-modify-write over `emacs-anki-elisp-note-update`,
+  with a failing test first (`emacs-anki-elisp-test-note-tags-add-and-remove-roundtrip`,
+  72 in the elisp suite). The round-trip is now
+  demonstrable: TSV dict → LWT lookup → push
+  (note_type_ensure + note_create) → status-update
+  (note_update + note_tags_add) → on-disk read-back
+  via the bundled Anki Python, asserting
+  `FIELDS == ['Word', 'Reading', 'Translation',
+  'Context', 'Status', 'Session']`,
+  `STATUS == '3'`, and `TAGS == ' LWT::status::3 '`.
+  Deferred to follow-up tasks: richer card templates
+  (audio, hint, context-aware cloze — the LWOT
+  reference has all of these, v1 keeps the four-card
+  template); session id plumbed end-to-end (the field
+  is empty today, follow-up wires
+  `emacs-anki-lwt-session-id` into
+  `emacs-anki-lwt--do-push`); the
+  `docs/requirements/2026-10-11-lwt-learning-with-texts.allium`
+  contract should mention the `LWT` deck default (the
+  e2e exposed this as an implicit contract — the
+  LWT module writes a card to deck `LWT` but the
+  Allium file does not name the deck). **LEARN-TEXTS-1
+  v1 closed: 2026-10-12.**
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an

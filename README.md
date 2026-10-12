@@ -247,6 +247,100 @@ multiplier spans `emacs-anki-ir-a-factor-min` to `emacs-anki-ir-a-factor-max`
 (1.2 to 6.9 by default); that range is the empirical one mir.el and org-inc
 both arrived at, not a published SuperMemo formula.
 
+## Learning with Texts (LWT)
+
+Look up an unknown word while reading, mark a learning status (1 = learning ...
+5 = well-known), and push the term to the Anki collection as a `LWT-Term` note.
+Sister to the Incremental Reading family: IR **prioritizes** documents and LWT
+**processes** them — the two halves round-trip via
+`emacs-anki-ir-register-term`, which is a no-op stub in v1 (the IR-side
+priority-queue insert is a follow-up task; the signature is fixed here so LWT
+does not have to change when the IR side lands).
+
+- Enable the minor mode in any buffer: `M-x emacs-anki-lwt-mode` (buffer-local
+  by default; enabling it in one buffer does NOT enable it in another)
+- Look up the word at point: `C-c . l` (the only key the mode binds; region
+  and minibuffer entry points are reached via `M-x`)
+- Look up the active region: `M-x emacs-anki-lwt-lookup-region` (signals
+  `user-error` when there is no region, or when the region is empty /
+  whitespace-only)
+- Look up a surface from the minibuffer: `M-x emacs-anki-lwt-lookup-minibuffer`
+- The `*LWT-Lookup*` buffer is read-only: `n` / `p` (or `TAB` / `S-TAB`) move
+  between entries, `l` returns to the source buffer, `q` quits
+- Push the entry under point as a `LWT-Term` note: `p` (no status yet) or
+  `1` ... `5` (mark the status AND push in one keypress; the field + tag
+  converge in a single call to `emacs-anki-lwt-status-update`)
+
+The push path uses the existing `emacs-anki-note-create` (no new RPC, no
+separate code path) and registers the `LWT-Term` note type on first use via
+the existing `emacs-anki-elisp-notetype-ensure`. Every `LWT-Term` note
+syncs to AnkiWeb exactly like every other Anki card; there is no sidecar
+SQLite, no sidecar session file, no extra `defcustom` blob.
+
+**Note type** (`LWT-Term`, fields all overridable via the
+`emacs-anki-lwt-notetype-fields` defcustom):
+
+| Field | Source |
+|---|---|
+| `Word` | the looked-up surface |
+| `Reading` | the entry's reading (EDICT / TSV `reading` column; blank when the backend does not supply one) |
+| `Translation` | the entry's translation (the first gloss for EDICT; the `translation` column for TSV) |
+| `Context` | the optional `Context hint: REGION` line shown in `*LWT-Lookup*` when the lookup came from a region (preserved when a follow-up `p` creates the card) |
+| `Status` | `1` ... `5` when the push used a status key, empty when it used `p` (the field is the source of truth; the `LWT::status::N` tag is auto-derived) |
+| `Session` | the buffer's `*LWT-Lookup*` session id (`<source>@<timestamp>`, computed from the source buffer's `buffer-file-name` basename or `buffer-name` as a fallback) — **plumbed but not yet written in v1**: a follow-up task wires the value into the push path; today the field is empty |
+
+**Dictionary backends** are pluggable: v1 ships `edict` (JMDict line format)
+and `tsv` (`word<TAB>reading<TAB>translation<TAB>context`); a user with a
+different format adds a `cl-defmethod` for
+`emacs-anki-lwt-dict-{load,lookup}` and selects their backend via
+`emacs-anki-lwt-dict-backend`.
+
+| Defcustom | Default | Purpose |
+|---|---|---|
+| `emacs-anki-lwt-dict-source` | `nil` | path to the user-supplied dictionary file (no dict is bundled; set this to your own EDICT or TSV file) |
+| `emacs-anki-lwt-dict-backend` | `'edict` | selects the parser (`edict` or `tsv`, plus any `cl-defmethod` the user adds) |
+| `emacs-anki-lwt-lookup-buffer-name` | `"*LWT-Lookup*"` | name of the lookup buffer |
+| `emacs-anki-lwt-notetype` | `"LWT-Term"` | name of the note type the push path ensures and uses |
+| `emacs-anki-lwt-notetype-fields` | `["Word" "Reading" "Translation" "Context" "Status" "Session"]` | field set in note-type registration order |
+
+**No network calls** in v1 — audio, online definitions, and "fetch a word we
+did not find" are deliberately out of scope until an explicit opt-in path is
+added. A surface not in the dictionary shows "no entry for X" and the push
+keypresses are inert (no note created, no error). A missing or invalid
+`emacs-anki-lwt-dict-source` signals `emacs-anki-unsupported` naming the
+variable to set, never a silent empty lookup.
+
+**Reference implementation.** `refs/emacs-lwot/` is the same author's complete
+LWT (32 modules, 38 ERT tests, all phases verified in Doom Emacs) with a
+different storage architecture (org-mode SoT + SQLite cache + Anki push). It
+is a **study target** for v1, not a competing implementation. v1 deliberately
+defers the features that depend on the LWOT architecture:
+
+- multi-word terms (2-9 tokens), parent / child term relationships, term tags
+- per-language dict / note-type / deck config (v1 has a single backend symbol;
+  the same shape is reachable today via `emacs-anki-lwt-dict-source` overrides)
+- book tracking with reading position (`lwot-book.el` /
+  `lwot-connection.el` for non-LWT-mode buffers)
+- more dict backends (ecdict, goldendict, sdcv, web, + user `cl-defmethod`) —
+  v1 ships `edict` + `tsv`
+- TTS and translation backends — v1 stays offline
+- vtable dashboard, transient menus, posframe popups, LUTE color palette
+  (`lwot-faces.el`) — v1 has the `*LWT-Lookup*` buffer only
+- the 30+ reading-mode keybindings LWOT ships (h/l word navigation, {/}
+  sentence navigation, m multi-word, P parent, . transient, mouse-1/3,
+  RET edit, a push, d dict, t TTS, T translate, M mark rest well-known) —
+  v1 ships `C-c . l` in source buffers and `p` / `1`-`5` / `n` / `TAB` /
+  `l` in `*LWT-Lookup*`
+
+**Verification.** `scripts/verify-lwt-task-{1..9}.sh` covers the shipped
+tasks; the latest `scripts/verify-lwt-task-9.sh` byte-compiles 6 files
+(warnings as errors) and runs 11 dict + 20 lwt = 31/31 GREEN. A separate
+end-to-end smoke test (`test/emacs-anki-lwt-e2e-test.el`, opt-in via
+`EMACS_ANKI_REQUIRE_INTEROP=1`) is skipped by default so the regular
+`emacs -batch` run stays fast and hermetic — it runs the full lookup →
+push → status-update flow against a real Anki collection when the env var
+is set.
+
 ## Memory Palace
 
 `M-x emacs-anki-palace-open` walks a palace's loci in their defined order, and

@@ -770,6 +770,98 @@ closes the buffer, and the text is gone."
             (when (assq 'tags args) (list :tags (alist-get 'tags args)))))
     t))
 
+(defun emacs-anki-elisp--tags-from-args (args key)
+  "Return the list of tag strings ARGS carries under KEY.
+Empty or absent is refused: a tag RPC with no tags to add or remove
+is a programming error on the caller's side, and silently answering
+it would leave the caller thinking the operation was a no-op when
+it was actually a missed call."
+  (let ((raw (alist-get key args)))
+    (cond
+     ((null raw)
+      (user-error "%s must be a non-empty list" key))
+     ((and (consp raw) (cl-every #'stringp raw))
+      (let ((cleaned (delete "" (mapcar (lambda (s) (or (and (stringp s) s) "")) raw))))
+        (unless cleaned
+          (user-error "%s must be a non-empty list" key))
+        cleaned))
+     (t
+      (user-error "%s must be a list of strings" key)))))
+
+(defun emacs-anki-elisp--note-tags-add (args)
+  "Answer `note_tags_add' for ARGS.
+ARGS carries `noteIds' -- a list of note ids -- and `tags', the
+list of tag names to add to each.  Each note is read, the new
+tags are merged with the existing list (no duplicates), and the
+result is written back through `emacs-anki-elisp-note-update' so
+the note's `csum' and `mod' fields stay in lockstep with the
+tag list, the way `note_update' itself keeps them.
+
+The bridge writes only the asked-for names and answers the
+{count, noteIds, tags} it actually wrote.  Anki records the
+canonical spelling on the upload register; this backend goes
+through `emacs-anki-elisp-note-update' which already registers
+every tag it writes, so the canonical register sees them."
+  (let* ((db (emacs-anki-elisp--db))
+         (note-ids (alist-get 'noteIds args))
+         (tags (emacs-anki-elisp--tags-from-args args 'tags))
+         (changed 0))
+    (unless (and (consp note-ids) (cl-every #'integerp note-ids))
+      (user-error "noteIds must be a non-empty list of note ids"))
+    (dolist (note-id note-ids)
+      (let* ((row (car (sqlite-select
+                        (emacs-anki-elisp-db-handle db)
+                        "select cast(tags as blob) from notes where id = ?"
+                        (list note-id))))
+             (current (and row
+                           (split-string (or (car row) "") " " t))))
+        (unless row
+          (user-error "No note %s in this collection" note-id))
+        (let* ((merged current)
+               (changed-here nil))
+          (dolist (tag tags)
+            (unless (member tag merged)
+              (push tag merged)
+              (setq changed-here t)))
+          (when changed-here
+            (emacs-anki-elisp-note-update db note-id :tags merged)
+            (setq changed (1+ changed))))))
+    t))
+
+(defun emacs-anki-elisp--note-tags-remove (args)
+  "Answer `note_tags_remove' for ARGS.
+ARGS carries `noteIds' -- a list of note ids -- and `tags', the
+list of tag names to remove from each.  Each note is read, the
+named tags are filtered out of the existing list, and the result
+is written back through `emacs-anki-elisp-note-update' so the
+note's `csum' and `mod' stay in lockstep with the tag list.
+
+Removing a tag the note does not carry is a no-op: no RPC fires
+for that name, and the note's `mod' is left alone.  Anki's
+`col.tags.bulk_remove' agrees -- a non-existent tag is not an
+error, the way adding one would be."
+  (let* ((db (emacs-anki-elisp--db))
+         (note-ids (alist-get 'noteIds args))
+         (tags (emacs-anki-elisp--tags-from-args args 'tags))
+         (changed 0))
+    (unless (and (consp note-ids) (cl-every #'integerp note-ids))
+      (user-error "noteIds must be a non-empty list of note ids"))
+    (dolist (note-id note-ids)
+      (let* ((row (car (sqlite-select
+                        (emacs-anki-elisp-db-handle db)
+                        "select cast(tags as blob) from notes where id = ?"
+                        (list note-id))))
+             (current (and row
+                           (split-string (or (car row) "") " " t))))
+        (unless row
+          (user-error "No note %s in this collection" note-id))
+        (let* ((kept (cl-remove-if (lambda (tag) (member tag tags)) current))
+               (changed-here (not (equal kept current))))
+          (when changed-here
+            (emacs-anki-elisp-note-update db note-id :tags kept)
+            (setq changed (1+ changed))))))
+    t))
+
 ;;; Making and removing notes
 
 (defun emacs-anki-elisp--note-type-spec-from-args (args)
@@ -929,6 +1021,8 @@ transaction, as each is its own call in the bridge."
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("note_create" . emacs-anki-elisp--note-create)
+    ("note_tags_add" . emacs-anki-elisp--note-tags-add)
+    ("note_tags_remove" . emacs-anki-elisp--note-tags-remove)
     ("note_type_ensure" . emacs-anki-elisp--note-type-ensure)
     ("note_update" . emacs-anki-elisp--note-update)
     ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)

@@ -327,6 +327,61 @@ reps,lapses,left,odue,odid,flags,data) values (?,?,?,0,0,-1,0,?,0,0,2500,0,0,0,0
      (unwind-protect (progn ,@body)
        (emacs-anki-elisp-close))))
 
+(ert-deftest emacs-anki-elisp-test-note-tags-add-and-remove-roundtrip ()
+  "`note_tags_add' and `note_tags_remove' mutate a note's tag list in
+place, leaving every other tag alone.  Adding a tag the note already
+carries is a no-op (no duplicate); removing a tag the note does not
+have is a no-op (idempotent).
+
+The contract is what `emacs-anki-lwt-status-update' depends on: the
+LWT reader converges the `Status' field and the `LWT::status::N'
+tag by adding the new tag and removing every other `LWT::status::*'
+tag, one call at a time, against an existing note."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes
+           path 2 '(("seed" ("seed-tag") 0)))
+          (emacs-anki-elisp-test--searching path
+            ;; Add a tag the note does not yet carry.
+            (should (eq (emacs-anki-elisp-dispatch
+                         "note_tags_add"
+                         '((noteIds . (9001)) (tags . ("fresh-tag"))))
+                        t))
+            (let* ((after-add (emacs-anki-elisp-dispatch
+                               "notes_info" '((notes . (9001)))))
+                   (tags-after-add (alist-get 'tags (car after-add))))
+              (should (member "seed-tag" tags-after-add))
+              (should (member "fresh-tag" tags-after-add)))
+            ;; Adding a tag it already has is a no-op (no duplicate).
+            (should (eq (emacs-anki-elisp-dispatch
+                         "note_tags_add"
+                         '((noteIds . (9001)) (tags . ("seed-tag"))))
+                        t))
+            (let* ((after-dup (emacs-anki-elisp-dispatch
+                               "notes_info" '((notes . (9001)))))
+                   (tags-after-dup (alist-get 'tags (car after-dup))))
+              (should (= (length tags-after-dup) 2)))
+            ;; Remove one tag, keep the other.
+            (should (eq (emacs-anki-elisp-dispatch
+                         "note_tags_remove"
+                         '((noteIds . (9001)) (tags . ("fresh-tag"))))
+                        t))
+            (let* ((after-remove (emacs-anki-elisp-dispatch
+                                  "notes_info" '((notes . (9001)))))
+                   (tags-after-remove (alist-get 'tags (car after-remove))))
+              (should (equal tags-after-remove '("seed-tag"))))
+            ;; Removing a tag the note never had is a no-op (idempotent).
+            (should (eq (emacs-anki-elisp-dispatch
+                         "note_tags_remove"
+                         '((noteIds . (9001)) (tags . ("never-set"))))
+                        t))
+            (let* ((after-idemp (emacs-anki-elisp-dispatch
+                                 "notes_info" '((notes . (9001)))))
+                   (tags-after-idemp (alist-get 'tags (car after-idemp))))
+              (should (equal tags-after-idemp '("seed-tag"))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
   (let ((path (emacs-anki-elisp-fixture-make 11)))

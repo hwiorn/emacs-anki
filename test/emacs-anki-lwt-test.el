@@ -408,8 +408,10 @@ the create call, not the default of 1."
 module's first-use flag is nil), the first push issues a
 `note_type_ensure' RPC BEFORE the `note_create' RPC, in a
 single user-visible action (one P press).  The spec argument
-is a plist with `:name \"LWT-Term\"' and a `:fields' list
-of the six documented field names."
+is an alist with `noteTypeSpec' (the key the pure-Elisp backend
+`emacs-anki-elisp--note-type-spec-from-args' reads first); the
+spec itself is an alist with `name \"LWT-Term\"' and a `fields'
+vector of the six documented field names."
   (emacs-anki-lwt-test--with-clean-lookup
    (emacs-anki-lwt-test--install-cat-fixture)
    (emacs-anki-lwt-test--with-push-capture
@@ -437,14 +439,16 @@ of the six documented field names."
           (second-api (car (nth 1 ordered)))
           (ensure-entry (assoc "note_type_ensure" ordered))
           (ensure-args (cadr ensure-entry))
-          (fields (and (consp ensure-args) (eq :name (car ensure-args))
-                       (plist-get ensure-args :fields))))
+          (spec (and ensure-args (alist-get 'noteTypeSpec ensure-args)))
+          (name (and spec (alist-get 'name spec)))
+          (fields (and spec (alist-get 'fields spec))))
      (should (string= "note_type_ensure" first-api))
      (should (string= "note_create" second-api))
-     (should (equal (plist-get ensure-args :name) "LWT-Term"))
+     (should (equal name "LWT-Term"))
+     (should (vectorp fields))
      (should (equal (sort (copy-sequence fields) #'string<)
-                    (sort (list "Context" "Reading" "Status"
-                                "Translation" "Word" "Session")
+                    (sort ["Context" "Reading" "Session" "Status"
+                           "Translation" "Word"]
                           #'string<))))))
 
 (ert-deftest test-push-term-calls-ir-hook ()
