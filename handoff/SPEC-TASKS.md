@@ -2042,6 +2042,65 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   read-back now asserts a non-empty `Session` value
   and confirms the round-trip is real. **LEARN-TEXTS-1
   follow-ups (a)(b)(c) closed: 2026-10-12.**
+- ✅ **LEARN-TEXTS-1B** IR priority-queue insert: the v1 stub
+  `emacs-anki-ir-register-term` (returned nil, left no
+  trace) is replaced with a real in-memory FIFO priority
+  queue. Sister to LEARN-TEXTS-1 — the LWT push path now
+  lands on a real queue on the IR side, closing the
+  round-trip seam recorded in Task 10's close-out
+  paragraph. Design:
+  `docs/specs/2026-10-12-learn-texts-1b-ir-priority-queue-design.md`
+  · Allium:
+  `docs/requirements/2026-10-12-learn-texts-1b-ir-priority-queue.allium`
+  · Plan:
+  `docs/plans/2026-10-12-learn-texts-1b-ir-priority-queue-plan.md`.
+  Four atomic tasks: Task 1 `d4784b2` feat(ir) real
+  priority-queue insert for `emacs-anki-ir-register-term`
+  (new file `lisp/emacs-anki-ir-register.el` + new test
+  file `test/emacs-anki-ir-register-test.el` with 8
+  RED-first tests covering the Allium rules: success,
+  newest-at-head, idempotent, evicts-oldest,
+  rejects-non-positive, no-rpc, queue-readonly-copy,
+  reset-clears; `emacs-anki-ir.el` keeps its pre-existing
+  byte-compile warnings untouched — out of scope, the
+  gate lives in the test suite); Task 2 `c323974`
+  refactor(ir) wire the new module into the IR family
+  (`(require 'emacs-anki-ir-register)` after the existing
+  IR family requires in `lisp/emacs-anki-ir.el`, the
+  5-line stub at the old line 1728-1733 deleted; the
+  `(require 'cl-lib)` added inside the new module for
+  the clean `cl-subseq` call at byte-compile time); Task
+  3 `ec5544f` test(ir) replace the two stub-asserting
+  tests (`emacs-anki-ir-test-register-term-is-defined`,
+  `-is-a-no-op`) with one delegation test
+  (`emacs-anki-ir-test-register-term-delegates`) that
+  asserts the symbol is bound through the IR family
+  require chain and the body has the new behavior
+  (returns note-id, queue length is 1); Task 4 (this
+  commit) verify script + SPEC-TASKS close-out. The
+  verify script `scripts/verify-ir-register.sh` is
+  modeled on `scripts/verify-controller-helper.sh` and
+  is the single command that gates LEARN-TEXTS-1B
+  end-to-end: byte-compile clean (warnings as errors)
+  on the new module + its test file, plus five ERT
+  suites run in batch. The full gate result is `60/60`
+  (8 register + 18 IR regression + 22 LWT regression
+  + 11 LWT dict regression + 1 LWT e2e regression),
+  exit 0; the IR and LWT regressions are the
+  load-bearing evidence that the wire-up did not break
+  the IR family (the LWT side still resolves
+  `emacs-anki-ir-register-term` from its call site at
+  `lisp/emacs-anki-lwt.el:477` after the stub was
+  deleted). The Allium file's rules all pass:
+  register-term-success, register-term-newest-at-head,
+  register-term-idempotent, register-term-evicts-oldest,
+  register-term-rejects-non-positive, register-term-no-rpc,
+  register-queue-readonly, register-queue-reset. Pure
+  Emacs Lisp — no Python dependency, no bridge call, no
+  Anki RPC; the queue is a `defvar` holding a list, head
+  is the most-recent insert, FIFO-evicted at
+  `emacs-anki-ir-register-max-queue` (default 100).
+  LEARN-TEXTS-1B closed: 2026-10-12.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
