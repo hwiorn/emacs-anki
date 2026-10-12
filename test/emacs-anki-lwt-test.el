@@ -451,6 +451,47 @@ vector of the six documented field names."
                            "Translation" "Word"]
                           #'string<))))))
 
+(ert-deftest test-push-term-registers-notetype-with-two-cards ()
+  "On first use, the LWT-Term note type is registered with TWO
+card templates: `Recognition' (front = Word, back = Translation)
+and `Recall' (front = Translation, back = Word).  The Recall
+template is the production-side counterpart: the user sees the
+Translation and must produce the Word, so a single LWT-Term note
+exercises both directions without a separate Cloze variant."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (emacs-anki-lwt-test--with-push-capture
+    (with-temp-buffer
+      (insert "the cat sat")
+      (goto-char 5)
+      (let ((transient-mark-mode nil))
+        (emacs-anki-lwt-lookup-at-point))
+      (let ((lookup (get-buffer emacs-anki-lwt-lookup-buffer-name)))
+        (with-current-buffer lookup
+          (emacs-anki-lwt-push-term)))))
+   (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
+          (ensure-entry (assoc "note_type_ensure" ordered))
+          (ensure-args (cadr ensure-entry))
+          (spec (and ensure-args (alist-get 'noteTypeSpec ensure-args)))
+          (templates (and spec (alist-get 'templates spec))))
+     ;; Two templates, in declared order: Recognition then Recall.
+     (should (vectorp templates))
+     (should (= 2 (length templates)))
+     (let* ((rec (aref templates 0))
+            (recall (aref templates 1))
+            (rec-name (alist-get 'name rec))
+            (rec-qfmt (alist-get 'qfmt rec))
+            (rec-afmt (alist-get 'afmt rec))
+            (recall-name (alist-get 'name recall))
+            (recall-qfmt (alist-get 'qfmt recall))
+            (recall-afmt (alist-get 'afmt recall)))
+       (should (equal rec-name "Recognition"))
+       (should (equal rec-qfmt "{{Word}}"))
+       (should (equal rec-afmt "{{Translation}}"))
+       (should (equal recall-name "Recall"))
+       (should (equal recall-qfmt "{{Translation}}"))
+       (should (equal recall-afmt "{{Word}}"))))))
+
 (ert-deftest test-push-term-calls-ir-hook ()
   "After a successful `note_create', the push path calls
 `emacs-anki-ir-register-term' with the new note id (the

@@ -421,10 +421,11 @@ at point cannot be located."
         ;; `emacs-anki-elisp--note-type-spec-from-args' / `parse-spec'
         ;; contract (alist, name + fields + templates).  The default
         ;; `Card 1' template references `{{Front}}', which is not a
-        ;; LWT-Term field, so we provide a minimal recognition
-        ;; template: see the Word, recall the Translation.  v1 ships
-        ;; one card; richer templates (audio, hint, context-aware
-        ;; cloze) are deferred to a follow-up spec.
+        ;; LWT-Term field, so we provide two complementary templates:
+        ;; `Recognition' (front = Word, back = Translation) and
+        ;; `Recall' (front = Translation, back = Word).  One note
+        ;; exercises both directions; audio, hint, context-aware
+        ;; cloze are deferred to a follow-up spec.
         (emacs-anki--rpc
          "note_type_ensure"
          (list (cons 'noteTypeSpec
@@ -435,7 +436,10 @@ at point cannot be located."
                            (cons 'templates
                                  [((name . "Recognition")
                                    (qfmt . "{{Word}}")
-                                   (afmt . "{{Translation}}"))]))))))
+                                   (afmt . "{{Translation}}"))
+                                  ((name . "Recall")
+                                   (qfmt . "{{Translation}}")
+                                   (afmt . "{{Word}}"))]))))))
       (let* ((fields
               (list (cons 'Word        (or (alist-get :word entry) ""))
                     (cons 'Reading     (or (alist-get :reading entry) ""))

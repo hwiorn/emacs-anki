@@ -21,7 +21,11 @@
 #       emacs-anki-elisp-interop-test)
 #   9. ERT test suite:
 #      - dict: 11 tests
-#      - lwt:  20 tests
+#      - lwt:  21 tests (the previous v1 close-out shipped 20;
+#             the LWT-Term Recognition + Recall follow-up
+#             added `test-push-term-registers-notetype-with-two-cards'
+#             to assert both card templates are declared in
+#             `note_type_ensure')
 #      - e2e:  1 test (the e2e test auto-runs whenever the
 #             bundled Anki is on disk; in the current env the
 #             bundled Anki is present at refs/anki-linux/ so
@@ -32,9 +36,9 @@
 #             part of the LWT contract; the new round-trip
 #             test sits alongside the existing 71)
 #
-# Expected result: 11/11 dict + 20/20 lwt + 72/72 elisp = 103
+# Expected result: 11/11 dict + 21/21 lwt + 72/72 elisp = 104
 # pass, plus 1 e2e test (passes when refs/anki-linux/ is
-# present, otherwise skipped). EMACS_ANKI_REQUIRE_INTEROP=1
+# present, otherwise skipped) = 105 results. EMACS_ANKI_REQUIRE_INTEROP=1
 # forces the interop branch and turns a missing-bundle skip
 # into a hard failure.
 #
