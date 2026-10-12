@@ -1,0 +1,139 @@
+# Controller integration (gamepad → emacs-anki actions) requirements
+
+Pairs with `docs/specs/2026-10-12-controller-integration-design.md`.
+
+default helper-spawn-on-mode: the user enables
+  `emacs-anki-controller-mode` and
+  `emacs-anki-controller-helper-program` is set →
+  `emacs-anki-controller.el` calls `make-process` once
+  with `:program` = the configured path, attaches a
+  process filter that parses one event per line, and
+  the helper's stdout is the only source of gamepad
+  events; no in-process Python, no SDL, no `inputs`
+  library, no third-party Python dependency on the
+  helper side
+
+default helper-not-configured: the user enables
+  `emacs-anki-controller-mode` and
+  `emacs-anki-controller-helper-program` is nil
+  → the mode signals `user-error` naming the
+  defcustom to set, does not spawn a process, and the
+  mode is not turned on (lighter does not appear)
+
+default wire-format: the helper writes a
+  line-delimited event stream to stdout, one event per
+  line, no leading whitespace, LF-terminated, with the
+  three token kinds `BUTTON_DOWN <name>` /
+  `BUTTON_UP <name>` / `AXIS <name> <value>` where
+  `<name>` is an Xbox-controller token (A, B, X, Y,
+  LB, RB, LT, RT, SELECT, START, L3, R3, UP, DOWN,
+  LEFT, RIGHT, LX, LY, RX, RY) and `<value>` is a
+  signed decimal in `[-1.0, 1.0]`; the Elisp parser
+  does not require JSON, does not require a length
+  prefix, and rejects a malformed line as `:error`
+  without crashing the process filter
+
+default binding-resolve: a gamepad event arrives
+  while `emacs-anki-controller-mode` is on →
+  the adapter looks the event up first in the
+  per-context binding table for the current
+  emacs-anki context (reviewer / deck-browser), then
+  in the global binding table, then drops the event
+  silently if neither has an entry; the dispatch is
+  the symbol's `funcall` with no arguments, and
+  Contanki's "global settings used if a control isn't
+  assigned to a particular context" rule is the
+  reference
+
+default binding-references-fboundp: a binding alist
+  references a symbol that is not `fboundp` at the
+  moment `emacs-anki-controller-mode` is enabled
+  → the mode signals `user-error` naming the missing
+  symbol, does not spawn a process, and the mode is
+  not turned on; this is a load-time guard, not a
+  runtime crash on the first event
+
+default helper-missing-device: the helper is spawned
+  on Linux but no `/dev/input/js*` is readable
+  → the helper emits `STATUS unavailable\n` on
+  stdout, then exits 0; the Elisp side shows
+  `(message "emacs-anki-controller: no gamepad detected")`
+  once, sets the process filter to a no-op for the
+  rest of the session (no retry storm), and the mode
+  remains on so a later device hotplug is not
+  required for the lighter to indicate the user
+  intent
+
+default helper-unsupported-platform: the helper is
+  spawned on a non-Linux platform (e.g. macOS,
+  Windows) → the helper emits
+  `STATUS unsupported\n` on stdout, then exits 0;
+  the Elisp side shows the same one-shot
+  `no gamepad detected` message; the user sees the
+  same inert surface as a missing device, not a
+  crash
+
+default helper-clean-exit: the helper exits with
+  status 0 (after a `STATUS unavailable` /
+  `STATUS unsupported`, or after SIGTERM from the
+  Emacs shutdown handler) → the adapter's process
+  sentinel shows
+  `(message "emacs-anki-controller: helper exited")`
+  and removes the process object; the mode stays on
+  so the user can `M-x emacs-anki-controller-mode`
+  again to retry
+
+default helper-crash: the helper exits with non-zero
+  status → the adapter's process sentinel shows
+  `(message "emacs-anki-controller: helper failed: %s" exit-info)`,
+  the mode is auto-disabled, and the lighter
+  disappears; the user sees the error once, not in a
+  loop; a subsequent `M-x emacs-anki-controller-mode`
+  re-enables the mode and re-spawns the helper
+
+default kill-emacs-cleanup: the user runs
+  `kill-emacs` (or Emacs exits for any reason) while
+  the helper is running → `kill-emacs-hook` sends
+  `SIGTERM` to the helper, waits up to 1 s, and
+  escalates to `SIGKILL` if the helper has not
+  exited; the helper installs a `SIGTERM` handler
+  that flushes stdout and exits 0 so the cleanup is
+  graceful; the post-condition is that no
+  `emacs-anki-controller-helper.py` process is left
+  running after Emacs exits
+
+default axis-deadzone: the helper applies a
+  dead-zone of `emacs-anki-controller-axis-deadzone`
+  (default 0.15) before emitting `AXIS` events
+  → the event stream does not flood at idle when
+  the stick is at rest; an axis only emits when its
+  value crosses the dead-zone threshold away from 0;
+  `BUTTON_DOWN` / `BUTTON_UP` always emit on a real
+  transition regardless of dead-zone
+
+default no-haptic: the helper never opens the
+  joystick device for write, never sends force-
+  feedback effects, never invokes the Linux
+  `FF_*` ioctls → there is no path by which a
+  user-space gamepad event from emacs-anki can
+  produce device-side rumble; this is a v1
+  non-goal, called out so a future change does not
+  silently add it
+
+entity EmacsAnkiController unsupported-event: the
+  helper emits a line the Elisp parser cannot parse
+  (e.g. `garbage\n` or `AXIS LX notanumber\n`)
+  → the parser returns `:error` for that line, no
+  symbol is dispatched, no error is propagated to
+  the user, the process filter keeps reading; the
+  next valid event dispatches normally
+
+entity EmacsAnkiController unbound-event: the
+  adapter resolves an event to no symbol (no
+  per-context entry, no global entry) → the event
+  is dropped silently, no `message`, no error; the
+  next bound event dispatches normally
+
+rule in-deadzone: |value| < deadzone
+rule emits-axis: |value| >= deadzone AND value changed
+rule linux-only-v1: sys.platform == "linux"
