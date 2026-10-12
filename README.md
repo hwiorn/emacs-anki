@@ -341,6 +341,55 @@ end-to-end smoke test (`test/emacs-anki-lwt-e2e-test.el`, opt-in via
 push → status-update flow against a real Anki collection when the env var
 is set.
 
+## Gamepad input (Linux)
+
+A wired Xbox / general gamepad can drive the same Anki review actions
+keyboard does — grade again / hard / good / easy, show answer, undo,
+deck browser up / down / select. The adapter lives in
+`lisp/emacs-anki-controller.el` and reads events from a small stdlib
+Python helper (`scripts/emacs-anki-controller-helper.py`) that opens
+`/dev/input/js0..jsN` directly. No `pip install` is required and no
+third-party Python dependency ships. The architecture and the
+behavioral contract are documented in
+[`docs/specs/2026-10-12-controller-integration-design.md`](docs/specs/2026-10-12-controller-integration-design.md)
+and
+[`docs/requirements/2026-10-12-controller-integration.allium`](docs/requirements/2026-10-12-controller-integration.allium);
+the reference is the [Contanki](https://ankiweb.net/shared/info/1898790263)
+addon (AGPL-3.0).
+
+Enable with:
+
+```elisp
+(require 'emacs-anki-controller)
+(setq emacs-anki-controller-helper-program
+      (expand-file-name "scripts/emacs-anki-controller-helper.py"
+                        (file-name-directory
+                         (locate-library "emacs-anki-controller"))))
+M-x emacs-anki-controller-mode
+```
+
+The default binding table routes A / B / X / Y / LB / UP in the
+reviewer to the existing `emacs-anki-review-*` actions, A / UP / DOWN
+in the deck browser to the existing `emacs-anki-browser-*` actions,
+and START / SELECT to mode-toggle / bindings-help globally. Override
+the table by setting `emacs-anki-controller-bindings` from your init
+file — it is a defcustom alist of `(CONTEXT . ((EVENT . SYMBOL) ...))`
+with per-context lookup and global fallback.
+
+macOS / Windows are out of scope for v1: the helper emits
+`STATUS unsupported` and the adapter shows a one-shot "controller not
+supported on this platform" message. The mode stays on so a future
+port can replace the helper without touching the Elisp side.
+
+Verify locally with:
+
+```sh
+bash scripts/verify-controller-helper.sh
+```
+
+20 ERT tests + helper smoke (the smoke runs the helper for 1 s and
+expects `STATUS unavailable` on a host without a gamepad).
+
 ## Memory Palace
 
 `M-x emacs-anki-palace-open` walks a palace's loci in their defined order, and

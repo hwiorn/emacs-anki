@@ -1821,8 +1821,14 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   **Plan shipped** at
   `docs/plans/2026-10-12-controller-integration-plan.md`:
   6 tasks (helper, parser, resolver, mode + filter, verify, README),
-  9 unit tests, 2-atomic-commit (feat + docs). Implementation
-  pending.
+  9 unit tests, 2-atomic-commit (feat + docs). **Implementation
+  shipped in commit `61731da` (helper) + `f96461c` (adapter + 20
+  ERT tests) + this commit (verify + README gamepad section + SPEC-
+  TASKS close-out)**: byte-compile clean (warnings-as-errors), 20/20
+  ERT GREEN (9 parser + 5 resolver + 6 mode), helper smoke OK
+  (`STATUS unavailable` on this build host), gate script at
+  `scripts/verify-controller-helper.sh`. CONTROLLER-INTEGRATION-1
+  closed.
 - 🏗 **LEARN-TEXTS-1** The original mission's "Learn Texts with Anki"
   label and the addon URL `907186589` (Yomisama) **disagreed**, and
   the user clarified on 2026-10-11 that the **label is ground
