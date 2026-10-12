@@ -2101,6 +2101,52 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   is the most-recent insert, FIFO-evicted at
   `emacs-anki-ir-register-max-queue` (default 100).
   LEARN-TEXTS-1B closed: 2026-10-12.
+- ✅ **MINDMAP-1** Org-native mindmap view over the Anki
+  collection (read-only, notes-only, terminal-first). New
+  sibling module `lisp/emacs-anki-mindmap.el` exposes
+  `emacs-anki-mindmap-build-tree` (RPC `browser_search` → outline),
+  `emacs-anki-mindmap-render-dot` (outline → Graphviz dot source),
+  `emacs-anki-mindmap-render` (outline → SVG file or text buffer
+  fallback), and `emacs-anki-mindmap-open` (interactive, `shr`
+  for SVG, buffer for text). Four atomic tasks: Task 1 `941f819`
+  feat(mindmap) -- new module + new test file
+  `test/emacs-anki-mindmap-test.el` with 8 RED-first tests
+  covering the Allium rules: build-tree three levels, title
+  truncation at 60 chars + ellipsis, deck-filter narrows,
+  render-dot shape (begins with `digraph`, contains `->` and
+  a node declaration), render falls back to text tree when
+  `dot` is missing (no XML in the buffer), render uses
+  `dot` when on PATH (writes an SVG file with `<?xml` /
+  `<svg`), open without `dot` opens the `*mindmap*` text
+  buffer, and no-rpc-mutation + no-card-nodes (the
+  combined hard guard); Task 2 `da05e95` refactor(mindmap) --
+  `(require 'emacs-anki-mindmap)` added to the family
+  require chain in `lisp/emacs-anki.el` and a new
+  `test/emacs-anki-mindmap-family-test.el` asserts the
+  public surface is bound through `emacs-anki`; Task 3
+  `aebc62b` test(mindmap) -- new
+  `test/emacs-anki-mindmap-delegation-test.el` pins the
+  delegation contract (4 functions + 2 defcustoms) and
+  exercises the `emacs-anki` require chain end-to-end; Task 4
+  this commit -- `scripts/verify-mindmap.sh` is the single
+  command that gates MINDMAP-1. Gate: byte-compile (warnings
+  as errors) on the new module + 3 test files, plus 7 ERT
+  suites (8 mindmap + 1 family + 1 delegation + 18 IR + 22
+  LWT + 11 LWT dict + 1 LWT e2e = 62/62 GREEN, exit 0).
+  Allium rules all pass: reads-only, terminal-first,
+  notes-only, deck-filter-empty, title-truncation,
+  grouping-default, dot-fallback, dot-emit, svg-when-dot,
+  no-card-nodes, no-rpc-mutation, plus the 5 entity rules
+  (build-tree on-call, render-dot on-call, render on-call,
+  open on-call, deck-filter on-customize). Pure Emacs
+  Lisp -- no Python dependency, no bridge call beyond the
+  read-only `browser_search` RPC, no Anki mutating RPC,
+  no new note type, no new card template; `dot` is
+  optional and gated by `executable-find`. Design:
+  `docs/specs/2026-10-12-mindmap-1-design.md` · Allium:
+  `docs/requirements/2026-10-12-mindmap-1.allium` · Plan:
+  `docs/plans/2026-10-12-mindmap-1-plan.md`. MINDMAP-1
+  closed: 2026-10-12.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
