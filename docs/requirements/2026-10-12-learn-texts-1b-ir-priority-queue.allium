@@ -1,0 +1,19 @@
+# LEARN-TEXTS-1B IR priority-queue insert requirements
+
+# Predicates (reusable conditions)
+
+rule valid-note-id: note-id is a positive integer (>= 1)
+rule queue-at-cap: (length emacs-anki-ir-register--queue) >= emacs-anki-ir-register-max-queue
+rule note-in-queue: note-id is a member of emacs-anki-ir-register--queue
+
+# Default behavior
+
+default register-term-success: valid-note-id AND NOT note-in-queue AND register-term called → note-id returned AND note-id prepended to queue head
+default register-term-rejects-non-positive: NOT valid-note-id AND register-term called → nil returned AND queue unchanged AND no signal
+default register-term-idempotent: valid-note-id AND note-in-queue AND register-term called → note-id returned AND queue length unchanged AND existing position preserved
+default register-term-evicts-oldest: valid-note-id AND queue-at-cap AND register-term called → note-id prepended AND oldest entry (queue tail) dropped
+default register-term-newest-at-head: valid-note-id AND register-term called AND queue had n entries before call → queue has n+1 entries with new note-id at head (nth 0)
+default register-term-no-rpc: register-term called → emacs-anki--rpc is not invoked (queue is in-memory only)
+default register-queue-readonly: emacs-anki-ir-register--queue called → returns a copy of the internal list AND mutating the returned list does not affect emacs-anki-ir-register--queue
+default register-queue-reset: emacs-anki-ir-register--reset called → emacs-anki-ir-register--queue is nil
+default lwt-call-site-unchanged: LWT push succeeds (note_create returns note-id) → emacs-anki-ir-register-term is called with that note-id (no signature change at lisp/emacs-anki-lwt.el:477)
