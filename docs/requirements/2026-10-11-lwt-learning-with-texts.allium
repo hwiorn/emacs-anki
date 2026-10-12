@@ -35,6 +35,14 @@ default term-push: `p` pressed in `*LWT-Lookup*` on a
   `emacs-anki-ir-register-term` hook (no-op in v1), and
   shows "card #N created" in `*LWT-Lookup*`
 
+default lwt-deck: every LWT `note_create` carries
+  `deck: "LWT"` explicitly → the Anki collection receives
+  a top-level deck named `LWT`; the LWT push path does
+  not rely on the elisp backend's default-deck
+  resolution, so an LWT-Term note can be created against
+  a backend that has no default deck without a
+  missing-deck error
+
 default term-push-with-status: `1` ... `5` pressed in
   `*LWT-Lookup*` on a non-empty entry → identical to `p`
   except the pushed note's `Status` field is set to the
