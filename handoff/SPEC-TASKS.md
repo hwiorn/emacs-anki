@@ -1780,11 +1780,20 @@ agents must commit with a pathspec (`git commit -- <paths>`) rather than
 
 Named in the original mission request alongside Enhanced Cloze (done,
 `ABSORB-CLOZE-IN-CARD`) and AnkiConnect (done, `CONNECT-YOMITAN-1`), these
-three were never registered as tasks and have no code, tests, or docs in
-this repository (confirmed by a full-repo audit: zero hits for
-`mindmap`/`controller`/`learn.text` across `lisp/`, `test/`, `README.md`,
-and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
-`planning` before implementation; none has a design doc or a plan yet.
+three were never registered as tasks at the time of the original mission
+request. **All three are now closed (2026-10-12):**
+- CONTROLLER-INTEGRATION-1 — gamepad-driven review actions
+  (Contanki-shaped, Linux helper + Elisp adapter, 20/20 ERT GREEN).
+- LEARN-TEXTS-1 — Learn-with-Texts methodology (LWT) end-to-end
+  (TSV/EDICT dict, lookup at point, push to `LWT-Term` note type,
+  status sync, session id, e2e smoke against the bundled Anki).
+- MINDMAP-1 — Org-native mindmap view over the collection
+  (read-only, notes-only, terminal-first; 8 RED-first tests, 62/62
+  verify gate GREEN).
+
+The full brainstorm → Allium → plan → TDD → verify evidence for each
+lives in the three ✅ entries below. No new code is pending in this
+section.
 
 - ✅ **CONTROLLER-INTEGRATION-1** Let a game controller/gamepad drive
   review actions (answer grades, show-answer, deck browser navigation)
