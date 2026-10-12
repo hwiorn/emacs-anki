@@ -366,8 +366,44 @@ Called by ewoc for each node."
 
 ;;; ─── Statistics ─────────────────────────────────────────────────────────────
 
-(defun emacs-anki-ir-dashboard--stats-string (roots)
-  "Generate statistics string from ROOTS."
+(defun emacs-anki-ir-dashboard--register-stats (cards)
+  "Return the \"Freshly registered\" stats line for the IR dashboard.
+
+Joins the LEARN-TEXTS-1B register queue
+(`emacs-anki-ir-register--queue') against the cached CARDS list
+(the dashboard's own `ir_all_cards' result, no new RPC) and emits
+a line of the form:
+
+  \"│ Freshly registered: N  (latest: <title>)│\"
+
+N is the queue length. The title is the `Title' field of the card
+whose `noteId' matches `(car queue)' (newest first). If the
+queue is empty, or the most-recent noteId is not in CARDS, or
+the Title field is missing, the title is \"—\". Titles longer
+than 40 characters are truncated to 40 chars + \"…\", matching
+the dashboard pretty-printer's line-1 width.
+
+The line is emitted unconditionally; the count is always shown."
+  (let* ((queue      (emacs-anki-ir-register--queue))
+         (count      (length queue))
+         (latest-id  (car queue))
+         (card       (and latest-id
+                         (seq-find (lambda (c)
+                                     (= (alist-get 'noteId c) latest-id))
+                                   cards)))
+         (fields     (and card (alist-get 'fields card)))
+         (raw-title  (or (and fields (alist-get 'Title fields)) "—"))
+         (title      (if (> (length raw-title) 40)
+                         (concat (substring raw-title 0 40) "…")
+                       raw-title)))
+    (format "│ Freshly registered: %-3d  (latest: %-40s)│\n"
+            count title)))
+
+(defun emacs-anki-ir-dashboard--stats-string (roots cards)
+  "Generate statistics string from ROOTS and the cached CARDS list.
+CARDS is the raw `ir_all_cards' result, used by
+`emacs-anki-ir-dashboard--register-stats' to join the LEARN-TEXTS-1B
+register queue against the collection (no new RPC)."
   (let* ((all (emacs-anki-ir-dashboard--flatten-all roots))
          (articles (seq-filter
                     (lambda (i)
@@ -401,6 +437,7 @@ Called by ewoc for each node."
      (format "│ Extracts: %-22s│\n"
              (format "%d  (active:%d done:%d)"
                      (length extracts) ext-active ext-done))
+     (emacs-anki-ir-dashboard--register-stats cards)
      (format "│ Due today:    %-18d│\n" due-today)
      (format "│ Avg interval: %-18s│\n" (format "%.1fd" avg-interval))
      (format "│ Total reviews:%-18d│\n" total-reviews)
@@ -414,7 +451,9 @@ Called by ewoc for each node."
         (saved-point (point)))
     (erase-buffer)
     (when emacs-anki-ir-dashboard--stats-visible
-      (insert (emacs-anki-ir-dashboard--stats-string emacs-anki-ir-dashboard--roots)))
+      (insert (emacs-anki-ir-dashboard--stats-string
+         emacs-anki-ir-dashboard--roots
+         emacs-anki-ir-dashboard--cache)))
     (let* ((ewoc (ewoc-create #'emacs-anki-ir-dashboard--pp
                               (emacs-anki-ir-dashboard--header)
                               nil t))
