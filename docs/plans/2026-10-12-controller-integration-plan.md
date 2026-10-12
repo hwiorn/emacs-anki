@@ -56,8 +56,6 @@ integration test on the Elisp side will read.
 
 **Files:**
 - Create: `scripts/emacs-anki-controller-helper.py`
-- Create: `scripts/__init__.py` (empty, so `python3 -m` style is possible
-  later if we ever want it; today we use `python3 path/to/helper.py`)
 
 - [ ] **Step 1: Write the shebang + license header + module docstring**
 
