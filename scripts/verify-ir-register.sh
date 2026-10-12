@@ -1,29 +1,39 @@
 #!/usr/bin/env bash
 # scripts/verify-ir-register.sh
-# Verifies LEARN-TEXTS-1B: IR priority-queue insert.
+# Verifies LEARN-TEXTS-1B + LEARN-TEXTS-1C: IR priority-queue insert
+# + IR dashboard surfaces the register queue.
 #
 # Gate:
 #   1. byte-compile clean for lisp/emacs-anki-ir-register.el
 #      (warnings as errors) -- the new sibling module.
 #   2. byte-compile clean for test/emacs-anki-ir-register-test.el
-#   3. ERT register test suite: 8 tests (the new file).
-#   4. ERT IR test suite: 18 tests (regression -- the wired-up
+#   3. ERT register test suite: 8 tests (LEARN-TEXTS-1B).
+#   4. ERT dashboard test suite: 9 tests (LEARN-TEXTS-1C; 5
+#      existing -- build-tree, filter-outstanding,
+#      filter-pending, pp-article, pp-extract -- plus 4 new
+#      covering the Allium register-stats rules).
+#   5. ERT IR test suite: 18 tests (regression -- the wired-up
 #      `emacs-anki-ir.el' now requires the register module and
 #      the v1 stub is gone).
-#   5. ERT LWT test suite: 22 tests (regression -- LWT calls
+#   6. ERT LWT test suite: 22 tests (regression -- LWT calls
 #      `emacs-anki-ir-register-term' at lisp/emacs-anki-lwt.el:477;
 #      the symbol now resolves through the new module).
-#   6. ERT LWT dict + e2e suites (regression).
+#   7. ERT LWT dict + e2e suites (regression).
 #
 # Note: lisp/emacs-anki-ir.el carries pre-existing byte-compile
 # warnings (docstring width, free variable
 # `emacs-anki-ir-reading-mode', obsolete `org-show-subtree'
-# calls).  Those are out of scope for LEARN-TEXTS-1B.  The
-# wire-up is verified by (4) above, not by a clean
-# byte-compile-error-on-warn pass on that file.
+# calls).  Those are out of scope for LEARN-TEXTS-1B / -1C.
+# The wire-up is verified by (5) above, not by a clean
+# byte-compile-error-on-warn pass on that file.  Likewise
+# lisp/emacs-anki-ir-dashboard.el carries pre-existing
+# byte-compile issues (org-show-subtree obsolete at line 593,
+# split-window-left undeclared at line 602, docstring over 80
+# chars at line 831) that are out of scope for LEARN-TEXTS-1C;
+# only the dashboard TEST file is added to the ERT gate here.
 #
-# Expected: 8/8 register + 18/18 IR + 22/22 LWT + 11/11 LWT
-# dict + 1/1 LWT e2e = 60/60.
+# Expected: 8/8 register + 9/9 dashboard (5 existing + 4 new) +
+# 18/18 IR + 22/22 LWT + 11/11 LWT dict + 1/1 LWT e2e = 69/69.
 #
 # Run from the repo root:
 #   bash scripts/verify-ir-register.sh
@@ -54,6 +64,11 @@ rm -f test/emacs-anki-ir-register-test.elc
 echo "--- ERT: register test suite (8 expected) ---"
 "$EMACS_BIN" -Q --batch -L lisp -L test -L lisp/vendor -l ert \
   -l test/emacs-anki-ir-register-test.el \
+  -f ert-run-tests-batch-and-exit
+
+echo "--- ERT: dashboard test suite (9 expected: 5 existing + 4 new) ---"
+"$EMACS_BIN" -Q --batch -L lisp -L test -L lisp/vendor -l ert \
+  -l test/emacs-anki-ir-dashboard-test.el \
   -f ert-run-tests-batch-and-exit
 
 echo "--- ERT: IR test suite (18 expected, regression) ---"

@@ -2110,6 +2110,76 @@ section.
   is the most-recent insert, FIFO-evicted at
   `emacs-anki-ir-register-max-queue` (default 100).
   LEARN-TEXTS-1B closed: 2026-10-12.
+- ✅ **LEARN-TEXTS-1C** — IR dashboard surfaces the register queue
+  (2026-10-13). The LEARN-TEXTS-1B priority-queue is now visible
+  in the dashboard's stats panel as a one-line freshness signal
+  (`Freshly registered: N  (latest: <title>)`), inserted just
+  above the `Due today` line. New private function
+  `emacs-anki-ir-dashboard--register-stats` joins
+  `emacs-anki-ir-register--queue` against the already-cached
+  `ir_all_cards` result (no new RPC) and emits the line
+  unconditionally; `--stats-string` now takes `(roots cards)` and
+  is called from `--refresh` with
+  `emacs-anki-ir-dashboard--cache`. Design:
+  `docs/specs/2026-10-12-learn-texts-1c-ir-dashboard-queue-design.md`
+  · Allium:
+  `docs/requirements/2026-10-12-learn-texts-1c-ir-dashboard-queue.allium`
+  · Plan:
+  `docs/plans/2026-10-12-learn-texts-1c-ir-dashboard-queue-plan.md`.
+  Three atomic tasks: Task 1 `cca1d47` feat(dashboard) -- new
+  `emacs-anki-ir-dashboard--register-stats` function placed just
+  before `emacs-anki-ir-dashboard--stats-string`; one-line
+  edit in `--stats-string` to thread the cached cards list
+  through and insert the new line above `Due today`; the
+  call site at `--refresh` updated to pass
+  `emacs-anki-ir-dashboard--cache` as the second argument; no
+  new file, no new defcustom, no new keybinding, no new RPC,
+  no new accessor on the register module (uses the existing
+  `emacs-anki-ir-register--queue` from LEARN-TEXTS-1B); Task 2
+  `0f6d478` test(dashboard) -- 4 RED-first tests covering the
+  Allium rules (stats-shows-register-queue asserts the line
+  is emitted above `Due today`,
+  stats-handles-empty-register-queue asserts `N=0` still
+  emits the line with `latest: —`,
+  stats-headline-missing asserts `latest: —` when the queue's
+  noteId is not in the cached cards,
+  stats-truncates-headline asserts a 200-char title is
+  truncated to 40 chars + `…`). The dashboard test file now
+  has 9 tests total (5 baseline: build-tree, filter-outstanding,
+  filter-pending, pp-article, pp-extract; plus 4 new); Task 3
+  (this commit) `docs(ir-register)` -- extend
+  `scripts/verify-ir-register.sh` to gate the dashboard suite
+  and insert this close-out. The verify script header is
+  updated to gate-count the new suite and `lisp/emacs-anki-ir-dashboard.el`
+  carries pre-existing byte-compile issues
+  (`org-show-subtree` obsolete at line 593,
+  `split-window-left` undeclared at line 602, docstring over
+  80 chars at line 831) that are out of scope -- only the
+  dashboard TEST file is added to the ERT gate (not the
+  byte-compile gate). The full gate result is `69/69 GREEN,
+  exit 0` (8 register + 9 dashboard (5 existing + 4 new) + 18
+  IR + 22 LWT + 11 LWT dict + 1 LWT e2e); the IR and LWT
+  regressions are the load-bearing evidence that the
+  dashboard's new read of the register queue did not break
+  the family require chain or the LWT call site at
+  `lisp/emacs-anki-lwt.el:477`. The LEARN-TEXTS-1C Allium
+  file's rules all pass:
+  `register-stats-line-emitted ✓` (test),
+  `register-stats-line-unconditional ✓` (test),
+  `register-stats-headline-resolved ✓` (test),
+  `register-stats-headline-missing ✓` (test),
+  `register-stats-headline-truncation ✓` (test),
+  `register-stats-no-rpc ✓` (review),
+  `register-stats-no-new-custom ✓` (review),
+  `register-stats-no-new-keybinding ✓` (review),
+  `register-stats-no-new-file ✓` (review),
+  `register-stats-no-new-register-accessor ✓` (review) -- ten
+  rules total, five unit-tested and five reviewable in diff.
+  Pure Emacs Lisp -- no Python dependency, no bridge call, no
+  Anki RPC; the join point is the existing register accessor
+  and the cached cards list. Title truncated to 40 chars + `…`
+  when longer, matching the dashboard pretty-printer's line-1
+  width. LEARN-TEXTS-1C closed: 2026-10-13.
 - ✅ **MINDMAP-1** Org-native mindmap view over the Anki
   collection (read-only, notes-only, terminal-first). New
   sibling module `lisp/emacs-anki-mindmap.el` exposes
