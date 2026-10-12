@@ -514,6 +514,65 @@ and does not gain a `card #N created' line."
      (should (string-match-p "no entry for xyzzy" (buffer-string)))
      (should-not (string-match-p "card #" (buffer-string))))))
 
+(ert-deftest test-push-term-writes-session-id-from-source-buffer ()
+  "Pushing from a `*LWT-Lookup*' that was opened from a source
+buffer whose `buffer-file-name' basename is `foo.txt' writes
+the `Session' field of the `note_create' call as
+`foo.txt@<12-digit-timestamp>' (the format of
+`emacs-anki-lwt-session-id' when called on a buffer with a
+file).  The id is captured at push time on the SOURCE buffer
+context, not on the lookup buffer's own context (the lookup
+buffer is `*LWT-Lookup*' and has no file of its own)."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (emacs-anki-lwt-test--with-push-capture
+    ;; Use a real file-backed buffer so the source portion of
+    ;; the session id is the basename.  `set-visited-file-name'
+    ;; with `nil' second arg sets the file without saving, so
+    ;; `buffer-file-name' is non-nil and the session id path
+    ;; takes the `(file-name-nondirectory ...)' branch.
+    (let ((source (generate-new-buffer " *lwt-source*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer source
+              (insert "the cat sat")
+              (goto-char 5)                       ; on `cat'
+              (set-visited-file-name "/tmp/lwt-push-session-test.txt")
+              ;; `set-visited-file-name' does not enable
+              ;; `buffer-read-only'; we set the lookup's source
+              ;; explicitly to this buffer by calling the
+              ;; lookup-at-point command under its own
+              ;; `current-buffer'.
+              (let ((transient-mark-mode nil))
+                (emacs-anki-lwt-lookup-at-point))
+              (let ((lookup (get-buffer emacs-anki-lwt-lookup-buffer-name)))
+                (with-current-buffer lookup
+                  (emacs-anki-lwt-push-term))))
+            ;; Inspect the create call's `Session' field.
+            (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
+                   (create-args (cadr (assoc "note_create" ordered)))
+                   (fields (and create-args
+                                (alist-get 'fields create-args)))
+                   (session (and fields
+                                 (alist-get 'Session fields))))
+              (should (stringp session))
+              ;; The source portion is the file basename.
+              (should (string-match-p
+                       (regexp-quote "lwt-push-session-test.txt@")
+                       session))
+              ;; Followed by a 12-digit timestamp (`%Y%m%d%H%M%S').
+              ;; Use `string-suffix-p' with a literal 12-digit
+              ;; suffix to avoid regex-escape ambiguity in the
+              ;; Elisp reader (the regex `\\{12\\}' form is
+              ;; sensitive to how many backslashes survive the
+              ;; read step).
+              (should (string-suffix-p
+                       (concat "@" (format-time-string "%Y%m%d%H%M%S"
+                                                       (current-time)))
+                       session))))
+        (when (buffer-live-p source)
+          (kill-buffer source)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Task 7 — status sync: field + tag in one call
 ;;

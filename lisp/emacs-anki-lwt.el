@@ -70,6 +70,21 @@ a region (e.g. from `emacs-anki-lwt-lookup-minibuffer'
 or `emacs-anki-lwt-lookup-at-point' with no active
 region).")
 
+(defvar emacs-anki-lwt-lookup--source-buffer nil
+  "The source buffer (a buffer object) that opened the current
+lookup.  Set by `emacs-anki-lwt--show-lookup' to the value of
+`current-buffer' at the moment of the call (i.e. the buffer
+the user was reading when they invoked an LWT entry point).
+Read by `emacs-anki-lwt--do-push' to compute the LWT session
+id against the source context: the lookup buffer itself is
+`*LWT-Lookup*' (no file of its own), so calling
+`emacs-anki-lwt-session-id' there would always return a
+`*LWT-Lookup*@TIMESTAMP' id and lose the original file the
+user was reading.  nil only when the lookup was opened from
+no buffer at all (an edge case the entry points do not
+exercise — `emacs-anki-lwt--do-push' falls back to the
+lookup buffer's own context in that case).")
+
 (defvar emacs-anki-lwt--notetype-registered nil
   "Non-nil when `note_type_ensure' has been issued for `LWT-Term'.
 The push path uses this to gate the first-use RPC: the first
@@ -199,15 +214,21 @@ When FROM-REGION is non-nil, store it as the buffer-local
 inserts a `Context hint: FROM-REGION' line between the
 header and the entries.  Region-sourced entry points pass
 the raw region text; minibuffer and at-point entry points
-pass nil."
-  (let* ((entries (emacs-anki-lwt-dict-lookup surface))
+pass nil.  Capture the source buffer (the value of
+`current-buffer' at call time) into the buffer-local
+`emacs-anki-lwt-lookup--source-buffer' so the push path can
+compute the LWT session id against the source context, not
+the lookup buffer's own context."
+  (let* ((source (current-buffer))
+         (entries (emacs-anki-lwt-dict-lookup surface))
          (buf (get-buffer-create emacs-anki-lwt-lookup-buffer-name)))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (emacs-anki-lwt-lookup-mode)
         (setq emacs-anki-lwt-lookup--entries (or entries nil)
               emacs-anki-lwt-lookup--surface surface
-              emacs-anki-lwt-lookup--context-hint from-region)
+              emacs-anki-lwt-lookup--context-hint from-region
+              emacs-anki-lwt-lookup--source-buffer source)
         (emacs-anki-lwt-lookup--render)))
     (pop-to-buffer buf)
     (select-window (get-buffer-window buf))))
@@ -421,7 +442,26 @@ at point cannot be located."
                     (cons 'Translation (or (alist-get :translation entry) ""))
                     (cons 'Context     (or (alist-get :context entry) ""))
                     (cons 'Status      status)
-                    (cons 'Session     "")))
+                    ;; The `Session' field carries the source buffer's
+                    ;; `emacs-anki-lwt-session-id' (e.g.
+                    ;; `file.txt@20261012120000') so the Anki-side
+                    ;; note is tied to the document the user was
+                    ;; reading when they pushed it.  The lookup buffer
+                    ;; is `*LWT-Lookup*' (no file of its own), so
+                    ;; computing the id there would lose the source
+                    ;; file; we look it up in the source buffer the
+                    ;; lookup captured at open time
+                    ;; (`emacs-anki-lwt-lookup--source-buffer').  The
+                    ;; fallback to the lookup buffer's own context
+                    ;; covers the (not exercised by the entry
+                    ;; points) edge case of a lookup opened with no
+                    ;; current buffer.
+                    (cons 'Session
+                          (let ((source emacs-anki-lwt-lookup--source-buffer))
+                            (if (and source (buffer-live-p source))
+                                (with-current-buffer source
+                                  (emacs-anki-lwt-session-id))
+                              (emacs-anki-lwt-session-id))))))
              (created (emacs-anki--rpc
                        "note_create"
                        (list (cons 'deck "LWT")
