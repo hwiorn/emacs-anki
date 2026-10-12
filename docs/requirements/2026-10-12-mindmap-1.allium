@@ -1,0 +1,30 @@
+# MINDMAP-1 requirements
+
+# Reusable predicates
+rule browser-search-shape: response is a list of alists each containing at least the keys cardId, noteId, modelName, deckName, and fields
+rule has-deck-key: every alist in the response has the deckName key
+rule dot-available: (executable-find "dot") returns a non-nil string
+rule svg-bytes: result string starts with "<?xml" and contains "<svg"
+rule text-tree-shape: result is a buffer whose contents match "^[* ]+ .+$" with no XML tags
+
+# Default behavior — applies to every public entry point
+default reads-only: any entry point is invoked → no note_create, note_update, or notes_delete call reaches the Anki RPC layer
+default terminal-first: any view surface is requested → the result is renderable in a terminal (shr for SVG, plain text for tree) with no xwidget-webkit requirement
+default notes-only: build-tree is called → no cardId is exposed as a node; only noteId, modelName, and the first fields value are exposed
+default deck-filter-empty: deck-filter is "" → every browser_search row is included in the outline
+default title-truncation: a note title exceeds 60 chars → the rendered title is the first 60 chars followed by "…"
+default grouping-default: no custom group-fn is bound → outline is grouped by Deck → NoteType → title in that order
+default dot-fallback: dot-available is false → render returns a plain-text tree buffer (text-tree-shape), not an SVG file
+default dot-emit: render is asked for dot source → the returned string parses as Graphviz dot (begins with "digraph" or "graph", contains at least one node definition and one edge)
+default svg-when-dot: dot-available is true → render writes a file whose contents satisfy svg-bytes
+
+# Per-entity behavior
+entity emacs-anki-mindmap-build-tree on-call: browser-search-shape holds → returns a list-of-lists outline with exactly three levels: deck, model, title
+entity emacs-anki-mindmap-render-dot on-call: build-tree returned a non-nil outline → dot-emit holds
+entity emacs-anki-mindmap-render on-call: dot-available is true AND an outfile is supplied → svg-when-dot holds; otherwise text-tree-shape holds and the buffer is current
+entity emacs-anki-mindmap-open on-call: dot-available is true → an SVG file is opened with shr; otherwise the text-tree buffer is current
+entity emacs-anki-mindmap-deck-filter on-customize: the defcustom value is set to a non-empty string AND build-tree is called → deck-filter-empty no longer holds and only matching rows are included
+
+# Hard guards (must not regress)
+default no-card-nodes: build-tree is called → the resulting outline contains no key derived from cardId; if a cardId is in the input it is dropped
+default no-rpc-mutation: reads-only holds AND any emacs-anki--rpc call observed during the run is to "browser_search" only
