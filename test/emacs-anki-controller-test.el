@@ -1,0 +1,184 @@
+;;; emacs-anki-controller-test.el --- Tests for the gamepad controller adapter -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-10-12-controller-integration.allium
+;; Plan:     docs/plans/2026-10-12-controller-integration-plan.md
+;;
+;; These tests lock the shape the Elisp parser/resolver must produce
+;; from the line-delimited event stream written by
+;; scripts/emacs-anki-controller-helper.py.  Tasks 2/3/4 of the plan
+;; add the corresponding functions to lisp/emacs-anki-controller.el
+;; in lockstep: each RED here is followed by the GREEN implementation
+;; in the same commit.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+
+(let ((root (file-name-directory (directory-file-name
+                                  (file-name-directory
+                                   (or load-file-name (buffer-file-name)))))))
+  (defconst emacs-anki-controller-test--root root)
+  (add-to-list 'load-path (expand-file-name "lisp" root))
+  (add-to-list 'load-path (expand-file-name "lisp/vendor" root)))
+
+(require 'emacs-anki-controller)
+
+;; ---------------------------------------------------------------------
+;; Task 2: line parser
+;; ---------------------------------------------------------------------
+
+(ert-deftest test-line-parser-button-down ()
+  "BUTTON_DOWN <name>\\n parses to (button <name> down)."
+  (should (equal (emacs-anki-controller--parse-line "BUTTON_DOWN A\n")
+                 '(button A down))))
+
+(ert-deftest test-line-parser-button-up ()
+  "BUTTON_UP <name>\\n parses to (button <name> up)."
+  (should (equal (emacs-anki-controller--parse-line "BUTTON_UP B\n")
+                 '(button B up))))
+
+(ert-deftest test-line-parser-axis-positive ()
+  "AXIS <name> <value>\\n parses to (axis <name> <float>)."
+  (should (equal (emacs-anki-controller--parse-line "AXIS LX 0.420\n")
+                 '(axis LX 0.42))))
+
+(ert-deftest test-line-parser-axis-negative ()
+  "AXIS <name> -<value>\\n parses to a negative float."
+  (should (equal (emacs-anki-controller--parse-line "AXIS RY -1.000\n")
+                 '(axis RY -1.0))))
+
+(ert-deftest test-line-parser-status-unavailable ()
+  "STATUS unavailable\\n parses to (status unavailable)."
+  (should (equal (emacs-anki-controller--parse-line "STATUS unavailable\n")
+                 '(status unavailable))))
+
+(ert-deftest test-line-parser-status-unsupported ()
+  "STATUS unsupported\\n parses to (status unsupported)."
+  (should (equal (emacs-anki-controller--parse-line "STATUS unsupported\n")
+                 '(status unsupported))))
+
+(ert-deftest test-line-parser-malformed-garbage ()
+  "Garbage lines parse to :error, no crash."
+  (should (eq (emacs-anki-controller--parse-line "hello world\n")
+              :error)))
+
+(ert-deftest test-line-parser-malformed-axis-value ()
+  "AXIS with a non-numeric value parses to :error."
+  (should (eq (emacs-anki-controller--parse-line "AXIS LX notanumber\n")
+              :error)))
+
+(ert-deftest test-line-parser-empty ()
+  "Empty / whitespace-only lines parse to :error."
+  (should (eq (emacs-anki-controller--parse-line "\n")
+              :error))
+  (should (eq (emacs-anki-controller--parse-line "   \n")
+              :error)))
+
+(ert-deftest test-line-parser-trailing-whitespace-tolerated ()
+  "Trailing whitespace on a STATUS line is trimmed and parses."
+  (should (equal (emacs-anki-controller--parse-line "STATUS unavailable  \n")
+                 '(status unavailable))))
+
+;; ---------------------------------------------------------------------
+;; Task 3: binding resolver
+;; ---------------------------------------------------------------------
+
+(ert-deftest test-binding-resolve-reviewer-hit ()
+  "A button in the reviewer context resolves to the reviewer binding."
+  (let ((emacs-anki-controller-bindings
+         '(("reviewer" (("A" . emacs-anki-review-show-answer))))))
+    (should (eq (emacs-anki-controller--resolve 'button "A" 'reviewer)
+                'emacs-anki-review-show-answer))))
+
+(ert-deftest test-binding-resolve-falls-back-to-global ()
+  "START in deck-browser falls back to the global binding when no
+deck-browser entry exists."
+  (let ((emacs-anki-controller-bindings
+         '(("deck-browser" (("A" . emacs-anki-browser-select)))
+           ("global" (("START" . emacs-anki-controller-toggle-mode))))))
+    (should (eq (emacs-anki-controller--resolve 'button "START" 'deck-browser)
+                'emacs-anki-controller-toggle-mode))))
+
+(ert-deftest test-binding-resolve-unbound-drops ()
+  "An event with no per-context and no global entry resolves to nil."
+  (let ((emacs-anki-controller-bindings
+         '(("reviewer" (("A" . emacs-anki-review-show-answer)))
+           ("global" nil))))
+    (should (eq (emacs-anki-controller--resolve 'button "X" 'reviewer)
+                nil))))
+
+(ert-deftest test-binding-resolve-rejects-unknown-symbol ()
+  "A binding alist referencing a symbol that is not fboundp signals
+user-error at mode-enable time, not at event time."
+  (let ((emacs-anki-controller-bindings
+         '(("reviewer" (("A" . emacs-anki-no-such-function))))))
+    (should-error (emacs-anki-controller--check-bindings)
+                 :type 'user-error)))
+
+(ert-deftest test-binding-resolve-axis-routed ()
+  "An axis event resolves to a symbol the same way a button does."
+  (let ((emacs-anki-controller-bindings
+         '(("reviewer" (("LX" . emacs-anki-review-show-answer))))))
+    (should (eq (emacs-anki-controller--resolve 'axis "LX" 'reviewer)
+                'emacs-anki-review-show-answer))))
+
+;; ---------------------------------------------------------------------
+;; Task 4: defcustoms + minor mode
+;; ---------------------------------------------------------------------
+
+(ert-deftest test-mode-off-without-helper-program ()
+  "`emacs-anki-controller-helper-program' nil => enabling the mode
+signals user-error and does not spawn a process."
+  (let ((emacs-anki-controller-helper-program nil))
+    (cl-letf (((symbol-function 'make-process) (lambda (&rest _) (error "should-not-spawn"))))
+      (should-error (emacs-anki-controller-mode 1) :type 'user-error))))
+
+(ert-deftest test-mode-dispatch-invokes-resolved-symbol ()
+  "A synthetic BUTTON_DOWN line pushed through the on-line
+dispatcher invokes the resolved symbol with no args."
+  (let* ((called nil)
+         (emacs-anki-controller-helper-program "/dev/null")
+         (emacs-anki-controller-bindings
+          '(("reviewer" (("A" . emacs-anki-controller-test--spy))))))
+    (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+               (lambda () (setq called t) nil)))
+      (emacs-anki-controller--on-line "BUTTON_DOWN A\n" 'reviewer)
+      (should called))))
+
+(ert-deftest test-mode-unbound-event-is-silent ()
+  "An event with no per-context and no global entry does not signal
+and does not call any function."
+  (let* ((emacs-anki-controller-bindings
+          '(("reviewer" (("A" . emacs-anki-controller-test--spy)))
+            ("global" nil)))
+         (emacs-anki-controller-debug nil))
+    (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+               (lambda () (error "should-not-fire"))))
+      (emacs-anki-controller--on-line "BUTTON_DOWN X\n" 'reviewer))))
+
+(ert-deftest test-mode-malformed-line-is-silent ()
+  "A malformed line does not signal and does not dispatch."
+  (let* ((emacs-anki-controller-bindings
+          '(("global" (("A" . emacs-anki-controller-test--spy)))))
+         (emacs-anki-controller-debug nil))
+    (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+               (lambda () (error "should-not-fire"))))
+      (emacs-anki-controller--on-line "garbage\n" 'reviewer))))
+
+(ert-deftest test-mode-fboundp-guard-blocks-mode-enable ()
+  "A binding alist that references a missing symbol prevents
+emacs-anki-controller-mode from turning on even with a non-nil
+helper-program."
+  (let* ((emacs-anki-controller-helper-program "/dev/null")
+         (emacs-anki-controller-bindings
+          '(("global" (("A" . emacs-anki-controller-test--no-such-fn)))))
+         (started nil))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _)
+                 (setq started t)
+                 (signal 'error "should-not-reach-process"))))
+      (should-error (emacs-anki-controller-mode 1) :type 'user-error)
+      (should-not started))))
