@@ -43,6 +43,18 @@ default lwt-deck: every LWT `note_create` carries
   a backend that has no default deck without a
   missing-deck error
 
+default lwt-cards: every LWT `note_type_ensure` declares
+  two card templates in this order: `Recognition` (qfmt
+  `{{Word}}`, afmt `{{Translation}}`) and `Recall` (qfmt
+  `{{Translation}}`, afmt `{{Word}}`) → a single LWT-Term
+  note exercises both directions of the term (recognize
+  the surface, produce the surface from the meaning)
+  without a separate Cloze variant; the Anki collection
+  reports exactly two card rows per pushed note; richer
+  templates (audio, hint, context-aware cloze) are
+  deferred to a follow-up spec rather than silently
+  absent
+
 default term-push-with-status: `1` ... `5` pressed in
   `*LWT-Lookup*` on a non-empty entry → identical to `p`
   except the pushed note's `Status` field is set to the

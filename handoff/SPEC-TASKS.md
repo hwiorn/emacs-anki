@@ -1991,6 +1991,29 @@ and no prior ledger entry). Each needs `brainstorming` -> `allium` ->
   LWT module writes a card to deck `LWT` but the
   Allium file does not name the deck). **LEARN-TEXTS-1
   v1 closed: 2026-10-12.**
+  Follow-up (a) shipped: `lwt-deck` contract rule
+  (`<commit>`) — the `LWT` deck default is now explicit
+  in the Allium file (`default lwt-deck`); the push
+  path's `deck: "LWT"` is the contract, no longer an
+  implicit e2e discovery.
+  Follow-up (b) shipped: Recognition + Recall cards
+  (`<commit>`) — the LWT-Term note type now declares two
+  card templates: `Recognition` (qfmt `{{Word}}`, afmt
+  `{{Translation}}`) and `Recall` (qfmt `{{Translation}}`,
+  afmt `{{Word}}`). One note exercises both directions
+  of the term; the new unit test
+  `test-push-term-registers-notetype-with-two-cards`
+  asserts the second template (afmt `{{Word}}`) is in
+  the `note_type_ensure` spec, and the Allium file
+  gains `default lwt-cards` naming the two cards. The
+  follow-up is bounded: it touches `lisp/emacs-anki-lwt.el`,
+  `test/emacs-anki-lwt-test.el`, the Allium file, and
+  the verify script header (105→106 tests). The
+  e2e test does not need a new assertion because it
+  does not assert a per-card count today (it asserts
+  fields, status, and tags); the unit test is the
+  authoritative gate for the second card. Audio,
+  hint, and context-aware cloze remain deferred.
 - 🏗 **MINDMAP-1** Web search surfaced multiple distinct AnkiWeb addons
   answering to "MindMap" with no single canonical one named in the
   original request, so which one this repo should emulate is itself an
