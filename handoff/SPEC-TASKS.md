@@ -2110,41 +2110,26 @@ section.
   is the most-recent insert, FIFO-evicted at
   `emacs-anki-ir-register-max-queue` (default 100).
   LEARN-TEXTS-1B closed: 2026-10-12.
-- 🏗 **LEARN-TEXTS-1C** — IR dashboard surfaces the register queue
-  (2026-10-13; review fixes 2026-10-24). **Review pending: a
-  reviewer found a crash in the first cut and the headline never
-  resolves for LWT-pushed notes (R1, open, needs a decision).**
-  The stats panel gains `│ Freshly registered: N  (latest: <title>)`
-  above `Due today`; new private
-  `emacs-anki-ir-dashboard--register-stats` joins
-  `emacs-anki-ir-register--queue` against the flattened dashboard
-  items in memory (no RPC); `--stats-string` takes `(roots)`.
-  Design `docs/specs/2026-10-12-learn-texts-1c-ir-dashboard-queue-design.md`
-  (see its Errata) · Allium
-  `docs/requirements/2026-10-12-learn-texts-1c-ir-dashboard-queue.allium`
+- ⏳ **LEARN-TEXTS-1C** — IR dashboard surfaces the register queue.
+  **Deferred 2026-10-24 and split out as an LWT-family feature
+  (user decision: LWT usability is currently very low).** The
+  `Freshly registered: N (latest: <title>)` stats line was
+  implemented and reviewed (a crash and weak tests were fixed),
+  then reverted from the IR dashboard (`cf8d064` and the two
+  reverts after it); the history keeps `cca1d47`, `0f6d478`,
+  `407f7d7`. The only producer of
+  `emacs-anki-ir-register--queue` is the LWT push path, and LWT
+  notes live in deck `LWT` with no `Title` field while the
+  dashboard loads deck `IR`, so the headline could never resolve
+  (R1). Re-open only together with LWT, with display text stored
+  next to the queued id (a LEARN-TEXTS-1B queue-shape change) or
+  a count-only line. Design (see its Errata)
+  `docs/specs/2026-10-12-learn-texts-1c-ir-dashboard-queue-design.md`
+  · Allium `docs/requirements/2026-10-12-learn-texts-1c-ir-dashboard-queue.allium`
   · Plan `docs/plans/2026-10-12-learn-texts-1c-ir-dashboard-queue-plan.md`.
-  Commits: `cca1d47` feat, `0f6d478` test, `89203a9` docs, then the
-  review-fix commit. First cut defect: `--refresh` passed
-  `--cache` (root item structs) where raw card alists were
-  expected, so any non-empty queue signalled `wrong-type-argument`
-  after `erase-buffer`, blanking the dashboard; the tests hid it by
-  feeding hand-made card alists to `--stats-string`. Fixed
-  test-first: tests now render through `--refresh` with the cache
-  set as `--fetch` sets it and fail on any RPC; added display-width
-  truncation, empty-title and nested-extract cases (dashboard suite
-  12 tests); mutation checks (no truncation, char truncation,
-  count 0, line below `Due today`, roots-only join, no empty-title
-  guard) each fail a test. Gate `72/72` (8 register + 12 dashboard
-  + 18 IR + 22 LWT + 11 LWT dict + 1 LWT e2e). The dashboard
-  file keeps three pre-existing byte-compile warnings
-  (`org-show-subtree`, `split-window-left`, docstring width), none
-  introduced here. Dropped from the design, recorded in its Errata:
-  the cap-0 test (LEARN-TEXTS-1B does not honour cap 0 -- own
-  ticket) and the RPC spy (covered by the refresh-path tests).
-  Open: R1 (LWT notes live in deck `LWT` with no `Title`; dashboard
-  loads deck `IR`) -- either store display text with the queued id
-  (changes the 1B queue shape) or reduce the line to a count and
-  amend the Allium file.
+  Separate ticket: `emacs-anki-ir-register-term` skips eviction
+  when the cap is 0 or less, contradicting its docstring
+  (LEARN-TEXTS-1B bug).
 - ✅ **MINDMAP-1** Org-native mindmap view over the Anki
   collection (read-only, notes-only, terminal-first). New
   sibling module `lisp/emacs-anki-mindmap.el` exposes

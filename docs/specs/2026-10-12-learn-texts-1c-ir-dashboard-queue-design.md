@@ -319,3 +319,5 @@ extended to also run the dashboard test file.
 - **Prior-art survey:** N/A. This is an internal data structure
   being surfaced in an existing UI, not a new field. The IR family
   has no external prior art to compare against.
+
+> **Status: deferred (2026-10-24).** Split out as an LWT-family feature; the dashboard code was reverted. See `handoff/SPEC-TASKS.md`.
