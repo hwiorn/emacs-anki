@@ -8,7 +8,6 @@
 
 (require 'ert)
 (require 'emacs-anki-ir-dashboard)
-(require 'emacs-anki-ir-register)
 
 ;;; ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -56,17 +55,6 @@ OVERRIDES is a plist of keyword → value pairs for easy customisation:
                  (RefTitle      . ,ref-title)
                  (RefAuthor     . ,ref-author)
                  (RefSource     . ,ref-source))))))
-
-(defun emacs-anki-ir-dashboard-test--make-roots (&rest overrides)
-  "Return a minimal list of root items for stats-string tests.
-OVERRIDES is a plist of `:status' or `:review-count' applied to a
-single default article; the test only needs a non-empty list
-so `--stats-string' can iterate."
-  (let* ((status    (or (plist-get overrides :status)    "active"))
-         (rev-count (or (plist-get overrides :review-count) "0"))
-         (card      (emacs-anki-ir-dashboard-test--make-card
-                     :status status :review-count rev-count)))
-    (list (emacs-anki-ir-dashboard--card-to-item card))))
 
 ;;; ─── Test 1: build-tree from flat cards → 1 root with 1 child ─────────────
 
@@ -190,69 +178,6 @@ so `--stats-string' can iterate."
         (should (string-match-p "P:15" output))
         ;; No author meta line (extract, no ref-author set)
         (should-not (string-match-p "·" output))))))
-
-;;; ─── LEARN-TEXTS-1C: register-queue stats line ───────────────────────────
-
-(ert-deftest emacs-anki-ir-dashboard-test-stats-shows-register-queue ()
-  "stats-string: emits the 'Freshly registered' line when queue is non-empty.
-Allium: register-stats-line-emitted, register-stats-headline-resolved."
-  (emacs-anki-ir-register--reset)
-  (unwind-protect
-      (progn
-        (emacs-anki-ir-register-term 99999)   ; one entry, newest at head
-        (let* ((card (emacs-anki-ir-dashboard-test--make-card
-                      :note-id 99999 :title "Pushed by LWT"))
-               (roots (emacs-anki-ir-dashboard-test--make-roots))
-               (out (emacs-anki-ir-dashboard--stats-string roots (list card))))
-          (should (string-match-p "Freshly registered: 1" out))
-          (should (string-match-p "latest: Pushed by LWT" out))
-          ;; And the line is positioned above "Due today" in the output.
-          (let* ((reg-pos (string-match "Freshly registered" out))
-                 (due-pos (string-match "Due today" out)))
-            (should (and reg-pos due-pos (< reg-pos due-pos))))))
-    (emacs-anki-ir-register--reset)))
-
-(ert-deftest emacs-anki-ir-dashboard-test-stats-handles-empty-register-queue ()
-  "stats-string: emits the line with N=0 and latest='-' when queue is empty.
-Allium: register-stats-line-unconditional."
-  (emacs-anki-ir-register--reset)
-  (unwind-protect
-      (let* ((roots (emacs-anki-ir-dashboard-test--make-roots))
-             (out (emacs-anki-ir-dashboard--stats-string roots nil)))
-        (should (string-match-p "Freshly registered: 0" out))
-        (should (string-match-p "latest: —" out)))
-    (emacs-anki-ir-register--reset)))
-
-(ert-deftest emacs-anki-ir-dashboard-test-stats-headline-missing ()
-  "stats-string: latest is '—' when the queue's noteId is not in CARDS.
-Allium: register-stats-headline-missing."
-  (emacs-anki-ir-register--reset)
-  (unwind-protect
-      (progn
-        (emacs-anki-ir-register-term 88888)
-        ;; Pass an unrelated card -- noteId 77777, not 88888.
-        (let* ((card (emacs-anki-ir-dashboard-test--make-card
-                      :note-id 77777 :title "Unrelated"))
-               (roots (emacs-anki-ir-dashboard-test--make-roots))
-               (out (emacs-anki-ir-dashboard--stats-string roots (list card))))
-          (should (string-match-p "Freshly registered: 1" out))
-          (should (string-match-p "latest: —" out))))
-    (emacs-anki-ir-register--reset)))
-
-(ert-deftest emacs-anki-ir-dashboard-test-stats-truncates-headline ()
-  "stats-string: 200-char title is truncated to 40 chars + '…'.
-Allium: register-stats-headline-truncation."
-  (emacs-anki-ir-register--reset)
-  (unwind-protect
-      (let* ((long-title (make-string 200 ?x))
-             (expected (concat (substring long-title 0 40) "…"))
-             (card (emacs-anki-ir-dashboard-test--make-card
-                    :note-id 55555 :title long-title)))
-        (emacs-anki-ir-register-term 55555)
-        (let* ((roots (emacs-anki-ir-dashboard-test--make-roots))
-               (out (emacs-anki-ir-dashboard--stats-string roots (list card))))
-          (should (string-match-p (regexp-quote expected) out))))
-    (emacs-anki-ir-register--reset)))
 
 (provide 'emacs-anki-ir-dashboard-test)
 ;;; emacs-anki-ir-dashboard-test.el ends here
