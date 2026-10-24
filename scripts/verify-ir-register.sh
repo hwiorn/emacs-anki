@@ -8,10 +8,10 @@
 #      (warnings as errors) -- the new sibling module.
 #   2. byte-compile clean for test/emacs-anki-ir-register-test.el
 #   3. ERT register test suite: 8 tests (LEARN-TEXTS-1B).
-#   4. ERT dashboard test suite: 9 tests (LEARN-TEXTS-1C; 5
+#   4. ERT dashboard test suite: 12 tests (LEARN-TEXTS-1C; 5
 #      existing -- build-tree, filter-outstanding,
-#      filter-pending, pp-article, pp-extract -- plus 4 new
-#      covering the Allium register-stats rules).
+#      filter-pending, pp-article, pp-extract -- plus 7 new
+#      covering the Allium register-stats rules through --refresh).
 #   5. ERT IR test suite: 18 tests (regression -- the wired-up
 #      `emacs-anki-ir.el' now requires the register module and
 #      the v1 stub is gone).
@@ -32,8 +32,8 @@
 # chars at line 831) that are out of scope for LEARN-TEXTS-1C;
 # only the dashboard TEST file is added to the ERT gate here.
 #
-# Expected: 8/8 register + 9/9 dashboard (5 existing + 4 new) +
-# 18/18 IR + 22/22 LWT + 11/11 LWT dict + 1/1 LWT e2e = 69/69.
+# Expected: 8/8 register + 12/12 dashboard (5 existing + 7 new) +
+# 18/18 IR + 22/22 LWT + 11/11 LWT dict + 1/1 LWT e2e = 72/72.
 #
 # Run from the repo root:
 #   bash scripts/verify-ir-register.sh

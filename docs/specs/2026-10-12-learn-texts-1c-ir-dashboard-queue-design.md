@@ -8,6 +8,26 @@
 > next IR read session is recorded as an explicit non-goal; it is the
 > natural follow-up, not part of this bundle.
 
+> **Errata (2026-10-24, completion review of cca1d47..89203a9).** Where
+> this document and the code disagree, the code and this note win.
+> 1. `emacs-anki-ir-dashboard--cache` holds root *item structs*, not the raw
+>    `ir_all_cards` alists (decisions #3, §4.1, §5, §6, §7 assumed raw
+>    cards). The join is against `--flatten-all` of the roots, via
+>    `emacs-anki-ir-dashboard-item-note-id` / `-title`; `--stats-string`
+>    takes `(roots)` again and no cache argument exists.
+> 2. Truncation is by display width (`truncate-string-to-width` 40, then
+>    `…`), and the line has no right border (it cannot fit the 35-column
+>    box).
+> 3. Not delivered: the `stats-omits-line-when-cap-zero` test, because
+>    LEARN-TEXTS-1B does not honour cap 0 (`emacs-anki-ir-register-term`
+>    skips eviction when the cap is <= 0, contradicting its docstring and
+>    §6 "Cap = 0"); and the §7 item 5 RPC spy, replaced by making the
+>    refresh-path tests fail on any `emacs-anki-ir--rpc` call.
+> 4. Open (R1): LWT pushes notes into deck `LWT` (model `LWT-Term`, no
+>    `Title` field) while the dashboard loads deck `emacs-anki-ir-deck`, so
+>    for notes LWT pushed the headline always reads `—`; only the count is
+>    informative until a decision on queue shape is made.
+
 ## 1. Context and motivation
 
 LEARN-TEXTS-1B shipped the data plane on 2026-10-12 (commits
