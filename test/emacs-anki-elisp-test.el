@@ -781,6 +781,61 @@ with no path set, nothing is started, because opening would only fail."
       (should emacs-anki--sync-dirty)
       (should-not emacs-anki--startup-sync-done))))
 
+;;; Logging in
+
+(ert-deftest emacs-anki-elisp-test-login-refuses-before-asking-for-anything ()
+  "`emacs-anki-login' on the pure backend with AnkiWeb unverified refuses before
+it prompts for an email or a password, and nothing is sent.  It used to ask for
+both, call the backend, and only then be refused -- the same wasted prompt
+`emacs-anki-sync-start' already avoids by running the host check first."
+  (let ((calls 0) (prompts nil)
+        (emacs-anki-backend 'emacs-anki)
+        (emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+        (emacs-anki-sync-ankiweb-verified nil)
+        (emacs-anki-auth-email nil)
+        (emacs-anki-sync-password ""))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (push 'read-string prompts) "a@b.c"))
+              ((symbol-function 'read-passwd)
+               (lambda (&rest _) (push 'read-passwd prompts) "pw"))
+              ((symbol-function 'emacs-anki--auth-source-password)
+               (lambda (&rest _) nil)))
+      (let ((emacs-anki-elisp-sync--transport
+             (lambda (&rest _) (cl-incf calls) (cons 200 "null"))))
+        (should-error (call-interactively #'emacs-anki-login)
+                      :type 'emacs-anki-sync-failed)
+        (should-error (emacs-anki-login "a@b.c" "pw")
+                      :type 'emacs-anki-sync-failed)))
+    (should (= calls 0))
+    (should-not prompts)))
+
+(ert-deftest emacs-anki-elisp-test-login-refuses-a-backend-that-cannot-sync-before-asking ()
+  "A backend that serves no `sync_login' is refused by name before any prompt."
+  (let ((prompts nil))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (push 'read-string prompts) "a@b.c"))
+              ((symbol-function 'read-passwd)
+               (lambda (&rest _) (push 'read-passwd prompts) "pw"))
+              ((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) nil)))
+      (let ((err (should-error (call-interactively #'emacs-anki-login)
+                               :type 'emacs-anki-unsupported)))
+        (should (member "sync_login" (cdr err)))))
+    (should-not prompts)))
+
+(ert-deftest emacs-anki-elisp-test-login-still-logs-in-when-allowed ()
+  "With the endpoint usable the login is made as before."
+  (let ((seen nil)
+        (emacs-anki-backend 'emacs-anki)
+        (emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+        (emacs-anki-auth-email nil)
+        (emacs-anki--sync-auth-ready nil))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args &rest _) (push (cons api args) seen) t))
+              ((symbol-function 'emacs-anki--auth-source-store) (lambda (&rest _) nil)))
+      (emacs-anki-login "a@b.c" "pw"))
+    (should (equal (car seen) '("sync_login" . ((email . "a@b.c") (password . "pw")))))
+    (should emacs-anki--sync-auth-ready)))
+
 ;;; An incremental sync's own bookkeeping
 
 (defconst emacs-anki-elisp-test--quiet-server-replies
