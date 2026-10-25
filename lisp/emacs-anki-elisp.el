@@ -1623,42 +1623,88 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
+(defconst emacs-anki-elisp--search-deck-trimmed
+  "[\t\n\^K\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000:]"
+  "A character Anki trims from either end of a deck name's component.
+White space of any script, as Rust reads it, and the colon.")
+
+(defun emacs-anki-elisp--search-deck-components (parts)
+  "Split PARTS, a glob's parts, at every `::', each component a list of parts.
+Left to right and not overlapping, as Anki splits a deck name: `A:::B' is `A'
+and `:B'."
+  (let ((components nil) (current nil))
+    (while parts
+      (if (and (eq (car parts) ?:) (eq (cadr parts) ?:))
+          (setq components (cons (nreverse current) components)
+                current nil
+                parts (cddr parts))
+        (push (pop parts) current)))
+    (nreverse (cons (nreverse current) components))))
+
+(defun emacs-anki-elisp--search-deck-component (parts)
+  "Return PARTS, one component of a deck pattern, as Anki normalises a name's.
+A control character is dropped, white space and colons are trimmed from both
+ends, and a component left empty becomes `blank', as it does in a deck's own
+name."
+  (let* ((kept (seq-remove (lambda (part)
+                             (and (characterp part) (or (< part 32) (= part 127))))
+                           parts))
+         (trimmable (lambda (part)
+                      (and (characterp part)
+                           (string-match-p emacs-anki-elisp--search-deck-trimmed
+                                           (string part)))))
+         (trimmed (nreverse (seq-drop-while
+                             trimmable
+                             (nreverse (seq-drop-while trimmable kept))))))
+    (or trimmed (string-to-list "blank"))))
+
+(defun emacs-anki-elisp--search-deck-regexp (parts)
+  "Return the regexp matching the deck names, in native form, PARTS selects.
+Anki compares a name in its native form, where `::' is the one character
+\\037: so a `_' or `*' in the pattern can match the separator, and the
+pattern is the start of the name up to its end or a separator.  Match with
+`case-fold-search' on, as deck names are."
+  (concat "\\`"
+          (mapconcat (lambda (component)
+                       (emacs-anki-elisp--search-glob-parts-regexp
+                        component (lambda (char) (regexp-quote (string char)))))
+                     (mapcar #'emacs-anki-elisp--search-deck-component
+                             (emacs-anki-elisp--search-deck-components parts))
+                     "\037")
+          "\\(?:\\'\\|\037\\)"))
+
 (defun emacs-anki-elisp--search-deck (db value term)
   "Compile `deck:VALUE' for TERM into a (SQL . PARAMS) cons, as Anki reads it.
 
 `*' alone is every card and `filtered' is every card held in a filtered deck.
-`current' is the current deck's name.  Any other VALUE is a glob on a deck's
-full name -- `*' a run, `_' one character, a backslash an escape as in a field
-search -- that selects a deck and every deck beneath it, case folded as deck
-names are.  A card is found under the deck it is in and under the deck it
-came from, which differ for a card held in a filtered deck; negation selects
-the rest.  A name no deck has is an empty result, not an error."
+`current' is the current deck, taken literally.  Any other VALUE is a glob on a
+deck's full name -- `*' a run, `_' one character, a backslash an escape as in a
+field search -- that selects a deck and every deck beneath it, case folded as
+deck names are (see `--search-deck-regexp' for how names are compared).  A card
+is found under the deck it is in and under the deck it came from, which differ
+for a card held in a filtered deck; negation selects the rest.  A name no deck
+has is an empty result, not an error."
   (cond
    ((equal value "*") (cons "1" nil))
    ((equal value "filtered") (cons "c.odid != 0" nil))
    (t
-    (let* ((glob (if (equal value "current")
-                     (or (alist-get 'name (emacs-anki-elisp-db-deck
-                                           db (or (alist-get 'curDeck
-                                                             (emacs-anki-elisp-db-config db))
-                                                  1)))
-                         "")
-                   value))
-           (regexp (emacs-anki-elisp--search-glob
-                    (ucs-normalize-NFC-string glob) term
-                    (lambda (char) (regexp-quote (string char)))))
+    (let* ((parts (if (equal value "current")
+                      (string-to-list
+                       (or (alist-get 'name (emacs-anki-elisp-db-deck
+                                             db (or (alist-get 'curDeck
+                                                               (emacs-anki-elisp-db-config db))
+                                                    1)))
+                           ""))
+                    (emacs-anki-elisp--search-glob-parts
+                     (ucs-normalize-NFC-string value) term)))
+           (regexp (emacs-anki-elisp--search-deck-regexp parts))
            (case-fold-search t)
            (ids nil))
       (dolist (entry (emacs-anki-elisp-db-decks db))
-        (let ((parts (split-string (or (alist-get 'name (cdr entry)) "") "::"))
-              (prefix nil))
-          ;; Anki anchors the pattern at the start of the name and needs the
-          ;; end of the name or a separator after it: so the pattern must
-          ;; match the name, or the name cut short at a separator.
-          (when (cl-loop for part in parts
-                         do (setq prefix (if prefix (concat prefix "::" part) part))
-                         thereis (string-match-p regexp prefix))
-            (push (alist-get 'id (cdr entry)) ids))))
+        (when (string-match-p regexp (replace-regexp-in-string
+                                      "::" "\037"
+                                      (or (alist-get 'name (cdr entry)) "")))
+          (push (alist-get 'id (cdr entry)) ids)))
       (if ids
           (let ((list (mapconcat #'number-to-string ids ", ")))
             (cons (format "(c.did in (%s) or c.odid in (%s))" list list) nil))
@@ -1702,23 +1748,28 @@ nothing after it, refuses TERM by name as Anki refuses it."
       (setq i (1+ i)))
     (nreverse parts)))
 
-(defun emacs-anki-elisp--search-glob (text term &optional literal)
+(defun emacs-anki-elisp--search-glob-parts-regexp (parts literal)
+  "Return the regexp, not anchored, matching what PARTS, a glob's parts, match.
+LITERAL gives the regexp of a character that stands for itself."
+  (mapconcat (lambda (part)
+               (pcase part
+                 ('run "[^z-a]*")
+                 ('one "[^z-a]")
+                 (_ (funcall literal part))))
+             parts ""))
+
+(defun emacs-anki-elisp--search-glob (text term)
   "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
-LITERAL turns a character that stands for itself into its regexp, which is
-`--search-glob-char' (ASCII case folded) unless given.  See
-`--search-glob-parts' for the glob's syntax.
+A character that stands for itself is `--search-glob-char' (ASCII case
+folded).  See `--search-glob-parts' for the glob's syntax.
 
 Case is folded for ASCII letters only: measured, `front:école' does not find
 `ÉCOLE' in Anki, so a Unicode fold here would find more than Anki does."
-  (let ((literal (or literal #'emacs-anki-elisp--search-glob-char)))
-    (concat "\\`"
-            (mapconcat (lambda (part)
-                         (pcase part
-                           ('run "[^z-a]*")
-                           ('one "[^z-a]")
-                           (_ (funcall literal part))))
-                       (emacs-anki-elisp--search-glob-parts text term) "")
-            "\\'")))
+  (concat "\\`"
+          (emacs-anki-elisp--search-glob-parts-regexp
+           (emacs-anki-elisp--search-glob-parts text term)
+           #'emacs-anki-elisp--search-glob-char)
+          "\\'"))
 
 (defconst emacs-anki-elisp--search-like-limit 1000
   "The longest SQL LIKE pattern a search narrows by.

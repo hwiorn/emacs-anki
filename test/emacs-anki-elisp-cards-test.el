@@ -929,7 +929,9 @@ def add(front, did):
 ir = col.decks.id('IR'); other = col.decks.id('Other')
 add('ir1', ir); add('ir2', ir); add('sub1', col.decks.id('IR::Sub'))
 add('oth1', other); add('oth2', other); add('oth3', other)
-for name in ['A.B', 'AxB', 'a+b', 'x_y', 'xzy', 'My Deck', '\\u00dcn\\u00ef', '\\u00dcn\\u00ef::Sub']:
+for name in ['A.B', 'AxB', 'a+b', 'x_y', 'xzy', 'My Deck', '\\u00dcn\\u00ef', '\\u00dcn\\u00ef::Sub',
+             'A', 'A::B', 'A::B::C', 'A::B:C', 'A::BxC', 'A::blank', 'A_B', 'A:B', 'AzB::C',
+             'Sp ace', 'Sp ace::Kid', 'x\\\\y', 'x\\\\y::Kid', 'x*y', 'x*y::Kid']:
     add('d:' + name, col.decks.id(name))
 def filtered(name, search):
     deck = col.sched.get_or_create_filtered_deck(0)
@@ -959,6 +961,20 @@ the decks have names a search reads as a pattern.")
     "-deck:IR" "-deck:Other" "-deck:Filt" "-deck:filtered" "-deck:*" "-deck:x_y"
     "deck:IR deck:Filt" "deck:IR -deck:Filt" "deck:IR -deck:IR::Sub"
     "deck:IR OR deck:Other" "deck:current deck:IR" "deck:\"IR::Sub\" OR deck:Filt"
+    ;; Anki matches a name in its native form, where `::' is one character
+    ;; that `_' and `*' match like any other, and each component of the
+    ;; pattern is trimmed of white space and colons and blanked when empty.
+    "deck:A_B" "deck:A__" "deck:A_" "deck:A_*" "deck:*_B" "deck:A_B::C" "deck:A_B_C"
+    "deck:A::B_C" "deck:A*B" "deck:A:" "deck::A" "deck:A::" "deck:*::" "deck:A:::"
+    "deck:A:::B" "deck:A::::B" "deck:A:B" "deck:A\\:B" "deck:A\\::B" "deck:A:\\:B"
+    "deck:A::B:C" "deck:A:*" "deck:\"A :: B\"" "deck:\"A:: B\"" "deck:\" A\""
+    "deck:\"A \"" "deck:\" : A : \"" "deck:\"A\\: \"" "deck:Sp_ace" "deck:\"Sp ace \""
+    "deck:\"Sp ace :: Kid\"" "deck:\"Sp ace::\"" "deck:x\\\\y" "deck:x\\\\\\\\y"
+    "deck:Current" "deck:CURRENT" "deck:current::Kid"
+    ;; Control characters are dropped from a component, white space of any
+    ;; script is trimmed, and a zero-width space is neither.
+    "deck:\"A\^A\"" "deck:\"A\^?\"" "deck:\"A\^_B\"" "deck:\"A\t\"" "deck:\"A\u3000\""
+    "deck:\"A\u00a0\"" "deck:\"\u2003A\"" "deck:\"A\u0085\"" "deck:\"A\u200b\""
     ;; Anki refuses these escapes, and so must this backend.
     "deck:A\\.B" "deck:IR\\" "deck:\\i" "deck:i\\r")
   "The deck terms judged against Anki: subtrees, negation, filtered decks, patterns.")
@@ -1033,6 +1049,68 @@ by Anki is a refusal here."
                       (should (= 4 (length (cdr (assoc "deck:filtered" anki)))))
                       (should (cdr (assoc "deck:IR" anki)))
                       (should (cl-find 'refused anki :key #'cdr)))
+                  (emacs-anki-elisp-close)))))
+        (delete-directory dir t)))))
+
+(defconst emacs-anki-elisp-cards-test--current-decks
+  '("A_B" "x\\y" "x*y" "x*y::Kid" "A::B" "A::B::C" "Sp ace" "IR")
+  "The decks made current in turn, judged on what `deck:current' then finds.
+Several have a name a search would read as a pattern: with `A_B' current, a
+pattern reading would find the decks `A::B' and `AxB' too.")
+
+(defun emacs-anki-elisp-cards-test--anki-current-search (path names queries)
+  "Return what Anki finds for QUERIES with each of NAMES the current deck.
+The answer is a list of (NAME DECK-ID . RESULTS), RESULTS being one sorted list
+of card ids for each of QUERIES."
+  (let ((output (emacs-anki-elisp-cards-test--anki
+                 (format "import json
+from anki.collection import Collection
+col = Collection(%S)
+out = []
+for name in json.loads(%S):
+    did = col.decks.id_for_name(name)
+    col.decks.set_current(did)
+    out.append([name, did] + [sorted(col.find_cards(q)) for q in json.loads(%S)])
+col.close(downgrade=False)
+print('RESULT ' + json.dumps(out))
+"
+                         path
+                         (json-serialize (vconcat names))
+                         (json-serialize (vconcat queries))))))
+    (unless (string-match "^RESULT \\(.*\\)$" output)
+      (error "Anki did not answer: %s" output))
+    (json-parse-string (match-string 1 output) :array-type 'list)))
+
+(ert-deftest emacs-anki-elisp-cards-test-current-deck-is-a-name-not-a-pattern ()
+  "`deck:current' finds the current deck and its children, whatever it is called.
+The current deck's name is taken literally, as Anki takes it: with the deck
+`A_B' or `x*y' current, the characters a search reads as a pattern find
+that deck and nothing else, and a name with a backslash is found, not refused."
+  (emacs-anki-elisp-cards-test--with-anki
+    (let* ((dir (make-temp-file "emacs-anki-cards" t))
+           (path (expand-file-name "decks.anki2" dir))
+           (queries '("deck:current" "-deck:current")))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-cards-test--anki
+             (format emacs-anki-elisp-cards-test--filtered-deck-script path))
+            (copy-file path (expand-file-name "here.anki2" dir))
+            (let ((anki (emacs-anki-elisp-cards-test--anki-current-search
+                         path emacs-anki-elisp-cards-test--current-decks queries))
+                  (here-copy (expand-file-name "here.anki2" dir)))
+              (let ((emacs-anki-backend 'emacs-anki)
+                    (emacs-anki-collection-path here-copy)
+                    (emacs-anki-elisp--db nil))
+                (unwind-protect
+                    (pcase-dolist (`(,name ,deck-id . ,expected) anki)
+                      (sqlite-execute
+                       (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                       "update col set conf = json_set(conf, '$.curDeck', ?)"
+                       (list deck-id))
+                      (should (equal (list name (mapcar #'emacs-anki-elisp-cards-test--here-search queries))
+                                     (list name expected)))
+                      ;; Not vacuous: the current deck's own cards are found.
+                      (should (car expected)))
                   (emacs-anki-elisp-close)))))
         (delete-directory dir t)))))
 
