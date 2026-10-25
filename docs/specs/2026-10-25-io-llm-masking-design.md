@@ -231,9 +231,15 @@ same way, with differences that measurements forced:
   closes a kept connection url.el also sends the request again from a sentinel
   nothing guards.  On a new connection url.el writes the body from its own
   sentinel after the bindings are gone and does not send it again.  Measured on
-  a 22 MiB media sync (22 files of 1 MiB) against Anki's own server on loopback,
-  a fresh connection per request costs nothing visible: 5.0 to 5.5 s in each
-  direction before and after.
+  loopback against a stub that answers at once, a request on a new connection
+  took a median of 5.5 to 6.2 ms, against 11.5 ms on a kept one (with a 0.05 s
+  poll it took 51.5 ms; the poll is 0.005 s).  A 22 MiB media sync (22 files
+  of 1 MiB) against Anki's own server took 5.0 to 6.0 s in each direction with
+  and without kept connections, which is within its run-to-run noise.  The
+  per-request TLS handshake to AnkiWeb is not measured.  url.el lists a
+  finished connection as free in the pool current at the reply, the global one,
+  so the connection is removed from it (`url-http-idle-sentinel`) before it is
+  deleted; no other entry is touched.
 - `url-max-redirections` is 0 in the request's own buffer, set as
   `url-retrieve` returns, and also bound around the call as a precaution for a
   connection that opens while the call waits (no test makes one); bound for the
@@ -265,11 +271,16 @@ same way, with differences that measurements forced:
   `evil.test` and `https://evil.test%40.ankiweb.net/` is `.ankiweb.net`, not
   hosts under `ankiweb.net`.  The policy therefore parses the URL as encoded,
   and refuses a host that is not dot-separated, non-empty labels of letters,
-  digits and hyphens, or a bracketed IPv6 literal.  Any other target is
+  digits and hyphens, or a bracketed IPv6 literal, with no trailing dot: the
+  resolver takes `127.0.0.1.` for a name, so `sync2.ankiweb.net.` is refused as
+  well.  Any other target is
   refused with an error naming it and is never connected to.
 
 It is tested in `test/emacs-anki-elisp-sync-wire-test.el`; its contract is
-NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
+NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.  No test
+reaches a host beyond loopback: `test/emacs-anki-loopback-guard.el` makes Emacs
+refuse any client connection or name lookup to one while the suite runs, and
+the wire fixtures and the live sync test fail on a refusal.
 
 ## Testing
 

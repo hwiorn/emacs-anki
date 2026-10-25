@@ -103,7 +103,7 @@ entity NativeSync failure-is-not-a-result: a sync fails → the failure is raise
 # url.el followed up to thirty redirects, and a 307 or 308 resends the body --
 # the AnkiWeb credential -- to whatever host it names).
 
-entity NativeSync follows-a-redirect-only-to-its-own-hosts: server answers a sync request with 307 or 308 → the request, body and credential included, is sent again only to a target that is https (http only when the configured endpoint is itself http on loopback, and the target is too) AND whose host is the endpoint's host, a sibling under the endpoint's parent domain (its host without the first label, when what is left has two labels and is not a public suffix, and the endpoint is a name, not an address), a host under ankiweb.net, or one of `emacs-anki-elisp-sync-redirect-hosts' (default none, exact names); the host is the one url.el connects to -- read after any user name, from the target encoded as `url-retrieve' encodes it, which decodes percent-escapes such as %23 and %40 in a host -- and must be plainly a host: dot-separated non-empty labels of letters, digits and hyphens, or a bracketed IPv6 literal
+entity NativeSync follows-a-redirect-only-to-its-own-hosts: server answers a sync request with 307 or 308 → the request, body and credential included, is sent again only to a target that is https (http only when the configured endpoint is itself http on loopback, and the target is too) AND whose host is the endpoint's host, a sibling under the endpoint's parent domain (its host without the first label, when what is left has two labels and is not a public suffix, and the endpoint is a name, not an address), a host under ankiweb.net, or one of `emacs-anki-elisp-sync-redirect-hosts' (default none, exact names); the host is the one url.el connects to -- read after any user name, from the target encoded as `url-retrieve' encodes it, which decodes percent-escapes such as %23 and %40 in a host -- and must be plainly a host: dot-separated non-empty labels of letters, digits and hyphens, or a bracketed IPv6 literal, with no trailing dot
 
 entity NativeSync refuses-any-other-redirect-by-name: a redirect names a host the rule above does not allow, or a fifth redirect is followed by a sixth → the sync fails with an error naming the host (or the limit), and the body and credential are not sent to that host, which is not connected to
 
@@ -111,7 +111,7 @@ entity NativeSync leaves-other-3xx-to-the-caller: server answers with 301, 302 o
 
 entity NativeSync keeps-one-deadline-for-a-chain: a request is redirected → the redirected requests share the deadline of the first, so a server cannot extend a sync by redirecting it
 
-entity NativeSync keeps-its-request-to-itself: a sync request is waited for, however large its body → the request has a connection of its own, never one url.el kept for an earlier request, and it ends with the reply; any other url.el request Emacs makes meanwhile goes out as it would have without it (no method, header or body of the sync request, and its redirects followed as usual: the sync request's own refusal to follow them is set in its own buffer); the sync request, its process and its buffer end at the deadline even while the body is still being written, whether or not `url-retrieve' had returned them, and after a quit or an error inside `url-retrieve'; no error escapes from url.el's sentinel when they do (a batch Emacs prints no backtrace and exits 0); the wait is bounded by the clock as well as by its timer; and a TLS handshake that is refused ends the wait at once, so a certificate that is not trusted never receives the body however the URL's scheme is spelled, on the first request or on a redirect
+entity NativeSync keeps-its-request-to-itself: a sync request is waited for, however large its body → the request has a connection of its own, never one url.el kept for an earlier request, and it ends with the reply, leaving no entry of its own in url.el's pool of connections and touching no other caller's; any other url.el request Emacs makes meanwhile goes out as it would have without it (no method, header or body of the sync request, and its redirects followed as usual: the sync request's own refusal to follow them is set in its own buffer); the sync request, its process and its buffer end at the deadline even while the body is still being written, whether or not `url-retrieve' had returned them, and after a quit or an error inside `url-retrieve'; no error escapes from url.el's sentinel when they do (a batch Emacs prints no backtrace and exits 0); the wait is bounded by the clock as well as by its timer; and a TLS handshake that is refused ends the wait at once, so a certificate that is not trusted never receives the body however the URL's scheme is spelled, on the first request or on a redirect
 
 # --- incremental sync -------------------------------------------------------
 #
@@ -285,11 +285,14 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 #     -a-quit-or-error-inside-url-retrieve-leaves-no-request-alive,
 #     -the-deadline-leaves-a-request-with-an-equal-body-alone,
 #     -the-sync-library-declares-the-connection-pool-it-binds,
+#     -requests-leave-no-dead-connection-in-the-global-pool (another caller's
+#     live pooled connection survives), -a-request-to-a-quick-server-is-quick,
+#     and emacs-anki-loopback-guard-test (no test reaches beyond loopback),
 #     -a-deadline-in-the-middle-of-the-body-is-no-error-in-a-batch-emacs (a
 #     child `emacs -Q --batch': exit 0, no backtrace, no credential on either
 #     stream), -the-wait-ends-at-the-deadline-without-its-timer,
 #     -a-server-that-stops-reading-after-an-answered-request-is-cut-off-at-the-deadline
-#     and -a-kept-connection-closed-before-the-reply-is-not-retried-unguarded
+#     and -a-connection-closed-before-the-reply-is-not-retried
 #     (child batch Emacs: a first request answered, a 16 MB second body, 1 s);
 #     emacs-anki-elisp-sync-test-the-sentinel-guard-drops-only-what-follows-the-end-of-the-request,
 #     -redirect-targets-with-unusual-hosts (the %23, %40 and %00 rows are the ones

@@ -2293,7 +2293,9 @@ Range: `git log --oneline 7058ff9..main`.
     with all of Python's `int()` (underscores, other scripts' digits).
 - 🏗 **REVIEW-2026-10-25-ROUND-6** A sixth fix round for the independent
   re-review of the sync transport (`700242b..HEAD`); the review verdict stays
-  pending. Each fix was shown on the wire and each new test mutation-checked:
+  pending. Each fix was shown on the wire; the new tests were mutation-checked
+  one mutant at a time, but not every one was also run against the code before
+  its fix (see ROUND-8 for the ones that passed there):
   - Certificate check (`39046a9`): `gnutls-verify-error` was decided by a
     case-sensitive test of the URL's spelling, so `HTTPS://` on a redirect hop
     or as the configured endpoint ran unverified (an untrusted `openssl
@@ -2338,11 +2340,16 @@ Range: `git log --oneline 7058ff9..main`.
 - 🏗 **REVIEW-2026-10-25-ROUND-7** A seventh round, for the scoped re-review of
   `fc4ca33` (which returned REQUEST CHANGES: two MAJOR, three MINOR); the
   review verdict stays pending. Each fix was shown on the wire or by a fresh
-  process, and each new test was mutation-checked:
+  process. The claim written here, that each new test was mutation-checked, was
+  too strong: the slow-write test passed on `fc4ca33` (its stub stalled only
+  connections opened after the first answer, so the old reused connection was
+  never slow) and caught the removal of the fresh-pool binding only because the
+  stub crashed writing a reply into a reset connection. ROUND-8 fixes it:
   - Connection per request (`bdc7e48`): on a connection url.el kept, the body
     was written inside `url-retrieve` with the request's bindings in force while
     timers ran; a timer's request to 127.0.0.3 received a POST with the
-    credential and its 302 was not followed, and a closed kept connection was
+    credential (its 302 was followed in some runs and not in others, which depends
+    on timing), and a closed kept connection was
     retried from an unguarded sentinel (batch Emacs: backtrace with the
     credential, exit 255). The ROUND-6 timer fix (`fc4ca33`) cut a stalled write
     off at the deadline but did not stop that leak, and its docstring and the
@@ -2350,8 +2357,8 @@ Range: `git log --oneline 7058ff9..main`.
     bound to an empty table, as io-llm's has, and its connection is deleted with
     its buffer. 22 MiB media sync (22 files of 1 MiB, Anki's server on
     loopback), before and after: 5.04 and 5.53 s versus 5.46 and 5.53 s down,
-    5.21 and 5.52 s versus 5.46 and 5.48 s up: no visible cost. `url-http` is
-    required, because compiled without it the binding is lexical and does
+    5.21 and 5.52 s versus 5.46 and 5.48 s up. That "no visible cost" was
+    wrong for small requests, see ROUND-8. `url-http` is required, because compiled without it the binding is lexical and does
     nothing.
   - Quit or error inside `url-retrieve` (`bdc7e48`): the request stayed alive
     and url.el resent it in the background. The unwind now ends every buffer
@@ -2362,9 +2369,9 @@ Range: `git log --oneline 7058ff9..main`.
     plainly one. The reviewer's `(url-encode-url (url-expand-file-name ...))`
     target was not adopted: `url-retrieve` encodes it again and
     `url-encode-url` is not idempotent, so the encoded form of the requested
-    string is what is judged. The mutant that parses the target without
-    encoding survives because the host syntax check already refuses every
-    divergent row; it is kept as the statement of the invariant.
+    string is what is judged. The note written here, that the mutant which
+    parses the target without encoding survives, was wrong: I had run only the
+    pure table, and the `%40` user-name spelling in the wire test kills it.
   - TLS fixture (`8f48c28`): `nsm` and `gnutls` are required; a fresh-process
     run of its positive control failed without them.
   - Gate, run in this round on the final tree: 1818 tests, 0 unexpected,
@@ -2377,6 +2384,51 @@ Range: `git log --oneline 7058ff9..main`.
     connection that opens while the call waits; no test makes one. A server
     that closes a connection mid-write kills a batch Emacs with SIGPIPE
     (batch mode keeps the default); not reproduced interactively.
+- 🏗 **REVIEW-2026-10-25-ROUND-8** An eighth round, for the scoped re-review of
+  `2e798a6` (all code fixes verified; REQUEST CHANGES for the tests, five
+  minors and two nits); the review verdict stays pending. Each fix was run
+  against the code before it (RED) and against a mutant:
+  - Slow-write test: the stub now stops reading for 1 s after EVERY answer,
+    reused connection included, and drops a reply into a reset connection. It
+    fails on `fc4ca33` and under the mutant that removes the fresh-pool binding
+    through its own assertions (the timer's request arrives as `POST`), not
+    through a crash.
+  - Pool (MINOR-a): url.el lists a finished connection as free in the pool
+    current at the reply, the global one, and `--abandon` silenced the sentinel
+    that would have removed it: two dead entries per answered request (5 per 5
+    requests in the new test). `--abandon` now calls `url-http-idle-sentinel`
+    first, in sync and io-llm; another caller's live pool entry is untouched.
+  - Latency (MINOR-b): a 0.05 s poll added 40 ms to every request on a new
+    connection. Loopback median: `fc4ca33` 11.5 ms, `2e798a6` 51.5 ms, now
+    5.5 to 6.2 ms (poll 0.005). The 22 MiB media sync (22 files of 1 MiB),
+    seconds down/up: `fc4ca33` 5.04, 5.53, 5.69, 5.59 / 5.21, 5.52, 5.59, 5.34;
+    `2e798a6` 5.46, 5.53, 6.01, 5.12 / 5.46, 5.48, 5.37, 5.27; now 5.03, 5.23 /
+    5.43, 5.26: run-to-run noise (about 0.5 s) is larger than any difference.
+    The per-request TLS handshake to AnkiWeb is unmeasured.
+  - Trailing dot (MINOR-c): `http://127.0.0.1.:P/` was judged equal to the
+    `127.0.0.1` endpoint, but the resolver takes it for a name. A redirect host
+    with a trailing dot is refused, so a redirect to `sync2.ankiweb.net.` is
+    now refused too (the table row was flipped; AnkiWeb names no host that
+    way). `ankiweb-p` still reads a trailing dot away, so the unverified-server
+    gate stays shut for the dotted name.
+  - Closed connection (MINOR-d): the test now reads every request after the
+    first whole and closes, and asserts the server saw it once; on `fc4ca33`
+    the server saw it twice.
+  - IPv6 class (MINOR-e): `https://[sync2.ankiweb.net]/` is a refused row; the
+    `\\[.+\\]` mutant is killed.
+  - Quit and error inside `url-retrieve` now assert the server was sent
+    nothing (zero), where `fc4ca33` sent one background request.
+  - Loopback guard: `test/emacs-anki-loopback-guard.el` makes Emacs refuse,
+    while the suite runs, any client connection or name lookup beyond loopback
+    and records it; the wire macros and the live test fail their test on a
+    refusal. All 9 files that call the sync library or the io-llm request were
+    audited by running the whole suite under the guard: no refusal outside the
+    guard's own tests. Its tests use `.invalid` names, so a broken guard would
+    send nothing anywhere.
+  - Gate, run in this round on the final tree: 1827 tests, 0 unexpected,
+    0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
+    `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
+    run.
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
