@@ -1068,7 +1068,7 @@ col.close(downgrade=True)
         (delete-directory dir t)))))
 
 (defun emacs-anki-elisp-cards-test--python-stripped ()
-  "Return the code points Python's `str.strip()' removes from either end of a string.
+  "Return the code points Python's `str.strip()' removes from a string's ends.
 Asked of the bundled Python, which is the one the bridge runs on: the ones it
 removes from both ends of \"2\", across the first three planes."
   (let ((output (emacs-anki-elisp-cards-test--anki
