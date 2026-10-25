@@ -235,10 +235,11 @@ answered request leaves url.el's connection in its pool, as before."
         ;; on this connection is an AnkiWeb password.  Left alone for plain
         ;; HTTP, which is how Anki's own sync server runs on a loopback
         ;; address: demanding a certificate there would refuse a server that
-        ;; has none to offer.
-        (gnutls-verify-error (if (string-prefix-p "https://" url)
-                                 t
-                               gnutls-verify-error))
+        ;; has none to offer.  Which one this is, is what url.el reads --
+        ;; HTTPS://host is https -- not the spelling of the URL.
+        (gnutls-verify-error (if (equal (url-type (url-generic-parse-url url)) "http")
+                                 gnutls-verify-error
+                               t))
         (buf nil)
         (answered nil)
         (expiry nil)

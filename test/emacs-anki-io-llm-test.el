@@ -24,6 +24,7 @@
 (require 'emacs-anki-image-occlusion)
 (require 'emacs-anki-io-llm)
 (require 'org)
+(require 'emacs-anki-tls-fixture)
 
 ;;; Reply parsing
 
@@ -1011,6 +1012,23 @@ defaults, headers and all."
       (should-not (emacs-anki-io-llm-test--seen 'b :accept))
       (should-not (emacs-anki-io-llm-test--seen 'b :request))
       (should-not (emacs-anki-io-llm-test--stray processes buffers)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-the-scheme-of-the-endpoint-is-read-without-regard-to-case ()
+  "url.el opens HTTPS://host as https, so the certificate must be checked for it.
+A server with a self-signed certificate must not be sent the key or the image
+however the scheme is spelled; the lower-case row is the control that the
+refusal is the verification's, and the fixture's own control shows the server
+would have printed what it was sent."
+  (skip-unless (emacs-anki-tls-fixture-available-p))
+  (dolist (scheme '("https" "HTTPS" "hTTpS"))
+    (emacs-anki-tls-fixture-with-server (port received)
+      (let ((network-security-level 'low))
+        (should (equal (emacs-anki-io-llm-test--wire-post
+                        (format "%s://127.0.0.1:%d/v1" scheme port) 1)
+                       '(0))))
+      (emacs-anki-io-llm-test--idle 0.3)
+      (should-not (string-search emacs-anki-io-llm-test--key (funcall received)))
+      (should-not (string-search "{\"p\":1}" (funcall received))))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-a-timeout-leaves-no-process-or-buffer-behind ()
   (let ((processes (process-list)) (buffers (buffer-list)))

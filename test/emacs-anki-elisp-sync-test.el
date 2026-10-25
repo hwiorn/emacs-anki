@@ -492,6 +492,24 @@ that has no certificate to check."
                                             (copy-sequence "body")))
     (should (equal seen '(:bound nil)))))
 
+(ert-deftest emacs-anki-elisp-sync-test-the-certificate-is-checked-for-every-spelling-of-https ()
+  "url.el reads the scheme without regard to case, so the check must.
+Each row is (URL CHECKED): whether `gnutls-verify-error' is on while the
+request to URL is made.  Only a scheme url.el reads as plain http leaves it
+as the user set it."
+  (pcase-dolist (`(,url ,checked)
+                 '(("https://sync.example.org/sync/meta" t)
+                   ("HTTPS://sync.example.org/sync/meta" t)
+                   ("hTTpS://sync.example.org/sync/meta" t)
+                   ("http://127.0.0.1:28451/sync/meta" nil)
+                   ("HTTP://127.0.0.1:28451/sync/meta" nil)
+                   ("Http://127.0.0.1:28451/sync/meta" nil)))
+    (let (seen (gnutls-verify-error nil))
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (&rest _) (setq seen (list :bound gnutls-verify-error)) nil)))
+        (emacs-anki-elisp-sync--url-transport url (copy-sequence "body")))
+      (should (equal seen (list :bound checked))))))
+
 ;;; Defects the review found
 
 (ert-deftest emacs-anki-elisp-sync-test-gate-survives-host-spellings ()

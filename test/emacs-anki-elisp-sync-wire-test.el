@@ -22,6 +22,7 @@
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'nsm)
 (require 'emacs-anki-elisp-sync)
+(require 'emacs-anki-tls-fixture)
 
 (defconst emacs-anki-elisp-sync-wire-test--body "CREDENTIAL-IN-THE-BODY"
   "What a sync request carries that no other request may see.")
@@ -453,66 +454,71 @@ buffer outlives it.  The guard timer only stops a failing run from hanging."
       (should-not (emacs-anki-elisp-sync-wire-test--stray-processes processes))
       (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
 
-(defun emacs-anki-elisp-sync-wire-test--free-port ()
-  "Return a localhost port nothing is listening on."
-  (let ((probe (make-network-process
-                :name "probe" :server t :host "127.0.0.1" :service t
-                :family 'ipv4 :noquery t)))
-    (prog1 (process-contact probe :service) (delete-process probe))))
+(defmacro emacs-anki-elisp-sync-wire-test--with-untrusted-tls (vars &rest body)
+  "Run BODY with a TLS server whose certificate is not trusted, binding VARS.
+VARS is (PORT RECEIVED), as `emacs-anki-tls-fixture-with-server' binds them.
+
+`network-security-level' is `low' so that `nsm', which judges the connection
+afterwards and would also refuse in a batch run, cannot be what keeps the
+body back."
+  (declare (indent 1))
+  `(progn
+     (skip-unless (emacs-anki-tls-fixture-available-p))
+     (emacs-anki-tls-fixture-with-server ,vars
+       (let ((network-security-level 'low))
+         ,@body))))
+
+(defun emacs-anki-elisp-sync-wire-test--refused-at-once (url)
+  "Run the transport against URL; the request must fail at once, not at the timeout.
+A TLS handshake gnutls refuses leaves the process `failed' and url.el's
+sentinel never runs, so only the transport's own check ends the wait."
+  (let ((started (float-time)))
+    (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(0)))
+    (should (< (- (float-time) started) 2))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-https-sends-nothing-to-a-server-whose-certificate-is-not-trusted ()
   "The request is opened without Emacs waiting, so the certificate is judged
 by gnutls under the `gnutls-verify-error' bound around `url-retrieve'.  A
 server with a self-signed certificate must not see the body or the credential
 in it, and the refusal must end the request then, not at the timeout:
-the process is left `failed' and url.el's sentinel never runs.
+the process is left `failed' and url.el's sentinel never runs."
+  (emacs-anki-elisp-sync-wire-test--with-untrusted-tls (port received)
+    (emacs-anki-elisp-sync-wire-test--refused-at-once
+     (format "https://127.0.0.1:%d/sync/meta" port))
+    (emacs-anki-elisp-sync-wire-test--idle 0.3)
+    (should-not (string-search emacs-anki-elisp-sync-wire-test--body
+                               (funcall received)))))
 
-`network-security-level' is `low' so that `nsm', which judges the connection
-afterwards and would also refuse in a batch run, cannot be what keeps the
-body back."
-  (skip-unless (and (executable-find "openssl") (executable-find "stdbuf")))
-  (let* ((dir (make-temp-file "emacs-anki-tls" t))
-         (key (expand-file-name "key.pem" dir))
-         (certificate (expand-file-name "certificate.pem" dir))
-         (port (emacs-anki-elisp-sync-wire-test--free-port))
-         (received (generate-new-buffer " *tls-server-received*"))
-         (complaints (generate-new-buffer " *tls-server-complaints*"))
-         (network-security-level 'low)
-         (server nil))
-    (unwind-protect
-        (progn
-          (should (zerop (call-process
-                          "openssl" nil nil nil "req" "-x509" "-newkey" "ec"
-                          "-pkeyopt" "ec_paramgen_curve:prime256v1" "-nodes"
-                          "-keyout" key "-out" certificate
-                          "-subj" "/CN=127.0.0.1" "-days" "1")))
-          (setq server (make-process
-                        :name "tls-server" :buffer received :stderr complaints
-                        :noquery t
-                        :command (list "stdbuf" "-o0" "openssl" "s_server"
-                                       "-accept" (number-to-string port)
-                                       "-cert" certificate "-key" key)))
-          (let ((until (+ (float-time) 5)))
-            (while (and (< (float-time) until)
-                        (not (condition-case nil
-                                 (progn (delete-process
-                                         (make-network-process
-                                          :name "ready" :host "127.0.0.1" :service port
-                                          :family 'ipv4 :noquery t))
-                                        t)
-                               (error nil))))
-              (accept-process-output nil 0.05)))
-          (let ((started (float-time)))
-            (should (equal (emacs-anki-elisp-sync-wire-test--post
-                            (format "https://127.0.0.1:%d/sync/meta" port))
-                           '(0)))
-            (should (< (- (float-time) started) 2)))
-          (emacs-anki-elisp-sync-wire-test--idle 0.3)
-          (should-not (string-search emacs-anki-elisp-sync-wire-test--body
-                                     (with-current-buffer received (buffer-string)))))
-      (when (process-live-p server) (delete-process server))
-      (mapc #'kill-buffer (list received complaints))
-      (delete-directory dir t))))
+(ert-deftest emacs-anki-elisp-sync-wire-test-the-scheme-of-the-endpoint-is-read-without-regard-to-case ()
+  "url.el opens HTTPS://host as https, so the certificate must be checked for it.
+The check was switched on by a case-sensitive test of the URL's spelling, which
+left an endpoint configured as HTTPS:// talking to any server that answered."
+  (dolist (scheme '("HTTPS" "HtTpS" "Https"))
+    (emacs-anki-elisp-sync-wire-test--with-untrusted-tls (port received)
+      (emacs-anki-elisp-sync-wire-test--refused-at-once
+       (format "%s://127.0.0.1:%d/sync/meta" scheme port))
+      (emacs-anki-elisp-sync-wire-test--idle 0.3)
+      (should-not (string-search emacs-anki-elisp-sync-wire-test--body
+                                 (funcall received))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-the-scheme-of-a-redirect-is-read-without-regard-to-case ()
+  "A redirect to HTTPS://host passes the redirect policy, which reads the
+scheme as url.el does, so the connection it opens must be verified as well:
+the credential followed it to a server with an untrusted certificate when the
+verification was decided from the spelling.  The lower-case row is the control
+that the refusal is the verification's."
+  (dolist (scheme '("https" "HTTPS" "hTTpS"))
+    (emacs-anki-elisp-sync-wire-test--with-untrusted-tls (port received)
+      (emacs-anki-elisp-sync-wire-test--with-wire
+          ((url a (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--redirect
+                     client "307 Temporary Redirect"
+                     (format "%s://127.0.0.1:%d/sync/meta" scheme port)))))
+        (emacs-anki-elisp-sync-wire-test--refused-at-once url)
+        (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 1)))
+      (emacs-anki-elisp-sync-wire-test--idle 0.3)
+      (should-not (string-search emacs-anki-elisp-sync-wire-test--body
+                                 (funcall received))))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-timeout-leaves-no-process-or-buffer-behind ()
   (let ((processes (process-list)) (buffers (buffer-list)))
