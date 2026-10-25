@@ -141,6 +141,26 @@ TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fie
     (let ((card-ids (alist-get 'cardIds result)))
       (when card-ids (car card-ids)))))
 
+;;; Meta card lookup
+
+(defun emacs-anki-ir--meta-cards-for-org-id (org-id)
+  "Return the `browser_search' rows of the IR Meta cards for ORG-ID.
+Calls the backend directly rather than through `emacs-anki-ir--rpc': that
+wrapper turns a failure into nil, and a caller that creates or reports on
+cards would read an outage as \"no card\".  Rows carry card and note ids but
+no note fields; read those with `emacs-anki-ir--meta-status' and the like."
+  (alist-get 'rows
+             (emacs-anki--rpc "browser_search"
+                              `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
+                                                  emacs-anki-ir-deck org-id)))
+                              10)))
+
+(defun emacs-anki-ir--meta-status (note-id)
+  "Return the IRStatus string of the IR Meta note NOTE-ID, or nil.
+`notes_info' answers each field as a `value'/`order' object."
+  (let ((row (car (emacs-anki--rpc "notes_info" `((notes . (,note-id))) 10))))
+    (alist-get 'value (alist-get 'IRStatus (alist-get 'fields row)))))
+
 ;;; Card field helpers (v2: read scheduling state from card alist)
 
 (defun emacs-anki-ir--card-field (card field-name)
@@ -674,20 +694,14 @@ Updates Anki via RPC only."
 (defun emacs-anki-ir-reactivate ()
   "Reactivate a done or dismissed IR article/extract.
 Unsuspends the Anki meta card and sets status back to active.
-Looks up the meta card by OrgID of the current heading."
+Looks up the meta card by OrgID of the current heading.  A backend failure
+signals instead of reading as a missing card."
   (interactive)
   (let* ((org-id (org-entry-get nil "ID"))
-         (ir-cards (when org-id
-                     (emacs-anki-ir--rpc "browser_search"
-                                      `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
-                                                          emacs-anki-ir-deck org-id)))
-                                      10)))
-         (rows (alist-get 'rows ir-cards))
-         (card (car rows)))
+         (card (car (when org-id (emacs-anki-ir--meta-cards-for-org-id org-id)))))
     (unless card
       (user-error "No IR Meta card found for this heading"))
-    (let* ((fields (alist-get 'fields card))
-           (status (alist-get 'IRStatus fields)))
+    (let ((status (emacs-anki-ir--meta-status (alist-get 'noteId card))))
       (unless (member status '("done" "dismissed"))
         (user-error "Status is '%s', not done or dismissed" status))
       (let ((card-id (alist-get 'cardId card)))
@@ -696,6 +710,32 @@ Looks up the meta card by OrgID of the current heading."
         (emacs-anki-ir--update-meta-card-fields card '((IRStatus . "active")))
         (message "Reactivated: %s" (org-get-heading t t t t))))))
 
+;;; Extract recognition
+
+(defconst emacs-anki-ir-extract-tag "ir-extract"
+  "Note tag that marks a content heading as an IR extract.
+QA headings are Basic notes tagged `ir', exactly as extracts used to be, so
+the tag is what tells the two apart.")
+
+(defconst emacs-anki-ir--extract-tags (concat "ir " emacs-anki-ir-extract-tag)
+  "The ANKI_TAGS value written on a new extract heading.")
+
+(defun emacs-anki-ir--extract-heading-p ()
+  "Return non-nil when the org heading at point is an IR extract.
+An extract is a Basic note tagged `emacs-anki-ir-extract-tag'.  Extracts made
+before that tag existed carry only `ir', which a QA heading carries too; they
+are recognised by shape instead, as a Basic note tagged only `ir' whose body
+opens with the quote block `emacs-anki-ir-extract' writes.  A QA heading has
+no body of its own, only Front and Back headings."
+  (and (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Basic")
+       (let ((tags (split-string (or (org-entry-get nil "ANKI_TAGS") "")
+                                 "[, \t\n]+" t)))
+         (or (member emacs-anki-ir-extract-tag tags)
+             (and (equal tags '("ir"))
+                  (save-excursion
+                    (org-end-of-meta-data t)
+                    (looking-at-p "[ \t]*#\\+BEGIN_QUOTE")))))))
+
 ;;; Actions -- extract, cloze, QA (Task 2: standard emacs-anki notes)
 
 (defun emacs-anki-ir-extract ()
@@ -703,7 +743,9 @@ Looks up the meta card by OrgID of the current heading."
 Creates a child org heading with standard emacs-anki properties
 \(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
 No ANKI_IR_* properties are written.
-Works both during IR sessions and standalone in org buffers."
+Works both during IR sessions and standalone in org buffers.
+Return non-nil when an extract was created, nil when there was no org notes
+buffer to write it to."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
   (let* ((session emacs-anki-ir--session)
@@ -739,7 +781,7 @@ Works both during IR sessions and standalone in org buffers."
               (setq child-id (emacs-anki-ir-state--ensure-id))
               (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
               (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
-              (org-entry-put nil "ANKI_TAGS" "ir")
+              (org-entry-put nil "ANKI_TAGS" emacs-anki-ir--extract-tags)
               ;; Insert body
               (org-end-of-meta-data t)
               (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))))
@@ -777,7 +819,8 @@ Works both during IR sessions and standalone in org buffers."
         (deactivate-mark)
         (when (require 'emacs-anki-ir-dashboard nil t)
           (emacs-anki-ir-dashboard-sidebar-refresh))
-        (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))))))
+        (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))
+        t))))
 
 (defun emacs-anki-ir-extract-scheduled ()
   "Extract with explicit priority and interval.
@@ -808,7 +851,7 @@ Works both during IR sessions and standalone in org buffers."
             (setq child-id (emacs-anki-ir-state--ensure-id))
             (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
             (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
-            (org-entry-put nil "ANKI_TAGS" "ir")
+            (org-entry-put nil "ANKI_TAGS" emacs-anki-ir--extract-tags)
             (org-end-of-meta-data t)
             (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))
         (when child-id
@@ -955,15 +998,24 @@ sitting on LIMIT do not produce extracts with no text."
       (setq points (cdr points)))
     (nreverse regions)))
 
+(defconst emacs-anki-ir--split-unsupported-backends
+  '(emacs-anki-ir-backend-pdf emacs-anki-ir-backend-epub)
+  "Backends whose split points are page numbers or chapter indices.
+`emacs-anki-ir-split' treats split points as buffer positions, which these are
+not, so it refuses them until extraction goes through the backend.")
+
 (defun emacs-anki-ir-split ()
   "Split the current source into one extract per split point.
 The active backend decides where the split points are; for an org buffer
-they are the child headings, and the PDF, EPUB and EWW backends report
-their own equivalents."
+they are the child headings, and for an EWW buffer the horizontal rules.
+PDF and EPUB sources are refused: their split points are pages and chapters,
+not buffer positions."
   (interactive)
   (let ((backend (emacs-anki-ir-backend--current)))
     (unless backend
       (user-error "No IR backend for this buffer; splitting needs a backend"))
+    (when (memq backend emacs-anki-ir--split-unsupported-backends)
+      (user-error "Splitting is not supported for page or chapter sources yet"))
     (let* ((points (condition-case nil
                        (emacs-anki-ir-backend-split-points backend)
                      (cl-no-applicable-method
@@ -987,14 +1039,14 @@ their own equivalents."
           (when (and (derived-mode-p 'org-mode) (org-at-heading-p))
             (forward-line 1))
           ;; A heading with nothing under it leaves an empty segment.  Skip it,
-          ;; and count only what was really made: reporting the candidates
-          ;; would claim extracts that do not exist.
+          ;; and count only what `emacs-anki-ir-extract' says it made:
+          ;; reporting the candidates would claim extracts that do not exist.
           (when (< (point) (cdr region))
             (push-mark (cdr region) t t)
-            (emacs-anki-ir-extract)
-            (cl-incf made)))
+            (when (emacs-anki-ir-extract)
+              (cl-incf made))))
         (when (zerop made)
-          (user-error "Every split segment was empty; no extract created"))
+          (user-error "No extract was created from the split segments"))
         (message "Split created %d extract%s" made (if (= made 1) "" "s"))))))
 
 (defun emacs-anki-ir-read-point (force)
@@ -1641,45 +1693,53 @@ Creates an IR Meta card for the heading in-place."
         (cl-pushnew f files :test #'string=)))
     files))
 
+(defun emacs-anki-ir--file-article-id ()
+  "Return the OrgID of the article the current org buffer holds, or nil.
+An article imported in place names its heading with `#+IR_ARTICLE_ID:'; a
+per-article file holds the article as its first heading."
+  (save-excursion
+    (goto-char (point-min))
+    (if (re-search-forward "^#\\+IR_ARTICLE_ID:[ \t]*\\(.+?\\)[ \t]*$" nil t)
+        (match-string-no-properties 1)
+      (unless (org-at-heading-p) (outline-next-heading))
+      (org-entry-get nil "ID"))))
+
 (defun emacs-anki-ir-check-integrity ()
   "Check integrity of IR data between org files and Anki.
-Scans IR directory for org files and cross-references with Anki meta cards."
+Scans IR directory for org files and cross-references the articles and
+extracts in them with the IR Meta cards.  QA and cloze headings have no meta
+card by design and are not checked.  A backend failure signals an error
+instead of being reported as every card missing."
   (interactive)
   (let ((files (emacs-anki-ir--collect-ir-files))
         (org-items nil)
-        (anki-cards nil)
         (issues nil))
-    ;; Phase 1: Collect org-side headings with IDs
+    ;; Phase 1: Collect the org-side articles and extracts
     (dolist (file files)
       (when (file-exists-p file)
         (with-current-buffer (find-file-noselect file)
-          (org-map-entries
-           (lambda ()
-             (when-let* ((id (org-entry-get nil "ID")))
-               (push (list :file file
-                           :heading (org-get-heading t t t t)
-                           :org-id id
-                           :note-type (org-entry-get nil "ANKI_NOTE_TYPE"))
-                     org-items)))))))
-    ;; Phase 2: Fetch Anki-side IR meta cards
-    (condition-case err
-        (setq anki-cards (alist-get 'rows
-                                    (emacs-anki-ir--rpc "browser_search"
-                                                     `((query . ,(format "\"deck:%s\"" emacs-anki-ir-deck)))
-                                                     30)))
-      (error (push (format "Bridge error: %s" (error-message-string err)) issues)))
-    ;; Phase 3: Cross-reference
+          (let ((article-id (emacs-anki-ir--file-article-id)))
+            (org-map-entries
+             (lambda ()
+               (when-let* ((id (org-entry-get nil "ID"))
+                           (kind (cond ((equal id article-id) "article")
+                                       ((emacs-anki-ir--extract-heading-p) "extract"))))
+                 (push (list :file file
+                             :heading (org-get-heading t t t t)
+                             :org-id id
+                             :kind kind)
+                       org-items))))))))
+    ;; Phase 2: Fetch the OrgIDs of the Anki-side IR meta cards
     (let ((anki-org-id-set (make-hash-table :test 'equal)))
-      (dolist (card (if (listp anki-cards) anki-cards nil))
-        (when-let* ((fields (alist-get 'fields card))
-                    (org-id (alist-get 'OrgID fields)))
-          (when (not (string-empty-p org-id))
-            (puthash org-id t anki-org-id-set))))
-      ;; Check org headings with IDs have a corresponding meta card
+      (dolist (card (emacs-anki--rpc "ir_all_cards" `((deck . ,emacs-anki-ir-deck)) 30))
+        (when-let* ((org-id (alist-get 'OrgID (alist-get 'fields card)))
+                    ((not (string-empty-p org-id))))
+          (puthash org-id t anki-org-id-set)))
+      ;; Phase 3: Check each org item has a corresponding meta card
       (dolist (item org-items)
-        (when (and (plist-get item :note-type)  ;; only check emacs-anki notes
-                   (not (gethash (plist-get item :org-id) anki-org-id-set)))
-          (push (format "NO META CARD: %s in %s (org-id: %s)"
+        (unless (gethash (plist-get item :org-id) anki-org-id-set)
+          (push (format "NO META CARD for %s: %s in %s (org-id: %s)"
+                        (plist-get item :kind)
                         (plist-get item :heading)
                         (file-name-nondirectory (plist-get item :file))
                         (plist-get item :org-id))
@@ -1696,8 +1756,11 @@ Scans IR directory for org files and cross-references with Anki meta cards."
 
 (defun emacs-anki-ir-repair ()
   "Repair IR integrity issues.
-Recreates missing meta cards for extract headings that have standard
-emacs-anki properties but no corresponding IR Meta card."
+Recreates, and schedules, the meta card of every extract heading that has
+none.  Only extracts are recreated: QA and cloze headings have no meta card
+by design.  Extracts made before the extract tag existed are recognised by
+shape (see `emacs-anki-ir--extract-heading-p').  A backend failure aborts the
+repair rather than reading as a missing card."
   (interactive)
   (let ((files (emacs-anki-ir--collect-ir-files))
         (fixed 0))
@@ -1706,22 +1769,19 @@ emacs-anki properties but no corresponding IR Meta card."
         (with-current-buffer (find-file-noselect file)
           (org-map-entries
            (lambda ()
-             (when (and (org-entry-get nil "ID")
-                        (org-entry-get nil "ANKI_NOTE_TYPE")
-                        (member (org-entry-get nil "ANKI_NOTE_TYPE") '("Basic"))
-                        (equal (org-entry-get nil "ANKI_TAGS") "ir"))
-               ;; Check if meta card exists
-               (let* ((org-id (org-entry-get nil "ID"))
-                      (search-result (emacs-anki-ir--rpc "browser_search"
-                                                      `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
-                                                                          emacs-anki-ir-deck org-id)))
-                                                      10))
-                      (rows (alist-get 'rows search-result)))
-                 (when (null rows)
-                   (let* ((title (org-get-heading t t t t))
-                          (card-id (emacs-anki-ir--create-meta-card org-id "extract" title)))
-                     (when card-id
-                       (cl-incf fixed)))))))))))
+             (when-let* ((org-id (org-entry-get nil "ID"))
+                         ((emacs-anki-ir--extract-heading-p))
+                         ((null (emacs-anki-ir--meta-cards-for-org-id org-id))))
+               (let ((card-id (emacs-anki-ir--create-meta-card
+                               org-id "extract" (org-get-heading t t t t))))
+                 (when card-id
+                   (emacs-anki-ir--rpc
+                    "cards_set_due_date"
+                    `((cardIds . (,card-id))
+                      (days . ,(number-to-string
+                                (ceiling emacs-anki-ir-extract-initial-interval))))
+                    10)
+                   (cl-incf fixed)))))))))
     (if (> fixed 0)
         (message "IR Repair: fixed %d item(s)" fixed)
       (message "IR Repair: nothing to fix"))))

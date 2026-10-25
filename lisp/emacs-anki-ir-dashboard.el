@@ -21,7 +21,9 @@
   priority status interval a-factor
   review-count created
   ref-title ref-author ref-source
-  due queue tags
+  due              ;; Anki day number, relative to the collection's creation
+  due-p            ;; non-nil when the bridge reports the card due now
+  queue tags
   children         ;; list of child items
   expanded-p       ;; tree fold state
   depth)           ;; nesting level (0=article, 1=extract, 2=cloze/qa)
@@ -85,6 +87,7 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
          (ref-author  (alist-get 'RefAuthor     fields))
          (ref-source  (alist-get 'RefSource     fields))
          (due         (alist-get 'due  card))
+         (due-p       (alist-get 'isDue card))
          (queue       (alist-get 'queue card))
          (tags        (alist-get 'tags  card)))
     (make-emacs-anki-ir-dashboard-item
@@ -104,6 +107,7 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
      :ref-author   ref-author
      :ref-source   ref-source
      :due          due
+     :due-p        due-p
      :queue        queue
      :tags         (if (listp tags) tags (list tags))
      :children     nil
@@ -157,16 +161,15 @@ Returns sorted list of root items (those with no parent)."
 ;;; ─── View Filters ──────────────────────────────────────────────────────────
 
 (defun emacs-anki-ir-dashboard--flatten (items)
-  "Recursively flatten ITEMS tree into a single list, respecting expanded-p."
+  "Recursively flatten ITEMS tree into a single list, respecting expanded-p.
+Each item is followed by its visible descendants, in tree order."
   (let (result)
     (dolist (item items)
       (push item result)
-      (when (and (emacs-anki-ir-dashboard-item-expanded-p item)
-                 (emacs-anki-ir-dashboard-item-children item))
-        (setq result
-              (nconc result
-                     (emacs-anki-ir-dashboard--flatten
-                      (emacs-anki-ir-dashboard-item-children item))))))
+      (when (emacs-anki-ir-dashboard-item-expanded-p item)
+        (dolist (child (emacs-anki-ir-dashboard--flatten
+                        (emacs-anki-ir-dashboard-item-children item)))
+          (push child result))))
     (nreverse result)))
 
 (defun emacs-anki-ir-dashboard--flatten-all (items)
@@ -352,8 +355,8 @@ Called by ewoc for each node."
                               all)))
          (n-extracts (length (seq-filter
                               (lambda (i)
-                                (not (equal (emacs-anki-ir-dashboard-item-ir-type i)
-                                            "article")))
+                                (equal (emacs-anki-ir-dashboard-item-ir-type i)
+                                       "extract"))
                               all)))
          (view-name (pcase emacs-anki-ir-dashboard--view
                       ('contents    "Contents")
@@ -375,19 +378,14 @@ Called by ewoc for each node."
                     all))
          (extracts (seq-filter
                     (lambda (i)
-                      (not (equal (emacs-anki-ir-dashboard-item-ir-type i) "article")))
+                      (equal (emacs-anki-ir-dashboard-item-ir-type i) "extract"))
                     all))
          (art-active    (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "active"))    articles)))
          (art-done      (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "done"))      articles)))
          (art-dismissed (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "dismissed")) articles)))
          (ext-active    (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "active"))    extracts)))
          (ext-done      (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "done"))      extracts)))
-         (today         (time-to-days (current-time)))
-         (due-today     (length (seq-filter
-                                 (lambda (i)
-                                   (let ((d (emacs-anki-ir-dashboard-item-due i)))
-                                     (and d (<= d today))))
-                                 all)))
+         (due-today     (length (seq-filter #'emacs-anki-ir-dashboard-item-due-p all)))
          (intervals     (seq-map #'emacs-anki-ir-dashboard-item-interval all))
          (avg-interval  (if intervals
                             (/ (apply #'+ intervals) (float (length intervals)))
@@ -517,7 +515,9 @@ On first expand, lazy-loads Cloze/QA children from org files."
           (condition-case nil
               (let ((org-children (emacs-anki-ir-dashboard--collect-org-children
                                    (emacs-anki-ir-dashboard-item-org-id item)
-                                   (emacs-anki-ir-dashboard-item-depth item))))
+                                   (emacs-anki-ir-dashboard-item-depth item)
+                                   (mapcar #'emacs-anki-ir-dashboard-item-org-id
+                                           (emacs-anki-ir-dashboard-item-children item)))))
                 (when org-children
                   (setf (emacs-anki-ir-dashboard-item-children item)
                         (append (emacs-anki-ir-dashboard-item-children item)
@@ -581,12 +581,12 @@ alongside the notes in a split window (preserving any side windows)."
 ;; Priority
 
 (defun emacs-anki-ir-dashboard--priority-up ()
-  "Increase priority of item at point (decrease numeric value, min 1)."
+  "Increase priority of item at point (decrease numeric value, min 0)."
   (interactive)
   (let* ((item (emacs-anki-ir-dashboard--item-at-point)))
     (unless item (user-error "No item at point"))
     (let* ((current  (emacs-anki-ir-dashboard-item-priority item))
-           (new-val  (max 1 (- current emacs-anki-ir-priority-step)))
+           (new-val  (max 0 (- current emacs-anki-ir-priority-step)))
            (note-id  (emacs-anki-ir-dashboard-item-note-id item)))
       (setf (emacs-anki-ir-dashboard-item-priority item) new-val)
       (when note-id
@@ -789,10 +789,12 @@ alongside the notes in a split window (preserving any side windows)."
                       'emacs-anki-ir-dashboard-title)))
     (insert indent icon " " (propertize title 'face face) "\n")))
 
-(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id &optional parent-depth)
+(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id &optional parent-depth known-ids)
   "Return a list of `emacs-anki-ir-dashboard-item' for direct child headings of PARENT-ORG-ID.
 Uses org heading hierarchy (v2): direct child headings that have ANKI_NOTE_TYPE
-\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in the dashboard tree."
+\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in the dashboard tree.
+Extracts are skipped, since the IR Meta tree already shows them, and so is any
+heading whose ID is in KNOWN-IDS."
   (let ((marker (org-id-find parent-org-id 'marker))
         (child-depth (1+ (or parent-depth 0)))
         results)
@@ -808,11 +810,9 @@ Uses org heading hierarchy (v2): direct child headings that have ANKI_NOTE_TYPE
                  (let ((note-type (org-entry-get nil "ANKI_NOTE_TYPE"))
                        (heading-id (org-entry-get nil "ID"))
                        (title (org-get-heading t t t t)))
-                   ;; Only include headings with ANKI_NOTE_TYPE (Cloze/Basic)
-                   ;; that are NOT already in the IR Meta tree (no IR extract items)
-                   (when (and note-type
-                              (not (org-entry-get nil "ANKI_IR_TYPE"))
-                              (member note-type '("Cloze" "Basic")))
+                   (when (and (member note-type '("Cloze" "Basic"))
+                              (not (member heading-id known-ids))
+                              (not (emacs-anki-ir--extract-heading-p)))
                      (push (make-emacs-anki-ir-dashboard-item
                             :ir-type (if (equal note-type "Cloze") "cloze" "qa")
                             :title title

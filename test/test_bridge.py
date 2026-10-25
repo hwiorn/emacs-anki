@@ -2693,5 +2693,71 @@ class BridgeStdoutIsolationTests(unittest.TestCase):
         self.assertIn("Note type not found", response["error"])
 
 
+class BridgeRealCollectionIrDueTests(unittest.TestCase):
+    """`ir_due_cards` and `ir_all_cards` rows say whether each card is due.
+
+    Anki's `due` is a day number counted from the collection's creation, so a
+    caller cannot compare it with a calendar date; the bridge, which can read
+    the collection's own day count, answers `isDue` instead.  Run against a
+    real collection, since a fake would only restate the query.  Skipped
+    unless the bundled Anki package is importable; see
+    `BridgeRealCollectionDuplicateCheckInteropTests`.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from anki.collection import Collection
+        except ImportError as exc:
+            raise unittest.SkipTest(f"bundled anki package not importable: {exc}")
+        cls.Collection = Collection
+
+    def setUp(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.bridge = Bridge.__new__(Bridge)
+        self.bridge.collection_path = os.path.join(tmpdir.name, "collection.anki2")
+        self.bridge._col = None
+        self.addCleanup(self.bridge.close)
+        self.col = self.bridge._col_obj()
+        self.deck_id = self.col.decks.id("IR")
+
+    def _review_card(self, label, days_from_today, suspended=False):
+        """Add a review card in the IR deck due DAYS_FROM_TODAY days out."""
+        note = self.col.new_note(self.col.models.by_name("Basic"))
+        note["Front"] = label
+        self.col.add_note(note, self.deck_id)
+        card = note.cards()[0]
+        card.type = 2
+        card.queue = -1 if suspended else 2
+        card.due = self.col.sched.today + days_from_today
+        card.ivl = 1
+        self.col.update_card(card)
+        return card.id
+
+    def test_rows_flag_exactly_the_cards_that_are_due(self):
+        past = self._review_card("past", -3)
+        today = self._review_card("today", 0)
+        soon = self._review_card("soon", 30)
+        far = self._review_card("far", 300)
+        suspended = self._review_card("suspended", -3, suspended=True)
+        rows = {
+            row["cardId"]: row["isDue"]
+            for row in self.bridge._ir_due_cards(
+                {"deck": "IR", "include_suspended": True}
+            )
+        }
+        self.assertEqual(
+            rows,
+            {past: True, today: True, soon: False, far: False, suspended: False},
+        )
+
+    def test_due_cards_are_all_flagged_due(self):
+        due = self._review_card("due", -1)
+        self._review_card("later", 10)
+        rows = self.bridge._ir_due_cards({"deck": "IR"})
+        self.assertEqual([(row["cardId"], row["isDue"]) for row in rows], [(due, True)])
+
+
 if __name__ == "__main__":
     unittest.main()

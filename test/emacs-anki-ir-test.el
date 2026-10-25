@@ -1,4 +1,3 @@
-;; test/emacs-anki-ir-test.el
 ;;; emacs-anki-ir-test.el --- Tests for IR (v2) -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -160,7 +159,9 @@ no ANKI_IR_* properties are written to org."
           ;; v2: standard emacs-anki properties
           (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Basic"))
           (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
-          (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
+          ;; The tag that tells an extract from a QA heading, which is also
+          ;; Basic and tagged `ir'.
+          (should (equal (org-entry-get nil "ANKI_TAGS") "ir ir-extract"))
           ;; v2: NO ANKI_IR_* org properties
           (should-not (org-entry-get nil "ANKI_IR_TYPE"))
           (should-not (org-entry-get nil "ANKI_IR_PARENT")))))))
@@ -248,46 +249,105 @@ Priority is stored in Anki, not in org properties."
     (should (member "IRReadPoint" fields))
     (should (member "IRCreated" fields))))
 
+(defun emacs-anki-ir-test--search-row (card-id note-id)
+  "Return a `browser_search' row as the bridge and the pure backend answer it.
+Real rows carry no `fields'; the note's fields come from `notes_info'."
+  `((cardId . ,card-id) (noteId . ,note-id) (deck . "IR") (front . "x")
+    (queue . -1) (due . 5) (lapses . 0) (ivl . 0) (factor . 0) (reps . 0)))
+
+(defun emacs-anki-ir-test--note-info (note-id status)
+  "Return a `notes_info' row for an IR Meta note with IRStatus STATUS.
+Fields are `{value, order}' objects, as both backends answer them."
+  `((noteId . ,note-id) (modelName . "IR Meta") (tags . ("ir"))
+    (fields . ((IRType . ((value . "extract") (order . 0)))
+               (OrgID . ((value . "heading-uuid") (order . 2)))
+               (IRStatus . ((value . ,status) (order . 14)))))
+    (cards . (888))))
+
+(defvar emacs-anki-ir-test--calls nil
+  "RPC calls made by `emacs-anki-ir-test--reactivate-rpc', newest first.")
+
+(defun emacs-anki-ir-test--reactivate-rpc (status)
+  "Return an RPC stub for reactivation with IRStatus STATUS.
+Every call is pushed onto `emacs-anki-ir-test--calls' as (API . ARGS)."
+  (lambda (api args &optional _timeout)
+    (push (cons api args) emacs-anki-ir-test--calls)
+    (cond
+     ((equal api "browser_search")
+      `((total . 1) (rows . (,(emacs-anki-ir-test--search-row 888 999)))))
+     ((equal api "notes_info")
+      (list (emacs-anki-ir-test--note-info 999 status)))
+     (t t))))
+
 (ert-deftest emacs-anki-ir-test-reactivate ()
-  "Test reactivate unsuspends card via RPC; no org property changes (v2)."
+  "Reactivate reads IRStatus through `notes_info', unsuspends, reschedules and
+writes IRStatus back; no org property changes (v2).
+Fixture rows have the real shapes: search rows carry no `fields'."
   (with-temp-buffer
     (org-mode)
     (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
     (goto-char (point-min))
-    (let (unsuspend-called set-due-called)
+    (let ((emacs-anki-ir-test--calls nil))
       (cl-letf (((symbol-function 'emacs-anki--rpc)
-                 (lambda (api args &optional _timeout)
-                   (cond
-                    ((equal api "browser_search")
-                     ;; Return a fake card with done status
-                     `((rows . (((cardId . 888)
-                                 (noteId . 999)
-                                 (fields . ((IRStatus . "done"))))))))
-                    ((equal api "cards_unsuspend")
-                     (setq unsuspend-called t) t)
-                    ((equal api "cards_set_due_date")
-                     (setq set-due-called t) t)
-                    ((equal api "note_update") t)
-                    (t t)))))
+                 (emacs-anki-ir-test--reactivate-rpc "done")))
         (emacs-anki-ir-reactivate)
-        (should unsuspend-called)
-        (should set-due-called)
+        (should (assoc "cards_unsuspend" emacs-anki-ir-test--calls))
+        (should (equal (alist-get 'cardIds (cdr (assoc "cards_set_due_date" emacs-anki-ir-test--calls)))
+                       '(888)))
+        (let ((update (cdr (assoc "note_update" emacs-anki-ir-test--calls))))
+          (should (equal (alist-get 'noteId update) 999))
+          (should (equal (alist-get 'IRStatus (alist-get 'fields update)) "active")))
         ;; v2: no ANKI_IR_STATUS org property written
         (should-not (org-entry-get nil "ANKI_IR_STATUS"))))))
 
+(ert-deftest emacs-anki-ir-test-reactivate-dismissed ()
+  "A dismissed item is reactivated the same way as a done one."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (let ((emacs-anki-ir-test--calls nil))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (emacs-anki-ir-test--reactivate-rpc "dismissed")))
+        (emacs-anki-ir-reactivate)
+        (should (assoc "cards_unsuspend" emacs-anki-ir-test--calls))))))
+
 (ert-deftest emacs-anki-ir-test-reactivate-error-on-active ()
-  "Test reactivate errors when card status is already active (v2)."
+  "Test reactivate errors when card status is already active (v2).
+The message names the real status, not nil."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (let ((emacs-anki-ir-test--calls nil))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (emacs-anki-ir-test--reactivate-rpc "active")))
+        (let ((err (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+          (should (string-match-p "Status is .active." (cadr err))))
+        (should-not (assoc "cards_unsuspend" emacs-anki-ir-test--calls))))))
+
+(ert-deftest emacs-anki-ir-test-reactivate-no-meta-card ()
+  "A heading with no IR Meta card is reported as such."
   (with-temp-buffer
     (org-mode)
     (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
     (goto-char (point-min))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (api _args &optional _timeout)
-                 (when (equal api "browser_search")
-                   `((rows . (((cardId . 888)
-                               (noteId . 999)
-                               (fields . ((IRStatus . "active")))))))))))
-      (should-error (emacs-anki-ir-reactivate) :type 'user-error))))
+               (lambda (&rest _) '((total . 0) (rows . nil)))))
+      (let ((err (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+        (should (string-match-p "No IR Meta card" (cadr err)))))))
+
+(ert-deftest emacs-anki-ir-test-reactivate-surfaces-backend-failure ()
+  "A backend failure is reported as a failure, not as a missing meta card."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "Bridge is down"))))
+      (let ((err (should-error (emacs-anki-ir-reactivate))))
+        (should-not (eq (car err) 'user-error))
+        (should (string-match-p "Bridge is down" (error-message-string err)))))))
 
 (ert-deftest emacs-anki-ir-test-build-queue-from-anki-fields ()
   "Test queue building reads priority from Anki fields, not org."
@@ -365,6 +425,270 @@ Allium: register-term-success, register-term-newest-at-head."
         (should (eq 99999 (emacs-anki-ir-register-term 99999)))
         (should (= 1 (emacs-anki-ir-register--length))))
     (emacs-anki-ir-register--reset)))
+
+;;; Integrity check and repair
+
+(defconst emacs-anki-ir-test--ir-file
+  "#+TITLE: Article
+* Article
+:PROPERTIES:
+:ID: art-1
+:END:
+** Tagged extract
+:PROPERTIES:
+:ID: ex-1
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir ir-extract
+:END:
+#+BEGIN_QUOTE
+quoted
+#+END_QUOTE
+** Legacy extract
+:PROPERTIES:
+:ID: ex-legacy
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir
+:END:
+#+BEGIN_QUOTE
+older quote
+#+END_QUOTE
+** QA: why
+:PROPERTIES:
+:ID: qa-1
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir
+:END:
+** Front
+why
+** Back
+because
+** Cloze: key
+:PROPERTIES:
+:ID: cl-1
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Cloze
+:ANKI_TAGS: ir
+:END:
+a {{c1::key}}
+"
+  "An IR article file holding every kind of heading the IR commands write.
+The QA, cloze and legacy-extract headings have no meta card by design, except
+the legacy extract, which is an extract written before extracts were tagged.")
+
+(defmacro emacs-anki-ir-test--with-ir-dir (&rest body)
+  "Run BODY with `emacs-anki-ir-directory' holding `--ir-file'."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "ir-dir" t))
+          (emacs-anki-ir-directory dir)
+          (emacs-anki-ir--meta-model-ensured t))
+     (unwind-protect
+         (progn
+           (with-temp-file (expand-file-name "article.org" dir)
+             (insert emacs-anki-ir-test--ir-file))
+           ,@body)
+       (dolist (buf (buffer-list))
+         (when (and (buffer-file-name buf)
+                    (string-prefix-p dir (buffer-file-name buf)))
+           (with-current-buffer buf (set-buffer-modified-p nil))
+           (kill-buffer buf)))
+       (delete-directory dir t))))
+
+(defun emacs-anki-ir-test--meta-row (org-id)
+  "Return an `ir_all_cards' row for the IR Meta card of ORG-ID."
+  `((cardId . 1) (noteId . 2) (modelName . "IR Meta")
+    (fields . ((IRType . "extract") (OrgID . ,org-id) (IRStatus . "active")))
+    (due . 3) (queue . 2) (type . 2) (tags . ("ir"))))
+
+(ert-deftest emacs-anki-ir-test-repair-recreates-only-extracts ()
+  "Repair recreates meta cards for extracts and nothing else.
+A QA heading is Basic and tagged `ir' exactly as a legacy extract is, and
+used to be turned into an extract.  The legacy extract, tagged only `ir' and
+whose body is a quote block, is still repaired."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (created)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond
+                    ((equal api "browser_search") '((total . 0) (rows . nil)))
+                    ((equal api "note_create")
+                     (push (alist-get 'OrgID (alist-get 'fields args)) created)
+                     '((noteId . 5) (cardIds . (77))))
+                    (t t)))))
+        (emacs-anki-ir-repair)
+        (should (equal (sort (copy-sequence created) #'string<)
+                       '("ex-1" "ex-legacy")))))))
+
+(ert-deftest emacs-anki-ir-test-repair-schedules-created-card ()
+  "A recreated meta card is given a due date, like every import path does.
+Without one the card sits new and never comes up in a session."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (due-calls)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond
+                    ((equal api "browser_search") '((total . 0) (rows . nil)))
+                    ((equal api "note_create") '((noteId . 5) (cardIds . (77))))
+                    ((equal api "cards_set_due_date")
+                     (push args due-calls) t)
+                    (t t)))))
+        (emacs-anki-ir-repair)
+        (should (= (length due-calls) 2))
+        (dolist (args due-calls)
+          (should (equal (alist-get 'cardIds args) '(77)))
+          (should (= (string-to-number (alist-get 'days args))
+                     (ceiling emacs-anki-ir-extract-initial-interval))))))))
+
+(ert-deftest emacs-anki-ir-test-repair-skips-extract-with-card ()
+  "An extract that already has a meta card is left alone."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (created)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond
+                    ((equal api "browser_search")
+                     (if (string-match-p "OrgID:ex-1" (alist-get 'query args))
+                         `((total . 1) (rows . (,(emacs-anki-ir-test--search-row 1 2))))
+                       '((total . 0) (rows . nil))))
+                    ((equal api "note_create")
+                     (push (alist-get 'OrgID (alist-get 'fields args)) created)
+                     '((noteId . 5) (cardIds . (77))))
+                    (t t)))))
+        (emacs-anki-ir-repair)
+        (should (equal created '("ex-legacy")))))))
+
+(ert-deftest emacs-anki-ir-test-repair-backend-failure-creates-nothing ()
+  "A backend failure aborts repair; it must not read as `no card' and
+recreate a duplicate meta card for every extract."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (created)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api _args &optional _timeout)
+                   (if (equal api "browser_search")
+                       (error "Bridge is down")
+                     (when (equal api "note_create") (push t created))
+                     t))))
+        (should-error (emacs-anki-ir-repair))
+        (should-not created)))))
+
+(ert-deftest emacs-anki-ir-test-extract-heading-recognition ()
+  "Extract recognition: tag, legacy shape, and what is not an extract."
+  (cl-flet ((extract-p (props &optional body)
+              (with-temp-buffer
+                (org-mode)
+                (insert "* H\n:PROPERTIES:\n")
+                (dolist (p props) (insert (format ":%s: %s\n" (car p) (cdr p))))
+                (insert ":END:\n" (or body ""))
+                (goto-char (point-min))
+                (emacs-anki-ir--extract-heading-p))))
+    (should (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir ir-extract"))))
+    (should (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir"))
+                       "#+BEGIN_QUOTE\ntext\n#+END_QUOTE\n"))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir"))
+                           "** Front\nq\n** Back\na\n"))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir"))))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Cloze") ("ANKI_TAGS" . "ir"))))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Cloze") ("ANKI_TAGS" . "ir ir-extract"))))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "other"))))
+    (should-not (extract-p nil))))
+
+(ert-deftest emacs-anki-ir-test-extract-scheduled-tags-extract ()
+  "A scheduled extract carries the same extract tag as a plain one."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSome text to extract here.\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) '((noteId . 999) (cardIds . (888)))))
+              ((symbol-function 'emacs-anki-ir--read-priority) (lambda () 40))
+              ((symbol-function 'read-number) (lambda (&rest _) 2))
+              ((symbol-function 'emacs-anki-ir--ensure-meta-model) (lambda () t)))
+      (let ((emacs-anki-ir--session nil)
+            (transient-mark-mode t))
+        (search-forward "text to extract")
+        (set-mark (match-beginning 0))
+        (goto-char (match-end 0))
+        (activate-mark)
+        (emacs-anki-ir-extract-scheduled)
+        (goto-char (point-min))
+        (search-forward "ANKI_NOTE_TYPE")
+        (org-back-to-heading t)
+        (should (equal (org-entry-get nil "ANKI_TAGS") "ir ir-extract"))))))
+
+(defun emacs-anki-ir-test--integrity-report (card-org-ids)
+  "Run the integrity check with meta cards for CARD-ORG-IDS.
+Return (MESSAGE . REPORT): the final message, and the text of the
+*IR Integrity* buffer, or nil when no report buffer was written."
+  (let (said)
+    (when (get-buffer "*IR Integrity*") (kill-buffer "*IR Integrity*"))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                 (should (equal api "ir_all_cards"))
+                 (mapcar #'emacs-anki-ir-test--meta-row card-org-ids)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (emacs-anki-ir-check-integrity))
+    (prog1 (cons said (when-let* ((buf (get-buffer "*IR Integrity*")))
+                        (with-current-buffer buf (buffer-string))))
+      (when (get-buffer "*IR Integrity*") (kill-buffer "*IR Integrity*")))))
+
+(ert-deftest emacs-anki-ir-test-integrity-all-present ()
+  "With a meta card for the article and for each extract the check is clean."
+  (emacs-anki-ir-test--with-ir-dir
+    (let ((result (emacs-anki-ir-test--integrity-report
+                   '("art-1" "ex-1" "ex-legacy"))))
+      (should (string-match-p "all OK (3 items verified)" (car result)))
+      (should-not (cdr result)))))
+
+(ert-deftest emacs-anki-ir-test-integrity-flags-only-missing-cards ()
+  "Only the article and the extract without a card are flagged.
+QA and cloze headings have no meta card by design, and the extract that does
+have one must not be reported (the check used to flag every heading)."
+  (emacs-anki-ir-test--with-ir-dir
+    (let* ((result (emacs-anki-ir-test--integrity-report '("ex-1")))
+           (report (cdr result)))
+      (should (string-match-p "2 issue" (car result)))
+      (should (string-match-p "art-1" report))
+      (should (string-match-p "ex-legacy" report))
+      (should-not (string-match-p "ex-1" report))
+      (should-not (string-match-p "qa-1" report))
+      (should-not (string-match-p "cl-1" report)))))
+
+(ert-deftest emacs-anki-ir-test-integrity-in-place-article-keyword ()
+  "In a file imported in place the article is the heading named by the
+IR_ARTICLE_ID keyword, wherever it sits."
+  (let* ((dir (make-temp-file "ir-dir" t))
+         (emacs-anki-ir-directory dir))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "inplace.org" dir)
+            (insert "#+IR_ARTICLE_ID: second\n* Notes\n:PROPERTIES:\n:ID: first\n:END:\n"
+                    "* Paper\n:PROPERTIES:\n:ID: second\n:END:\n"))
+          (let ((report (cdr (emacs-anki-ir-test--integrity-report nil))))
+            (should (string-match-p "second" report))
+            (should-not (string-match-p "first" report))))
+      (dolist (buf (buffer-list))
+        (when (and (buffer-file-name buf)
+                   (string-prefix-p dir (buffer-file-name buf)))
+          (with-current-buffer buf (set-buffer-modified-p nil))
+          (kill-buffer buf)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-ir-test-integrity-backend-failure-is-an-error ()
+  "A backend failure is signalled, not reported as every card missing."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (said)
+      (when (get-buffer "*IR Integrity*") (kill-buffer "*IR Integrity*"))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (&rest _) (error "Bridge is down")))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+        (let ((err (should-error (emacs-anki-ir-check-integrity))))
+          (should (string-match-p "Bridge is down" (error-message-string err)))))
+      (should-not said)
+      (should-not (get-buffer "*IR Integrity*")))))
 
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here

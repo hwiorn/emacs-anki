@@ -2395,10 +2395,11 @@ class Bridge:
         col = self._col_obj()
         deck = args.get("deck", "IR")
         include_suspended = args.get("include_suspended", False)
-        query = f'"deck:{deck}" is:due'
+        due_query = f'"deck:{deck}" is:due'
+        card_ids = col.find_cards(due_query)
+        due_ids = set(card_ids)
         if include_suspended:
-            query = f'"deck:{deck}"'
-        card_ids = col.find_cards(query)
+            card_ids = col.find_cards(f'"deck:{deck}"')
         results = []
         for cid in card_ids:
             card = col.get_card(cid)
@@ -2412,6 +2413,7 @@ class Bridge:
                 "modelName": note.note_type()["name"],
                 "fields": fields,
                 "due": card.due,
+                "isDue": cid in due_ids,
                 "queue": card.queue,
                 "type": card.type,
                 "tags": note.tags,
