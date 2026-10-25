@@ -1230,9 +1230,11 @@ CALLBACK is called with (masks mode) on finish."
     (user-error "%s" (concat "Cannot open the mask editor: this frame cannot show "
                              "images.  In a terminal, write the masks in an org "
                              "heading's #+begin_io_masks block instead")))
-  ;; Get image dimensions
+  ;; Get image dimensions, at scale 1 as `emacs-anki-io--image-dimensions'
+  ;; does: unscaled, a display with `image-scaling-factor' above 1 reports an
+  ;; enlarged size and every stored mask is in pixels the exporter will not read.
   (let* ((origin-buf (current-buffer))
-         (img (create-image image-path nil nil))
+         (img (create-image image-path nil nil :scale 1))
          (size (image-size img t))
          (img-w (car size))
          (img-h (cdr size))
