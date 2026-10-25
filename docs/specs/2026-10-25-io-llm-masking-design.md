@@ -206,8 +206,19 @@ defect as the first of the rules above -- its method, headers and body (an
 AnkiWeb credential) were bound across a 60 s `url-retrieve-synchronously`
 that runs timers -- and, because that function gives up at its timeout
 without ending the request, the same late-redirect hole.  It was fixed the
-same way and is tested in `test/emacs-anki-elisp-sync-wire-test.el`; its
-contract is NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
+same way, with one difference that a measurement forced: the bindings stay
+around the `url-retrieve` call only, and the connection is opened without
+waiting for it (`url-asynchronous` stays t).  A blocking open makes url.el
+write the whole body inside `url-retrieve`; a body the socket cannot hold (a
+media upload) keeps Emacs in that write, running timers, with the bindings in
+force, and a 16 MB body to a reader that started after three seconds let a
+timer's request to another host carry the body (69 of its requests, against
+none when url.el writes the body from its own sentinel, as `emacs-anki-io-llm`
+does).  A timer ends the request at the deadline even while the body is being
+written, and a TLS handshake that gnutls refuses -- which leaves the process
+`failed` and never calls url.el's sentinel -- ends the wait at once.  It is
+tested in `test/emacs-anki-elisp-sync-wire-test.el`; its contract is
+NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
 
 ## Testing
 

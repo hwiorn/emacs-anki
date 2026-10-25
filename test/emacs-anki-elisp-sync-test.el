@@ -371,17 +371,17 @@ AnkiWeb password, so the answer to an unverifiable server has to be no."
                                             (copy-sequence "body")))
     (should (eq seen t))))
 
-(ert-deftest emacs-anki-elisp-sync-test-the-connection-is-made-blocking ()
-  "The connection is opened with Emacs waiting for it, as
-`url-retrieve-synchronously' opens it: the TLS handshake of an AnkiWeb request
-then happens inside the call, under the certificate setting bound around it."
+(ert-deftest emacs-anki-elisp-sync-test-the-connection-is-opened-without-waiting ()
+  "`url-asynchronous' is left alone around `url-retrieve'.
+A blocking open writes the whole body inside `url-retrieve', and a body the
+socket cannot hold keeps Emacs in that write while timers run with the request
+bound; the wire test `a-body-too-big-for-the-socket-...' shows the leak."
   (let (seen)
     (cl-letf (((symbol-function 'url-retrieve)
                (lambda (&rest _) (setq seen (list url-asynchronous gnutls-verify-error)) nil)))
-      (should (eq url-asynchronous t))
       (emacs-anki-elisp-sync--url-transport "https://sync.ankiweb.net/sync/meta"
                                             (copy-sequence "body")))
-    (should (equal seen '(nil t)))))
+    (should (equal seen '(t t)))))
 
 (ert-deftest emacs-anki-elisp-sync-test-plain-http-is-left-alone ()
   "A plain-HTTP endpoint is not given a TLS setting it cannot use.

@@ -120,6 +120,14 @@ even after url.el has detached it to keep for reuse, so it goes too."
         (delete-process process))
       (kill-buffer buffer))))
 
+(defun emacs-anki-elisp-sync--failed-p (buffer)
+  "Return non-nil when the connection filling BUFFER failed to open.
+A TLS handshake that gnutls refuses -- the certificate is not trusted --
+leaves the process `failed' and never calls url.el's sentinel, so nothing
+else would end the wait before its deadline."
+  (let ((process (get-buffer-process buffer)))
+    (and process (eq (process-status process) 'failed))))
+
 (defun emacs-anki-elisp-sync--followed (buffer)
   "Return the live buffer the request that began in BUFFER is now filling, or nil.
 url.el moves a redirected request to a new buffer and records it in
@@ -140,15 +148,22 @@ before returning, the reply buffer is killed on every path, and no error is
 allowed to escape carrying the request in its frames.
 
 The request is made with `url-retrieve' and waited for here, not with
-`url-retrieve-synchronously', for two reasons.  The method, headers and body
+`url-retrieve-synchronously', for three reasons.  The method, headers and body
 are bound around the `url-retrieve' call alone -- url.el copies them into the
 request buffer there -- because waiting runs timers and process filters, and
 any other url.el request started meanwhile would otherwise carry the body and
-its credential to its own host.  And `url-retrieve-synchronously' gives up at
-its timeout without ending the request, so a reply arriving later, a redirect
-say, was followed and the body sent on.  Here a timeout, an error or a quit
-ends the request, its process and its buffer; an answered request leaves
-url.el's connection in its pool, as before."
+its credential to its own host.  The connection is opened without waiting for
+it (`url-asynchronous' stays t) for the same reason: a blocking open writes
+the whole body inside `url-retrieve', and a body the socket cannot hold keeps
+Emacs in that write, running timers, with those bindings still in force.
+Opened asynchronously, url.el writes the body from its own sentinel after they
+are gone, and resolving and connecting are bounded by the deadline.  And
+`url-retrieve-synchronously' gives up at its timeout without ending the
+request, so a reply arriving later, a redirect say, was followed and the body
+sent on.  Here a timeout, an error or a quit ends the request, its process and
+its buffer; a timer ends it at the deadline even while the body is still being
+written, and a connection that failed to open ends the wait at once.  An
+answered request leaves url.el's connection in its pool, as before."
   (let ((url-show-status nil)
         ;; A certificate problem is a refusal here, not a warning or a
         ;; prompt.  `gnutls-verify-error' is nil by default, and what travels
@@ -161,6 +176,7 @@ url.el's connection in its pool, as before."
                                gnutls-verify-error))
         (buf nil)
         (answered nil)
+        (expiry nil)
         (status 0)
         (reply nil))
     (unwind-protect
@@ -169,16 +185,19 @@ url.el's connection in its pool, as before."
                           (url-request-extra-headers
                            `(("Content-Type" . ,(concat "multipart/form-data; boundary="
                                                         emacs-anki-elisp-sync--boundary))))
-                          (url-request-data body)
-                          (url-asynchronous nil))
+                          (url-request-data body))
                       (condition-case nil
                           (url-retrieve url (lambda (_events) (setq answered t))
                                         nil t t)
                         (error nil))))
-          (let ((deadline (+ (float-time) emacs-anki-elisp-sync--timeout)))
-            (while (and (setq buf (emacs-anki-elisp-sync--followed buf))
-                        (not answered) (< (float-time) deadline))
-              (accept-process-output nil 0.05)))
+          (setq expiry (run-at-time emacs-anki-elisp-sync--timeout nil
+                                    (lambda () (emacs-anki-elisp-sync--abandon buf))))
+          (condition-case nil
+              (while (and (setq buf (emacs-anki-elisp-sync--followed buf))
+                          (not answered)
+                          (not (emacs-anki-elisp-sync--failed-p buf)))
+                (accept-process-output nil 0.05))
+            (error nil))
           (when (and answered (buffer-live-p buf))
             (with-current-buffer buf
               (set-buffer-multibyte nil)
@@ -189,6 +208,7 @@ url.el's connection in its pool, as before."
               (goto-char (point-min))
               (when (re-search-forward "\r?\n\r?\n" nil t)
                 (setq reply (buffer-substring-no-properties (point) (point-max)))))))
+      (when expiry (cancel-timer expiry))
       (cond ((not (buffer-live-p buf)))
             (answered (let ((kill-buffer-query-functions nil))
                         (kill-buffer buf)))

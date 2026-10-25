@@ -20,6 +20,7 @@
                                    (or load-file-name (buffer-file-name)))))))
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
+(require 'nsm)
 (require 'emacs-anki-elisp-sync)
 
 (defconst emacs-anki-elisp-sync-wire-test--body "CREDENTIAL-IN-THE-BODY"
@@ -44,15 +45,17 @@
           (process-put client :request (substring buffered end))
           (substring buffered 0 end))))))
 
-(defun emacs-anki-elisp-sync-wire-test--serve (name handler)
+(defun emacs-anki-elisp-sync-wire-test--serve (name handler &optional on-connect)
   "Listen on a free localhost port as NAME and return the base URL.
-HANDLER is called with (CLIENT REQUEST) for every whole request."
+HANDLER is called with (CLIENT REQUEST) for every whole request; ON-CONNECT,
+when given, with (CLIENT) as each connection is accepted."
   (let ((server (make-network-process
                  :name (symbol-name name) :server t :host "127.0.0.1" :service t
                  :family 'ipv4 :noquery t :coding 'binary
                  :log (lambda (_server client _message)
                         (push client emacs-anki-elisp-sync-wire-test--processes)
-                        (process-put client :request ""))
+                        (process-put client :request "")
+                        (when on-connect (funcall on-connect client)))
                  :filter (lambda (client chunk)
                            (process-put client :request
                                         (concat (process-get client :request) chunk))
@@ -66,8 +69,8 @@ HANDLER is called with (CLIENT REQUEST) for every whole request."
 
 (defmacro emacs-anki-elisp-sync-wire-test--with-wire (bindings &rest body)
   "Run BODY with stub servers started from BINDINGS, then stop them all.
-BINDINGS is a list of (URL-VAR NAME HANDLER); URL-VAR is bound in order, so a
-later HANDLER can name an earlier server's URL."
+BINDINGS is a list of (URL-VAR NAME HANDLER [ON-CONNECT]); URL-VAR is bound in
+order, so a later HANDLER can name an earlier server's URL."
   (declare (indent 1))
   `(let ((emacs-anki-elisp-sync-wire-test--log nil)
          (emacs-anki-elisp-sync-wire-test--processes nil))
@@ -75,7 +78,7 @@ later HANDLER can name an earlier server's URL."
          (let* ,(mapcar (lambda (binding)
                           `(,(nth 0 binding)
                             (emacs-anki-elisp-sync-wire-test--serve
-                             ',(nth 1 binding) ,(nth 2 binding))))
+                             ',(nth 1 binding) ,(nth 2 binding) ,(nth 3 binding))))
                         bindings)
            ,@body)
        (mapc #'delete-process emacs-anki-elisp-sync-wire-test--processes))))
@@ -231,6 +234,150 @@ other request carried the credential to its own host."
       (should (string-prefix-p "GET /sync/meta/poll HTTP/1.1" (car polls)))
       (should-not (string-search emacs-anki-elisp-sync-wire-test--body (car polls)))
       (should-not (string-match-p "^Content-Type:\\|^Content-Length:" (car polls))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-body-too-big-for-the-socket-is-not-written-under-the-request-bindings ()
+  "A body larger than the socket can hold goes out while Emacs waits, and a
+timer firing then makes its own request to another host.  The reader starts
+a second after the connection, so the write is blocked meanwhile.  When the
+body was written inside `url-retrieve', which opened the connection with
+Emacs waiting for it, that wait ran the timer with the request's method,
+headers and body still bound, and the host it polled received the body and
+the credential in it.  Written from url.el's own sentinel, the body goes out
+after the bindings are gone."
+  (let ((body (concat emacs-anki-elisp-sync-wire-test--body
+                      (make-string (* 16 1024 1024) ?x)))
+        (poller nil))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (&rest _) nil)
+                ;; B answers on the first chunk and keeps only that, because a
+                ;; request that carried the body would be 16 MB to collect.
+                (lambda (client)
+                  (set-process-filter
+                   client
+                   (lambda (client chunk)
+                     (unless (process-get client :answered)
+                       (process-put client :answered t)
+                       (push (cons 'b chunk) emacs-anki-elisp-sync-wire-test--log)
+                       (emacs-anki-elisp-sync-wire-test--reply
+                        client "200 OK" nil "{}"))))))
+         (url a (lambda (&rest _) nil)
+              (lambda (client)
+                (let ((expected nil) (got 0))
+                  (set-process-filter client t)
+                  (run-at-time
+                   1.0 nil
+                   (lambda ()
+                     (when (process-live-p client)
+                       (set-process-filter
+                        client
+                        (lambda (client chunk)
+                          (unless expected
+                            (string-match "Content-Length: *\\([0-9]+\\)" chunk)
+                            (setq expected (+ (string-search "\r\n\r\n" chunk) 4
+                                              (string-to-number (match-string 1 chunk)))))
+                          (cl-incf got (length chunk))
+                          (when (= got expected)
+                            (emacs-anki-elisp-sync-wire-test--reply
+                             client "200 OK" nil "the-reply")))))))))))
+      (setq poller (run-at-time 0.1 0.1
+                                (lambda ()
+                                  (url-retrieve (concat b-url "/poll")
+                                                (lambda (_events) (kill-buffer (current-buffer)))
+                                                nil t t))))
+      (unwind-protect
+          (let ((emacs-anki-elisp-sync--timeout 30))
+            (should (equal (emacs-anki-elisp-sync--url-transport url body)
+                           '(200 . "the-reply"))))
+        (cancel-timer poller))
+      (emacs-anki-elisp-sync-wire-test--idle 0.3)
+      (let ((polls (emacs-anki-elisp-sync-wire-test--seen 'b)))
+        (should polls)
+        (dolist (poll polls)
+          (should (string-prefix-p "GET /sync/meta/poll HTTP/1.1" poll))
+          (should-not (string-search emacs-anki-elisp-sync-wire-test--body poll)))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-server-that-stops-reading-ends-the-request-at-the-deadline ()
+  "A body too big for the socket, to a server that never reads it, keeps the
+write blocked.  The deadline ends the request all the same, and no process or
+buffer outlives it.  The guard timer only stops a failing run from hanging."
+  (let ((processes (process-list)) (buffers (buffer-list))
+        (started (float-time)) (guard nil) (result nil))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((url a (lambda (&rest _) nil)
+              (lambda (client) (set-process-filter client t))))
+      (setq guard (run-at-time 8 nil (lambda () (signal 'quit nil))))
+      (unwind-protect
+          (setq result (condition-case nil
+                           (let ((emacs-anki-elisp-sync--timeout 1))
+                             (emacs-anki-elisp-sync--url-transport
+                              url (make-string (* 16 1024 1024) ?x)))
+                         (quit 'hung)))
+        (cancel-timer guard))
+      (should (equal result '(0)))
+      (should (< (- (float-time) started) 4))
+      (should-not (emacs-anki-elisp-sync-wire-test--stray-processes processes))
+      (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
+
+(defun emacs-anki-elisp-sync-wire-test--free-port ()
+  "Return a localhost port nothing is listening on."
+  (let ((probe (make-network-process
+                :name "probe" :server t :host "127.0.0.1" :service t
+                :family 'ipv4 :noquery t)))
+    (prog1 (process-contact probe :service) (delete-process probe))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-https-sends-nothing-to-a-server-whose-certificate-is-not-trusted ()
+  "The request is opened without Emacs waiting, so the certificate is judged
+by gnutls under the `gnutls-verify-error' bound around `url-retrieve'.  A
+server with a self-signed certificate must not see the body or the credential
+in it, and the refusal must end the request then, not at the timeout:
+the process is left `failed' and url.el's sentinel never runs.
+
+`network-security-level' is `low' so that `nsm', which judges the connection
+afterwards and would also refuse in a batch run, cannot be what keeps the
+body back."
+  (skip-unless (and (executable-find "openssl") (executable-find "stdbuf")))
+  (let* ((dir (make-temp-file "emacs-anki-tls" t))
+         (key (expand-file-name "key.pem" dir))
+         (certificate (expand-file-name "certificate.pem" dir))
+         (port (emacs-anki-elisp-sync-wire-test--free-port))
+         (received (generate-new-buffer " *tls-server-received*"))
+         (complaints (generate-new-buffer " *tls-server-complaints*"))
+         (network-security-level 'low)
+         (server nil))
+    (unwind-protect
+        (progn
+          (should (zerop (call-process
+                          "openssl" nil nil nil "req" "-x509" "-newkey" "ec"
+                          "-pkeyopt" "ec_paramgen_curve:prime256v1" "-nodes"
+                          "-keyout" key "-out" certificate
+                          "-subj" "/CN=127.0.0.1" "-days" "1")))
+          (setq server (make-process
+                        :name "tls-server" :buffer received :stderr complaints
+                        :noquery t
+                        :command (list "stdbuf" "-o0" "openssl" "s_server"
+                                       "-accept" (number-to-string port)
+                                       "-cert" certificate "-key" key)))
+          (let ((until (+ (float-time) 5)))
+            (while (and (< (float-time) until)
+                        (not (condition-case nil
+                                 (progn (delete-process
+                                         (make-network-process
+                                          :name "ready" :host "127.0.0.1" :service port
+                                          :family 'ipv4 :noquery t))
+                                        t)
+                               (error nil))))
+              (accept-process-output nil 0.05)))
+          (let ((started (float-time)))
+            (should (equal (emacs-anki-elisp-sync-wire-test--post
+                            (format "https://127.0.0.1:%d/sync/meta" port))
+                           '(0)))
+            (should (< (- (float-time) started) 2)))
+          (emacs-anki-elisp-sync-wire-test--idle 0.3)
+          (should-not (string-search emacs-anki-elisp-sync-wire-test--body
+                                     (with-current-buffer received (buffer-string)))))
+      (when (process-live-p server) (delete-process server))
+      (mapc #'kill-buffer (list received complaints))
+      (delete-directory dir t))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-timeout-leaves-no-process-or-buffer-behind ()
   (let ((processes (process-list)) (buffers (buffer-list)))
