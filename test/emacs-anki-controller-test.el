@@ -468,6 +468,58 @@ selects that buffer's context; entering the mode alone left it stale."
       (kill-buffer study)
       (kill-buffer decks))))
 
+(ert-deftest test-leaving-emacs-anki-buffers-drops-to-the-global-context ()
+  "A window that goes on to show a buffer outside emacs-anki selects `global'.
+
+The reviewer context used to stay, so D-pad UP in any other buffer ran
+`emacs-anki-study-undo'."
+  (let ((emacs-anki-controller--context 'unset)
+        (study (generate-new-buffer " *study*"))
+        (other (generate-new-buffer " *other*")))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer study (emacs-anki-study-mode))
+          (with-current-buffer other (text-mode))
+          (emacs-anki-controller-test--with-running-mode
+            (switch-to-buffer study)
+            (run-hook-with-args 'window-state-change-functions (selected-frame))
+            (should (eq emacs-anki-controller--context 'reviewer))
+            (switch-to-buffer other)
+            (run-hook-with-args 'window-state-change-functions (selected-frame))
+            (should (eq emacs-anki-controller--context 'global))))
+      (kill-buffer study)
+      (kill-buffer other))))
+
+(ert-deftest test-enabling-the-mode-in-an-unrelated-buffer-selects-global ()
+  "Turning the mode on while another buffer is selected does not assume a reviewer."
+  (let ((emacs-anki-controller--context 'reviewer)
+        (other (generate-new-buffer " *other*")))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer other)
+          (emacs-anki-controller-test--with-running-mode
+            (should (eq emacs-anki-controller--context 'global))))
+      (kill-buffer other))))
+
+(ert-deftest test-shipped-reviewer-binding-does-not-follow-the-user-away ()
+  "With the shipped bindings, UP in an unrelated buffer does not undo a review."
+  (let ((emacs-anki-controller-bindings
+         (emacs-anki-controller-test--shipped-bindings))
+        (emacs-anki-controller--context 'unset)
+        (undone nil)
+        (other (generate-new-buffer " *other*")))
+    (unwind-protect
+        (save-window-excursion
+          (cl-letf (((symbol-function 'emacs-anki-study-undo)
+                     (lambda () (setq undone t))))
+            (with-temp-buffer (emacs-anki-study-mode))
+            (switch-to-buffer other)
+            (emacs-anki-controller--track-selected-buffer)
+            (emacs-anki-controller--on-line
+             "BUTTON_DOWN UP\n" (emacs-anki-controller--current-context))
+            (should-not undone)))
+      (kill-buffer other))))
+
 (ert-deftest test-context-tracking-hook-follows-the-mode ()
   "The mode installs its window hook once and removes it on every way off."
   (let ((hook #'emacs-anki-controller--track-selected-buffer))
