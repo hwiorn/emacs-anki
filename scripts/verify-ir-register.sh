@@ -10,8 +10,8 @@
 #   4. ERT IR test suite: 18 tests (regression -- the wired-up
 #      `emacs-anki-ir.el' now requires the register module and
 #      the v1 stub is gone).
-#   5. ERT LWT test suite: 22 tests (regression -- LWT calls
-#      `emacs-anki-ir-register-term' at lisp/emacs-anki-lwt.el:477;
+#   5. ERT LWT test suite: 23 tests (regression -- LWT calls
+#      `emacs-anki-ir-register-term' from `emacs-anki-lwt--do-push';
 #      the symbol now resolves through the new module).
 #   6. ERT LWT dict + e2e suites (regression).
 #
@@ -22,8 +22,8 @@
 # wire-up is verified by (4) above, not by a clean
 # byte-compile-error-on-warn pass on that file.
 #
-# Expected: 8/8 register + 18/18 IR + 22/22 LWT + 11/11 LWT
-# dict + 1/1 LWT e2e = 60/60.
+# Expected: 8/8 register + 18/18 IR + 23/23 LWT + 14/14 LWT
+# dict + 2/2 LWT e2e = 65/65.
 #
 # Run from the repo root:
 #   bash scripts/verify-ir-register.sh
@@ -61,7 +61,7 @@ echo "--- ERT: IR test suite (18 expected, regression) ---"
   -l test/emacs-anki-ir-test.el \
   -f ert-run-tests-batch-and-exit
 
-echo "--- ERT: LWT test suite (22 expected, regression) ---"
+echo "--- ERT: LWT test suite (23 expected, regression) ---"
 "$EMACS_BIN" -Q --batch -L lisp -L test -L lisp/vendor -l ert \
   -l test/emacs-anki-lwt-test.el \
   -f ert-run-tests-batch-and-exit
