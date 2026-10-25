@@ -261,8 +261,14 @@ unconditionally."
     ;; Served: searching.
     (should (string-match-p "search" browser))
     (should (string-match-p "browse" decks))
-    ;; Not served: everything that writes to a card or a note.
-    (dolist (label '("sched" "resched" "due" "flag" "tags" "mark/leech"))
+    ;; Served: setting a due date, suspending and unsuspending, which
+    ;; incremental reading needs.  An entry is offered when any one of its
+    ;; commands is served, so `sched' is here for suspending although burying
+    ;; and forgetting are not.
+    (dolist (label '("sched" "due"))
+      (should (string-match-p (regexp-quote label) browser)))
+    ;; Not served: everything else that writes to a card or a note.
+    (dolist (label '("resched" "flag" "tags" "mark/leech"))
       (should-not (string-match-p (regexp-quote label) browser))))
   (let* ((emacs-anki-backend 'anki-native)
          (browser (emacs-anki--menu-hint-for-mode 'emacs-anki-browser-mode)))
