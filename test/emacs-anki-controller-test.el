@@ -24,6 +24,7 @@
   (add-to-list 'load-path (expand-file-name "lisp" root))
   (add-to-list 'load-path (expand-file-name "lisp/vendor" root)))
 
+(require 'emacs-anki)
 (require 'emacs-anki-controller)
 
 ;; ---------------------------------------------------------------------
@@ -182,3 +183,19 @@ helper-program."
                  (signal 'error "should-not-reach-process"))))
       (should-error (emacs-anki-controller-mode 1) :type 'user-error)
       (should-not started))))
+
+;; ---------------------------------------------------------------------
+;; Shipped defaults
+;; ---------------------------------------------------------------------
+
+(ert-deftest test-default-bindings-reference-defined-commands ()
+  "The bindings shipped as the defcustom default all name commands that
+exist once emacs-anki is loaded, so enabling the mode with defaults works.
+Every other test stubs the table; this one reads the shipped value."
+  (let ((emacs-anki-controller-bindings
+         (eval (car (get 'emacs-anki-controller-bindings 'standard-value))
+               t)))
+    (should-not (emacs-anki-controller--check-bindings))
+    (dolist (ctx emacs-anki-controller-bindings)
+      (dolist (pair (cadr ctx))
+        (should (commandp (cdr pair)))))))
