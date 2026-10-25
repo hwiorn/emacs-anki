@@ -571,10 +571,9 @@ Format: `<source>@<timestamp>' where:
     the same second return equal ids).
 
 Used to populate the `Session' field of every LWT-Term
-note pushed from this buffer (the push path in
-`emacs-anki-lwt--do-push' reads the id at push time;
-v1 writes an empty Session field — the id is plumbed
-end-to-end in a follow-up task)."
+note pushed from this buffer: `emacs-anki-lwt--do-push'
+reads the id at push time, in the source buffer the lookup
+was opened from, and writes it to the note."
   (let* ((source (or (and (buffer-file-name)
                            (file-name-nondirectory (buffer-file-name)))
                       (buffer-name)))
