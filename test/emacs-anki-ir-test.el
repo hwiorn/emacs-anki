@@ -345,6 +345,25 @@ highlight was made over) and `struck' (the same for an ignore)."
    (emacs-anki-ir-ignore)
    (should (eq struck 'region))))
 
+(ert-deftest emacs-anki-ir-test-no-region-is-refused-in-every-backend-but-pdf ()
+  "Without a region, highlight and ignore refuse in EWW, EPUB and Org alike.
+
+Only the PDF backend reads a selection of its own, so only there is a missing
+Emacs region no refusal: the others took the empty bounds to `make-overlay'
+and the user saw a wrong-type-argument."
+  (dolist (mode '(eww-mode nov-mode org-mode))
+    (dolist (command '(emacs-anki-ir-highlight emacs-anki-ir-ignore))
+      (with-temp-buffer
+        (insert "Some text with no region")
+        (if (eq mode 'org-mode) (org-mode) (setq major-mode mode))
+        (let ((emacs-anki-ir--session
+               (make-emacs-anki-ir-session
+                :current-backend 'emacs-anki-ir-backend-org
+                :current-card (emacs-anki-ir-test--queue-card))))
+          (should-not (use-region-p))
+          (let ((err (should-error (funcall command) :type 'user-error)))
+            (should (equal (cadr err) "No region selected"))))))))
+
 (ert-deftest emacs-anki-ir-test-read-point-in-a-pdf-window ()
   "Setting the read-point in a PDF window records the page, not an org property."
   (emacs-anki-ir-test--in-pdf-window

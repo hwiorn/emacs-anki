@@ -817,11 +817,13 @@ during a session) the notes buffer of the session's current card."
 
 (defun emacs-anki-ir--region-bounds (backend)
   "Return the active region as (BEG . END), or nil when BACKEND reads it.
-In a session the selection of a buffer that is not an org buffer is the
-backend's to read: pdf-tools keeps its own, which is not an Emacs region.
+Only the PDF backend has a selection that is not an Emacs region -- pdf-tools
+keeps its own -- so only there is the lack of a region left to the backend.
 Everywhere else an active region is required."
   (cond ((use-region-p) (cons (region-beginning) (region-end)))
-        ((and backend (not (derived-mode-p 'org-mode))) nil)
+        ((and (eq backend 'emacs-anki-ir-backend-pdf)
+              (not (derived-mode-p 'org-mode)))
+         nil)
         (t (user-error "No region selected"))))
 
 (defun emacs-anki-ir--selected-text (backend bounds)
