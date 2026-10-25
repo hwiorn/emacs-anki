@@ -67,8 +67,15 @@ collection or holds one whose schema this backend does not own."
         (setq ver (caar (sqlite-select handle "select ver from col")))
       (error
        (sqlite-close handle)
-       (user-error "%s is not an Anki collection: %s"
-                   path (error-message-string err))))
+       ;; A `sqlite-error' carries (MESSAGE MESSAGE CODE EXTENDED-CODE): code 5
+       ;; is SQLite's busy and 6 its locked.
+       (if (and (eq (car err) 'sqlite-error)
+                (consp (cadr err))
+                (memql (nth 2 (cadr err)) '(5 6)))
+           (user-error "Collection %s is locked by another process; close Anki or \
+stop the bridge that has it open, then try again" path)
+         (user-error "%s is not an Anki collection: %s"
+                     path (error-message-string err)))))
     (unless (eql ver emacs-anki-elisp-db-schema-version)
       (sqlite-close handle)
       (user-error
