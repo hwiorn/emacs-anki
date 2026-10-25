@@ -433,12 +433,13 @@ While it is waited for: a redirect is not followed (`url-max-redirections'
 and not a prompt (`gnutls-verify-error', and `url-request-noninteractive'
 for url.el's own questions), no authentication scheme is registered so a 401
 can neither prompt nor look up credentials, cookies are neither sent nor
-kept, and `url-debug' is off so the request is not logged."
-  (let ((url-request-method "POST")
-        (url-request-extra-headers
-         (emacs-anki-io-llm--request-headers style (emacs-anki-io-llm--endpoint-host url)))
-        (url-request-data body)
-        (url-request-noninteractive t)
+kept, and `url-debug' is off so the request is not logged.
+
+The method, headers and body are bound around the `url-retrieve' call alone:
+url.el copies them into the request buffer there, and waiting runs timers
+and process filters, so any other url.el request started meanwhile would
+otherwise go out with the key and the image."
+  (let ((url-request-noninteractive t)
         (url-registered-auth-schemes nil)
         (url-debug nil)
         (url-show-status nil)
@@ -449,13 +450,18 @@ kept, and `url-debug' is off so the request is not logged."
         (buffer nil) (done nil) (status 0) (reply nil))
     (unwind-protect
         (progn
-          (setq buffer (condition-case err
-                           (url-retrieve url
-                                         (lambda (events)
-                                           (setq done t
-                                                 reply (emacs-anki-io-llm--error-symbol events)))
-                                         nil t t)
-                         (error (setq reply (symbol-name (car err))) nil)))
+          (setq buffer (let ((url-request-method "POST")
+                             (url-request-extra-headers
+                              (emacs-anki-io-llm--request-headers
+                               style (emacs-anki-io-llm--endpoint-host url)))
+                             (url-request-data body))
+                         (condition-case err
+                             (url-retrieve url
+                                           (lambda (events)
+                                             (setq done t
+                                                   reply (emacs-anki-io-llm--error-symbol events)))
+                                           nil t t)
+                           (error (setq reply (symbol-name (car err))) nil))))
           (let ((deadline (+ (float-time) timeout)))
             (while (and buffer (not done) (< (float-time) deadline)
                         (not (emacs-anki-io-llm--challenged-p buffer)))

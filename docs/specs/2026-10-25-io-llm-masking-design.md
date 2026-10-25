@@ -110,6 +110,16 @@ Sending the user's image to a third party must be an act, not a side effect.
   sentinel is silenced first because it answers a closed connection by sending
   the request again) and its buffer are deleted on a reply, a timeout, an error
   and a quit alike.  A reply cut short by the timeout is no reply.
+- **Nothing of the request is bound while it waits.** `url-request-method`,
+  `url-request-extra-headers` (the key) and `url-request-data` (the image) are
+  bound around the `url-retrieve` call alone, which is where url.el copies them
+  into the request buffer.  The wait runs timers and process filters, so a
+  binding held across it would be inherited by any other url.el request that
+  starts meanwhile, which would send the key and the image to its own host.
+  The bindings that must hold while the reply is handled (below) are the ones
+  that stay around the wait.  Those restrict rather than expose: an unrelated
+  request started during the wait is also not redirected or authenticated, a
+  cost of at most `emacs-anki-io-llm-timeout` seconds that is not a disclosure.
 - **url.el is made inert while it waits.** `url-request-noninteractive` is t (no
   question can be asked, including the network security manager's), no
   authentication scheme is registered (a 401 or 407 can neither prompt nor have
@@ -170,8 +180,10 @@ waits.  They cover an immediate redirect, a redirect that arrives after the
 timeout (it must never reach the second server), a timeout and a quit (no live
 process, connection or buffer is left, and nothing is sent again), a reply cut
 short, a reused connection, a 401 under each scheme (no prompt, no lookup, no
-second request), cookies, `url-debug` on (a control proves the log would hold
-the key), what url.el sees while waiting, and the key on the wire in the
+second request), a stored Basic credential for the host (url.el sends it
+unasked unless no scheme is registered), another request started by a timer in
+the middle of the wait (it must carry no key, no body and not be a POST),
+cookies, `url-debug` on (a control proves the log would hold the key), what url.el sees while waiting, and the key on the wire in the
 style's one header.  Each was proved by mutation.  The key is a recognisable string; a test
 collects every `message` and every error string on success and every failure
 path and asserts it appears in none of them (and that it *was* sent, so the

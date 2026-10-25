@@ -992,6 +992,69 @@ defaults, headers and all."
       (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
       (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
 
+;; Another url.el request that starts while this one is waited for -- a timer, a
+;; process filter, anything `accept-process-output' lets run -- sees whatever
+;; is dynamically bound at that moment.
+
+(defun emacs-anki-io-llm-test--poll-from-a-timer (url delay)
+  "Make a timer fire DELAY seconds from now and start its own request to URL.
+The timer knows nothing of the key, the image or the module under test:
+it is any other url.el user in the same Emacs, and sets no variable."
+  (run-at-time delay nil
+               (lambda ()
+                 (url-retrieve url (lambda (_events) (kill-buffer (current-buffer)))
+                               nil t t))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-another-request-started-while-waiting-gets-nothing-of-this-one ()
+  "A timer's own request, made in the middle of the wait, goes out as url.el's
+defaults would send it: no key header, no body, and not as a POST.
+`url-request-extra-headers', `url-request-method' and `url-request-data' used
+to stay bound for the whole wait, so the other request carried the key and
+the image to its own host."
+  (emacs-anki-io-llm-test--with-wire
+      ((b-url b (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))
+       (url a (lambda (client _request)
+                (run-at-time 0.5 nil
+                             (lambda ()
+                               (when (process-live-p client)
+                                 (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))))))
+    (emacs-anki-io-llm-test--poll-from-a-timer (concat b-url "/poll") 0.2)
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (emacs-anki-io-llm-test--idle 0.3)
+    (should (emacs-anki-io-llm-test--key-seen-p 'a))
+    (let ((polls (emacs-anki-io-llm-test--seen 'b :request)))
+      (should (= (length polls) 1))
+      (should (string-prefix-p "GET /v1/poll HTTP/1.1" (car polls)))
+      (should-not (string-search emacs-anki-io-llm-test--key (car polls)))
+      (should-not (string-match-p "^x-api-key:\\|^Authorization:\\|^Content-Length:" (car polls)))
+      (should-not (string-search "{\"p\":1}" (car polls))))))
+
+;; url.el sends credentials it already holds for a host without being asked,
+;; through the authentication schemes registered while a request is waited for.
+
+(ert-deftest emacs-anki-io-llm-test-wire-credentials-url-el-holds-for-the-host-are-not-sent ()
+  "A Basic credential stored for the endpoint's host is sent by url.el's
+defaults with every request there.  The control proves the seeded store is
+live; the POST must not send it, whatever an earlier request in this Emacs
+left behind."
+  (require 'url-http)
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (let* ((port (url-port (url-generic-parse-url url)))
+           (url-http-real-basic-auth-storage
+            (list (list (format "127.0.0.1:%d" port)
+                        (cons "/" (base64-encode-string "stored-user:stored-pass" t))))))
+      (kill-buffer (url-retrieve-synchronously url t t 5))
+      (should (string-match-p "^Authorization: Basic "
+                              (car (emacs-anki-io-llm-test--seen 'a :request))))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (let ((posted (cadr (emacs-anki-io-llm-test--seen 'a :request))))
+        (should (string-prefix-p "POST " posted))
+        (should-not (string-match-p "^Authorization:" posted))
+        (should-not (string-search (base64-encode-string "stored-user:stored-pass" t) posted))))))
+
 ;;; The prompt
 
 (ert-deftest emacs-anki-io-llm-test-prompt-asks-for-json-boxes-in-the-chosen-coordinates ()
