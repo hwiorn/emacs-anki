@@ -1077,7 +1077,8 @@ add('ir1', ir); add('ir2', ir); add('sub1', col.decks.id('IR::Sub'))
 add('oth1', other); add('oth2', other); add('oth3', other)
 for name in ['A.B', 'AxB', 'a+b', 'x_y', 'xzy', 'My Deck', '\\u00dcn\\u00ef', '\\u00dcn\\u00ef::Sub',
              'A', 'A::B', 'A::B::C', 'A::B:C', 'A::BxC', 'A::blank', 'A_B', 'A:B', 'AzB::C',
-             'Sp ace', 'Sp ace::Kid', 'x\\\\y', 'x\\\\y::Kid', 'x*y', 'x*y::Kid']:
+             'Sp ace', 'Sp ace::Kid', 'x\\\\y', 'x\\\\y::Kid', 'x*y', 'x*y::Kid',
+             'Space', 'N\\u00a0b', 'N b']:
     add('d:' + name, col.decks.id(name))
 def filtered(name, search):
     deck = col.sched.get_or_create_filtered_deck(0)
@@ -1121,6 +1122,20 @@ the decks have names a search reads as a pattern.")
     ;; script is trimmed, and a zero-width space is neither.
     "deck:\"A\^A\"" "deck:\"A\^?\"" "deck:\"A\^_B\"" "deck:\"A\t\"" "deck:\"A\u3000\""
     "deck:\"A\u00a0\"" "deck:\"\u2003A\"" "deck:\"A\u0085\"" "deck:\"A\u200b\""
+    ;; Inside a component a control character is dropped, except the five that
+    ;; are white space (tab to carriage return), and any white space of any
+    ;; script reads as one ordinary space: `Sp<tab>ace' finds `Sp ace', not
+    ;; `Space', and `N<nbsp>b' finds `N b', not the deck that holds the nbsp.
+    "deck:\"Sp\tace\"" "deck:\"Sp\nace\"" "deck:\"Sp\^Kace\"" "deck:\"Sp\face\""
+    "deck:\"Sp\race\"" "deck:\"Sp\^Aace\"" "deck:\"Sp\^Nace\"" "deck:\"Sp\^_ace\""
+    "deck:\"Sp\^?ace\"" "deck:\"Sp\u0085ace\"" "deck:\"Sp\u00a0ace\""
+    "deck:\"Sp\u1680ace\"" "deck:\"Sp\u2000ace\"" "deck:\"Sp\u200aace\""
+    "deck:\"Sp\u2028ace\"" "deck:\"Sp\u2029ace\"" "deck:\"Sp\u202face\""
+    "deck:\"Sp\u205face\"" "deck:\"Sp\u3000ace\"" "deck:\"Sp\u200bace\""
+    "deck:\"Sp\t\tace\"" "deck:\"Sp \tace\"" "deck:\"Sp\u00a0\u00a0ace\""
+    "deck:\"N\u00a0b\"" "deck:\"N b\"" "deck:\"N\tb\"" "deck:\"N\u2003b\""
+    "deck:\"Sp\tace :: Kid\"" "deck:\"Sp\tace::Kid\"" "deck:\"Sp\tace\t::\tKid\""
+    "deck:Sp\\\tace"
     ;; Anki refuses these escapes, and so must this backend.
     "deck:A\\.B" "deck:IR\\" "deck:\\i" "deck:i\\r")
   "The deck terms judged against Anki: subtrees, negation, filtered decks, patterns.")

@@ -1624,10 +1624,14 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
+(defconst emacs-anki-elisp--search-deck-space
+  "\t\n\^K\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+  "White space of any script, as Rust reads it, as the body of a character class.")
+
 (defconst emacs-anki-elisp--search-deck-trimmed
-  "[\t\n\^K\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000:]"
+  (concat "[" emacs-anki-elisp--search-deck-space ":]")
   "A character Anki trims from either end of a deck name's component.
-White space of any script, as Rust reads it, and the colon.")
+White space of any script, and the colon.")
 
 (defun emacs-anki-elisp--search-deck-components (parts)
   "Split PARTS, a glob's parts, at every `::', each component a list of parts.
@@ -1644,12 +1648,22 @@ and `:B'."
 
 (defun emacs-anki-elisp--search-deck-component (parts)
   "Return PARTS, one component of a deck pattern, as Anki normalises a name's.
-A control character is dropped, white space and colons are trimmed from both
-ends, and a component left empty becomes `blank', as it does in a deck's own
-name."
-  (let* ((kept (seq-remove (lambda (part)
-                             (and (characterp part) (or (< part 32) (= part 127))))
-                           parts))
+A control character is dropped, except tab to carriage return; white space of
+any script inside the component is one ordinary space, as Anki reads a pattern
+(a name holding a no-break space is found by neither it nor a plain space);
+white space and colons are trimmed from both ends, and a component left empty
+becomes `blank', as it does in a deck's own name."
+  (let* ((kept (mapcar (lambda (part)
+                         (if (and (characterp part)
+                                  (string-match-p (concat "[" emacs-anki-elisp--search-deck-space "]")
+                                                  (string part)))
+                             ?\s
+                           part))
+                       (seq-remove (lambda (part)
+                                     (and (characterp part)
+                                          (or (and (< part 32) (not (<= 9 part 13)))
+                                              (= part 127))))
+                                   parts)))
          (trimmable (lambda (part)
                       (and (characterp part)
                            (string-match-p emacs-anki-elisp--search-deck-trimmed
