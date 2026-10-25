@@ -616,5 +616,85 @@ it ends up with hashes to the same thing this one wrote."
                            (secure-hash 'sha1 bytes))))
         (delete-directory dir t)))))
 
+(defun emacs-anki-elisp-sync-live-test--push-bulk-media (marker count size)
+  "Have Anki's own client put COUNT random files of SIZE bytes on the test server.
+The files are named MARKER-N.png.  Return an alist of (NAME . SHA1) for what
+was written, or nil when the child failed."
+  (let* ((root emacs-anki-elisp-sync-live-test--root)
+         (python (expand-file-name "refs/anki-linux/python/bin/python3" root))
+         (packages (expand-file-name "refs/anki-linux/app_packages" root))
+         (endpoint (emacs-anki-elisp-sync-live-test--endpoint))
+         (dir (make-temp-file "emacs-anki-live-bulk" t))
+         (script (expand-file-name "push.py" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert "import hashlib, os, time\nfrom anki.collection import Collection\n")
+            (insert (format "col = Collection(%S)\n" (expand-file-name "collection.anki2" dir)))
+            (insert (format "auth = col.sync_login('probe', 'probe', %S)\n" endpoint))
+            (insert (format "for n in range(%d):\n" count))
+            (insert (format "    data = os.urandom(%d)\n" size))
+            (insert (format "    name = '%s-%%d.png' %% n\n" marker))
+            (insert "    open(col.media.dir() + '/' + name, 'wb').write(data)\n")
+            (insert "    print(name, hashlib.sha1(data).hexdigest())\n")
+            (insert "m = col.models.by_name('Basic')\n")
+            (insert "n = col.new_note(m)\n")
+            (insert "n['Front'] = 'bulk'\n")
+            (insert "n['Back'] = 'back'\n")
+            (insert "col.add_note(n, col.decks.id('Pictures'))\n")
+            (insert "out = col.sync_collection(auth, True)\n")
+            (insert "if out.required != 0:\n")
+            (insert "    col.full_upload_or_download(auth=auth, server_usn=None, upload=True)\n")
+            (insert "col.sync_media(auth)\n")
+            (insert "for _ in range(240):\n")
+            (insert "    if not col.media_sync_status().active:\n")
+            (insert "        break\n")
+            (insert "    time.sleep(0.25)\n")
+            (insert "col.close()\n"))
+          (with-temp-buffer
+            (let ((process-environment
+                   (cons (concat "PYTHONPATH=" packages) process-environment)))
+              (call-process python nil (list t nil) nil script))
+            (cl-loop for line in (split-string (buffer-string) "\n" t)
+                     when (string-match "\\`\\(\\S-+\\.png\\) \\([0-9a-f]\\{40\\}\\)\\'" line)
+                     collect (cons (match-string 1 line) (match-string 2 line)))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-sync-live-test-media-too-big-for-one-archive-all-arrives ()
+  "Media the server cannot send in one archive still arrives, every file.
+Anki's server stops filling a `downloadFiles' archive at about 3 MiB, so a
+request for six files of 1 MiB is answered with three of them.  Dropping the
+whole batch after reading that archive left the other three out for good, and
+the sanity check that follows failed on every sync."
+  (emacs-anki-elisp-sync-live-test--with
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-bulk-here" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (marker (format "bulk%d" (random 100000)))
+           (written (emacs-anki-elisp-sync-live-test--push-bulk-media marker 6 1048576)))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (should (= (length written) 6))
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should-not (alist-get 'mediaError reply))
+              (should (>= (alist-get 'mediaDownloaded reply) 6)))
+            (emacs-anki-elisp-close)
+            (pcase-dolist (`(,name . ,sha1) written)
+              (let ((file (expand-file-name (concat "collection.media/" name) dir)))
+                (should (file-exists-p file))
+                (with-temp-buffer
+                  (set-buffer-multibyte nil)
+                  (insert-file-contents-literally file)
+                  (should (equal (secure-hash 'sha1 (buffer-string)) sha1))))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-sync-live-test)
 ;;; emacs-anki-elisp-sync-live-test.el ends here

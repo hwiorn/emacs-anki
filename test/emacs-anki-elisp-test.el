@@ -2989,6 +2989,130 @@ references one displays it."
                              '(137 80 78 71))))))
       (delete-directory dir t))))
 
+(defun emacs-anki-elisp-test--capped-media-bytes (name)
+  "Return the bytes the capped server holds under NAME."
+  (encode-coding-string (concat "contents of " name) 'utf-8))
+
+(defun emacs-anki-elisp-test--capped-media-transport (names cap requests &optional missing)
+  "Return a transport for a server holding the media NAMES and capping archives.
+A `downloadFiles' answer holds the first CAP of the requested names the server
+has, as when its archive, which it stops filling at a size, holds only some of
+what was asked for.  MISSING names the ones it no longer has.  The names asked
+for in each request are pushed onto the list in REQUESTS, a cons cell."
+  (let ((inner (emacs-anki-elisp-test--incremental-transport))
+        (served nil))
+    (lambda (url body)
+      (let ((method (file-name-nondirectory url)))
+        (cond
+         ((not (string-match-p "/msync/" url)) (funcall inner url body))
+         ((equal method "begin") (cons 200 "{\"data\":{\"usn\":9,\"sk\":\"K\"},\"err\":\"\"}"))
+         ((equal method "mediaChanges")
+          (if served
+              (cons 200 "{\"data\":[],\"err\":\"\"}")
+            (setq served t)
+            (cons 200 (json-serialize
+                       `((data . ,(vconcat
+                                   (cl-loop for name in names for usn from 1
+                                            collect (vector name usn
+                                                            (secure-hash 'sha1 (emacs-anki-elisp-test--capped-media-bytes name))))))
+                         (err . ""))))))
+         ((equal method "downloadFiles")
+          (let* ((asked (append (alist-get 'files
+                                           (json-parse-string
+                                            (emacs-anki-elisp-test--multipart-payload body)
+                                            :object-type 'alist))
+                                nil))
+                 (held (seq-take (seq-remove (lambda (name) (member name missing)) asked) cap)))
+            (push asked (car requests))
+            (cons 200 (emacs-anki-elisp-zip-write
+                       (append (cl-loop for name in held for index from 0
+                                        collect (cons (number-to-string index)
+                                                      (emacs-anki-elisp-test--capped-media-bytes name)))
+                               (list (cons "_meta"
+                                           (encode-coding-string
+                                            (json-serialize
+                                             (cl-loop for name in held for index from 0
+                                                      collect (cons (intern (number-to-string index)) name)))
+                                            'utf-8))))))))
+         ((equal method "mediaSanity") (cons 200 "{\"data\":\"OK\",\"err\":\"\"}"))
+         (t (cons 200 "{\"data\":null,\"err\":\"\"}")))))))
+
+(defun emacs-anki-elisp-test--sync-capped-media (names cap &optional missing)
+  "Sync a collection whose server holds NAMES with archives capped at CAP files.
+Return (REPLY REQUESTS FILES): the sync's reply, the names asked for by each
+`downloadFiles' request in order, and the media files that ended up on disk,
+each as (NAME . BYTES).  MISSING names files the server no longer has."
+  (let* ((dir (make-temp-file "emacs-anki-media-cap" t))
+         (path (expand-file-name "collection.anki2" dir))
+         (requests (list nil))
+         reply)
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update cards set usn = 4")
+            (sqlite-execute db "update notes set usn = 4")
+            (sqlite-close db))
+          (let ((emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil)
+                (emacs-anki-elisp-sync--transport
+                 (emacs-anki-elisp-test--capped-media-transport names cap requests missing)))
+            (setq reply (emacs-anki-elisp-dispatch
+                         "sync_run" '((email . "a@b.c") (password . "pw"))))
+            (emacs-anki-elisp-close))
+          (list reply (reverse (car requests))
+                (let ((media-dir (expand-file-name "collection.media" dir)))
+                  (and (file-directory-p media-dir)
+                       (sort (cl-loop for file in (directory-files media-dir nil "\\`[^.]")
+                                      collect (cons file
+                                                    (with-temp-buffer
+                                                      (set-buffer-multibyte nil)
+                                                      (insert-file-contents-literally
+                                                       (expand-file-name file media-dir))
+                                                      (buffer-string))))
+                             (lambda (a b) (string< (car a) (car b))))))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-elisp-test-media-download-converges-when-the-server-caps-its-archives ()
+  "A server fills an archive up to a size and leaves out what does not fit.
+Asked for twenty-five files it sent seven.  The sync must ask again for the
+ones that did not come, and only those, until it has them all: dropping the
+whole batch left them out for good and made the sanity check fail on every
+sync."
+  (let* ((names (cl-loop for n from 1 to 60 collect (format "f%02d.png" n)))
+         (outcome (emacs-anki-elisp-test--sync-capped-media names 7)))
+    (should-not (alist-get 'mediaError (nth 0 outcome)))
+    (should (= (alist-get 'mediaDownloaded (nth 0 outcome)) 60))
+    (should (equal (nth 2 outcome)
+                   (mapcar (lambda (name) (cons name (emacs-anki-elisp-test--capped-media-bytes name)))
+                           names)))
+    ;; Nothing fetched twice: each request starts at the first name still missing.
+    (let ((requests (nth 1 outcome)) (got nil))
+      (should (= (length requests) 9))
+      (dolist (request requests)
+        (should-not (cl-intersection request got :test #'equal))
+        (setq got (append (seq-take request 7) got))))))
+
+(ert-deftest emacs-anki-elisp-test-media-download-stops-asking-for-what-the-server-no-longer-has ()
+  "A file the server was asked for and did not send, over and over, is given up.
+The ones it can send all arrive, and the sync does not loop on the others."
+  (let* ((names (cl-loop for n from 1 to 30 collect (format "f%02d.png" n)))
+         (missing '("f03.png" "f04.png"))
+         (outcome (emacs-anki-elisp-test--sync-capped-media names 100 missing)))
+    (should (= (alist-get 'mediaDownloaded (nth 0 outcome)) 28))
+    (should (equal (mapcar #'car (nth 2 outcome))
+                   (seq-remove (lambda (name) (member name missing)) names)))
+    (should (= (length (nth 1 outcome)) 3))
+    (should (equal (car (last (nth 1 outcome))) missing))))
+
+(ert-deftest emacs-anki-elisp-test-media-download-ends-when-an-archive-holds-nothing-asked-for ()
+  (let* ((names (cl-loop for n from 1 to 60 collect (format "f%02d.png" n)))
+         (outcome (emacs-anki-elisp-test--sync-capped-media names 0)))
+    (should (= (alist-get 'mediaDownloaded (nth 0 outcome)) 0))
+    (should-not (nth 2 outcome))
+    (should (= (length (nth 1 outcome)) 3))))
+
 (ert-deftest emacs-anki-elisp-test-media-deletions-are-applied ()
   "A file the server reports as deleted stops being here."
   (let* ((dir (make-temp-file "emacs-anki-media-del" t))

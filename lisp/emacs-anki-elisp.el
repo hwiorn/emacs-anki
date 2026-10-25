@@ -389,15 +389,25 @@ the top of it."
                      ;; real filenames in `_meta'.
                      (meta (json-parse-string
                             (or (cdr (assoc "_meta" entries)) "{}")
-                            :object-type 'alist)))
-                (setq wanted (seq-drop wanted emacs-anki-elisp-sync-media-batch))
+                            :object-type 'alist))
+                     (stored nil))
                 (dolist (pair meta)
                   (let* ((name (cdr pair))
                          (bytes (cdr (assoc (symbol-name (car pair)) entries)))
                          (checksum (cdr (assoc name batch))))
                     (when (and bytes checksum)
                       (emacs-anki-elisp-media-store media name bytes checksum)
-                      (cl-incf downloaded))))))
+                      (push name stored)
+                      (cl-incf downloaded))))
+                ;; The server stops filling an archive at a size, so it may
+                ;; hold only some of the files asked for.  Those that came
+                ;; are done with; the rest are asked for again.  A batch of
+                ;; which none came is given up, or it would be asked for
+                ;; for ever.
+                (setq wanted (if stored
+                                 (seq-remove (lambda (want) (member (car want) stored))
+                                             wanted)
+                               (seq-drop wanted (length batch))))))
             (emacs-anki-elisp-media-set-last-usn media highest))
           ;; Then whatever this folder holds that the server does not.  Not
           ;; inside the branch above: a server with nothing new to send can
