@@ -86,7 +86,8 @@ as 0.0; only changes above this magnitude are emitted."
 (defvar emacs-anki-controller--context 'reviewer
   "The emacs-anki context to use for binding lookup.
 Set by `emacs-anki-controller--track-context' when a study, deck list,
-deck detail or card browser buffer enters its major mode.")
+deck detail or card browser buffer enters its major mode, and while the mode
+is on whenever the selected window shows another buffer.")
 
 (defconst emacs-anki-controller--mode-contexts
   '((emacs-anki-study-mode . reviewer)
@@ -102,6 +103,14 @@ Runs from the mode hooks of `emacs-anki-controller--mode-contexts'."
                          emacs-anki-controller--mode-contexts)))
     (when entry
       (setq emacs-anki-controller--context (cdr entry)))))
+
+(defun emacs-anki-controller--track-selected-buffer (&rest _)
+  "Select the binding context of the buffer the selected window shows.
+Runs from `window-state-change-functions' while `emacs-anki-controller-mode'
+is on, so a switch between emacs-anki buffers with `C-x b' or `C-x o'
+changes the context, which entering a major mode alone would not."
+  (with-current-buffer (window-buffer (selected-window))
+    (emacs-anki-controller--track-context)))
 
 (dolist (entry emacs-anki-controller--mode-contexts)
   (add-hook (intern (format "%s-hook" (car entry)))
@@ -292,7 +301,13 @@ mode off, so the mode never claims a helper that is gone."
   :lighter " pad"
   :group 'emacs-anki-controller
   (if emacs-anki-controller-mode
-      (emacs-anki-controller--start)
+      (progn
+        (emacs-anki-controller--start)
+        (emacs-anki-controller--track-selected-buffer)
+        (add-hook 'window-state-change-functions
+                  #'emacs-anki-controller--track-selected-buffer))
+    (remove-hook 'window-state-change-functions
+                 #'emacs-anki-controller--track-selected-buffer)
     (emacs-anki-controller--stop)))
 
 (defun emacs-anki-controller-show-bindings-help ()

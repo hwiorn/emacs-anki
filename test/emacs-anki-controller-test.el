@@ -409,6 +409,52 @@ the matching binding context."
   "Modes outside emacs-anki leave the context alone."
   (should (eq (emacs-anki-controller-test--context-after 'text-mode) 'unset)))
 
+(defmacro emacs-anki-controller-test--with-running-mode (&rest body)
+  "Run BODY with the mode on and a helper that only sleeps, then turn it off."
+  (declare (indent 0))
+  `(let* ((program (make-temp-file "emacs-anki-controller-helper" nil ".sh"
+                                   "#!/bin/sh\nexec sleep 30\n"))
+          (emacs-anki-controller-helper-program program)
+          (emacs-anki-controller-bindings '(("global" nil))))
+     (set-file-modes program #o700)
+     (unwind-protect
+         (progn (emacs-anki-controller-mode 1) ,@body)
+       (emacs-anki-controller-mode -1)
+       (delete-file program))))
+
+(ert-deftest test-context-follows-the-selected-window-while-the-mode-is-on ()
+  "Switching the window to another emacs-anki buffer, with `C-x b' say,
+selects that buffer's context; entering the mode alone left it stale."
+  (let ((emacs-anki-controller--context 'unset)
+        (study (generate-new-buffer " *study*"))
+        (decks (generate-new-buffer " *decks*")))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer study (emacs-anki-study-mode))
+          (with-current-buffer decks (emacs-anki-decks-mode))
+          (emacs-anki-controller-test--with-running-mode
+            (switch-to-buffer study)
+            (run-hook-with-args 'window-state-change-functions (selected-frame))
+            (should (eq emacs-anki-controller--context 'reviewer))
+            (switch-to-buffer decks)
+            (run-hook-with-args 'window-state-change-functions (selected-frame))
+            (should (eq emacs-anki-controller--context 'deck-browser))))
+      (kill-buffer study)
+      (kill-buffer decks))))
+
+(ert-deftest test-context-tracking-hook-follows-the-mode ()
+  "The mode installs its window hook once and removes it on every way off."
+  (let ((hook #'emacs-anki-controller--track-selected-buffer))
+    (should-not (memq hook window-state-change-functions))
+    (emacs-anki-controller-test--with-running-mode
+      (emacs-anki-controller-mode 1)
+      (should (= 1 (cl-count hook window-state-change-functions))))
+    (should-not (memq hook window-state-change-functions))
+    (unwind-protect
+        (progn (emacs-anki-controller-test--run-helper "exit 3")
+               (should-not (memq hook window-state-change-functions)))
+      (emacs-anki-controller-mode -1))))
+
 (defun emacs-anki-controller-test--shipped-bindings ()
   "Return the shipped default value of `emacs-anki-controller-bindings'."
   (eval (car (get 'emacs-anki-controller-bindings 'standard-value)) t))
