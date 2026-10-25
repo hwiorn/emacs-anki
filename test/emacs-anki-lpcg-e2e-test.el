@@ -138,6 +138,33 @@ poem whole."
                                                       (if (memq index gone) 0 4)))
                                (lambda (a b) (< (car a) (car b)))))))))))
 
+(ert-deftest emacs-anki-lpcg-e2e-test-repush-over-a-zero-entry-does-not-blame-anki ()
+  "A recorded 0 is a line that never got a note, not one Anki lost.
+The push makes the note and its message says nothing of lost notes, or of an
+id 0; a note Anki really lost, recorded beside the 0, is still named."
+  (emacs-anki-real-collection-with path
+    (let* ((emacs-anki-lpcg-e2e-test--messages nil)
+           (ids (car (emacs-anki-lpcg-e2e-test--push '("Alpha" "Beta" "Gamma") nil))))
+      ;; The middle line has no note, as after a push that failed there.
+      (emacs-anki-lpcg-e2e-test--delete-in-anki (list (nth 1 ids)))
+      (let ((again (car (emacs-anki-lpcg-e2e-test--push
+                         '("Alpha" "Beta" "Gamma")
+                         (list (nth 0 ids) 0 (nth 2 ids))))))
+        (should (= (length again) 3))
+        (should (cl-every #'cl-plusp again))
+        (should (equal (emacs-anki-lpcg-e2e-test--lines again) '("Alpha" "Beta" "Gamma")))
+        (should (equal (car emacs-anki-lpcg-e2e-test--messages)
+                       "LPCG heading pushed as 3 line notes"))
+        ;; Now Anki really loses the first and last notes, with the 0 between.
+        (emacs-anki-lpcg-e2e-test--delete-in-anki (list (nth 0 again) (nth 2 again)))
+        (let ((third (car (emacs-anki-lpcg-e2e-test--push
+                           '("Alpha" "Beta" "Gamma")
+                           (list (nth 0 again) 0 (nth 2 again))))))
+          (should (= (length third) 3))
+          (should (equal (car emacs-anki-lpcg-e2e-test--messages)
+                         (format "LPCG heading pushed as 3 line notes; Anki no longer had the notes %d, %d, so their lines got new ones"
+                                 (nth 0 again) (nth 2 again)))))))))
+
 (ert-deftest emacs-anki-lpcg-e2e-test-repush-forgets-a-surplus-note-deleted-in-anki ()
   "A note past the shortened poem that is already gone is dropped from the record.
 Nothing is left to delete, and the push neither fails nor loses the lines."
