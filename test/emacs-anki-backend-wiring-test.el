@@ -261,8 +261,11 @@ unconditionally."
     ;; Served: searching.
     (should (string-match-p "search" browser))
     (should (string-match-p "browse" decks))
-    ;; Not served: everything that writes to a card or a note.
-    (dolist (label '("sched" "resched" "due" "flag" "tags" "mark/leech"))
+    ;; Served: tagging, which `note_tags_add\=' and `note_tags_remove\=' answer.
+    (dolist (label '("tags" "mark/leech"))
+      (should (string-match-p (regexp-quote label) browser)))
+    ;; Not served: everything that writes to a card.
+    (dolist (label '("sched" "resched" "due" "flag"))
       (should-not (string-match-p (regexp-quote label) browser))))
   (let* ((emacs-anki-backend 'anki-native)
          (browser (emacs-anki--menu-hint-for-mode 'emacs-anki-browser-mode)))

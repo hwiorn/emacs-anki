@@ -22,12 +22,6 @@
   (add-to-list 'load-path (expand-file-name "lisp" root))
   (add-to-list 'load-path (expand-file-name "lisp/vendor" root)))
 
-;; The test file spies on emacs-anki--rpc to assert
-;; register-term never reaches the bridge.  Define a no-op
-;; symbol so cl-letf has a place to bind even when the
-;; emacs-anki module is not loaded into the test process.
-(defun emacs-anki--rpc (&rest _args) nil)
-
 (require 'emacs-anki-ir-register)
 
 (ert-deftest emacs-anki-ir-register-test-term-returns-note-id ()
