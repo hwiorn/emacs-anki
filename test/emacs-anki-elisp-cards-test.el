@@ -27,6 +27,7 @@
 (require 'emacs-anki)
 (require 'emacs-anki-elisp)
 (require 'emacs-anki-elisp-fixture)
+(require 'emacs-anki-ir-dashboard)
 
 (defmacro emacs-anki-elisp-cards-test--with (&rest body)
   "Run BODY against an empty collection served by the pure Emacs backend.
@@ -181,6 +182,61 @@ deck: only the first is a due IR card."
                              (emacs-anki-elisp-cards-test--rpc
                               "ir_due_cards" :deck "IR" :include_suspended t))
                      cards)))))
+
+(defun emacs-anki-elisp-cards-test--schedule-isdue-fixture (cards)
+  "Give CARDS, nine IR cards, the schedules the `isDue' tests read.
+Return the ids that are due, which are the ones `is:due' matches in Anki: a
+review card due in the past or today, and a learning card due now.  Not due
+are a review card due later, a suspended and a buried one, a learning card
+due in two hours (past the learn-ahead limit) and a new card."
+  (let ((today (emacs-anki-elisp-cards-test--today))
+        (now (truncate (float-time))))
+    (emacs-anki-elisp-cards-test--set (nth 0 cards) 'type 2 'queue 2 'due (- today 3))
+    (emacs-anki-elisp-cards-test--set (nth 1 cards) 'type 2 'queue 2 'due today)
+    (emacs-anki-elisp-cards-test--set (nth 2 cards) 'type 2 'queue 2 'due (+ today 5))
+    (emacs-anki-elisp-cards-test--set (nth 3 cards) 'type 2 'queue -1 'due today)
+    (emacs-anki-elisp-cards-test--set (nth 4 cards) 'type 1 'queue 1 'due (- now 60))
+    (emacs-anki-elisp-cards-test--set (nth 5 cards) 'type 1 'queue 1 'due (+ now 7200))
+    (emacs-anki-elisp-cards-test--set (nth 6 cards) 'type 2 'queue -2 'due today)
+    (emacs-anki-elisp-cards-test--set (nth 7 cards) 'type 0 'queue 0 'due 1)
+    (emacs-anki-elisp-cards-test--set (nth 8 cards) 'type 2 'queue 2 'due (- today 1))
+    (list (nth 0 cards) (nth 1 cards) (nth 4 cards) (nth 8 cards))))
+
+(ert-deftest emacs-anki-elisp-cards-test-ir-rows-say-whether-the-card-is-due ()
+  "Each IR row carries `isDue', true exactly for the cards `is:due' matches.
+The bridge sets it from the same `is:due' search the session queue uses, so a
+suspended or buried card, a review card due later and a learning card still
+beyond the learn-ahead limit are not due, and a card due in the past is."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((cards (emacs-anki-elisp-cards-test--make-cards 9))
+           (due (emacs-anki-elisp-cards-test--schedule-isdue-fixture cards)))
+      (emacs-anki-elisp-cards-test--make-cards 1 "Other")
+      (let ((rows (emacs-anki-elisp-cards-test--rpc "ir_all_cards" :deck "IR")))
+        (should (equal (mapcar (lambda (row) (alist-get 'cardId row)) rows) cards))
+        (should (equal (mapcar (lambda (row) (and (alist-get 'isDue row) (alist-get 'cardId row)))
+                               rows)
+                       (mapcar (lambda (card) (and (memq card due) card)) cards))))
+      (let ((rows (emacs-anki-elisp-cards-test--rpc "ir_due_cards" :deck "IR")))
+        (should (equal (mapcar (lambda (row) (alist-get 'cardId row)) rows) (sort (copy-sequence due) #'<)))
+        (should (cl-every (lambda (row) (eq (alist-get 'isDue row) t)) rows)))
+      (let ((rows (emacs-anki-elisp-cards-test--rpc
+                   "ir_due_cards" :deck "IR" :include_suspended t)))
+        (should (= 4 (cl-count-if (lambda (row) (alist-get 'isDue row)) rows)))))))
+
+(ert-deftest emacs-anki-elisp-cards-test-the-dashboard-counts-due-today-on-this-backend ()
+  "The dashboard's Due today reads `isDue', so the pure rows must carry it.
+It read 0 on this backend while four of the nine cards were due."
+  (emacs-anki-elisp-cards-test--with
+    (let ((cards (emacs-anki-elisp-cards-test--make-cards 9)))
+      (emacs-anki-elisp-cards-test--schedule-isdue-fixture cards)
+      (emacs-anki-ir-dashboard--invalidate-cache)
+      (unwind-protect
+          (let* ((roots (emacs-anki-ir-dashboard--fetch))
+                 (stats (emacs-anki-ir-dashboard--stats-string roots)))
+            (should (= 9 (length (emacs-anki-ir-dashboard--flatten-all roots))))
+            (should (string-match "Due today: +\\([0-9]+\\)" stats))
+            (should (equal (match-string 1 stats) "4")))
+        (emacs-anki-ir-dashboard--invalidate-cache)))))
 
 (ert-deftest emacs-anki-elisp-cards-test-ir-listings-cover-subdecks-and-default-the-deck ()
   "A deck's cards include its subdecks', and the deck defaults to `IR'.

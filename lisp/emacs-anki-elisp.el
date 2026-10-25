@@ -1378,11 +1378,12 @@ See `emacs-anki-elisp-cards-set-due-date' for what is written."
     (emacs-anki-elisp-cards-unsuspend (emacs-anki-elisp--db) ids)
     `((count . ,(length ids)))))
 
-(defun emacs-anki-elisp--ir-card (db row)
+(defun emacs-anki-elisp--ir-card (db row due-p)
   "Return the incremental-reading entry for ROW, a card of DB, as the bridge does.
 ROW is (CARD-ID NOTE-ID TYPE QUEUE DUE).  `fields' maps each field's name to
 its plain text, which is not the {value, order} object `notes_info' answers
-with: the IR module reads `(alist-get \\='OrgID fields)' and expects a string."
+with: the IR module reads `(alist-get \\='OrgID fields)' and expects a string.
+`isDue' is t when DUE-P, which is how the dashboard counts what is due today."
   (pcase-let* ((`(,card-id ,note-id ,type ,queue ,due) row)
                (note (emacs-anki-elisp--study-note db note-id))
                (model (emacs-anki-elisp-db-model db (plist-get note :model-id))))
@@ -1393,27 +1394,39 @@ with: the IR module reads `(alist-get \\='OrgID fields)' and expects a string."
                          (emacs-anki-elisp--study-field-alist
                           model (plist-get note :fields))))
       (due . ,due)
+      (isDue . ,due-p)
       (queue . ,queue)
       (type . ,type)
       (tags . ,(plist-get note :tags)))))
+
+(defun emacs-anki-elisp--ir-card-rows (db deck search)
+  "Return the (CARD-ID NOTE-ID TYPE QUEUE DUE) rows of DB for DECK matching SEARCH.
+SEARCH is appended to the deck term and may be empty."
+  (let ((compiled (emacs-anki-elisp--compile-query
+                   db (format "\"deck:%s\"%s" deck search))))
+    (sqlite-select (emacs-anki-elisp-db-handle db)
+                   (format "select c.id, c.nid, c.type, c.queue, c.due \
+from cards c join notes n on n.id = c.nid where %s order by c.id"
+                           (car compiled))
+                   (cdr compiled))))
 
 (defun emacs-anki-elisp--ir-cards (args include-suspended)
   "Answer the cards of ARGS' `deck' (default `IR'), as the bridge's IR calls do.
 The deck's subdecks are included.  Only the due cards when INCLUDE-SUSPENDED is
 nil -- and a suspended card is never due -- and every card of the deck when it
 is non-nil, which is how the dashboard sees what is suspended or still waiting.
-A deck no card is in answers nil rather than refusing."
+Each card says whether it is due, by the `is:due' search the session queue
+uses.  A deck no card is in answers nil rather than refusing."
   (let* ((db (emacs-anki-elisp--db))
          (deck (or (alist-get 'deck args) "IR"))
-         (compiled (emacs-anki-elisp--compile-query
-                    db (format (if include-suspended "\"deck:%s\"" "\"deck:%s\" is:due")
-                               deck))))
-    (mapcar (lambda (row) (emacs-anki-elisp--ir-card db row))
-            (sqlite-select (emacs-anki-elisp-db-handle db)
-                           (format "select c.id, c.nid, c.type, c.queue, c.due \
-from cards c join notes n on n.id = c.nid where %s order by c.id"
-                                   (car compiled))
-                           (cdr compiled)))))
+         (due-rows (emacs-anki-elisp--ir-card-rows db deck " is:due"))
+         (due-ids (let ((table (make-hash-table)))
+                    (dolist (row due-rows table)
+                      (puthash (car row) t table)))))
+    (mapcar (lambda (row) (emacs-anki-elisp--ir-card db row (gethash (car row) due-ids)))
+            (if include-suspended
+                (emacs-anki-elisp--ir-card-rows db deck "")
+              due-rows))))
 
 (defun emacs-anki-elisp--ir-due-cards (args)
   "Answer `ir_due_cards' for ARGS, which may ask for `include_suspended'."
