@@ -33,6 +33,7 @@
 (require 'cl-lib)
 (require 'thingatpt)
 (require 'emacs-anki-ir)
+(require 'emacs-anki-lwt-dict)
 
 (defgroup emacs-anki-lwt nil
   "Learn-with-Texts (LWT) reader and push path."
@@ -131,6 +132,7 @@ Bindings:
 
 ;;; Public entry point
 
+;;;###autoload
 (defun emacs-anki-lwt-lookup-at-point ()
   "Look up the surface at point (or active region) in the dict.
 When a region is active, the region text wins over the word at
@@ -144,6 +146,7 @@ Signals `user-error' when no surface is available."
       (user-error "LWT lookup: no word at point and no active region"))
     (emacs-anki-lwt--show-lookup surface)))
 
+;;;###autoload
 (defun emacs-anki-lwt-lookup-region ()
   "Look up the active region's text in the dict.
 Opens `*LWT-Lookup*' and renders the surface; a
@@ -165,6 +168,7 @@ the region is empty or whitespace-only."
       (user-error "LWT lookup-region: region is empty or whitespace"))
     (emacs-anki-lwt--show-lookup surface raw)))
 
+;;;###autoload
 (defun emacs-anki-lwt-lookup-minibuffer ()
   "Read a surface from the minibuffer and look it up in the dict.
 Opens `*LWT-Lookup*' and renders the entries.  This is
@@ -541,6 +545,7 @@ Only `C-c . l' is bound — to
 region when one is set.  The region and minibuffer entry
 points are reached via M-x.")
 
+;;;###autoload
 (define-minor-mode emacs-anki-lwt-mode
   "Minor mode for the Learn-with-Texts reader and push path.
 When enabled in a buffer,
