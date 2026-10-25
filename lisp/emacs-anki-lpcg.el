@@ -178,11 +178,8 @@ with them.  Signal a `user-error' when the answer is no."
     (user-error "LPCG push cancelled, no notes were changed")))
 
 (defun emacs-anki--org-lpcg-create-line-notes (specs)
-  "Create the notes of SPECS in one batch and return (RUN . STRAYS).
-RUN is the ids of the notes from the first spec up to the first that failed,
-which is what the heading can record, as it identifies a note by its place.
-STRAYS are the ids of notes created after a failure: they sit at no recorded
-line."
+  "Create the notes of SPECS in one batch and return their ids, in order.
+The id is nil for a spec whose note failed to be created."
   (let* ((response (emacs-anki--rpc
                     "notes_create_batch"
                     `((notes . ,(vconcat (emacs-anki--org-prepare-note-specs-for-create specs)))
@@ -192,52 +189,98 @@ line."
     (dolist (row (append (alist-get 'results response) nil))
       (aset by-index (alist-get 'index row)
             (alist-get 'noteId (alist-get 'result row))))
-    (let* ((ids (append by-index nil))
-           (run (seq-take-while #'identity ids)))
-      (cons run (delq nil (seq-drop ids (length run)))))))
+    (append by-index nil)))
+
+(defun emacs-anki--org-lpcg-update-line-notes (ids specs)
+  "Edit the notes IDS in place, one per spec of SPECS, and return those Anki lost.
+A note deleted in Anki since the last push cannot be edited; its id is
+returned so its line can be created again.  A note that is still there and
+still cannot be edited is a real failure, signalled as a `user-error' naming
+it."
+  (let* ((response (emacs-anki--rpc
+                    "notes_update_batch"
+                    `((notes . ,(vconcat
+                                 (cl-mapcar
+                                  (lambda (id spec)
+                                    `((noteId . ,id)
+                                      (fields . ,(alist-get 'fields spec))))
+                                  ids specs)))
+                      (continueOnError . t))))
+         (failures (mapcar (lambda (row)
+                             (cons (nth (alist-get 'index row) ids)
+                                   (alist-get 'error row)))
+                           (append (alist-get 'errors response) nil))))
+    (when failures
+      (let* ((infos (append (emacs-anki--rpc
+                             "notes_info"
+                             `((notes . ,(vconcat (mapcar #'car failures)))))
+                            nil))
+             (gone (cl-loop for failure in failures
+                            for info in infos
+                            unless (alist-get 'noteId info)
+                              collect (car failure))))
+        (dolist (failure failures)
+          (unless (memq (car failure) gone)
+            (user-error "LPCG note %d could not be updated: %s"
+                        (car failure) (cdr failure))))
+        gone))))
 
 (defun emacs-anki--org-push-line-notes (specs)
   "Create or update the notes of one LPCG heading, SPECS being one per line.
 The notes the heading already has are edited in place, which keeps their
-review history; lines beyond them are created.  Notes beyond the lines are
-deleted, after asking, as that drops their history.  The ids are written to
-`ANKI_LPCG_NOTE_IDS' and the first to `ANKI_NOTE_ID', also when only some of
-the new lines were created."
+review history; a line whose note Anki no longer has, and lines beyond the
+recorded notes, are created.  Notes beyond the lines are deleted, after
+asking, as that drops their history.  The ids are written to
+`ANKI_LPCG_NOTE_IDS', a line with no note as 0, and the first to
+`ANKI_NOTE_ID', also when only some of the new lines were created."
   (save-excursion
     (org-back-to-heading t)
-    (let* ((old-ids (emacs-anki--org-lpcg-heading-note-ids))
-           (kept (seq-take old-ids (length specs)))
-           (surplus (seq-drop old-ids (length specs)))
-           (ids kept)
-           strays)
+    (let* ((count (length specs))
+           (old-ids (emacs-anki--org-lpcg-heading-note-ids))
+           (kept (seq-take old-ids count))
+           (surplus (seq-drop old-ids count)))
       (when surplus
-        (emacs-anki--org-lpcg-confirm-drop surplus (length specs)))
-      (when kept
-        (emacs-anki--rpc
-         "notes_update_batch"
-         `((notes . ,(vconcat
-                      (cl-mapcar
-                       (lambda (id spec)
-                         `((noteId . ,id)
-                           (fields . ,(alist-get 'fields spec))))
-                       kept specs))))))
-      (if surplus
-          (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat surplus))))
-        (when (< (length kept) (length specs))
-          (let ((created (emacs-anki--org-lpcg-create-line-notes
-                          (seq-drop specs (length kept)))))
-            (setq ids (append kept (car created))
-                  strays (cdr created)))))
-      (when ids
-        (org-entry-put (point) "ANKI_LPCG_NOTE_IDS"
-                       (mapconcat #'number-to-string ids ","))
-        (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string (car ids))))
-      (emacs-anki--mark-dirty 'org-create)
-      (when strays
-        (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat strays)))))
-      (unless (= (length ids) (length specs))
-        (user-error "Created %d of %d LPCG line notes" (length ids) (length specs)))
-      (message "LPCG heading pushed as %d line notes" (length ids)))))
+        (emacs-anki--org-lpcg-confirm-drop surplus count))
+      (let* ((gone (when kept (emacs-anki--org-lpcg-update-line-notes kept specs)))
+             (slots (cl-loop for index below count
+                             for id = (nth index kept)
+                             collect (and id (not (memq id gone)) id)))
+             (missing (cl-loop for index below count
+                               unless (nth index slots) collect index))
+             (created (when missing
+                        (emacs-anki--org-lpcg-create-line-notes
+                         (mapcar (lambda (index) (nth index specs)) missing)))))
+        (cl-mapc (lambda (index id) (setf (nth index slots) id)) missing created)
+        ;; The heading identifies a note by its place, so the record runs from
+        ;; the first line to the last line that holds a note from before or
+        ;; the first line that failed, whichever is later.  Notes made after
+        ;; that point sit at no recorded line.
+        (let* ((last-old (or (cl-loop for index below (length kept)
+                                      unless (memq (nth index kept) gone)
+                                        maximize index)
+                             -1))
+               (span (max (length (seq-take-while #'identity slots)) (1+ last-old)))
+               (recorded (seq-take slots span))
+               (ids (delq nil (copy-sequence recorded)))
+               (strays (delq nil (seq-drop slots span)))
+               (stale (seq-filter (lambda (id) (> id 0)) gone)))
+          (when surplus
+            (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat surplus)))))
+          (when ids
+            (org-entry-put (point) "ANKI_LPCG_NOTE_IDS"
+                           (mapconcat (lambda (id) (number-to-string (or id 0)))
+                                      recorded ","))
+            (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string (car ids))))
+          (emacs-anki--mark-dirty 'org-create)
+          (when strays
+            (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat strays)))))
+          (let ((replaced (if stale
+                              (format "; Anki no longer had the notes %s, so their lines got new ones"
+                                      (mapconcat #'number-to-string stale ", "))
+                            "")))
+            (unless (= (length ids) count)
+              (user-error "Created %d of %d LPCG line notes%s" (length ids) count replaced))
+            (message "LPCG heading pushed as %d line notes%s" count replaced)))))))
 
 (provide 'emacs-anki-lpcg)
 

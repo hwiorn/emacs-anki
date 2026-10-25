@@ -3096,17 +3096,23 @@ succeed.  OPTIONS is a plist: :fail-indexes are the positions in the create
 batch that fail, which `continueOnError' reports in `errors' and leaves out of
 `results'; :create-error makes the whole call signal instead; :reviewed lists
 the note ids whose card has been reviewed, as `browser_search' reports them;
-:confirm is the answer given to `yes-or-no-p' (default t).
+:confirm is the answer given to `yes-or-no-p' (default t); :gone lists the
+note ids Anki no longer has, which `notes_update_batch' reports as failing and
+`notes_info' answers with nothing; :stuck lists ids whose update fails though
+the note is still there.
 Return a plist: :properties the heading's drawer afterwards (an alist),
 :calls the (API . ARGS) of every RPC made, in order, :prompts what
-`yes-or-no-p' asked and :error the error the push signalled, or nil."
+`yes-or-no-p' asked, :error the error the push signalled, or nil, and :message
+the last message shown."
   (let ((emacs-anki-org-export-note-fields-on-push nil)
         (emacs-anki--sync-dirty nil)
         (fail-indexes (plist-get options :fail-indexes))
         (create-error (plist-get options :create-error))
         (reviewed (plist-get options :reviewed))
+        (gone (plist-get options :gone))
+        (stuck (plist-get options :stuck))
         (confirm (if (plist-member options :confirm) (plist-get options :confirm) t))
-        calls prompts err props)
+        calls prompts err props message)
     (with-temp-buffer
       (insert org-text)
       (org-mode)
@@ -3129,6 +3135,27 @@ Return a plist: :properties the heading's drawer afterwards (an alist),
                           (failed . ,(length errors))
                           (results . ,(nreverse results))
                           (errors . ,(nreverse errors)))))
+                     ("notes_update_batch"
+                      (let ((index -1) results errors)
+                        (dolist (note (append (alist-get 'notes args nil nil #'equal) nil))
+                          (setq index (1+ index))
+                          (let ((id (alist-get 'noteId note)))
+                            (cond
+                             ((memq id gone)
+                              (push `((index . ,index)
+                                      (error . ,(format "No note %s in this collection" id)))
+                                    errors))
+                             ((memq id stuck)
+                              (push `((index . ,index) (error . "disk is full")) errors))
+                             (t (push `((index . ,index) (noteId . ,id) (updated . t))
+                                      results)))))
+                        `((count . ,(length results))
+                          (failed . ,(length errors))
+                          (results . ,(nreverse results))
+                          (errors . ,(nreverse errors)))))
+                     ("notes_info"
+                      (mapcar (lambda (id) (and (not (memq id gone)) `((noteId . ,id))))
+                              (append (alist-get 'notes args nil nil #'equal) nil)))
                      ("browser_search"
                       `((total . ,(length reviewed))
                         (rows . ,(mapcar (lambda (id) `((noteId . ,id) (reps . 3)))
@@ -3138,13 +3165,14 @@ Return a plist: :properties the heading's drawer afterwards (an alist),
                  (lambda (prompt)
                    (setq prompts (append prompts (list prompt)))
                    confirm))
-                ((symbol-function 'message) #'ignore))
+                ((symbol-function 'message)
+                 (lambda (&rest args) (setq message (apply #'format-message args)))))
         (condition-case caught
             (emacs-anki-org-push-subtree)
           (error (setq err caught)))
         (goto-char (point-min))
         (setq props (org-entry-properties nil 'standard))))
-    (list :properties props :calls calls :prompts prompts :error err)))
+    (list :properties props :calls calls :prompts prompts :error err :message message)))
 
 (defun emacs-anki-test--lpcg-prop (result name)
   "Return the drawer property NAME in the push RESULT."
@@ -3296,6 +3324,83 @@ wrong line and is removed again, it has no history to lose."
                            (emacs-anki-test--lpcg-args result "notes_create_batch"))
                 t))
     (should (equal (emacs-anki-test--lpcg-ids result "notes_delete") '(43)))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-recreates-the-line-of-a-deleted-note ()
+  "A note deleted in Anki is made again, at its own line, and the user is told.
+
+The update goes first and reports the note as missing; only then is the note
+asked after, and only the missing line is created.  The others are edited as
+they were, so their history stays."
+  (let* ((result (emacs-anki-test--lpcg-push
+                  (emacs-anki-test--lpcg-org
+                   '("Alpha" "Beta" "Gamma") nil
+                   ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12,13\n")
+                  '(52) :gone '(12)))
+         (created (emacs-anki-test--lpcg-rows result "notes_create_batch")))
+    (should-not (plist-get result :error))
+    (should (equal (emacs-anki-test--lpcg-apis result)
+                   '("notes_update_batch" "notes_info" "note_type_ensure"
+                     "notes_create_batch")))
+    (should (equal (alist-get 'notes (emacs-anki-test--lpcg-args result "notes_info"))
+                   [12]))
+    (should (= (length created) 1))
+    (should (equal (emacs-anki-test--spec-field (car created) "Line") "Beta"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,52,13"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_NOTE_ID") "11"))
+    (should (string-match-p "12" (plist-get result :message)))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-after-a-deleted-first-note-moves-the-note-id ()
+  "When the first line's note is the deleted one, ANKI_NOTE_ID follows the new id."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("Alpha" "Beta") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
+                 '(61) :gone '(11))))
+    (should-not (plist-get result :error))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "61,12"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_NOTE_ID") "61"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-keeps-a-place-for-a-line-whose-create-failed ()
+  "A deleted note whose line cannot be made again leaves a 0 in its place.
+
+A later line's note is still there, so the record must reach it: the lines are
+told apart by position, and dropping the tail would make the next push create
+that line's note a second time.  The 0 is a note that does not exist, which
+the next push makes again."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("A" "B" "C") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12,13\n")
+                 nil :gone '(12) :fail-indexes '(0))))
+    (should (eq (car (plist-get result :error)) 'user-error))
+    (should (string-match-p "2 of 3" (cadr (plist-get result :error))))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,0,13"))
+    (should-not (member "notes_delete" (emacs-anki-test--lpcg-apis result)))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-points-the-note-id-at-a-note-that-exists ()
+  "With the first note gone and not made again, ANKI_NOTE_ID names the next one."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("A" "B") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
+                 nil :gone '(11) :fail-indexes '(0))))
+    (should (eq (car (plist-get result :error)) 'user-error))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "0,12"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_NOTE_ID") "12"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-names-a-note-that-cannot-be-updated ()
+  "A note that is still there but cannot be edited is an error, and nothing else moves.
+Treating every failed update as a deleted note would create a second note over
+the first."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("Alpha" "Beta") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
+                 '(70) :stuck '(12))))
+    (should (eq (car (plist-get result :error)) 'user-error))
+    (should (string-match-p "12.*disk is full" (cadr (plist-get result :error))))
+    (should-not (member "notes_create_batch" (emacs-anki-test--lpcg-apis result)))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12"))))
 
 (ert-deftest emacs-anki-org-lpcg-push-with-every-create-failing-records-nothing ()
   "A first push whose notes all fail leaves the heading without ids."

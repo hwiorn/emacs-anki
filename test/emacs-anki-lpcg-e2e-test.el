@@ -18,6 +18,9 @@
 (require 'emacs-anki-lpcg)
 (require 'emacs-anki-real-collection)
 
+(defvar emacs-anki-lpcg-e2e-test--messages nil
+  "The messages the pushes made, newest first.")
+
 (defun emacs-anki-lpcg-e2e-test--poem (lines ids)
   "Return an LPCG heading over LINES that already owns the note IDS."
   (concat "* Poem\n:PROPERTIES:\n:ANKI_STYLE: lpcg\n:ANKI_NOTE_TYPE: LPCG 1.0\n"
@@ -42,7 +45,10 @@ CONFIRM is the answer to the question about dropping notes.  Return
       (goto-char (point-min))
       (cl-letf (((symbol-function 'yes-or-no-p)
                  (lambda (prompt) (push prompt prompts) confirm))
-                ((symbol-function 'message) #'ignore))
+                ((symbol-function 'message)
+                 (lambda (&rest args)
+                   (push (apply #'format-message args)
+                         emacs-anki-lpcg-e2e-test--messages))))
         (emacs-anki-org-push-subtree))
       (goto-char (point-min))
       (cons (mapcar #'string-to-number
@@ -92,6 +98,56 @@ CONFIRM is the answer to the question about dropping notes.  Return
       (should (equal (emacs-anki-real-collection-query
                       path "select nid, reps from cards order by nid")
                      (list (list (nth 0 ids) 4) (list (nth 1 ids) 4)))))))
+
+(defun emacs-anki-lpcg-e2e-test--delete-in-anki (ids)
+  "Delete the notes IDS, as deleting them in Anki would."
+  (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat ids)))))
+
+(ert-deftest emacs-anki-lpcg-e2e-test-repush-recreates-a-note-deleted-in-anki ()
+  "A line whose note was deleted in Anki gets a new note, the others keep theirs.
+The recorded id of the deleted note no longer names anything, so editing it
+fails; the push must make that line's note again, record the new id at the
+same place, leave the other lines' notes and reviews alone, and say which id
+was gone.  A new note may take the id the deleted one had, which is only a
+millisecond, so the reviews tell the notes apart.  Deleting the first, the middle and the last note each leave the
+poem whole."
+  (dolist (gone '((0) (1) (2) (0 2)))
+    (emacs-anki-real-collection-with path
+      (let* ((emacs-anki-lpcg-e2e-test--messages nil)
+             (ids (car (emacs-anki-lpcg-e2e-test--push '("Alpha" "Beta" "Gamma") nil)))
+             (gone-ids (mapcar (lambda (index) (nth index ids)) gone)))
+        (emacs-anki-lpcg-e2e-test--review-all)
+        (emacs-anki-lpcg-e2e-test--delete-in-anki gone-ids)
+        (let* ((again (car (emacs-anki-lpcg-e2e-test--push
+                            '("Alpha" "Beta" "Gamma") ids)))
+               (message-text (car emacs-anki-lpcg-e2e-test--messages)))
+          (should (= (length again) 3))
+          (dotimes (index 3)
+            (unless (memq index gone)
+              (should (= (nth index again) (nth index ids)))))
+          (should (equal (emacs-anki-lpcg-e2e-test--lines again)
+                         '("Alpha" "Beta" "Gamma")))
+          (dolist (id gone-ids)
+            (should (string-match-p (number-to-string id) message-text)))
+          (should (string-match-p "no longer" message-text))
+          (emacs-anki-elisp-close)
+          (should (equal (emacs-anki-real-collection-query
+                          path "select nid, reps from cards order by nid")
+                         (sort (cl-loop for index below 3
+                                        collect (list (nth index again)
+                                                      (if (memq index gone) 0 4)))
+                               (lambda (a b) (< (car a) (car b)))))))))))
+
+(ert-deftest emacs-anki-lpcg-e2e-test-repush-forgets-a-surplus-note-deleted-in-anki ()
+  "A note past the shortened poem that is already gone is dropped from the record.
+Nothing is left to delete, and the push neither fails nor loses the lines."
+  (emacs-anki-real-collection-with path
+    (let* ((ids (car (emacs-anki-lpcg-e2e-test--push '("Alpha" "Beta" "Gamma") nil))))
+      (emacs-anki-lpcg-e2e-test--delete-in-anki (last ids))
+      (let ((again (emacs-anki-lpcg-e2e-test--push '("Alpha" "Beta") ids t)))
+        (should (equal (car again) (cl-subseq ids 0 2)))
+        (should (equal (emacs-anki-lpcg-e2e-test--lines (car again))
+                       '("Alpha" "Beta")))))))
 
 (provide 'emacs-anki-lpcg-e2e-test)
 ;;; emacs-anki-lpcg-e2e-test.el ends here
