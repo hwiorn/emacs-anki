@@ -333,5 +333,144 @@ then show."
       (should (equal (mapcar #'car entries) '("_meta")))
       (should (equal meta '(("gone.png" nil)))))))
 
+;;; Writing a file as a client does
+
+(defconst emacs-anki-elisp-media-test--normalized-names
+  ;; Every pair was measured against Anki 26.08.1's `media.write_data' on
+  ;; Linux, which is what the bridge calls.  Anki lowercases the whole name,
+  ;; removes `[]<>:"/?*^\\|' and the ASCII controls, appends `_' to a name
+  ;; ending in a dot or space, and appends `_' after a Windows device name
+  ;; that is the whole name or all of it before the first dot.  `com0',
+  ;; `lpt0' and `com10' are not device names there, so they stay as they are.
+  `(("Hello.PNG" . "hello.png")
+    ("a:b*c?.txt" . "abc.txt")
+    ("a[b]<c>\"d\\e/f^g|h" . "abcdefgh")
+    ("a\1b.txt" . "ab.txt")
+    ("a\177b.txt" . "ab.txt")
+    ("a#b%c&d{e}f$g!h'i@j`k+l=m~n;o,p(q).txt" . "a#b%c&d{e}f$g!h'i@j`k+l=m~n;o,p(q).txt")
+    ("a\u0085b.txt" . "a\u0085b.txt")
+    ("a​b.txt" . "a​b.txt")
+    ("a　b.txt" . "a　b.txt")
+    ("a b.txt" . "a b.txt")
+    ("-lead" . "-lead")
+    (".hidden" . ".hidden")
+    ("trail." . "trail._")
+    ("trail.." . "trail.._")
+    ("trail " . "trail _")
+    (" " . " _")
+    ("." . "._")
+    (".." . ".._")
+    ("CON.txt" . "con_.txt")
+    ("con" . "con_")
+    ("NUL" . "nul_")
+    ("PRN" . "prn_")
+    ("Aux" . "aux_")
+    ("aux.x" . "aux_.x")
+    ("com1.png" . "com1_.png")
+    ("Com5.PNG" . "com5_.png")
+    ("lpt9.png" . "lpt9_.png")
+    ("con.tar.gz" . "con_.tar.gz")
+    ("con." . "con_._")
+    ("COM0.txt" . "com0.txt")
+    ("lpt0" . "lpt0")
+    ("com10.txt" . "com10.txt")
+    ("Con2" . "con2")
+    ("CONX" . "conx")
+    ("XCON" . "xcon")
+    ("nul .txt" . "nul .txt")
+    ("CLOCK$" . "clock$")
+    ("é.txt" . "é.txt")
+    ;; Longer than 120 bytes: cut so the extension survives, to 119 bytes
+    ;; with one and 118 without; 120 and under are left alone.
+    (,(concat (make-string 118 ?a) ".p") . ,(concat (make-string 118 ?a) ".p"))
+    (,(concat (make-string 119 ?a) ".p") . ,(concat (make-string 117 ?a) ".p"))
+    (,(concat (make-string 130 ?a) ".p") . ,(concat (make-string 117 ?a) ".p"))
+    (,(concat (make-string 117 ?c) ".png") . ,(concat (make-string 115 ?c) ".png"))
+    (,(make-string 120 ?b) . ,(make-string 120 ?b))
+    (,(make-string 121 ?b) . ,(make-string 118 ?b))
+    (,(concat (make-string 39 ?한) ".png") . ,(concat (make-string 38 ?한) ".png"))
+    (,(concat (make-string 38 ?한) "a.png") . ,(concat (make-string 38 ?한) "a.png")))
+  "A name as given, and the name Anki writes it under.")
+
+(ert-deftest emacs-anki-elisp-media-test-names-are-normalized-as-anki-writes-them ()
+  (dolist (pair emacs-anki-elisp-media-test--normalized-names)
+    (should (equal (list (car pair) (emacs-anki-elisp-media-normalize-name (car pair)))
+                   (list (car pair) (cdr pair))))))
+
+(ert-deftest emacs-anki-elisp-media-test-write-keeps-every-byte ()
+  "All 256 byte values, a NUL and both line endings come back exactly.
+Nothing may be decoded, re-encoded or newline-converted on the way to disk."
+  (emacs-anki-elisp-media-test--with media
+    (let ((bytes (apply #'unibyte-string (number-sequence 0 255))))
+      (should (equal (emacs-anki-elisp-media-write media "all.bin" bytes) "all.bin"))
+      (should (equal (emacs-anki-elisp-media--file-bytes
+                      (expand-file-name "all.bin" (emacs-anki-elisp-media-directory media)))
+                     bytes)))
+    (let ((crlf (unibyte-string ?a 13 10 0 ?b 13 ?c 10)))
+      (emacs-anki-elisp-media-write media "eol.bin" crlf)
+      (should (equal (emacs-anki-elisp-media--file-bytes
+                      (expand-file-name "eol.bin" (emacs-anki-elisp-media-directory media)))
+                     crlf)))))
+
+(ert-deftest emacs-anki-elisp-media-test-write-refuses-text-rather-than-bytes ()
+  "A multibyte string is text, and writing its characters as if they were
+bytes would put on disk something neither written nor read."
+  (emacs-anki-elisp-media-test--with media
+    (should-error (emacs-anki-elisp-media-write media "t.txt" "한글")
+                  :type 'emacs-anki-elisp-media-refused)
+    (should-not (file-exists-p (expand-file-name
+                                "t.txt" (emacs-anki-elisp-media-directory media))))))
+
+(ert-deftest emacs-anki-elisp-media-test-write-names-a-collision-by-checksum ()
+  "The same bytes under a name already held are not written twice; different
+bytes under it get the checksum appended -- `a-<sha1>.txt' -- and leave the
+first file alone, as Anki does."
+  (emacs-anki-elisp-media-test--with media
+    (let ((dir (emacs-anki-elisp-media-directory media)))
+      (should (equal (emacs-anki-elisp-media-write media "a.txt" "x") "a.txt"))
+      (should (equal (emacs-anki-elisp-media-write media "a.txt" "x") "a.txt"))
+      (should (equal (directory-files dir nil "\\`[^.]") '("a.txt")))
+      (should (equal (emacs-anki-elisp-media-write media "a.txt" "y")
+                     "a-95cb0bfd2977c761298d9624e4b4d4c72a39974a.txt"))
+      (should (equal (emacs-anki-elisp-media--file-bytes (expand-file-name "a.txt" dir))
+                     "x"))
+      (should (equal (emacs-anki-elisp-media--file-bytes
+                      (expand-file-name "a-95cb0bfd2977c761298d9624e4b4d4c72a39974a.txt" dir))
+                     "y")))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-collision-name-is-cut-to-length ()
+  "The checksum is added first and the whole name is cut after, so a long name
+that collides still fits: measured, 76 characters, the checksum and `.p'."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-write media (concat (make-string 119 ?y) ".p") "1")
+    (let ((name (emacs-anki-elisp-media-write
+                 media (concat (make-string 120 ?y) ".p") "2")))
+      (should (equal name (concat (make-string 76 ?y) "-"
+                                  (secure-hash 'sha1 "2") ".p")))
+      (should (= (length name) 119)))))
+
+(ert-deftest emacs-anki-elisp-media-test-a-written-file-is-sent-by-the-next-sync ()
+  "Nothing is recorded as sent for a file written here, so the scan that
+decides what to upload finds it -- including one written over an earlier
+version of itself."
+  (emacs-anki-elisp-media-test--with media
+    (emacs-anki-elisp-media-write media "new.png" "one")
+    (should (equal (emacs-anki-elisp-media-local-changes media)
+                   `(("new.png" . ,(secure-hash 'sha1 "one")))))))
+
+(ert-deftest emacs-anki-elisp-media-test-write-never-leaves-the-folder ()
+  "A name carrying separators is cleaned by normalizing, and what is left is
+checked again against the folder before anything is written."
+  (emacs-anki-elisp-media-test--with media
+    (should (equal (emacs-anki-elisp-media-write media "../../escape.txt" "x")
+                   "....escape.txt"))
+    (should (file-exists-p (expand-file-name
+                            "....escape.txt" (emacs-anki-elisp-media-directory media))))
+    (should-not (file-exists-p (expand-file-name
+                                "....escape.txt"
+                                (file-name-directory
+                                 (directory-file-name
+                                  (emacs-anki-elisp-media-directory media))))))))
+
 (provide 'emacs-anki-elisp-media-test)
 ;;; emacs-anki-elisp-media-test.el ends here

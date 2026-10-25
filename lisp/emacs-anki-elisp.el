@@ -16,6 +16,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'ucs-normalize)
 (require 'emacs-anki-backend)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-queue)
@@ -237,9 +238,9 @@ A sync replaces it with the number the server assigns.")
 Nil when there are none, not zero: zero is true in Lisp, and a predicate
 answering it would have every caller believe there was something waiting.
 
-This backend cannot upload.  A sync that finished anyway would record these
-rows as sent when nothing sent them, putting them beyond the reach of every
-later sync -- so finding them is what makes refusing possible.
+An incremental sync sends these rows.  A full download does not: it replaces
+the file they are in, and they would be lost -- so finding them is what makes
+refusing that download possible.
 
 Studying is what creates them: a card answered here and the review written
 for it are both marked as changed here and not yet sent.  Counting rather
@@ -673,17 +674,19 @@ be a guess shown to the user at the moment they are deciding."
                          (- (plist-get scheduled :due-seconds) now))))))
      emacs-anki-elisp--study-rating-labels)))
 
-(defun emacs-anki-elisp--study-payload (db card remaining)
-  "Return the study reply for CARD in DB, with REMAINING already counted.
+(defun emacs-anki-elisp--card-detail (db card-id)
+  "Return what is known about CARD-ID in DB, as the alist both card readers share.
 
-CARD is what the queue answered.  Rendering may signal, and it is allowed to:
-a template this backend cannot handle is reported by name rather than shown
-as a card with a hole in it."
-  (let* ((card-id (plist-get card :card-id))
-         (row (car (sqlite-select
-                    (emacs-anki-elisp-db-handle db)
-                    "select nid, did, ord, flags from cards where id = ?"
-                    (list card-id))))
+`study_next' adds its buttons and counts to this, and `browser_card' adds the
+deck and queue.  A card that is not there is refused with Anki's own `No such
+card' wording, which AnkiConnect's `cardsInfo' recognises.  Rendering may
+signal, and it is allowed to: a template this backend cannot handle is
+reported by name rather than shown as a card with a hole in it."
+  (let* ((row (or (car (sqlite-select
+                        (emacs-anki-elisp-db-handle db)
+                        "select nid, did, ord, flags from cards where id = ?"
+                        (list card-id)))
+                  (user-error "No such card: %s" card-id)))
          (note (emacs-anki-elisp--study-note db (nth 0 row)))
          (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
          (cloze (eql (alist-get 'type model) 1))
@@ -718,16 +721,50 @@ as a card with a hole in it."
       (tags . ,tags)
       (front . ,front)
       (back . ,back)
-      (ansButtonCount . ,(length emacs-anki-elisp--study-rating-labels))
-      (answerOptions . ,(emacs-anki-elisp--study-answer-options db card-id))
       ;; Media is a separate endpoint family this backend does not serve, so
       ;; there is nothing to play rather than something omitted.
       (questionAudio . ,nil)
       (answerAudio . ,nil)
-      (replayQuestionAudioOnAnswer . ,nil)
-      (remaining . ((newCount . ,(plist-get remaining :new))
-                    (lrnCount . ,(plist-get remaining :learning))
-                    (revCount . ,(plist-get remaining :review)))))))
+      (replayQuestionAudioOnAnswer . ,nil))))
+
+(defun emacs-anki-elisp--study-payload (db card remaining)
+  "Return the study reply for CARD in DB, with REMAINING already counted.
+
+CARD is what the queue answered."
+  (let ((card-id (plist-get card :card-id)))
+    (append (emacs-anki-elisp--card-detail db card-id)
+            `((ansButtonCount . ,(length emacs-anki-elisp--study-rating-labels))
+              (answerOptions . ,(emacs-anki-elisp--study-answer-options db card-id))
+              (remaining . ((newCount . ,(plist-get remaining :new))
+                            (lrnCount . ,(plist-get remaining :learning))
+                            (revCount . ,(plist-get remaining :review))))))))
+
+(defun emacs-anki-elisp--browser-card (args)
+  "Answer `browser_card' for ARGS' `cardId' in the shape the bridge uses.
+
+The card's detail plus its deck, by name, and its queue.  `fields' is keyed by
+symbol, as the bridge's own object decodes: `emacs-anki-palace' and the org
+sync both read it that way."
+  (let* ((db (emacs-anki-elisp--db))
+         (card-id (alist-get 'cardId args)))
+    (unless (integerp card-id)
+      (user-error "browser_card needs a card id"))
+    (let* ((detail (emacs-anki-elisp--card-detail db card-id))
+           (row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                    "select queue from cards where id = ?"
+                                    (list card-id)))))
+      (append
+       (mapcar (lambda (entry)
+                 (if (eq (car entry) 'fields)
+                     (cons 'fields (mapcar (lambda (field)
+                                             (cons (intern (car field)) (cdr field)))
+                                           (cdr entry)))
+                   entry))
+               detail)
+       `((deck . ,(or (alist-get 'name (emacs-anki-elisp-db-deck
+                                        db (alist-get 'deckId detail)))
+                      ""))
+         (queue . ,(nth 0 row)))))))
 
 (defun emacs-anki-elisp--study-next (args)
   "Answer `study_next' for ARGS, or nil when nothing is due."
@@ -792,79 +829,92 @@ it was actually a missed call."
      (t
       (user-error "%s must be a list of strings" key)))))
 
+(defun emacs-anki-elisp--tag-target-note-ids (db args)
+  "Return the distinct note ids ARGS names, in the order it names them.
+
+`noteIds' wins when it is a non-empty list, the way the bridge's own
+`_note_ids_from_args' reads it; otherwise `cardIds' is mapped to the notes
+the cards belong to -- the study screen, the card view and the browser all
+send card ids and never note ids.  A card id no card has is refused rather
+than skipped: skipping it would answer for fewer notes than were asked about."
+  (let ((note-ids (alist-get 'noteIds args))
+        (card-ids (alist-get 'cardIds args)))
+    (cond
+     ((and (consp note-ids) (cl-every #'integerp note-ids))
+      (delete-dups (copy-sequence note-ids)))
+     ((and (consp card-ids) (cl-every #'integerp card-ids))
+      (let ((owners (sqlite-select
+                     (emacs-anki-elisp-db-handle db)
+                     (format "select id, nid from cards where id in (%s)"
+                             (mapconcat (lambda (_) "?") card-ids ", "))
+                     card-ids)))
+        (delete-dups
+         (mapcar (lambda (card-id)
+                   (or (cadr (assoc card-id owners))
+                       (user-error "No card %s in this collection" card-id)))
+                 card-ids))))
+     (t (user-error "noteIds or cardIds must be a non-empty list of ids")))))
+
+(defun emacs-anki-elisp--tags-edit (args edit)
+  "Apply EDIT to the tags of every note ARGS names; answer as the bridge does.
+
+EDIT takes a note's current tags and the requested ones and answers the tags
+the note should carry.  A note whose tags EDIT leaves unchanged is not
+written: rewriting it would bump `mod' and `usn' and queue an upload of a row
+the server already holds in exactly that state.  The answer is the bridge's
+`{count, noteIds, tags}', `count' being the notes actually changed.
+
+Every note is checked to exist before any is written, so a refusal part-way
+through the list does not leave the list half applied."
+  (let* ((db (emacs-anki-elisp--db))
+         (tags (emacs-anki-elisp--tags-from-args args 'tags))
+         (note-ids (emacs-anki-elisp--tag-target-note-ids db args))
+         (current (mapcar
+                   (lambda (note-id)
+                     (let ((row (car (sqlite-select
+                                      (emacs-anki-elisp-db-handle db)
+                                      "select cast(tags as blob) from notes where id = ?"
+                                      (list note-id)))))
+                       (unless row
+                         (user-error "No note %s in this collection" note-id))
+                       (split-string (or (emacs-anki-elisp-db-text (car row)) "")
+                                     " " t)))
+                   note-ids))
+         (changed 0))
+    (cl-mapc (lambda (note-id before)
+               (let ((after (funcall edit before tags)))
+                 (unless (equal after before)
+                   (emacs-anki-elisp-note-update db note-id :tags after)
+                   (cl-incf changed))))
+             note-ids current)
+    `((count . ,changed) (noteIds . ,note-ids) (tags . ,tags))))
+
 (defun emacs-anki-elisp--note-tags-add (args)
   "Answer `note_tags_add' for ARGS.
-ARGS carries `noteIds' -- a list of note ids -- and `tags', the
-list of tag names to add to each.  Each note is read, the new
-tags are merged with the existing list (no duplicates), and the
-result is written back through `emacs-anki-elisp-note-update' so
-the note's `csum' and `mod' fields stay in lockstep with the
-tag list, the way `note_update' itself keeps them.
-
-The bridge writes only the asked-for names and answers the
-{count, noteIds, tags} it actually wrote.  Anki records the
-canonical spelling on the upload register; this backend goes
-through `emacs-anki-elisp-note-update' which already registers
-every tag it writes, so the canonical register sees them."
-  (let* ((db (emacs-anki-elisp--db))
-         (note-ids (alist-get 'noteIds args))
-         (tags (emacs-anki-elisp--tags-from-args args 'tags))
-         (changed 0))
-    (unless (and (consp note-ids) (cl-every #'integerp note-ids))
-      (user-error "noteIds must be a non-empty list of note ids"))
-    (dolist (note-id note-ids)
-      (let* ((row (car (sqlite-select
-                        (emacs-anki-elisp-db-handle db)
-                        "select cast(tags as blob) from notes where id = ?"
-                        (list note-id))))
-             (current (and row
-                           (split-string (or (car row) "") " " t))))
-        (unless row
-          (user-error "No note %s in this collection" note-id))
-        (let* ((merged current)
-               (changed-here nil))
-          (dolist (tag tags)
-            (unless (member tag merged)
-              (push tag merged)
-              (setq changed-here t)))
-          (when changed-here
-            (emacs-anki-elisp-note-update db note-id :tags merged)
-            (setq changed (1+ changed))))))
-    t))
+ARGS carries `noteIds' or `cardIds' and `tags', the tag names to add to each
+note.  Tags are compared ignoring case, as Anki compares them: adding `EMTAG'
+to a note that holds `emtag' changes nothing.  The merged list is written
+through `emacs-anki-elisp-note-update', which keeps `csum' and `mod' in step
+with the tags and registers every tag it writes."
+  (emacs-anki-elisp--tags-edit
+   args
+   (lambda (current tags)
+     (let ((merged current))
+       (dolist (tag tags merged)
+         (unless (cl-member tag merged :test #'string-equal-ignore-case)
+           (setq merged (append merged (list tag)))))))))
 
 (defun emacs-anki-elisp--note-tags-remove (args)
   "Answer `note_tags_remove' for ARGS.
-ARGS carries `noteIds' -- a list of note ids -- and `tags', the
-list of tag names to remove from each.  Each note is read, the
-named tags are filtered out of the existing list, and the result
-is written back through `emacs-anki-elisp-note-update' so the
-note's `csum' and `mod' stay in lockstep with the tag list.
-
-Removing a tag the note does not carry is a no-op: no RPC fires
-for that name, and the note's `mod' is left alone.  Anki's
-`col.tags.bulk_remove' agrees -- a non-existent tag is not an
-error, the way adding one would be."
-  (let* ((db (emacs-anki-elisp--db))
-         (note-ids (alist-get 'noteIds args))
-         (tags (emacs-anki-elisp--tags-from-args args 'tags))
-         (changed 0))
-    (unless (and (consp note-ids) (cl-every #'integerp note-ids))
-      (user-error "noteIds must be a non-empty list of note ids"))
-    (dolist (note-id note-ids)
-      (let* ((row (car (sqlite-select
-                        (emacs-anki-elisp-db-handle db)
-                        "select cast(tags as blob) from notes where id = ?"
-                        (list note-id))))
-             (current (and row
-                           (split-string (or (car row) "") " " t))))
-        (unless row
-          (user-error "No note %s in this collection" note-id))
-        (let* ((kept (cl-remove-if (lambda (tag) (member tag tags)) current))
-               (changed-here (not (equal kept current))))
-          (when changed-here
-            (emacs-anki-elisp-note-update db note-id :tags kept)
-            (setq changed (1+ changed))))))
-    t))
+ARGS carries `noteIds' or `cardIds' and `tags', the tag names to remove from
+each note, matched ignoring case.  Removing a tag a note does not carry is a
+no-op that leaves the note unwritten, as Anki's `col.tags.bulk_remove' does."
+  (emacs-anki-elisp--tags-edit
+   args
+   (lambda (current tags)
+     (cl-remove-if (lambda (tag)
+                     (cl-member tag tags :test #'string-equal-ignore-case))
+                   current))))
 
 ;;; Making and removing notes
 
@@ -971,6 +1021,266 @@ default to true.  A schema change is refused -- see
         (updated . ,(plist-get result :updated))
         (fieldCount . ,(plist-get result :field-count))
         (templateCount . ,(plist-get result :template-count))))))
+
+(defun emacs-anki-elisp--note-types-list (_args)
+  "Answer `note_types_list': every note type name.
+
+Ordered ignoring case, which is how Anki's notetype table orders them, so
+`apple' comes before `Basic'."
+  (sort (mapcar (lambda (entry) (alist-get 'name (cdr entry)))
+                (emacs-anki-elisp-db-models (emacs-anki-elisp--db)))
+        (lambda (a b) (string< (downcase a) (downcase b)))))
+
+(defun emacs-anki-elisp--note-type-fields (args)
+  "Answer `note_type_fields' for ARGS: one note type's field names, in order.
+
+The note type is named by `modelName' or `name', trimmed the bridge's way and
+found ignoring case.  A missing or unknown name is refused: unlike
+`emacs-anki-elisp-note--notetype' this never stands in the current note type,
+because the caller asked about a particular one."
+  (let* ((raw (or (alist-get 'modelName args) (alist-get 'name args)))
+         (name (emacs-anki-elisp-note--bridge-trim (if raw (format "%s" raw) "")))
+         (model (and (not (string-empty-p name))
+                     (cdr (emacs-anki-elisp-db-find-named
+                           (emacs-anki-elisp-db-models (emacs-anki-elisp--db))
+                           name)))))
+    (when (string-empty-p name)
+      (user-error "modelName is required"))
+    (unless model
+      (user-error "Note type not found: %s" name))
+    (emacs-anki-elisp-note--field-names model)))
+
+(defun emacs-anki-elisp--can-add-field-text (value)
+  "Return VALUE as the text the bridge's `str(value)' makes of it; null is empty."
+  (cond ((memq value '(nil :null :json-null)) "")
+        ((stringp value) value)
+        (t (format "%s" value))))
+
+(defun emacs-anki-elisp--can-add-fields (model given)
+  "Return a new note's fields for MODEL, filled from GIVEN as AnkiConnect does.
+
+A field is matched ignoring case and the first match wins; a name the note
+type does not have is dropped, which is why `{\"Nope\": \"x\"}' is an empty
+note rather than an error."
+  (let ((names (emacs-anki-elisp-note--field-names model)))
+    (mapcar (lambda (name)
+              (let ((entry (cl-find-if
+                            (lambda (field)
+                              (string-equal-ignore-case (format "%s" (car field)) name))
+                            (reverse given))))
+                (if entry (emacs-anki-elisp--can-add-field-text (cdr entry)) "")))
+            names)))
+
+(defun emacs-anki-elisp--scoped-duplicate-state (db model deck fields options)
+  "Return `empty', `duplicate' or `normal' for a note under OPTIONS' scope rules.
+
+The bridge's `_note_duplicate_or_empty' for a `duplicateScope' of `deck' or
+`checkAllModels': emptiness is Python's strip of the raw first field, not
+Anki's markup-stripping test, no cloze check is made, and a duplicate is any
+other note of the same checksum -- in the same note type unless
+`checkAllModels' -- that has a card in the scope's decks.  The scope is the
+note's own deck, or `duplicateScopeOptions.deckName' when it names one (a
+name no deck has makes duplicates impossible), plus the decks beneath it when
+`checkChildren'."
+  (let* ((scope-options (let ((raw (alist-get 'duplicateScopeOptions options)))
+                          (and (consp raw) raw)))
+         (by-deck (equal (alist-get 'duplicateScope options) "deck"))
+         (all-models (emacs-anki-elisp-notetype--truthy-p
+                      (alist-get 'checkAllModels scope-options)))
+         (scope-name (and by-deck (alist-get 'deckName scope-options)))
+         (scope-deck (and scope-name
+                          (cdr (emacs-anki-elisp-db-find-named
+                                (emacs-anki-elisp-db-decks db)
+                                (format "%s" scope-name)))))
+         (scope (or scope-deck deck))
+         (handle (emacs-anki-elisp-db-handle db)))
+    (cond
+     ((string-empty-p (emacs-anki-elisp-note--bridge-trim (or (car fields) "")))
+      'empty)
+     ((and scope-name (not scope-deck)) 'normal)
+     (t
+      (let* ((dids (and by-deck
+                        (if (emacs-anki-elisp-notetype--truthy-p
+                             (alist-get 'checkChildren scope-options))
+                            (emacs-anki-elisp--search-deck-ids
+                             db (alist-get 'name scope))
+                          (list (alist-get 'id scope)))))
+             (csum (emacs-anki-elisp-note-checksum
+                    (emacs-anki-elisp-note-checksum-text fields)))
+             (others (mapcar #'car
+                             (if all-models
+                                 (sqlite-select
+                                  handle "select id from notes where csum = ?"
+                                  (list csum))
+                               (sqlite-select
+                                handle "select id from notes where csum = ? and mid = ?"
+                                (list csum (alist-get 'id model)))))))
+        (if (cl-some (lambda (note-id)
+                       (or (null dids)
+                           (cl-some (lambda (row) (memql (car row) dids))
+                                    (sqlite-select handle
+                                                   "select did from cards where nid = ?"
+                                                   (list note-id)))))
+                     others)
+            'duplicate
+          'normal))))))
+
+(defun emacs-anki-elisp--note-can-add-one (db note)
+  "Return the `{canAdd, error}' answer for NOTE, one AnkiConnect note object.
+
+The bridge's `_note_can_add_one', in its order: the note type, then the deck,
+then the fields' state.  The wording is AnkiConnect's own, which is what its
+callers show the user."
+  (if (not (consp note))
+      '((canAdd . nil) (error . "note must be an object"))
+    (let* ((model-name (emacs-anki-elisp-note--bridge-trim
+                        (format "%s" (or (alist-get 'modelName note) ""))))
+           (model (and (not (string-empty-p model-name))
+                       (cdr (emacs-anki-elisp-db-find-named
+                             (emacs-anki-elisp-db-models db) model-name))))
+           (deck-name (emacs-anki-elisp-note--bridge-trim
+                       (format "%s" (or (alist-get 'deckName note) ""))))
+           (deck (and (not (string-empty-p deck-name))
+                      (emacs-anki-elisp-db-find-named
+                       (emacs-anki-elisp-db-decks db) deck-name))))
+      (cond
+       ((null model)
+        `((canAdd . nil) (error . ,(format "model was not found: %s" model-name))))
+       ((null deck)
+        `((canAdd . nil) (error . ,(format "deck was not found: %s" deck-name))))
+       (t
+        (let* ((fields (emacs-anki-elisp--can-add-fields
+                        model (let ((raw (alist-get 'fields note))) (and (consp raw) raw))))
+               (options (let ((raw (alist-get 'options note))) (and (consp raw) raw)))
+               (scoped (or (equal (alist-get 'duplicateScope options) "deck")
+                           (emacs-anki-elisp-notetype--truthy-p
+                            (alist-get 'checkAllModels
+                                       (alist-get 'duplicateScopeOptions options)))))
+               (state (if scoped
+                          (emacs-anki-elisp--scoped-duplicate-state
+                           db model (cdr deck) fields options)
+                        (emacs-anki-elisp-note-fields-state db model fields))))
+          (pcase state
+            ('empty '((canAdd . nil) (error . "cannot create note because it is empty")))
+            ('duplicate
+             (if (emacs-anki-elisp-notetype--truthy-p (alist-get 'allowDuplicate options))
+                 '((canAdd . t) (error . nil))
+               '((canAdd . nil)
+                 (error . "cannot create note because it is a duplicate"))))
+            ('normal '((canAdd . t) (error . nil)))
+            (_ '((canAdd . nil)
+                 (error . "cannot create note for unknown reason"))))))))))
+
+(defun emacs-anki-elisp--notes-can-add (args)
+  "Answer `notes_can_add' for ARGS: `{canAdd, error}' per note in `notes'.
+
+One answer for every note, in order: a note that is malformed or whose check
+fails is a refusal at its own position and never aborts the batch, because a
+caller asking about N notes needs N answers.  `notes' may be absent or empty,
+which answers none, and must otherwise be a list or array."
+  (let ((notes (alist-get 'notes args)))
+    (unless (or (null notes) (listp notes) (vectorp notes))
+      (user-error "notes must be a list of note objects"))
+    (let ((db (emacs-anki-elisp--db)))
+      (mapcar (lambda (note)
+                (condition-case err
+                    (emacs-anki-elisp--note-can-add-one db note)
+                  (error `((canAdd . nil) (error . ,(error-message-string err))))))
+              (append notes nil)))))
+
+;;; Media written by a client
+
+(defun emacs-anki-elisp--media-text-bytes (data)
+  "Return DATA as the bytes a client's text is written as.
+
+The bridge writes `str(data).encode(\"utf-8\")'.  A string is encoded that way;
+a unibyte string comes out unchanged, which is what lets bytes Python's `str'
+cannot hold make the round trip.  A number is its digits and nothing at all is
+empty."
+  (cond ((null data) "")
+        ((numberp data) (number-to-string data))
+        (t (encode-coding-string data 'utf-8 t))))
+
+(defun emacs-anki-elisp--media-name (raw)
+  "Return RAW, a media filename, trimmed the bridge's way and without a separator.
+Refuses the empty name and a name carrying `/', as the bridge's own `basename'
+comparison does; what normalizing later removes from the rest is Anki's call."
+  (let ((name (emacs-anki-elisp-note--bridge-trim (if raw (format "%s" raw) ""))))
+    (cons name (and (not (string-empty-p name))
+                    (string-equal (file-name-nondirectory name) name)))))
+
+(defun emacs-anki-elisp--media-write-batch (args)
+  "Answer `media_write_batch' for ARGS: write each of `files', answer the count.
+
+Each entry is `name' and `data', the data text written as UTF-8 -- see
+`emacs-anki-elisp--media-text-bytes'.  Entries are written as they are
+validated, so one refused part-way leaves the earlier ones written, which is
+what the bridge does too."
+  (let ((files (append (alist-get 'files args) nil))
+        (media (emacs-anki-elisp-media-open (emacs-anki-elisp--collection-path)))
+        (written 0))
+    (unless files
+      (user-error "files list is required and must not be empty"))
+    (unwind-protect
+        (dolist (entry files)
+          (let* ((checked (emacs-anki-elisp--media-name (alist-get 'name entry)))
+                 (name (car checked)))
+            (when (string-empty-p name)
+              ;; Signalled rather than formatted: `user-error' would turn the
+              ;; bridge's ASCII quotes into curly ones.
+              (signal 'user-error (list "each file entry requires a 'name'")))
+            (unless (cdr checked)
+              (user-error "filename must not include path separators: %s" name))
+            (emacs-anki-elisp-media-write
+             media name (emacs-anki-elisp--media-text-bytes (alist-get 'data entry)))
+            (cl-incf written)))
+      (emacs-anki-elisp-media-close media))
+    `((written . ,written))))
+
+(defun emacs-anki-elisp--media-write-file (args)
+  "Answer `media_write_file' for ARGS: write one file, answer the name it has.
+
+`data' is base64 when `encoding' is `base64' or `b64' and UTF-8 text when it is
+`utf8', `utf-8' or absent.  `deleteExisting', true unless given, removes a file
+already held under the name as given first, so the new bytes keep the name and
+are not set aside under a checksum.  The error wording is the bridge's.
+
+Emacs's base64 decoder, told to skip what is not in the alphabet as Python's is,
+also accepts a missing `=' and text after a pad, which Python refuses.  The
+bytes it reads are the ones the sender meant, so it is not tightened."
+  (let* ((checked (emacs-anki-elisp--media-name (alist-get 'name args)))
+         (name (car checked))
+         (data (alist-get 'data args))
+         (encoding (downcase (emacs-anki-elisp-note--bridge-trim
+                              (format "%s" (or (alist-get 'encoding args) "utf8"))))))
+    (when (string-empty-p name)
+      (user-error "name is required"))
+    (unless (and (cdr checked) (not (string-search "\0" name)))
+      (user-error "filename must not include path separators: %s" name))
+    (when (member name '("." ".."))
+      (user-error "filename must not be . or ..: %s" name))
+    (when (or (null data) (equal data ""))
+      (user-error "data is required"))
+    (let* ((bytes (cond
+                   ((member encoding '("base64" "b64"))
+                    (let ((text (format "%s" data)))
+                      (when (string-match-p "[^\0-\177]" text)
+                        (user-error "data is not valid base64: %s"
+                                    "string argument should contain only ASCII characters"))
+                      (base64-decode-string text nil t)))
+                   ((member encoding '("utf8" "utf-8"))
+                    (emacs-anki-elisp--media-text-bytes data))
+                   (t (user-error "unsupported encoding: %s" encoding))))
+           (media (emacs-anki-elisp-media-open (emacs-anki-elisp--collection-path))))
+      (unwind-protect
+          (progn
+            (when (and (emacs-anki-elisp--json-bool args 'deleteExisting t)
+                       (emacs-anki-elisp-media-safe-name-p name))
+              (let ((existing (expand-file-name
+                               name (emacs-anki-elisp-media-directory media))))
+                (when (file-regular-p existing) (delete-file existing))))
+            `((filename . ,(emacs-anki-elisp-media-write media name bytes))))
+        (emacs-anki-elisp-media-close media)))))
 
 (defun emacs-anki-elisp--notes-delete (args)
   "Answer `notes_delete' for ARGS: `deleted' is the count asked for."
@@ -1107,6 +1417,7 @@ from cards c join notes n on n.id = c.nid where %s order by c.id"
 
 (defconst emacs-anki-elisp--implemented
   '(("bridge_ping" . emacs-anki-elisp--ping)
+    ("browser_card" . emacs-anki-elisp--browser-card)
     ("browser_search" . emacs-anki-elisp--browser-search)
     ("cards_set_due_date" . emacs-anki-elisp--cards-set-due-date)
     ("cards_suspend" . emacs-anki-elisp--cards-suspend)
@@ -1115,11 +1426,16 @@ from cards c join notes n on n.id = c.nid where %s order by c.id"
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("ir_all_cards" . emacs-anki-elisp--ir-all-cards)
     ("ir_due_cards" . emacs-anki-elisp--ir-due-cards)
+    ("media_write_batch" . emacs-anki-elisp--media-write-batch)
+    ("media_write_file" . emacs-anki-elisp--media-write-file)
     ("note_create" . emacs-anki-elisp--note-create)
     ("note_tags_add" . emacs-anki-elisp--note-tags-add)
     ("note_tags_remove" . emacs-anki-elisp--note-tags-remove)
     ("note_type_ensure" . emacs-anki-elisp--note-type-ensure)
+    ("note_type_fields" . emacs-anki-elisp--note-type-fields)
+    ("note_types_list" . emacs-anki-elisp--note-types-list)
     ("note_update" . emacs-anki-elisp--note-update)
+    ("notes_can_add" . emacs-anki-elisp--notes-can-add)
     ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)
     ("notes_delete" . emacs-anki-elisp--notes-delete)
     ("notes_info" . emacs-anki-elisp--notes-info)
@@ -1276,6 +1592,127 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
+(defconst emacs-anki-elisp--search-keys
+  ;; Every prefix Anki's search parser gives a meaning of its own, found by
+  ;; sending each one a value it cannot accept and seeing which answered with a
+  ;; parse error, plus those that answer a result no field search would.  A
+  ;; term with any other prefix is a field search.
+  '("added" "edited" "rated" "introduced" "resched" "flag" "mid" "cid" "nid" "prop"
+    "dupe" "did" "card" "preset" "has-cd" "re" "nc" "w" "deck" "tag" "is" "note")
+  "The prefixes of a search term that are not the name of a field.")
+
+(defun emacs-anki-elisp--search-glob-char (char)
+  "Return a regexp matching CHAR, either case when it is an ASCII letter."
+  (if (or (<= ?a char ?z) (<= ?A char ?Z))
+      (format "[%c%c]" (downcase char) (upcase char))
+    (regexp-quote (string char))))
+
+(defun emacs-anki-elisp--search-glob (text term)
+  "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
+
+`*' is any run of characters, newlines included, and `_' is one.  A backslash
+makes the next character itself, for the eight Anki defines it for -- `\\',
+`\"', `*', `_', `:', `(', `)', `-' -- and any other escape, or one with nothing
+after it, refuses TERM by name as Anki refuses it.  Case is folded for ASCII
+letters only: measured, `front:école' does not find `ÉCOLE' in Anki,
+so a Unicode fold here would find more than Anki does."
+  (let ((i 0) (n (length text)) (parts nil))
+    (while (< i n)
+      (let ((ch (aref text i)))
+        (cond
+         ((eq ch ?\\)
+          (let ((next (and (< (1+ i) n) (aref text (1+ i)))))
+            (unless (memq next '(?\\ ?\" ?* ?_ ?: ?\( ?\) ?-))
+              (emacs-anki-elisp--search-refuse term))
+            (push (emacs-anki-elisp--search-glob-char next) parts)
+            (setq i (1+ i))))
+         ((eq ch ?*) (push "[^z-a]*" parts))
+         ((eq ch ?_) (push "[^z-a]" parts))
+         (t (push (emacs-anki-elisp--search-glob-char ch) parts))))
+      (setq i (1+ i)))
+    (concat "\\`" (apply #'concat (nreverse parts)) "\\'")))
+
+(defun emacs-anki-elisp--search-glob-match-p (regexp text)
+  "Return non-nil when REGEXP, from `--search-glob', matches all of TEXT."
+  (let ((case-fold-search nil))
+    (string-match-p regexp text)))
+
+(defun emacs-anki-elisp--search-ids-clause (ids)
+  "Return the (SQL . PARAMS) selecting the notes with IDS, or `0' for none.
+Passed as one JSON array rather than a placeholder each, which SQLite caps."
+  (if ids
+      (cons "n.id in (select value from json_each(?))"
+            (list (json-serialize (vconcat ids))))
+    (cons "0" nil)))
+
+(defun emacs-anki-elisp--search-note-type (db glob term)
+  "Compile `note:GLOB' for TERM: the notes whose note type's name GLOB matches."
+  (let* ((regexp (emacs-anki-elisp--search-glob (ucs-normalize-NFC-string glob) term))
+         (mids (delq nil
+                     (mapcar (lambda (entry)
+                               (and (emacs-anki-elisp--search-glob-match-p
+                                     regexp (or (alist-get 'name (cdr entry)) ""))
+                                    (alist-get 'id (cdr entry))))
+                             (emacs-anki-elisp-db-models db)))))
+    (if mids
+        (cons (format "n.mid in (%s)" (mapconcat (lambda (_) "?") mids ", "))
+              mids)
+      (cons "0" nil))))
+
+(defun emacs-anki-elisp--search-field (db name-glob value-glob term)
+  "Compile `NAME-GLOB:VALUE-GLOB' for TERM: notes with a field NAME-GLOB names
+holding exactly what VALUE-GLOB matches.
+
+The field name is a glob too, and a note type without such a field has no
+match.  The value is matched against the whole raw field -- markup and all --
+so `front:dog' does not find `<b>dog</b>'.  The notes are chosen here, a note
+type at a time, rather than in SQL: the field wanted is the Nth of a text
+column, and SQL's own case folding is not Anki's for anything but ASCII.
+`re:' and `nc:' at the start of the value mean a regex and a no-combining
+match in Anki, and are refused rather than read as text."
+  (when (string-match-p "\\`\\(?:re\\|nc\\):" (downcase value-glob))
+    (emacs-anki-elisp--search-refuse term))
+  (let ((name-regexp (emacs-anki-elisp--search-glob
+                      (ucs-normalize-NFC-string name-glob) term))
+        (value-regexp (emacs-anki-elisp--search-glob
+                       (ucs-normalize-NFC-string value-glob) term))
+        (ids nil))
+    (dolist (entry (emacs-anki-elisp-db-models db))
+      (let* ((model (cdr entry))
+             (indices (let ((at -1))
+                        (delq nil (mapcar
+                                   (lambda (field-name)
+                                     (setq at (1+ at))
+                                     (and (emacs-anki-elisp--search-glob-match-p
+                                           name-regexp field-name)
+                                          at))
+                                   (emacs-anki-elisp-note--field-names model))))))
+        (when indices
+          (dolist (row (sqlite-select (emacs-anki-elisp-db-handle db)
+                                      "select id, cast(flds as blob) from notes where mid = ?"
+                                      (list (alist-get 'id model))))
+            (let ((fields (split-string (emacs-anki-elisp-db-text (nth 1 row))
+                                        (string 31))))
+              (when (cl-some (lambda (index)
+                               (and (nth index fields)
+                                    (emacs-anki-elisp--search-glob-match-p
+                                     value-regexp (nth index fields))))
+                             indices)
+                (push (nth 0 row) ids)))))))
+    (emacs-anki-elisp--search-ids-clause ids)))
+
+(defun emacs-anki-elisp--search-keyed-term (db term key value)
+  "Compile TERM, `KEY:VALUE', which is `note:', another term of Anki's, or a field.
+Another prefix Anki gives a meaning to is refused by name in any case -- the
+exact-case ones this backend compiles are matched before this is reached -- so
+`Deck:x' is never read as a field called `Deck'.  So is an empty key."
+  (let ((lowered (downcase key)))
+    (cond
+     ((equal lowered "note") (emacs-anki-elisp--search-note-type db value term))
+     ((or (string-empty-p key) (member lowered emacs-anki-elisp--search-keys))
+      (emacs-anki-elisp--search-refuse term))
+     (t (emacs-anki-elisp--search-field db key value term)))))
+
 (defun emacs-anki-elisp--search-term (db term &optional quoted)
   "Compile one search TERM against DB into a (SQL . PARAMS) cons.
 
@@ -1330,8 +1767,9 @@ a deck whose real name has parens, `emacs-anki.el' and
               (list (emacs-anki-elisp-db-today db)
                     (emacs-anki-elisp-db-learn-cutoff db))))
        (t (emacs-anki-elisp--search-refuse term)))))
-   ((string-match-p ":" term)
-    (emacs-anki-elisp--search-refuse term))
+   ((string-match "\\`\\([^:]*\\):" term)
+    (emacs-anki-elisp--search-keyed-term
+     db term (match-string 1 term) (substring term (match-end 0))))
    (t
     (cons "n.flds like ? escape '\\'"
           (list (format "%%%s%%" (emacs-anki-elisp--search-wildcard-pattern term)))))))

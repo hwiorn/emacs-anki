@@ -714,5 +714,43 @@ notes made before it stay made."
                            (string 31)))
                      "changed")))))
 
+(ert-deftest emacs-anki-elisp-study-api-test-browser-card-answers-as-the-bridge-does ()
+  "`browser_card' carries every member the bridge's does, with the same values
+for what this collection holds: the deck by name, the queue, fields keyed by
+symbol the way the bridge's decoded object is, and the marked flag read off
+the note's tags."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((card (emacs-anki-elisp-dispatch "browser_card" '((cardId . 100)))))
+      (dolist (key '(cardId noteId deck queue cardType clozeIndex noteType
+                            typedAnswerRequired typedAnswerPrompt
+                            typedAnswerExpected flag marked leech fields tags
+                            front back questionAudio answerAudio
+                            replayQuestionAudioOnAnswer))
+        (should (assq key card)))
+      (should (equal (alist-get 'cardId card) 100))
+      (should (equal (alist-get 'noteId card) 200))
+      (should (equal (alist-get 'deck card) "JP::Core"))
+      (should (equal (alist-get 'queue card) 0))
+      (should (equal (alist-get 'noteType card) "Basic"))
+      (should (equal (alist-get 'cardType card) "basic"))
+      (should (equal (alist-get 'fields card) '((Front . "front") (Back . "back"))))
+      (should (equal (alist-get 'tags card) '("marked")))
+      (should (eq (alist-get 'marked card) t))
+      (should-not (alist-get 'leech card))
+      (should (equal (alist-get 'flag card) 0))
+      (should (string-search "front" (alist-get 'front card)))
+      (should (string-search "back" (alist-get 'back card))))))
+
+(ert-deftest emacs-anki-elisp-study-api-test-browser-card-refuses-an-unknown-card ()
+  "A card id nothing holds is refused with Anki's own `No such card' wording,
+which is what AnkiConnect's `cardsInfo' recognises as a missing card."
+  (emacs-anki-elisp-study-api-test--with
+    (let ((err (should-error (emacs-anki-elisp-dispatch
+                              "browser_card" '((cardId . 424242)))
+                             :type 'user-error)))
+      (should (string-search "No such card" (error-message-string err))))
+    (should-error (emacs-anki-elisp-dispatch "browser_card" nil)
+                  :type 'user-error)))
+
 (provide 'emacs-anki-elisp-study-api-test)
 ;;; emacs-anki-elisp-study-api-test.el ends here

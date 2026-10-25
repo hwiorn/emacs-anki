@@ -344,43 +344,855 @@ tag, one call at a time, against an existing note."
            path 2 '(("seed" ("seed-tag") 0)))
           (emacs-anki-elisp-test--searching path
             ;; Add a tag the note does not yet carry.
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_add"
-                         '((noteIds . (9001)) (tags . ("fresh-tag"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((noteIds . (9001)) (tags . ("fresh-tag"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("fresh-tag")))))
             (let* ((after-add (emacs-anki-elisp-dispatch
                                "notes_info" '((notes . (9001)))))
                    (tags-after-add (alist-get 'tags (car after-add))))
               (should (member "seed-tag" tags-after-add))
               (should (member "fresh-tag" tags-after-add)))
             ;; Adding a tag it already has is a no-op (no duplicate).
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_add"
-                         '((noteIds . (9001)) (tags . ("seed-tag"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((noteIds . (9001)) (tags . ("seed-tag"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("seed-tag")))))
             (let* ((after-dup (emacs-anki-elisp-dispatch
                                "notes_info" '((notes . (9001)))))
                    (tags-after-dup (alist-get 'tags (car after-dup))))
               (should (= (length tags-after-dup) 2)))
             ;; Remove one tag, keep the other.
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_remove"
-                         '((noteIds . (9001)) (tags . ("fresh-tag"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("fresh-tag"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("fresh-tag")))))
             (let* ((after-remove (emacs-anki-elisp-dispatch
                                   "notes_info" '((notes . (9001)))))
                    (tags-after-remove (alist-get 'tags (car after-remove))))
               (should (equal tags-after-remove '("seed-tag"))))
             ;; Removing a tag the note never had is a no-op (idempotent).
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_remove"
-                         '((noteIds . (9001)) (tags . ("never-set"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("never-set"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("never-set")))))
             (let* ((after-idemp (emacs-anki-elisp-dispatch
                                  "notes_info" '((notes . (9001)))))
                    (tags-after-idemp (alist-get 'tags (car after-idemp))))
               (should (equal tags-after-idemp '("seed-tag"))))))
       (delete-file path))))
+
+(defun emacs-anki-elisp-test--add-card (path card-id note-id)
+  "Insert a second card CARD-ID for NOTE-ID into PATH.
+`--add-notes' gives every card the id of its note, which cannot tell a card id
+from a note id; a card with its own id can."
+  (let ((db (sqlite-open path)))
+    (sqlite-execute
+     db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (?,?,1,1,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')"
+     (list card-id note-id))
+    (sqlite-close db)))
+
+(defun emacs-anki-elisp-test--note-row (path note-id)
+  "Return (TAGS MOD USN) of NOTE-ID in PATH, read straight from the table."
+  (let* ((db (sqlite-open path))
+         (row (car (sqlite-select db "select tags, mod, usn from notes where id = ?"
+                                  (list note-id)))))
+    (sqlite-close db)
+    row))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-accept-card-ids ()
+  "The study screen, card view and browser send `cardIds', never `noteIds'.
+Each card maps to its note, two cards of one note count once, and the reply
+names the notes, as the bridge's `{count, noteIds, tags}' does."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" nil 0) ("two" nil 0)))
+          (emacs-anki-elisp-test--add-card path 7777 9001)
+          (emacs-anki-elisp-test--searching path
+            ;; 9001 and 7777 are cards; 7777 and the first card both belong to
+            ;; note 9001, and 9002 is the id of both a card and a note.
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((cardIds . (7777 9001 9002)) (tags . ("viacard"))))
+                           '((count . 2) (noteIds . (9001 9002)) (tags . ("viacard")))))
+            (dolist (id '(9001 9002))
+              (should (equal (alist-get 'tags
+                                        (car (emacs-anki-elisp-dispatch
+                                              "notes_info" `((notes . (,id))))))
+                             '("viacard"))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((cardIds . (7777)) (tags . ("viacard"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("viacard")))))
+            (should (equal (alist-get 'tags
+                                      (car (emacs-anki-elisp-dispatch
+                                            "notes_info" '((notes . (9001))))))
+                           nil))
+            ;; `noteIds' wins over `cardIds', the way the bridge reads them.
+            (should (equal (alist-get 'noteIds
+                                      (emacs-anki-elisp-dispatch
+                                       "note_tags_add"
+                                       '((noteIds . (9002)) (cardIds . (7777))
+                                         (tags . ("x")))))
+                           '(9002)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-refuse-unknown-or-missing-ids ()
+  "A card id no card has is refused, not skipped, and nothing is written."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "note_tags_add"
+                           '((cardIds . (9001 424242)) (tags . ("t"))))
+                          :type 'user-error)
+            (should-error (emacs-anki-elisp-dispatch
+                           "note_tags_remove"
+                           '((cardIds . (424242)) (tags . ("t"))))
+                          :type 'user-error)
+            (should-error (emacs-anki-elisp-dispatch
+                           "note_tags_add" '((tags . ("t"))))
+                          :type 'user-error)
+            (should (equal (nth 0 (emacs-anki-elisp-test--note-row path 9001)) ""))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-case-insensitive-add-writes-nothing ()
+  "Anki compares tags ignoring case.  Adding `EMTAG' to a note holding
+`emtag' changes nothing, so it must not bump `mod' or `usn' either: that
+would queue a note for upload that differs from the server's copy in nothing."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" ("emtag") 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update notes set mod = 55, usn = 3 where id = 9001")
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((noteIds . (9001)) (tags . ("EMTAG"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("EMTAG")))))
+            (should (equal (emacs-anki-elisp-test--note-row path 9001)
+                           '(" emtag " 55 3)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-case-insensitive-remove ()
+  "Removing `EMTAG' removes `emtag', and a removal that matches nothing
+writes nothing."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" ("emtag" "keep") 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update notes set mod = 55, usn = 3 where id = 9001")
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("absent"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("absent")))))
+            (should (equal (emacs-anki-elisp-test--note-row path 9001)
+                           '(" emtag keep " 55 3)))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("EMTAG"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("EMTAG")))))
+            (should (equal (alist-get 'tags
+                                      (car (emacs-anki-elisp-dispatch
+                                            "notes_info" '((notes . (9001))))))
+                           '("keep")))
+            (should (= -1 (nth 2 (emacs-anki-elisp-test--note-row path 9001))))))
+      (delete-file path))))
+
+(defconst emacs-anki-elisp-test--apple-spec
+  '((name . "apple Cards")
+    (fields . ["Word" "Meaning" "Extra"])
+    (templates . [((name . "Card 1") (qfmt . "{{Word}}")
+                   (afmt . "{{FrontSide}}<hr id=answer>{{Meaning}}"))]))
+  "A note type whose lower-case name sorts before the fixture's `Basic'.")
+
+(ert-deftest emacs-anki-elisp-test-note-types-list-names-every-type-in-anki-order ()
+  "`note_types_list' answers every note type name, ordered ignoring case.
+`apple Cards' sorts before `Basic' only under a case-folding order, which is
+what Anki's notetype table uses."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-dispatch "note_type_ensure"
+                               `((spec . ,emacs-anki-elisp-test--apple-spec)))
+    (should (equal (emacs-anki-elisp-dispatch "note_types_list")
+                   '("apple Cards" "Basic")))))
+
+(ert-deftest emacs-anki-elisp-test-note-type-fields-lists-fields-in-order ()
+  "`note_type_fields' answers one note type's field names in their stored
+order, finds the note type ignoring case and surrounding whitespace, and
+accepts `name' as the bridge does."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-dispatch "note_type_ensure"
+                               `((spec . ,emacs-anki-elisp-test--apple-spec)))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_fields" '((modelName . "Basic")))
+                   '("Front" "Back")))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_fields" '((modelName . "  APPLE cards ")))
+                   '("Word" "Meaning" "Extra")))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_fields" '((name . "Basic")))
+                   '("Front" "Back")))))
+
+(ert-deftest emacs-anki-elisp-test-note-type-fields-refuses-missing-and-unknown ()
+  "An empty name is not `the current note type' here, and an unknown one is
+refused by name: AnkiConnect's `modelFieldNames' answers for a named type."
+  (emacs-anki-elisp-test--with-collection path
+    (should-error (emacs-anki-elisp-dispatch "note_type_fields" nil)
+                  :type 'user-error)
+    (should-error (emacs-anki-elisp-dispatch
+                   "note_type_fields" '((modelName . "  ")))
+                  :type 'user-error)
+    (let ((err (should-error (emacs-anki-elisp-dispatch
+                              "note_type_fields" '((modelName . "Nope")))
+                             :type 'user-error)))
+      (should (string-search "Nope" (cadr err))))))
+
+(defconst emacs-anki-elisp-test--cloze-spec
+  '((name . "Cloze") (type . "cloze")
+    (fields . ["Text" "Back Extra"])
+    (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                   (afmt . "{{cloze:Text}}<br>{{Back Extra}}"))]))
+  "A cloze note type whose only cloze field is `Text'.")
+
+(defun emacs-anki-elisp-test--can-add (model deck fields &optional options)
+  "Return (CAN-ADD . ERROR) `notes_can_add' answers for one note."
+  (let ((row (car (emacs-anki-elisp-dispatch
+                   "notes_can_add"
+                   `((notes . (((modelName . ,model) (deckName . ,deck)
+                                (fields . ,fields)
+                                ,@(when options `((options . ,options)))))))))))
+    (cons (alist-get 'canAdd row) (alist-get 'error row))))
+
+(defconst emacs-anki-elisp-test--can-add-cases
+  ;; Expected values measured against Anki 26.08.1 through the bridge's own
+  ;; `notes_can_add', on a collection holding Basic `dup' in Parent, `inchild'
+  ;; in Parent::Child, `inother' in Other, and a Cloze `{{c1::cl}}' in Parent
+  ;; (here JP, JP::Core and JP Extra).  Varying the options, the note type and
+  ;; the deck is what tells the scope rules apart: a corpus of plain
+  ;; duplicates agrees with every wrong rule.
+  '(("empty first field" "Basic" "JP" (("Front" . "") ("Back" . "x")) nil nil
+     "cannot create note because it is empty")
+    ("a bare br is empty" "Basic" "JP" (("Front" . "<br>") ("Back" . "x")) nil nil
+     "cannot create note because it is empty")
+    ("a zero width space is not" "Basic" "JP" (("Front" . "​") ("Back" . "x")) nil t nil)
+    ("a duplicate" "Basic" "JP" (("Front" . "dup")) nil nil
+     "cannot create note because it is a duplicate")
+    ("a duplicate, allowed" "Basic" "JP" (("Front" . "dup")) ((allowDuplicate . t)) t nil)
+    ("field names match ignoring case" "Basic" "JP" (("front" . "dup")) nil nil
+     "cannot create note because it is a duplicate")
+    ("a duplicate in another deck is one by default" "Basic" "JP Extra"
+     (("Front" . "dup")) nil nil "cannot create note because it is a duplicate")
+    ("deck scope, same deck" "Basic" "JP" (("Front" . "dup"))
+     ((duplicateScope . "deck")) nil "cannot create note because it is a duplicate")
+    ("deck scope, other deck" "Basic" "JP Extra" (("Front" . "dup"))
+     ((duplicateScope . "deck")) t nil)
+    ("deck scope ignores children" "Basic" "JP" (("Front" . "inchild"))
+     ((duplicateScope . "deck")) t nil)
+    ("deck scope with children" "Basic" "JP" (("Front" . "inchild"))
+     ((duplicateScope . "deck") (duplicateScopeOptions . ((checkChildren . t))))
+     nil "cannot create note because it is a duplicate")
+    ("deck scope named deck" "Basic" "JP Extra" (("Front" . "dup"))
+     ((duplicateScope . "deck") (duplicateScopeOptions . ((deckName . "JP"))))
+     nil "cannot create note because it is a duplicate")
+    ("deck scope named deck that is missing" "Basic" "JP Extra" (("Front" . "dup"))
+     ((duplicateScope . "deck") (duplicateScopeOptions . ((deckName . "Nope"))))
+     t nil)
+    ("all models" "Cloze" "JP" (("Text" . "dup"))
+     ((duplicateScopeOptions . ((checkAllModels . t))))
+     nil "cannot create note because it is a duplicate")
+    ("another model is not a duplicate by default" "Cloze" "JP"
+     (("Text" . "{{c1::dup}}")) nil t nil)
+    ;; The scoped path takes Python's strip of the raw text, not Anki's
+    ;; markup-stripping emptiness test.
+    ("deck scope: a bare br is not empty" "Basic" "JP" (("Front" . "<br>"))
+     ((duplicateScope . "deck")) t nil)
+    ("deck scope: spaces are empty" "Basic" "JP" (("Front" . "   "))
+     ((duplicateScope . "deck")) nil "cannot create note because it is empty")
+    ("deck scope skips the cloze check" "Basic" "JP" (("Front" . "{{c1::x}}"))
+     ((duplicateScope . "deck")) t nil)
+    ("a cloze in a basic note" "Basic" "JP" (("Front" . "{{c1::x}}")) nil nil
+     "cannot create note for unknown reason")
+    ("a cloze note with no cloze" "Cloze" "JP" (("Text" . "plain")) nil nil
+     "cannot create note for unknown reason")
+    ("a cloze note with one" "Cloze" "JP" (("Text" . "{{c1::z}}")) nil t nil)
+    ("a cloze in the other field" "Cloze" "JP"
+     (("Text" . "{{c1::a}}") ("Back Extra" . "{{c2::b}}")) nil nil
+     "cannot create note for unknown reason")
+    ("an unclosed cloze is text" "Basic" "JP" (("Front" . "{{c1::x")) nil t nil)
+    ("a cloze duplicate" "Cloze" "JP" (("Text" . "{{c1::cl}}")) nil nil
+     "cannot create note because it is a duplicate")
+    ("unknown note type" "Nope" "JP" (("Front" . "x")) nil nil
+     "model was not found: Nope")
+    ("unknown deck" "Basic" "Nope" (("Front" . "x")) nil nil
+     "deck was not found: Nope")
+    ("note type and deck match ignoring case" "basic" "jp" (("Front" . "fresh"))
+     nil t nil)
+    ("a field the note type lacks is dropped" "Basic" "JP" (("Nope" . "fresh")) nil nil
+     "cannot create note because it is empty")
+    ("a null field is empty" "Basic" "JP" (("Front" . nil)) nil nil
+     "cannot create note because it is empty")
+    ("a number is its digits" "Basic" "JP" (("Front" . 42)) nil t nil))
+  "Each case is (LABEL MODEL DECK FIELDS OPTIONS CAN-ADD ERROR).")
+
+(ert-deftest emacs-anki-elisp-test-notes-can-add-agrees-with-anki ()
+  "`notes_can_add' answers what the bridge answers, case by case, so
+AnkiConnect's `addNote' refuses on this backend exactly what it refuses there."
+  (emacs-anki-elisp-test--with-collection path
+    (dolist (note '(("dup" "JP") ("inchild" "JP::Core") ("inother" "JP Extra")))
+      (emacs-anki-elisp-dispatch
+       "note_create" `((deck . ,(cadr note)) (noteType . "Basic")
+                       (fields . (("Front" . ,(car note)) ("Back" . "b"))))))
+    (emacs-anki-elisp-dispatch
+     "note_create" `((deck . "JP") (noteTypeSpec . ,emacs-anki-elisp-test--cloze-spec)
+                     (fields . (("Text" . "{{c1::cl}}")))))
+    (dolist (case emacs-anki-elisp-test--can-add-cases)
+      (pcase-let ((`(,label ,model ,deck ,fields ,options ,can-add ,error) case))
+        (should (equal (list label (emacs-anki-elisp-test--can-add
+                                    model deck fields options))
+                       (list label (cons can-add error))))))))
+
+(ert-deftest emacs-anki-elisp-test-notes-can-add-answers-every-note ()
+  "One malformed note does not abort the batch, an empty batch answers none,
+and a `notes' that is no list is refused."
+  (emacs-anki-elisp-test--with-collection path
+    (should (equal (emacs-anki-elisp-dispatch "notes_can_add" '((notes . nil))) nil))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "notes_can_add"
+                    '((notes . (5 ((modelName . "Basic") (deckName . "JP")
+                                   (fields . (("Front" . "ok"))))))))
+                   '(((canAdd . nil) (error . "note must be an object"))
+                     ((canAdd . t) (error . nil)))))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "notes_can_add"
+                    `((notes . ,(vector '((modelName . "Basic") (deckName . "JP")
+                                          (fields . (("Front" . "ok"))))))))
+                   '(((canAdd . t) (error . nil)))))
+    (should-error (emacs-anki-elisp-dispatch "notes_can_add" '((notes . "ab")))
+                  :type 'user-error)))
+
+;;; Auto-sync on the pure Emacs backend
+
+(defmacro emacs-anki-elisp-test--auto-sync-with (bodies &rest body)
+  "Run BODY on the pure backend with one unsent card and a stub server.
+BODIES is a cons cell collecting the (METHOD . BODY) requests made; the
+credentials are configured so no prompt can be reached, and the session looks
+idle.  No bridge process exists, which is the point."
+  (declare (indent 1))
+  `(let* ((dir (make-temp-file "emacs-anki-auto" t))
+          (path (expand-file-name "collection.anki2" dir)))
+     (unwind-protect
+         (progn
+           (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+           (let ((db (sqlite-open path)))
+             (sqlite-execute db "update cards set usn = -1")
+             (sqlite-close db))
+           (let ((emacs-anki-backend 'emacs-anki)
+                 (emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                 (emacs-anki-collection-path path)
+                 (emacs-anki-elisp--db nil)
+                 (emacs-anki-auth-email "a@b.c")
+                 (emacs-anki-sync-password "pw")
+                 (emacs-anki--proc nil)
+                 (emacs-anki--sync-running nil)
+                 (emacs-anki--sync-dirty t)
+                 (emacs-anki--sync-last-dirty-at nil)
+                 (emacs-anki--sync-last-dirty-reason nil)
+                 (emacs-anki--startup-sync-done nil)
+                 (emacs-anki--startup-sync-timer nil)
+                 (emacs-anki-auto-sync-on-exit t)
+                 (emacs-anki-elisp-sync--transport
+                  (emacs-anki-elisp-test--recording-incremental ,bodies)))
+             (cl-letf (((symbol-function 'current-idle-time) (lambda () 60))
+                       ((symbol-function 'window-buffer)
+                        (lambda (&rest _) (current-buffer))))
+               (unwind-protect (progn ,@body)
+                 (emacs-anki-elisp-close)))))
+       (delete-directory dir t))))
+
+(defun emacs-anki-elisp-test--pushed-p (bodies)
+  "Return non-nil when BODIES records the rows having gone up to the server."
+  (and (assoc "applyChunk" (car bodies))
+       (string-match-p "\"cards\":\\[\\[500," (cdr (assoc "applyChunk" (car bodies))))))
+
+(ert-deftest emacs-anki-elisp-test-periodic-auto-sync-fires-without-a-bridge-process ()
+  "The periodic auto-sync used to need `emacs-anki--process-live-p', and the
+pure backend has no process, so it never ran there.  It now asks whether the
+active backend can serve, and the sync goes through the synchronous path."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (should-not (emacs-anki--process-live-p))
+      (emacs-anki--maybe-auto-sync)
+      (should (emacs-anki-elisp-test--pushed-p bodies))
+      (should-not emacs-anki--sync-dirty))))
+
+(ert-deftest emacs-anki-elisp-test-startup-auto-sync-fires-without-a-bridge-process ()
+  "The startup auto-sync gives up and retries later when the backend is not
+ready.  Without a process the pure backend never was, so it never synced."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (emacs-anki--startup-auto-sync-run)
+      (should (emacs-anki-elisp-test--pushed-p bodies))
+      (should emacs-anki--startup-sync-done))))
+
+(ert-deftest emacs-anki-elisp-test-exit-auto-sync-fires-without-a-bridge-process ()
+  "Leaving Emacs with unsent changes syncs them on the pure backend too."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (emacs-anki--sync-on-exit)
+      (should (emacs-anki-elisp-test--pushed-p bodies))
+      (should-not emacs-anki--sync-dirty))))
+
+(ert-deftest emacs-anki-elisp-test-auto-sync-refusals-are-logged-not-raised-from-a-timer ()
+  "A sync the pure backend refuses -- AnkiWeb before its sync path is verified --
+is logged by an automatic run and left for the next one, not signalled out of a
+timer function every interval.  Nothing reaches the server."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (let ((emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+            (emacs-anki-sync-ankiweb-verified nil))
+        (emacs-anki--maybe-auto-sync)
+        (emacs-anki--startup-auto-sync-run))
+      (should-not (car bodies))
+      (should emacs-anki--sync-dirty)
+      (with-current-buffer (emacs-anki--sync-buffer)
+        (goto-char (point-min))
+        (should (search-forward "auto-sync failed" nil t))
+        (should (search-forward "AnkiWeb has not been shown" nil t))))))
+
+(ert-deftest emacs-anki-elisp-test-auto-sync-waits-for-a-collection-to-open ()
+  "The pure backend is ready when it has a collection to open, and not before:
+with no path set, nothing is started, because opening would only fail."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (let ((emacs-anki-collection-path ""))
+        (emacs-anki--maybe-auto-sync)
+        (emacs-anki--sync-on-exit)
+        (emacs-anki--startup-auto-sync-run))
+      (should-not (car bodies))
+      (should emacs-anki--sync-dirty)
+      (should-not emacs-anki--startup-sync-done))))
+
+;;; Logging in
+
+(ert-deftest emacs-anki-elisp-test-login-refuses-before-asking-for-anything ()
+  "`emacs-anki-login' on the pure backend with AnkiWeb unverified refuses before
+it prompts for an email or a password, and nothing is sent.  It used to ask for
+both, call the backend, and only then be refused -- the same wasted prompt
+`emacs-anki-sync-start' already avoids by running the host check first."
+  (let ((calls 0) (prompts nil)
+        (emacs-anki-backend 'emacs-anki)
+        (emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+        (emacs-anki-sync-ankiweb-verified nil)
+        (emacs-anki-auth-email nil)
+        (emacs-anki-sync-password ""))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (push 'read-string prompts) "a@b.c"))
+              ((symbol-function 'read-passwd)
+               (lambda (&rest _) (push 'read-passwd prompts) "pw"))
+              ((symbol-function 'emacs-anki--auth-source-password)
+               (lambda (&rest _) nil)))
+      (let ((emacs-anki-elisp-sync--transport
+             (lambda (&rest _) (cl-incf calls) (cons 200 "null"))))
+        (should-error (call-interactively #'emacs-anki-login)
+                      :type 'emacs-anki-sync-failed)
+        (should-error (emacs-anki-login "a@b.c" "pw")
+                      :type 'emacs-anki-sync-failed)))
+    (should (= calls 0))
+    (should-not prompts)))
+
+(ert-deftest emacs-anki-elisp-test-login-refuses-a-backend-that-cannot-sync-before-asking ()
+  "A backend that serves no `sync_login' is refused by name before any prompt."
+  (let ((prompts nil))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (push 'read-string prompts) "a@b.c"))
+              ((symbol-function 'read-passwd)
+               (lambda (&rest _) (push 'read-passwd prompts) "pw"))
+              ((symbol-function 'emacs-anki-backend-supports-p) (lambda (&rest _) nil)))
+      (let ((err (should-error (call-interactively #'emacs-anki-login)
+                               :type 'emacs-anki-unsupported)))
+        (should (member "sync_login" (cdr err)))))
+    (should-not prompts)))
+
+(ert-deftest emacs-anki-elisp-test-login-still-logs-in-when-allowed ()
+  "With the endpoint usable the login is made as before."
+  (let ((seen nil)
+        (emacs-anki-backend 'emacs-anki)
+        (emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+        (emacs-anki-auth-email nil)
+        (emacs-anki--sync-auth-ready nil))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api &optional args &rest _) (push (cons api args) seen) t))
+              ((symbol-function 'emacs-anki--auth-source-store) (lambda (&rest _) nil)))
+      (emacs-anki-login "a@b.c" "pw"))
+    (should (equal (car seen) '("sync_login" . ((email . "a@b.c") (password . "pw")))))
+    (should emacs-anki--sync-auth-ready)))
+
+;;; An incremental sync's own bookkeeping
+
+(defconst emacs-anki-elisp-test--quiet-server-replies
+  '(("start" . "{\"cards\":[],\"decks\":[],\"notes\":[]}")
+    ("applyGraves" . "null")
+    ("applyChanges" . "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}")
+    ("chunk" . "{\"done\":true}")
+    ("applyChunk" . "null")
+    ("sanityCheck2" . "{\"status\":\"ok\",\"c\":null,\"s\":null}")
+    ("finish" . "1789313154849"))
+  "What a server with nothing of its own to add answers at each step.")
+
+(ert-deftest emacs-anki-elisp-test-incremental-sync-stamps-what-it-sent-with-the-servers-number ()
+  "After a normal incremental sync every row that was waiting at -1 carries the
+server's update number, and a row an earlier sync had already stamped keeps its
+own.  A row left at -1 is sent again on every later sync; one stamped with the
+wrong number is skipped by a sync that should have carried it.
+
+Offline: the server is a transport that answers each step, so this runs in the
+ordinary suite instead of only against a live server, where it skips."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--add-notes path 2 '(("sent before" nil 0) ("pending" nil 0)))
+    (let ((db (sqlite-open path)))
+      (sqlite-execute db "update notes set usn = 3 where id = 9001")
+      (sqlite-execute db "update cards set usn = 3 where id = 9001")
+      (sqlite-execute db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (1000,9002,-1,3,1,0,2500,1000,0)")
+      (sqlite-execute db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (900,9001,3,3,1,0,2500,1000,0)")
+      (sqlite-close db))
+    (let ((emacs-anki-elisp-sync--transport
+           (lambda (url _body)
+             (cons 200 (or (cdr (assoc (file-name-nondirectory url)
+                                       emacs-anki-elisp-test--quiet-server-replies))
+                           "null")))))
+      (let ((answer (emacs-anki-elisp--sync-incrementally
+                     "key" "session" '((usn . 9) (mod . 100)))))
+        (should (equal (alist-get 'status answer) "synced"))
+        (should (= (alist-get 'sent answer) 3))))
+    (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))))
+      (should (equal (sqlite-select handle "select id, usn from notes order by id")
+                     '((9001 3) (9002 9))))
+      (should (equal (sqlite-select handle "select id, usn from cards order by id")
+                     '((9001 3) (9002 9))))
+      (should (equal (sqlite-select handle "select id, usn from revlog order by id")
+                     '((900 3) (1000 9))))
+      (should (equal (caar (sqlite-select handle "select usn from col")) 10)))
+    (should-not (emacs-anki-elisp--pending-local-changes-p))))
+
+;;; Media written by a client
+
+(defmacro emacs-anki-elisp-test--with-media (dir &rest body)
+  "Run BODY serving a collection whose media folder is bound to DIR.
+The folder and the record beside the collection go with it."
+  (declare (indent 1))
+  `(emacs-anki-elisp-test--with-collection path
+     (let ((,dir (file-name-as-directory (concat (file-name-sans-extension path) ".media"))))
+       (unwind-protect (progn ,@body)
+         (when (file-directory-p ,dir) (delete-directory ,dir t))
+         (let ((record (concat (file-name-sans-extension path) ".media.db2")))
+           (when (file-exists-p record) (delete-file record)))))))
+
+(defun emacs-anki-elisp-test--media-bytes (dir name)
+  "Return the bytes of NAME in the media folder DIR."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally (expand-file-name name dir))
+    (buffer-string)))
+
+(defconst emacs-anki-elisp-test--all-bytes
+  (apply #'unibyte-string (number-sequence 0 255))
+  "Every byte value once, which no text encoding round-trips.")
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-writes-text-as-utf-8 ()
+  "`media_write_batch' writes each file's text as UTF-8 and counts them, as the
+bridge's `col.media.write_data(name, data.encode(\"utf-8\"))' does.  Line
+endings, a NUL and non-ASCII text arrive as written."
+  (emacs-anki-elisp-test--with-media dir
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_batch"
+                    `((files . ,(vector '((name . "one.svg") (data . "<svg/>\r\n한글\0end"))
+                                        '((name . "two.svg") (data . ""))))))
+                   '((written . 2))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "one.svg")
+                   (encode-coding-string "<svg/>\r\n한글\0end" 'utf-8)))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "two.svg") ""))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-is-binary-safe ()
+  "A unibyte string is bytes, not text: all 256 values come back untouched,
+where encoding it as text would turn every byte above 127 into two."
+  (emacs-anki-elisp-test--with-media dir
+    (emacs-anki-elisp-dispatch
+     "media_write_batch"
+     `((files . (((name . "all.bin") (data . ,emacs-anki-elisp-test--all-bytes))))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "all.bin")
+                   emacs-anki-elisp-test--all-bytes))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-refuses-as-the-bridge-does ()
+  "An empty list, a nameless entry and a name with a path separator are each
+refused with the bridge's wording.  Entries before the refused one stay
+written, as in the bridge, which writes as it validates."
+  (emacs-anki-elisp-test--with-media dir
+    (dolist (case `((nil . "files list is required and must not be empty")
+                    (,(vector '((data . "x"))) . "each file entry requires a 'name'")
+                    (,(vector '((name . "  ") (data . "x")))
+                     . "each file entry requires a 'name'")))
+      (let ((err (should-error (emacs-anki-elisp-dispatch
+                                "media_write_batch" `((files . ,(car case))))
+                               :type 'user-error)))
+        (should (equal (cadr err) (cdr case)))))
+    (let ((err (should-error
+                (emacs-anki-elisp-dispatch
+                 "media_write_batch"
+                 `((files . ,(vector '((name . "ok.svg") (data . "x"))
+                                     '((name . "sub/dir.svg") (data . "y"))))))
+                :type 'user-error)))
+      (should (equal (cadr err) "filename must not include path separators: sub/dir.svg")))
+    (should (file-exists-p (expand-file-name "ok.svg" dir)))
+    (should-not (file-exists-p (expand-file-name "dir.svg" dir)))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-names-files-as-anki-does ()
+  "The name is stripped, normalised and, when it collides with other bytes,
+given a checksum -- the same `write_data' rules `media_write_file' follows."
+  (emacs-anki-elisp-test--with-media dir
+    (emacs-anki-elisp-dispatch
+     "media_write_batch"
+     `((files . ,(vector '((name . " Mixed.SVG ") (data . "1"))
+                         '((name . "mixed.svg") (data . "2"))))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "mixed.svg") "1"))
+    (should (equal (emacs-anki-elisp-test--media-bytes
+                    dir (concat "mixed-" (secure-hash 'sha1 "2") ".svg"))
+                   "2"))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-round-trips-base64 ()
+  "`media_write_file' decodes base64 to bytes -- all 256 values, untouched --
+and answers the name it wrote."
+  (emacs-anki-elisp-test--with-media dir
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_file"
+                    `((name . "all.bin") (encoding . "base64")
+                      (data . ,(base64-encode-string emacs-anki-elisp-test--all-bytes t))))
+                   '((filename . "all.bin"))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "all.bin")
+                   emacs-anki-elisp-test--all-bytes))
+    ;; Output wrapped at a fixed width, a common encoder default, is accepted.
+    (emacs-anki-elisp-dispatch
+     "media_write_file"
+     `((name . "wrapped.bin") (encoding . "b64")
+       (data . ,(base64-encode-string emacs-anki-elisp-test--all-bytes nil))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "wrapped.bin")
+                   emacs-anki-elisp-test--all-bytes))
+    ;; A character outside the alphabet is discarded, not a refusal: Python's
+    ;; non-validating b64decode does the same.
+    (emacs-anki-elisp-dispatch
+     "media_write_file"
+     '((name . "stray.txt") (encoding . "base64") (data . "a*Gk=")))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "stray.txt") "hi"))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-defaults-to-utf-8-text ()
+  "Without an `encoding' the data is text and is written as UTF-8."
+  (emacs-anki-elisp-test--with-media dir
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_file" '((name . "note.txt") (data . "한글\r\n")))
+                   '((filename . "note.txt"))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "note.txt")
+                   (encode-coding-string "한글\r\n" 'utf-8)))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-replaces-unless-told-not-to ()
+  "`deleteExisting' defaults to true: a name already held is replaced and keeps
+its name.  With it false the new bytes go under the checksum name and the old
+file stays, and the answer names which."
+  (emacs-anki-elisp-test--with-media dir
+    (emacs-anki-elisp-dispatch "media_write_file" '((name . "a.txt") (data . "old")))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_file" '((name . "a.txt") (data . "new")))
+                   '((filename . "a.txt"))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "a.txt") "new"))
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "media_write_file"
+                   '((name . "a.txt") (data . "newer") (deleteExisting . :false)))))
+      (should (equal (alist-get 'filename answer)
+                     (concat "a-" (secure-hash 'sha1 "newer") ".txt")))
+      (should (equal (emacs-anki-elisp-test--media-bytes dir "a.txt") "new")))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-refuses-as-the-bridge-does ()
+  "Each refusal the bridge makes, with its wording, and nothing is written."
+  (emacs-anki-elisp-test--with-media dir
+    (dolist (case '((((data . "x")) . "name is required")
+                    (((name . "  ") (data . "x")) . "name is required")
+                    (((name . "a/b") (data . "x"))
+                     . "filename must not include path separators: a/b")
+                    (((name . "a\0b") (data . "x"))
+                     . "filename must not include path separators: a\0b")
+                    (((name . ".") (data . "x")) . "filename must not be . or ..: .")
+                    (((name . "..") (data . "x")) . "filename must not be . or ..: ..")
+                    (((name . "a.txt")) . "data is required")
+                    (((name . "a.txt") (data . "")) . "data is required")
+                    (((name . "a.txt") (data . "x") (encoding . "latin1"))
+                     . "unsupported encoding: latin1")))
+      (let ((err (should-error (emacs-anki-elisp-dispatch "media_write_file" (car case))
+                               :type 'user-error)))
+        (should (equal (cadr err) (cdr case)))))
+    (should-not (and (file-directory-p dir) (directory-files dir nil "\\`[^.]")))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-refuses-undecodable-base64 ()
+  "Text that is not ASCII is not base64; the refusal names what was wrong."
+  (emacs-anki-elisp-test--with-media dir
+    (let ((err (should-error (emacs-anki-elisp-dispatch
+                              "media_write_file"
+                              '((name . "a.bin") (data . "한글") (encoding . "base64")))
+                             :type 'user-error)))
+      (should (string-prefix-p "data is not valid base64: " (cadr err))))
+    (should-not (file-exists-p (expand-file-name "a.bin" dir)))))
+
+(defconst emacs-anki-elisp-test--field-search-cases
+  ;; Each query and the first fields of the cards it finds, measured against
+  ;; Anki 26.08.1 (`col.find_cards') on this corpus.  What the cases settle:
+  ;; a field search is the whole raw field, not a substring and not stripped of
+  ;; markup; `*' is any run and `_' one character, `\*' and `\_' are
+  ;; themselves, and `?' is just a question mark; case is folded for ASCII only
+  ;; (`front:\u00e9cole' does not find `\u00c9COLE'); a query is NFC-normalized; the
+  ;; field name is a glob too, so `*:dog' reads every field; a name no field
+  ;; has finds nothing; and `note:' is a glob on the note type's name.
+  '(
+    ("front:dog" . ("dog" "dog"))
+    ("FRONT:DOG" . ("dog" "dog"))
+    ("front:*dog*" . ("<b>dog</b>" "Dog food" "back dog" "dog" "dog"))
+    ("front:d*" . ("Dog food" "dog" "dog"))
+    ("front:d_g" . ("dog" "dog"))
+    ("front:_og" . ("dog" "dog"))
+    ("front:" . ())
+    ("front:_*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("\"front:dog food\"" . ("Dog food"))
+    ("front:dog*food" . ("Dog food"))
+    ("front:a\\*b" . ("a*b"))
+    ("front:a\\_b" . ("a_b"))
+    ("front:a*b" . ("a*b" "a_b" "adb"))
+    ("front:*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("fr*:dog" . ("dog" "dog"))
+    ("*:dog" . ("back dog" "dog" "dog"))
+    ("back:dog" . ("back dog"))
+    ("-front:dog" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "door" "multi\nline" "roof" "stra\u00dfe" "window" "x:y" "{{c1::dog}}" "\u00c9COLE" "\u00e9"))
+    ("front:dog back:x" . ("dog"))
+    ("front:e\u0301" . ("\u00e9"))
+    ("front:\u00e9" . ("\u00e9"))
+    ("front:strasse" . ("STRASSE"))
+    ("front:STRA\u00dfE" . ("stra\u00dfe"))
+    ("front:\u00e9cole" . ())
+    ("front:\u00c9COLE" . ("\u00c9COLE"))
+    ("front:x:y" . ("x:y"))
+    ("\"front:x:y\"" . ("x:y"))
+    ("front:multi*line" . ("multi\nline"))
+    ("front:multi?line" . ())
+    ("front:*line" . ("multi\nline"))
+    ("palacename:alpha" . ("door" "window"))
+    ("\"PalaceName:Alpha\"" . ("door" "window"))
+    ("\"note:Palace Note\" \"PalaceName:alpha\"" . ("door" "window"))
+    ("concept:" . ("roof"))
+    ("concept:_*" . ("door" "window"))
+    ("nope:dog" . ())
+    ("front:dog OR note:cloze" . ("dog" "dog" "{{c1::dog}}"))
+    ("note:Palace*" . ("door" "roof" "window"))
+    ("note:\"Palace Note\"" . ("door" "roof" "window"))
+    ("note:Palace_Note" . ("door" "roof" "window"))
+    ("note:Palace\\_Note" . ())
+    ("note:Basic" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("note:basic" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("note:Bas*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("note:*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "dog" "door" "multi\nline" "roof" "stra\u00dfe" "window" "x:y" "{{c1::dog}}" "\u00c9COLE" "\u00e9"))
+    ("note:" . ())
+    ("note:\"Reversed Basic\"" . ("dog"))
+    ("NOTE:Basic" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("-note:Basic" . ("dog" "door" "roof" "window" "{{c1::dog}}"))
+    ("note:Basic front:dog" . ("dog")))
+  "Each is (QUERY . FIRST-FIELDS-OF-THE-CARDS-FOUND), sorted.")
+
+
+(defconst emacs-anki-elisp-test--reversed-spec
+  '((name . "Reversed Basic")
+    (fields . ["Front" "Back"])
+    (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{FrontSide}}"))]))
+  "A second note type with the fixture Basic's field names.")
+
+(defconst emacs-anki-elisp-test--palace-spec
+  '((name . "Palace Note")
+    (fields . ["LocusName" "PalaceName" "Concept"])
+    (templates . [((name . "Card 1") (qfmt . "{{LocusName}}") (afmt . "{{FrontSide}}"))]))
+  "A note type shaped like the one `palace-open' searches.")
+
+(defun emacs-anki-elisp-test--field-corpus ()
+  "Fill the held collection with the notes `--field-search-cases' were measured on."
+  (pcase-dolist (`(,type ,spec ,names . ,values)
+                 `(("Basic" nil ("Front" "Back") "dog" "x")
+                   ("Basic" nil ("Front" "Back") "Dog food" "y")
+                   ("Basic" nil ("Front" "Back") "<b>dog</b>" "")
+                   ("Reversed Basic" ,emacs-anki-elisp-test--reversed-spec
+                    ("Front" "Back") "dog" "r")
+                   ("Basic" nil ("Front" "Back") "a*b" "z")
+                   ("Basic" nil ("Front" "Back") "adb" "z2")
+                   ("Basic" nil ("Front" "Back") "a_b" "z3")
+                   ("Basic" nil ("Front" "Back") "é" "nfd")
+                   ("Basic" nil ("Front" "Back") "STRASSE" "up")
+                   ("Basic" nil ("Front" "Back") "straße" "sharp")
+                   ("Basic" nil ("Front" "Back") "ÉCOLE" "school")
+                   ("Basic" nil ("Front" "Back") "x:y" "colon")
+                   ("Basic" nil ("Front" "Back") "back dog" "dog")
+                   ("Basic" nil ("Front" "Back") "multi\nline" "m")
+                   ("Palace Note" ,emacs-anki-elisp-test--palace-spec
+                    ("LocusName" "PalaceName" "Concept") "door" "Alpha" "c")
+                   ("Palace Note" ,emacs-anki-elisp-test--palace-spec
+                    ("LocusName" "PalaceName" "Concept") "window" "alpha" "c")
+                   ("Palace Note" ,emacs-anki-elisp-test--palace-spec
+                    ("LocusName" "PalaceName" "Concept") "roof" "Beta" "")
+                   ("Cloze" ,emacs-anki-elisp-test--cloze-spec
+                    ("Text" "Back Extra") "{{c1::dog}}" "extra")))
+    (emacs-anki-elisp-dispatch
+     "note_create"
+     `((deck . "Default") (noteType . ,type)
+       ,@(when spec `((noteTypeSpec . ,spec)))
+       (fields . ,(cl-mapcar #'cons names values))))))
+
+(defun emacs-anki-elisp-test--search-fronts (query)
+  "Return the first fields of the cards QUERY finds, sorted."
+  (sort (mapcar (lambda (row) (alist-get 'front row))
+                (alist-get 'rows (emacs-anki-elisp-dispatch
+                                  "browser_search"
+                                  `((query . ,query) (limit . 1000)))))
+        #'string<))
+
+(ert-deftest emacs-anki-elisp-test-search-field-and-note-terms-agree-with-anki ()
+  "`Field:value' and `note:Name' find what Anki finds, query by query.
+`palace-open' searches `\"note:Palace Note\" \"PalaceName:...\"', which the
+backend used to refuse outright."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--field-corpus)
+    (pcase-dolist (`(,query . ,fronts) emacs-anki-elisp-test--field-search-cases)
+      (should (equal (list query (emacs-anki-elisp-test--search-fronts query))
+                     (list query fronts))))))
+
+(ert-deftest emacs-anki-elisp-test-search-refuses-the-terms-it-cannot-compile-by-name ()
+  "Anki's other `key:value' terms, in any case, and the regex and
+no-combining forms of a field value are refused by name, not read as a field
+named `flag' or a field holding the text `re:...' -- both of which would answer
+an empty or wrong result as if it were the right one.  An escape Anki does not
+define is refused as it refuses it."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--field-corpus)
+    (dolist (query '("front:re:^dog$" "front:nc:dog" "flag:1" "FLAG:1" "added:1" "edited:1"
+                     "rated:1" "introduced:1" "resched:1" "card:1" "w:dog" "re:dog"
+                     "nc:dog" "prop:ivl>1" "dupe:1,dog" "has-cd:x" "mid:1" "cid:1" "did:1"
+                     "preset:default" "Deck:Default" "TAG:x" "Is:new" "NID:1"
+                     ":dog" "front:a\\b" "front:a\\" "note:Bas\\ic"))
+      (let ((err (should-error (emacs-anki-elisp-dispatch
+                                "browser_search" `((query . ,query)))
+                               :type 'emacs-anki-unsupported)))
+        (should (equal (list query (cadr err))
+                       (list query "browser_search")))))))
 
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."

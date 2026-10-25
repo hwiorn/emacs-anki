@@ -27,8 +27,15 @@
                                   (file-name-directory
                                    (or load-file-name (buffer-file-name)))))))
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
-    (add-to-list 'load-path (expand-file-name "lisp" root))))
+    (add-to-list 'load-path (expand-file-name "lisp" root))
+    (add-to-list 'load-path (expand-file-name "test" root))))
 (require 'emacs-anki-palace)
+;; The backend and its fixture, for the tests that read a palace out of a real
+;; collection.  `emacs-anki' owns `emacs-anki-collection-path', so it is loaded
+;; here, before anything binds it.
+(require 'emacs-anki)
+(require 'emacs-anki-elisp)
+(require 'emacs-anki-elisp-fixture)
 
 (defun emacs-anki-palace-test--note (note-id index name &optional concept symbol)
   "Return a note shaped like `browser_card' returns one.
@@ -188,6 +195,64 @@ Replacing in silence loses a binding the user built and cannot get back."
   "An empty item is refused rather than stored as an occupied-looking locus."
   (should-error (emacs-anki-palace-bind (emacs-anki-palace-test--palace) 1 "  ")
                 :type 'user-error))
+
+;;; Reading a palace on the pure Emacs backend
+
+(defun emacs-anki-palace-test--pure-collection (body)
+  "Call BODY on the pure backend holding two palaces: Home (3 loci) and Office.
+The loci of Home are made out of order, and nothing is stubbed."
+  (let* ((path (emacs-anki-elisp-fixture-make 11))
+         (emacs-anki-backend 'emacs-anki)
+         (emacs-anki-collection-path path)
+         (emacs-anki-elisp--db nil))
+    (unwind-protect
+        (progn
+          ;; The spec's arrays as vectors, the shape the bridge's JSON gives
+          ;; them.  The pure backend reads `templates' only from a vector, so
+          ;; the list `emacs-anki-palace-note-type-spec' builds is not read
+          ;; there -- a separate matter from reading a palace out.
+          (let ((spec (emacs-anki-palace-note-type-spec)))
+            (emacs-anki--rpc
+             "note_type_ensure"
+             `((spec . ,(mapcar (lambda (entry)
+                                  (if (memq (car entry) '(fields templates))
+                                      (cons (car entry) (vconcat (cdr entry)))
+                                    entry))
+                                spec)))))
+          (dolist (locus '(("Home" "10" "attic") ("Home" "2" "kitchen")
+                           ("Home" "1" "door") ("Office" "1" "lobby")))
+            (emacs-anki--rpc
+             "note_create"
+             `((deck . "Default") (noteType . ,emacs-anki-palace-note-type)
+               (fields . (("PalaceName" . ,(nth 0 locus))
+                          ("LocusIndex" . ,(nth 1 locus))
+                          ("LocusName" . ,(nth 2 locus)))))))
+          (funcall body))
+      (emacs-anki-elisp-close)
+      (when (file-exists-p path) (delete-file path)))))
+
+(ert-deftest emacs-anki-palace-test-opens-a-palace-on-the-pure-backend ()
+  "`palace-open' queries `\"note:...\" \"PalaceName:...\"', which the pure
+backend used to refuse.  Its loci come back as the palace's own, in the order of
+their index read as a number, and another palace's loci are not among them."
+  (emacs-anki-palace-test--pure-collection
+   (lambda ()
+     (let ((palace (emacs-anki-palace-from-notes (emacs-anki-palace--notes "Home"))))
+       (should (equal (plist-get palace :name) "Home"))
+       (should (equal (mapcar (lambda (locus) (plist-get locus :name))
+                              (emacs-anki-palace-loci palace))
+                      '("door" "kitchen" "attic")))))))
+
+(ert-deftest emacs-anki-palace-test-an-unknown-palace-matches-nothing ()
+  "A palace name no note holds, and a note type no collection has, find no
+loci, which `palace-open' reports as a missing palace -- not as an error from
+a search the backend could not run."
+  (emacs-anki-palace-test--pure-collection
+   (lambda ()
+     (let ((err (should-error (emacs-anki-palace--notes "Nowhere") :type 'user-error)))
+       (should (string-search "No palace called" (error-message-string err))))
+     (let ((emacs-anki-palace-note-type "No Such Type"))
+       (should-error (emacs-anki-palace--notes "Home") :type 'user-error)))))
 
 (provide 'emacs-anki-palace-test)
 ;;; emacs-anki-palace-test.el ends here

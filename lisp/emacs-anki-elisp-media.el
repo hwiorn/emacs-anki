@@ -11,16 +11,18 @@
 ;; already reads the second.
 ;;
 ;; The schema is Anki's, from `media/database/client/schema.sql'.  `dirty'
-;; marks a file changed here and not yet sent; everything written here sets it
-;; to 0, because nothing in this backend changes media.  It is kept because
-;; the upload half reads it, and a column invented later would not be one
-;; Anki recognises.
+;; marks a file changed here and not yet sent; everything a sync writes sets it
+;; to 0.  A file a client writes (`emacs-anki-elisp-media-write') is not
+;; recorded at all: the upload scan finds a file the record does not know.  The
+;; column is kept because a column invented later would not be one Anki
+;; recognises.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'json)
 (require 'emacs-anki-elisp-zip)
+(require 'ucs-normalize)
 
 (define-error 'emacs-anki-elisp-media-refused
   "This media file was not written")
@@ -159,6 +161,124 @@ nothing, so every later sync would fetch it again and find the same thing."
      "insert or replace into media (fname, csum, mtime, dirty) values (?,?,?,0)"
      (list name checksum (truncate (float-time))))
     path))
+
+;;; Writing a file as a client does
+
+(defconst emacs-anki-elisp-media--disallowed "[][<>:\"/?*^\\|\0-\37\177]"
+  "The characters Anki removes from a media filename.
+Measured against Anki 26.8.1: these and nothing else, so `#', `%', `&', `$',
+the C1 controls, zero width space and ideographic space all stay.")
+
+(defconst emacs-anki-elisp-media--max-name-bytes 120
+  "The longest filename, in bytes, Anki leaves alone.")
+
+(defun emacs-anki-elisp-media--bytes (text)
+  "Return how many bytes TEXT takes as UTF-8."
+  (length (encode-coding-string text 'utf-8 t)))
+
+(defun emacs-anki-elisp-media--split-name (name)
+  "Return NAME as (STEM . EXTENSION), the extension keeping its dot.
+A name that only begins with a dot has no extension."
+  (let ((dot (let ((at nil) (start 0))
+               (while (string-match "\\." name start)
+                 (setq at (match-beginning 0) start (match-end 0)))
+               at)))
+    (if (and dot (> dot 0))
+        (cons (substring name 0 dot) (substring name dot))
+      (cons name ""))))
+
+(defun emacs-anki-elisp-media--stem-limit (extension)
+  "Return how many bytes of stem Anki keeps beside EXTENSION in a long name.
+
+`120 - 2 - (the extension's length without its dot)', which leaves 119 bytes
+with an extension and 118 without -- measured at both lengths and at several
+extensions.  An extension long enough for that to leave no stem is not handled;
+Anki cuts those differently and it is unmeasured."
+  (- emacs-anki-elisp-media--max-name-bytes 2
+     (max 0 (1- (emacs-anki-elisp-media--bytes extension)))))
+
+(defun emacs-anki-elisp-media--cut (stem limit)
+  "Return STEM cut on a character boundary to at most LIMIT bytes."
+  (while (> (emacs-anki-elisp-media--bytes stem) limit)
+    (setq stem (substring stem 0 -1)))
+  stem)
+
+(defun emacs-anki-elisp-media--truncate-name (name)
+  "Return NAME, or what Anki keeps of it when it is longer than 120 bytes."
+  (if (<= (emacs-anki-elisp-media--bytes name)
+          emacs-anki-elisp-media--max-name-bytes)
+      name
+    (let ((parts (emacs-anki-elisp-media--split-name name)))
+      (concat (emacs-anki-elisp-media--cut
+               (car parts) (emacs-anki-elisp-media--stem-limit (cdr parts)))
+              (cdr parts)))))
+
+(defun emacs-anki-elisp-media-normalize-name (name)
+  "Return the name Anki's `media.write_data' stores a file given as NAME under.
+
+NFC, then the disallowed characters removed, then lowercase -- Anki lowercases
+every media filename, which a client that links `Photo.JPG' from a note finds
+out the hard way -- then `_' after a Windows device name standing alone before
+the first dot, `_' on the end of a name ending in a dot or a space, and the cut
+for a name past 120 bytes.  Each rule and the cases that tell it apart were
+measured against Anki 26.8.1."
+  (let* ((name (replace-regexp-in-string
+                emacs-anki-elisp-media--disallowed ""
+                (ucs-normalize-NFC-string name) t t))
+         (name (downcase name))
+         (name (replace-regexp-in-string
+                "\\`\\(con\\|prn\\|aux\\|nul\\|com[1-9]\\|lpt[1-9]\\)\\(\\.\\|\\'\\)"
+                "\\1_\\2" name))
+         (name (if (string-match-p "[. ]\\'" name) (concat name "_") name)))
+    (emacs-anki-elisp-media--truncate-name name)))
+
+(defun emacs-anki-elisp-media--name-with-checksum (name checksum)
+  "Return NAME with CHECKSUM between its stem and its extension.
+
+When that is past 120 bytes the stem gives way and the checksum stays --
+measured: a 119-byte name that collides becomes 76 characters, the checksum
+and the extension, not 117 characters with the checksum cut off."
+  (let* ((parts (emacs-anki-elisp-media--split-name name))
+         (suffix (concat "-" checksum))
+         (candidate (concat (car parts) suffix (cdr parts))))
+    (if (<= (emacs-anki-elisp-media--bytes candidate)
+            emacs-anki-elisp-media--max-name-bytes)
+        candidate
+      (concat (emacs-anki-elisp-media--cut
+               (car parts) (- (emacs-anki-elisp-media--stem-limit (cdr parts))
+                              (emacs-anki-elisp-media--bytes suffix)))
+              suffix (cdr parts)))))
+
+(defun emacs-anki-elisp-media-write (media name bytes)
+  "Write BYTES into MEDIA's folder under NAME as Anki does; return the name used.
+
+NAME is normalized by `emacs-anki-elisp-media-normalize-name'.  BYTES are
+written as they are, which is why a multibyte string is refused: the caller
+holds text, and its characters are not bytes.  The same bytes under a name the
+folder already holds are not written again.  Different bytes do not replace
+it: they are written under the name with their SHA-1 added before the
+extension, and the first file is left as it was.
+
+Nothing is recorded.  The scan that decides what a sync sends finds a file the
+record does not know, so a file written here goes up with the next sync without
+this function marking it."
+  (when (multibyte-string-p bytes)
+    (signal 'emacs-anki-elisp-media-refused
+            (list (format "%s was handed as text rather than as bytes" name))))
+  (let* ((fixed (emacs-anki-elisp-media-normalize-name name))
+         (path (emacs-anki-elisp-media--path media fixed))
+         (stored fixed))
+    (when (and (file-exists-p path)
+               (not (equal (emacs-anki-elisp-media--file-bytes path) bytes)))
+      (setq stored (emacs-anki-elisp-media--name-with-checksum
+                    fixed (secure-hash 'sha1 bytes))
+            path (emacs-anki-elisp-media--path media stored)))
+    (unless (file-exists-p path)
+      (let ((coding-system-for-write 'binary))
+        (with-temp-file path
+          (set-buffer-multibyte nil)
+          (insert bytes))))
+    stored))
 
 (defun emacs-anki-elisp-media-note-sent (media name checksum)
   "Record that NAME, already in MEDIA's folder, has reached a server.

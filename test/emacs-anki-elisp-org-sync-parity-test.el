@@ -56,6 +56,33 @@ Emacs backend selected, and no other backend's RPC mocked out: every
        (emacs-anki-elisp-close)
        (when (file-exists-p ,var) (delete-file ,var)))))
 
+(defmacro emacs-anki-elisp-org-sync-parity-test--with-notes-info-fallback (var &rest body)
+  "Like `--with', with the pure backend NOT serving `browser_card'.
+
+Two tests below pin the `notes_info'-based re-fetch `emacs-anki--org-sync-fetch-
+import-hash' falls back to when `browser_card' is unsupported.  They were
+written when the pure backend served no `browser_card'; it serves one now, so
+they say so explicitly instead of relying on a gap that has been filled.  Only
+the dispatch table is narrowed -- nothing is stubbed."
+  (declare (indent 1))
+  `(let ((emacs-anki-elisp--implemented
+          (cl-remove "browser_card" emacs-anki-elisp--implemented
+                     :key #'car :test #'equal)))
+     (emacs-anki-elisp-org-sync-parity-test--with ,var ,@body)))
+
+(defun emacs-anki-elisp-org-sync-parity-test--give-basic-a-template ()
+  "Give the fixture's Basic note type the template a real one always has.
+`browser_card' renders the card, and the fixture's Basic has none to render."
+  (sqlite-execute
+   (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+   "update col set models = ?"
+   (list (concat "{\"7\":{\"id\":7,\"name\":\"Basic\",\"did\":null,\"type\":0,"
+                 "\"latexsvg\":false,\"css\":\"\","
+                 "\"flds\":[{\"name\":\"Front\",\"ord\":0,\"sticky\":false},"
+                 "{\"name\":\"Back\",\"ord\":1,\"sticky\":false}],"
+                 "\"tmpls\":[{\"name\":\"Card 1\",\"ord\":0,\"qfmt\":\"{{Front}}\","
+                 "\"afmt\":\"{{FrontSide}}<hr id=answer>{{Back}}\"}]}}"))))
+
 (defun emacs-anki-elisp-org-sync-parity-test--insert-note (front back)
   (insert (format "* Q\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:ANKI_STYLE: field-headings\n:END:\n** Front\n%s\n** Back\n%s\n"
                   front back)))
@@ -148,7 +175,7 @@ the pure Emacs backend could actually take.  Now that
 `emacs-anki--org-sync-fetch-import-hash' falls back to the same
 `notes_info'-based re-fetch the batch prefetch already uses, the
 baseline must actually move, and sync must actually converge."
-  (emacs-anki-elisp-org-sync-parity-test--with path
+  (emacs-anki-elisp-org-sync-parity-test--with-notes-info-fallback path
     (with-temp-buffer
       (org-mode)
       (emacs-anki-elisp-org-sync-parity-test--insert-note "Q" "A")
@@ -188,7 +215,7 @@ the pure Emacs backend -- before this fix, the same swallowed
 `browser_card' failure left the baseline untagged (and every sync
 still refused with `untagged-legacy') even after the command reported
 success."
-  (emacs-anki-elisp-org-sync-parity-test--with path
+  (emacs-anki-elisp-org-sync-parity-test--with-notes-info-fallback path
     (with-temp-buffer
       (org-mode)
       (emacs-anki-elisp-org-sync-parity-test--insert-note "Q" "A")
@@ -242,6 +269,38 @@ silent, since no re-fetch was ever attempted for them."
         (should (equal hash-before (org-entry-get (point) "ANKI_IMPORT_HASH")))
         (should (equal fingerprint-before
                        (org-entry-get (point) "ANKI_ORG_FINGERPRINT")))))))
+
+(ert-deftest emacs-anki-elisp-org-sync-parity-test-accept-local-state-recovers-through-browser-card ()
+  "With `browser_card' served -- as it is now -- `accept-local-state' re-fetches
+the note's Anki-side value through it, the baseline moves, and sync converges.
+This is the path a real collection takes; the `notes_info' fallback above is
+what a backend without `browser_card' takes."
+  (emacs-anki-elisp-org-sync-parity-test--with path
+    (emacs-anki-elisp-org-sync-parity-test--give-basic-a-template)
+    (should (emacs-anki-backend-supports-p "browser_card"))
+    (with-temp-buffer
+      (org-mode)
+      (emacs-anki-elisp-org-sync-parity-test--insert-note "Q" "A")
+      (emacs-anki--org-sync-run-entries (emacs-anki--org-collect-entries 'file))
+      (let ((note-id (emacs-anki-elisp-org-sync-parity-test--note-id)))
+        (emacs-anki-elisp-dispatch
+         "note_update" `((noteId . ,note-id) (fields . (("Back" . "ANKI SIDE"))))))
+      (emacs-anki-elisp-org-sync-parity-test--set-back "ORG SIDE")
+      (should (= 1 (plist-get (emacs-anki--org-sync-run-entries
+                               (emacs-anki--org-collect-entries 'file))
+                              :failed)))
+      (goto-char (point-min))
+      (org-back-to-heading t)
+      (let ((hash-before (org-entry-get (point) "ANKI_IMPORT_HASH")))
+        (call-interactively 'emacs-anki-org-accept-local-state)
+        (goto-char (point-min))
+        (org-back-to-heading t)
+        (should-not (equal hash-before (org-entry-get (point) "ANKI_IMPORT_HASH"))))
+      (dotimes (_ 2)
+        (should (= 0 (plist-get (emacs-anki--org-sync-run-entries
+                                 (emacs-anki--org-collect-entries 'file))
+                                :failed))))
+      (should (string-search "ORG SIDE" (buffer-string))))))
 
 (provide 'emacs-anki-elisp-org-sync-parity-test)
 ;;; emacs-anki-elisp-org-sync-parity-test.el ends here

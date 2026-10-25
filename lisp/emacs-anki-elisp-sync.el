@@ -507,9 +507,10 @@ one: a client with two of them pending still sent null here."
 (defun emacs-anki-elisp-sync-send-graves (host-key session-key graves)
   "Send GRAVES, the deletions made here, to the server.
 
-This backend deletes nothing, so GRAVES is empty -- but the step is still
-made, because the server's exchange expects it and skipping a step is how a
-protocol stops matching the one on the other end."
+GRAVES are the notes and cards removed here since the last sync, which
+`notes_delete' records and `emacs-anki-elisp-sync-collect-graves' gathers.  A
+sync with none pending skips this step, as a real client does: it goes straight
+from `start' to `applyChanges'."
   (emacs-anki-elisp-sync--post
    "applyGraves" `(("k" . ,host-key) ("s" . ,session-key))
    (json-serialize `((chunk . ,graves)) :null-object nil :false-object :false)))

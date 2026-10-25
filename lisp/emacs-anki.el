@@ -1864,6 +1864,18 @@ time, which is the two-writer case the backend layer exists to prevent."
     (unless (emacs-anki--process-live-p)
       (emacs-anki-start))))
 
+(defun emacs-anki--backend-live-p ()
+  "Return non-nil when the active backend can serve a request right now.
+
+The bridge serves once its process is running.  The pure Emacs backend has no
+process at all -- it serves in this one -- so it is live as soon as there is a
+collection for it to open.  Auto-sync asked `emacs-anki--process-live-p'
+instead, which is never true for the second, so it never ran there."
+  (if (eq emacs-anki-backend 'emacs-anki)
+      (and (stringp emacs-anki-collection-path)
+           (not (string-empty-p emacs-anki-collection-path)))
+    (emacs-anki--process-live-p)))
+
 (defun emacs-anki--request (api &optional args timeout)
   (emacs-anki--maybe-restart-stale-bridge)
   (unless (emacs-anki--process-live-p)
@@ -1943,9 +1955,26 @@ time, which is the two-writer case the backend layer exists to prevent."
       (error
        (message "emacs-anki auth-source store failed: %s" (error-message-string err))))))
 
+(defun emacs-anki--assert-sync-allowed (api)
+  "Signal unless the active backend can serve sync API and may reach the server.
+
+Refuses before any credential prompt, not after it.  Gating the bridge process
+stopped a process from starting; it did not stop the command, and the prompt
+sat ahead of the refusal -- so the user typed an AnkiWeb password for an
+operation that was never going to run.  A backend that can sync but is not
+allowed to reach the configured server refuses too, and asking for a password
+first would be asking for it on behalf of a request that never goes out."
+  (unless (emacs-anki-backend-supports-p api)
+    (signal 'emacs-anki-unsupported
+            (list api "the active backend cannot sync")))
+  (when (fboundp 'emacs-anki-elisp-sync--assert-endpoint-usable)
+    (when (eq emacs-anki-backend 'emacs-anki)
+      (emacs-anki-elisp-sync--assert-endpoint-usable))))
+
 (defun emacs-anki-login (&optional email password)
   "Validate AnkiWeb login and store EMAIL for sync."
   (interactive)
+  (emacs-anki--assert-sync-allowed "sync_login")
   (let* ((email (or email (read-string "AnkiWeb email: " emacs-anki-auth-email)))
          (password (or password
                        (emacs-anki--auth-source-password email)
@@ -2252,10 +2281,23 @@ time, which is the two-writer case the backend layer exists to prevent."
                        emacs-anki-auto-sync-interval
                        #'emacs-anki--maybe-auto-sync))))
 
+(defun emacs-anki--auto-sync-start ()
+  "Start an automatic sync, logging a refusal instead of raising it.
+
+Called from timers.  A backend that refuses -- the pure one before AnkiWeb's
+sync path is verified, say -- would otherwise signal out of the timer function
+on every interval; the sync buffer is where a refusal is read."
+  (condition-case err
+      (emacs-anki-sync-start t)
+    (error
+     (emacs-anki--sync-log "[%s] auto-sync failed: %s"
+                           (format-time-string "%T") (error-message-string err))
+     nil)))
+
 (defun emacs-anki--startup-auto-sync-run ()
   (setq emacs-anki--startup-sync-timer nil)
   (cond
-   ((not (emacs-anki--process-live-p))
+   ((not (emacs-anki--backend-live-p))
     (setq emacs-anki--startup-sync-done nil))
    ((or emacs-anki--sync-running
         (not (emacs-anki--safe-for-auto-sync-p)))
@@ -2263,7 +2305,7 @@ time, which is the two-writer case the backend layer exists to prevent."
           (run-at-time 5 nil #'emacs-anki--startup-auto-sync-run)))
    (t
     (setq emacs-anki--startup-sync-done t)
-    (emacs-anki-sync-start t))))
+    (emacs-anki--auto-sync-start))))
 
 (defun emacs-anki--schedule-startup-auto-sync ()
   (when (and emacs-anki-auto-sync-on-startup
@@ -2290,15 +2332,15 @@ time, which is the two-writer case the backend layer exists to prevent."
     (when (and emacs-anki--sync-dirty
                quiet-ready
                (not emacs-anki--sync-running)
-               (emacs-anki--process-live-p)
+               (emacs-anki--backend-live-p)
                (emacs-anki--safe-for-auto-sync-p))
-      (emacs-anki-sync-start t))))
+      (emacs-anki--auto-sync-start))))
 
 (defun emacs-anki--sync-on-exit ()
   (when (and emacs-anki-auto-sync-on-exit
              emacs-anki--sync-dirty
              (not emacs-anki--sync-running)
-             (emacs-anki--process-live-p))
+             (emacs-anki--backend-live-p))
     (condition-case err
         (let* ((creds (emacs-anki--sync-credentials t))
                (email (nth 0 creds))
@@ -2382,20 +2424,7 @@ When AUTO is non-nil, do not prompt for missing credentials.
 When FULL-SYNC-MODE-OVERRIDE is non-nil, use it for this sync run."
   (interactive)
   (emacs-anki--ensure-backend-ready)
-  ;; Refuse before the credential prompt, not after it.  Gating the bridge
-  ;; process stopped a process from starting; it did not stop the command, and
-  ;; the prompt sits ahead of the refusal -- so the user typed an AnkiWeb
-  ;; password for an operation that was never going to run.
-  (unless (emacs-anki-backend-supports-p "sync_start")
-    (signal 'emacs-anki-unsupported
-            (list "sync_start" "the active backend cannot sync")))
-  ;; The same reasoning one step further: a backend that can sync but is not
-  ;; allowed to reach the configured server will refuse too, and asking for a
-  ;; password first would be asking for it on behalf of a request that never
-  ;; goes out.
-  (when (fboundp 'emacs-anki-elisp-sync--assert-endpoint-usable)
-    (when (eq emacs-anki-backend 'emacs-anki)
-      (emacs-anki-elisp-sync--assert-endpoint-usable)))
+  (emacs-anki--assert-sync-allowed "sync_start")
   (when emacs-anki--sync-running
     (user-error "Sync already running"))
   (let* ((creds (emacs-anki--sync-credentials auto))
