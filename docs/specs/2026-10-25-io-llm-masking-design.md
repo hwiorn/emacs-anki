@@ -110,6 +110,50 @@ Sending the user's image to a third party must be an act, not a side effect.
   sentinel is silenced first because it answers a closed connection by sending
   the request again) and its buffer are deleted on a reply, a timeout, an error
   and a quit alike.  A reply cut short by the timeout is no reply.
+- **Nothing of the request is bound while it waits.** `url-request-method`,
+  `url-request-extra-headers` (the key) and `url-request-data` (the image) are
+  bound around the `url-retrieve` call alone, which is where url.el copies them
+  into the request buffer.  The wait runs timers and process filters, so a
+  binding held across it would be inherited by any other url.el request that
+  starts meanwhile, which would send the key and the image to its own host.
+  The bindings that must hold while the reply is handled (below) are the ones
+  that stay around the wait.  Those restrict rather than expose: an unrelated
+  request started during the wait is also not redirected or authenticated, a
+  cost of at most `emacs-anki-io-llm-timeout` seconds that is not a disclosure.
+- **No proxy for a loopback endpoint.** A `url-proxy-services` entry would send
+  the whole request, key and image in cleartext, to the proxy even for
+  `http://localhost`.  `url-proxy-services` is bound to nil around the
+  `url-retrieve` call when the endpoint host is loopback.  For an https
+  endpoint the user's proxy is kept on purpose: it is handed only the CONNECT
+  line (the request travels inside the TLS session, which
+  `gnutls-verify-error` verifies against the endpoint, not the proxy), and
+  users behind a mandatory proxy could not otherwise use the feature at all.
+  No authentication scheme is registered, so a proxy that demands credentials
+  answers 407 and the call reports that status.
+- **The POST opens its own connection.** url.el keeps a finished connection
+  for reuse, keyed by the target's host and port only, whatever proxy or
+  certificate settings it was opened under.  `url-http-open-connections` is
+  bound to an empty table around the `url-retrieve` call, so the POST never
+  takes one: an earlier request to `localhost:11434` made under a proxy would
+  otherwise have carried the key to that proxy despite the binding above.
+- **The reply is bounded.** url.el reads whatever arrives into memory and
+  gunzips a `Content-Encoding: gzip` reply without limit (400 KB of gzip grew
+  Emacs to 1.27 GB; 400 MB of plain body to 1.79 GB).  `url-mime-encoding-string`
+  is nil, so no coding is asked for.  A server may send one anyway, so the POST
+  turns url.el's decoding off for its own buffer (`url-handle-content-transfer-encoding`
+  is shadowed for that buffer alone during the wait, so another request's gzip
+  reply is still decoded) and refuses a reply that names any coding but
+  `identity`.  The wait refuses a reply whose buffer passes
+  `emacs-anki-io-llm-max-reply-bytes` (2 MiB; a reply is a short list of boxes),
+  ending the request and its process and buffer like any other exit.  The check
+  runs at each 50 ms poll, so the buffer can overshoot the limit by what
+  arrives between two polls.
+- **url.el is set up first.** `url-do-setup` runs before any of these
+  bindings.  It is otherwise run lazily inside the first `url-retrieve`, where
+  its `setq`s of `url-registered-auth-schemes` and the no_proxy entry of
+  `url-proxy-services` land on the POST's own bindings and are undone on return
+  while `url-setup-done` stays t, leaving the rest of the session with no
+  authentication scheme registered.
 - **url.el is made inert while it waits.** `url-request-noninteractive` is t (no
   question can be asked, including the network security manager's), no
   authentication scheme is registered (a 401 or 407 can neither prompt nor have
@@ -130,7 +174,8 @@ Sending the user's image to a third party must be an act, not a side effect.
   blocking is bounded by the operating system, not by this loop (untested: the
   socket tests speak plain http on loopback).
 - Errors are named: no function, no endpoint, no model, no key, size, type,
-  declined, no network, HTTP status, redirect, not JSON, no usable boxes.
+  declined, no network, HTTP status, redirect, reply too large, compressed reply,
+  not JSON, no usable boxes.
 - **Dependencies.** The command (and `emacs-anki-io-ocr-fill-masks`) requires
   `emacs-anki` when it runs, because it calls into it; it cannot rely on the
   caller having loaded it.
@@ -151,11 +196,18 @@ This module sends a user's file to the network with a credential.  A security
 review must look at `emacs-anki-io-llm.el` before it is released: the endpoint
 validation, the redirect and certificate settings, what happens to a request
 that outlives its timeout, the key's path from `auth-source` to the header, what every error and message can contain, and the
-reply-to-org-text path.  Known and accepted for now: the reply body is not
-size-capped beyond what `url.el` and the timeout bound, the request is
+reply-to-org-text path.  Known and accepted for now: the request is
 synchronous (it blocks Emacs up to the timeout, like OCR's `call-process`), and
 the model reads text inside the image, so an image can try to steer its own
 boxes -- the output is only boxes, and the block is the review surface.
+
+The sync transport (`emacs-anki-elisp-sync--url-transport`) had the same
+defect as the first of the rules above -- its method, headers and body (an
+AnkiWeb credential) were bound across a 60 s `url-retrieve-synchronously`
+that runs timers -- and, because that function gives up at its timeout
+without ending the request, the same late-redirect hole.  It was fixed the
+same way and is tested in `test/emacs-anki-elisp-sync-wire-test.el`; its
+contract is NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
 
 ## Testing
 
@@ -170,8 +222,16 @@ waits.  They cover an immediate redirect, a redirect that arrives after the
 timeout (it must never reach the second server), a timeout and a quit (no live
 process, connection or buffer is left, and nothing is sent again), a reply cut
 short, a reused connection, a 401 under each scheme (no prompt, no lookup, no
-second request), cookies, `url-debug` on (a control proves the log would hold
-the key), what url.el sees while waiting, and the key on the wire in the
+second request), a stored Basic credential for the host (url.el sends it
+unasked unless no scheme is registered), another request started by a timer in
+the middle of the wait (it must carry no key, no body and not be a POST),
+a proxy configured for a loopback endpoint (a control proves it would have been
+used, and a connection left by that control is not reused), a https endpoint
+through a proxy (which sees only the CONNECT),
+a reply streamed past the size cap, a gzip reply nobody asked for (never
+decompressed, while another request's own gzip reply is), no Accept-Encoding
+sent, cookies, a first use of url.el in the session (its setup must outlive the
+POST), `url-debug` on (a control proves the log would hold the key), what url.el sees while waiting, and the key on the wire in the
 style's one header.  Each was proved by mutation.  The key is a recognisable string; a test
 collects every `message` and every error string on success and every failure
 path and asserts it appears in none of them (and that it *was* sent, so the

@@ -100,19 +100,56 @@ as an error."
     (push (concat bdry "--\r\n") parts)
     (encode-coding-string (apply #'concat (nreverse parts)) 'binary t)))
 
+(defvar emacs-anki-elisp-sync--timeout 60
+  "Seconds one sync request is waited for before it is given up.")
+
+(defun emacs-anki-elisp-sync--abandon (buffer)
+  "Stop the request filling BUFFER and kill BUFFER, whatever state it is in.
+The process's sentinel and filter are silenced before it is deleted:
+`url-http-end-of-document-sentinel' answers a closed connection by sending
+the request again.  `url-http-process', local to BUFFER, names the connection
+even after url.el has detached it to keep for reuse, so it goes too."
+  (when (buffer-live-p buffer)
+    (let ((process (or (get-buffer-process buffer)
+                       (and (local-variable-p 'url-http-process buffer)
+                            (buffer-local-value 'url-http-process buffer))))
+          (kill-buffer-query-functions nil))
+      (when (processp process)
+        (set-process-sentinel process #'ignore)
+        (set-process-filter process #'ignore)
+        (delete-process process))
+      (kill-buffer buffer))))
+
+(defun emacs-anki-elisp-sync--followed (buffer)
+  "Return the live buffer the request that began in BUFFER is now filling, or nil.
+url.el moves a redirected request to a new buffer and records it in
+BUFFER's `url-redirect-buffer'; BUFFER, which has done its part, is abandoned."
+  (when (buffer-live-p buffer)
+    (let ((followed (buffer-local-value 'url-redirect-buffer buffer)))
+      (if (and (buffer-live-p followed) (not (eq followed buffer)))
+          (progn (emacs-anki-elisp-sync--abandon buffer)
+                 (emacs-anki-elisp-sync--followed followed))
+        buffer))))
+
 (defun emacs-anki-elisp-sync--url-transport (url body)
   "POST BODY to URL as multipart.  Return (STATUS . REPLY-BODY).
 
 STATUS is 0 when the request could not be made at all, which is a different
 answer from a server saying no.  BODY may carry a credential: it is cleared
 before returning, the reply buffer is killed on every path, and no error is
-allowed to escape carrying the request in its frames."
-  (let ((url-request-method "POST")
-        (url-request-extra-headers
-         `(("Content-Type" . ,(concat "multipart/form-data; boundary="
-                                      emacs-anki-elisp-sync--boundary))))
-        (url-request-data body)
-        (url-show-status nil)
+allowed to escape carrying the request in its frames.
+
+The request is made with `url-retrieve' and waited for here, not with
+`url-retrieve-synchronously', for two reasons.  The method, headers and body
+are bound around the `url-retrieve' call alone -- url.el copies them into the
+request buffer there -- because waiting runs timers and process filters, and
+any other url.el request started meanwhile would otherwise carry the body and
+its credential to its own host.  And `url-retrieve-synchronously' gives up at
+its timeout without ending the request, so a reply arriving later, a redirect
+say, was followed and the body sent on.  Here a timeout, an error or a quit
+ends the request, its process and its buffer; an answered request leaves
+url.el's connection in its pool, as before."
+  (let ((url-show-status nil)
         ;; A certificate problem is a refusal here, not a warning or a
         ;; prompt.  `gnutls-verify-error' is nil by default, and what travels
         ;; on this connection is an AnkiWeb password.  Left alone for plain
@@ -123,14 +160,26 @@ allowed to escape carrying the request in its frames."
                                  t
                                gnutls-verify-error))
         (buf nil)
+        (answered nil)
         (status 0)
         (reply nil))
     (unwind-protect
         (progn
-          (setq buf (condition-case nil
-                        (url-retrieve-synchronously url t t 60)
-                      (error nil)))
-          (when (buffer-live-p buf)
+          (setq buf (let ((url-request-method "POST")
+                          (url-request-extra-headers
+                           `(("Content-Type" . ,(concat "multipart/form-data; boundary="
+                                                        emacs-anki-elisp-sync--boundary))))
+                          (url-request-data body)
+                          (url-asynchronous nil))
+                      (condition-case nil
+                          (url-retrieve url (lambda (_events) (setq answered t))
+                                        nil t t)
+                        (error nil))))
+          (let ((deadline (+ (float-time) emacs-anki-elisp-sync--timeout)))
+            (while (and (setq buf (emacs-anki-elisp-sync--followed buf))
+                        (not answered) (< (float-time) deadline))
+              (accept-process-output nil 0.05)))
+          (when (and answered (buffer-live-p buf))
             (with-current-buffer buf
               (set-buffer-multibyte nil)
               (goto-char (point-min))
@@ -140,7 +189,10 @@ allowed to escape carrying the request in its frames."
               (goto-char (point-min))
               (when (re-search-forward "\r?\n\r?\n" nil t)
                 (setq reply (buffer-substring-no-properties (point) (point-max)))))))
-      (when (buffer-live-p buf) (kill-buffer buf))
+      (cond ((not (buffer-live-p buf)))
+            (answered (let ((kill-buffer-query-functions nil))
+                        (kill-buffer buf)))
+            (t (emacs-anki-elisp-sync--abandon buf)))
       (ignore-errors (clear-string body)))
     (cons status reply)))
 

@@ -828,24 +828,41 @@ or by searching `auth-source' for ones and sending them."
         (should-not (string-match-p "Authorization"
                                     (car (emacs-anki-io-llm-test--seen 'a :request))))))))
 
-(ert-deftest emacs-anki-io-llm-test-wire-a-reused-connection-that-times-out-is-not-resent ()
+(ert-deftest emacs-anki-io-llm-test-wire-abandoning-a-reused-connection-is-not-a-resend ()
   "url.el sends a request again when its connection closes before any reply.
 That happens to a connection kept alive for reuse, which is open already
-when the next request takes it; abandoning it must not trigger the resend."
-  (let ((answered 0))
+when the next request takes it; abandoning it must not trigger the resend,
+nor call the abandoned request's callback.  The POST never takes such a connection (see the next test), so the request
+that does is made here, and abandoned as the POST abandons its own."
+  (let ((answered 0) called)
     (emacs-anki-io-llm-test--with-wire
         ((url a (lambda (client _request)
                   (when (= (cl-incf answered) 1)
                     (emacs-anki-io-llm-test--reply
                      client "200 OK" '(("Connection" . "keep-alive")) "{}")))))
       (let ((url-request-method "POST") (url-request-data "{}"))
-        (kill-buffer (url-retrieve-synchronously url t t 5)))
-      (should (equal (emacs-anki-io-llm-test--wire-post url 0.4) '(0)))
+        (kill-buffer (url-retrieve-synchronously url t t 5))
+        (let ((buffer (url-retrieve url (lambda (_events) (setq called t)) nil t t)))
+          (emacs-anki-io-llm-test--idle 0.4)
+          (emacs-anki-io-llm--abandon buffer)))
       (emacs-anki-io-llm-test--idle 0.5)
+      (should-not called)
       (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
       (should (equal (length (emacs-anki-io-llm-test--seen 'a :request)) 2))
-      (should (emacs-anki-io-llm-test--key-seen-p 'a))
       (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-the-post-never-takes-a-connection-another-request-left ()
+  "A connection url.el kept for reuse was opened under whatever settings its
+request had -- through a proxy, or with certificates unchecked -- and the POST
+would inherit them.  It opens its own."
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply
+                 client "200 OK" '(("Connection" . "keep-alive")) "{}"))))
+    (kill-buffer (url-retrieve-synchronously url t t 5))
+    (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 2))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-cookies-are-neither-kept-nor-sent ()
   (let ((url-cookie-storage nil) (url-cookie-secure-storage nil)
@@ -991,6 +1008,254 @@ defaults, headers and all."
       (emacs-anki-io-llm-test--idle 0.5)
       (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
       (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
+
+;; Another url.el request that starts while this one is waited for -- a timer, a
+;; process filter, anything `accept-process-output' lets run -- sees whatever
+;; is dynamically bound at that moment.
+
+(defun emacs-anki-io-llm-test--poll-from-a-timer (url delay)
+  "Make a timer fire DELAY seconds from now and start its own request to URL.
+The timer knows nothing of the key, the image or the module under test:
+it is any other url.el user in the same Emacs, and sets no variable."
+  (run-at-time delay nil
+               (lambda ()
+                 (url-retrieve url (lambda (_events) (kill-buffer (current-buffer)))
+                               nil t t))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-another-request-started-while-waiting-gets-nothing-of-this-one ()
+  "A timer's own request, made in the middle of the wait, goes out as url.el's
+defaults would send it: no key header, no body, and not as a POST.
+`url-request-extra-headers', `url-request-method' and `url-request-data' used
+to stay bound for the whole wait, so the other request carried the key and
+the image to its own host."
+  (emacs-anki-io-llm-test--with-wire
+      ((b-url b (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))
+       (url a (lambda (client _request)
+                (run-at-time 0.5 nil
+                             (lambda ()
+                               (when (process-live-p client)
+                                 (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))))))
+    (emacs-anki-io-llm-test--poll-from-a-timer (concat b-url "/poll") 0.2)
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (emacs-anki-io-llm-test--idle 0.3)
+    (should (emacs-anki-io-llm-test--key-seen-p 'a))
+    (let ((polls (emacs-anki-io-llm-test--seen 'b :request)))
+      (should (= (length polls) 1))
+      (should (string-prefix-p "GET /v1/poll HTTP/1.1" (car polls)))
+      (should-not (string-search emacs-anki-io-llm-test--key (car polls)))
+      (should-not (string-match-p "^x-api-key:\\|^Authorization:\\|^Content-Length:" (car polls)))
+      (should-not (string-search "{\"p\":1}" (car polls))))))
+
+;; url.el sends credentials it already holds for a host without being asked,
+;; through the authentication schemes registered while a request is waited for.
+
+(ert-deftest emacs-anki-io-llm-test-wire-credentials-url-el-holds-for-the-host-are-not-sent ()
+  "A Basic credential stored for the endpoint's host is sent by url.el's
+defaults with every request there.  The control proves the seeded store is
+live; the POST must not send it, whatever an earlier request in this Emacs
+left behind."
+  (require 'url-http)
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (let* ((port (url-port (url-generic-parse-url url)))
+           (url-http-real-basic-auth-storage
+            (list (list (format "127.0.0.1:%d" port)
+                        (cons "/" (base64-encode-string "stored-user:stored-pass" t))))))
+      (kill-buffer (url-retrieve-synchronously url t t 5))
+      (should (string-match-p "^Authorization: Basic "
+                              (car (emacs-anki-io-llm-test--seen 'a :request))))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (let ((posted (cadr (emacs-anki-io-llm-test--seen 'a :request))))
+        (should (string-prefix-p "POST " posted))
+        (should-not (string-match-p "^Authorization:" posted))
+        (should-not (string-search (base64-encode-string "stored-user:stored-pass" t) posted))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-url-el-is-set-up-before-the-restrictive-bindings ()
+  "`url-do-setup' runs inside the first `url-retrieve' and `setq's what it
+sets up -- the Basic and Digest schemes, the proxies named by no_proxy.  Run
+under the POST's own bindings, that setup was undone when the POST returned
+while `url-setup-done' stayed t, leaving this Emacs's url.el with no
+authentication scheme at all."
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (let ((url-setup-done nil) (url-registered-auth-schemes nil))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (should url-setup-done)
+      (should (assoc "basic" url-registered-auth-schemes))
+      (should (assoc "digest" url-registered-auth-schemes)))))
+
+;; A proxy named by `url-proxy-services' is handed the whole request when the
+;; endpoint is plain http, key and image in cleartext; for https it is handed
+;; only the CONNECT, and the TLS session to the endpoint is verified end to end.
+
+(defun emacs-anki-io-llm-test--proxy-services (url)
+  "Return `url-proxy-services' naming the stub server at URL for http and https."
+  (let ((proxy (format "127.0.0.1:%d" (url-port (url-generic-parse-url url)))))
+    `(("http" . ,proxy) ("https" . ,proxy))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-proxy-is-not-used-for-a-loopback-endpoint ()
+  "The control proves the configured proxy would have been handed the request."
+  (emacs-anki-io-llm-test--with-wire
+      ((proxy-url proxy (lambda (client _request)
+                          (emacs-anki-io-llm-test--reply client "200 OK" nil "{\"via\":\"proxy\"}")))
+       (url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (let ((url-proxy-services (emacs-anki-io-llm-test--proxy-services proxy-url)))
+      (kill-buffer (url-retrieve-synchronously url t t 5))
+      (should (= (length (emacs-anki-io-llm-test--seen 'proxy :request)) 1))
+      (should-not (emacs-anki-io-llm-test--seen 'a :request))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (should (emacs-anki-io-llm-test--key-seen-p 'a))
+      (should-not (emacs-anki-io-llm-test--key-seen-p 'proxy))
+      (should (= (length (emacs-anki-io-llm-test--seen 'proxy :request)) 1))
+      (should (equal url-proxy-services
+                     (emacs-anki-io-llm-test--proxy-services proxy-url))))))
+
+(ert-deftest emacs-anki-io-llm-test-post-bypasses-the-proxy-for-every-loopback-host ()
+  (let ((proxies '(("http" . "proxy.example.test:3128")))
+        seen)
+    (emacs-anki-io-llm-test--with-key-store
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (&rest _) (push url-proxy-services seen) nil)))
+        (let ((url-proxy-services proxies))
+          (dolist (url '("http://localhost:8080/v1" "http://127.0.0.1:8080/v1"
+                         "http://[::1]:8080/v1"))
+            (emacs-anki-io-llm--post url 'anthropic "{}" 1)))))
+    (should (equal seen '(nil nil nil)))))
+
+(ert-deftest emacs-anki-io-llm-test-post-leaves-the-proxy-for-an-https-endpoint ()
+  "A proxy sees only the CONNECT of an https request, and the certificate is
+checked against the endpoint, so a configured proxy is honoured."
+  (let ((proxies '(("https" . "proxy.example.test:3128"))) seen)
+    (emacs-anki-io-llm-test--with-key-store
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (&rest _) (push (list url-proxy-services gnutls-verify-error) seen) nil)))
+        (let ((url-proxy-services proxies))
+          (emacs-anki-io-llm--post "https://api.example.test/v1" 'anthropic "{}" 1))))
+    (should (equal seen (list (list proxies t))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-proxy-for-an-https-endpoint-sees-only-the-connect ()
+  (emacs-anki-io-llm-test--with-wire
+      ((proxy-url proxy (lambda (client _request)
+                          (emacs-anki-io-llm-test--reply client "502 Bad Gateway" nil ""))))
+    (let ((url-proxy-services (emacs-anki-io-llm-test--proxy-services proxy-url)))
+      (should (= (car (emacs-anki-io-llm-test--wire-post "https://api.example.test/v1" 5)) 502))
+      (emacs-anki-io-llm-test--idle 0.2)
+      (let ((seen (emacs-anki-io-llm-test--seen 'proxy :request)))
+        (should (= (length seen) 1))
+        (should (string-prefix-p "CONNECT api.example.test:443 HTTP/1.1" (car seen)))
+        (should-not (emacs-anki-io-llm-test--key-seen-p 'proxy))
+        (should-not (string-search "{\"p\":1}" (car seen)))))))
+
+;; url.el reads a reply into memory without limit, and decompresses a gzip
+;; reply whatever it asked for: 400 KB of gzip became 1.27 GB.
+
+(defun emacs-anki-io-llm-test--gzip (string)
+  "Return STRING compressed with the system's gzip, as unibyte bytes."
+  (should (executable-find "gzip"))
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert string)
+    (let ((coding-system-for-read 'binary) (coding-system-for-write 'binary))
+      (call-process-region (point-min) (point-max) "gzip" t t nil "-c" "-n"))
+    (buffer-string)))
+
+(defun emacs-anki-io-llm-test--send-raw (client head body)
+  "Send CLIENT the response HEAD (a string) then BODY (unibyte), unmodified."
+  (process-send-string client (concat head "\r\n\r\n" body)))
+
+(ert-deftest emacs-anki-io-llm-test-wire-no-compressed-reply-is-asked-for ()
+  (should url-mime-encoding-string)
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (should-not (string-match-p "^Accept-encoding:"
+                                (car (emacs-anki-io-llm-test--seen 'a :request))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-compressed-reply-is-refused-and-never-decompressed ()
+  "A server may send gzip whether or not it was asked to."
+  (let* ((compressed (emacs-anki-io-llm-test--gzip (make-string 2097152 0)))
+         (original (symbol-function 'zlib-decompress-region))
+         decompressed)
+    (should (< (length compressed) 10000))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--send-raw
+                   client (format "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d"
+                                  (length compressed))
+                   compressed))))
+      (cl-letf (((symbol-function 'zlib-decompress-region)
+                 (lambda (&rest args) (setq decompressed t) (apply original args))))
+        (should (string-search "compressed"
+                               (emacs-anki-io-llm-test--refusal
+                                (lambda () (emacs-anki-io-llm-test--wire-post url 5))))))
+      (should-not decompressed))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-another-request-waiting-meanwhile-still-has-its-reply-decompressed ()
+  "Refusing to decompress is for the POST's own reply and no other."
+  (let ((compressed (emacs-anki-io-llm-test--gzip "hello")) foreign)
+    (emacs-anki-io-llm-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-io-llm-test--send-raw
+                     client (format "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d"
+                                    (length compressed))
+                     compressed)))
+         (url a (lambda (client _request)
+                  (run-at-time 0.5 nil
+                               (lambda ()
+                                 (when (process-live-p client)
+                                   (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))))))
+      (run-at-time 0.2 nil
+                   (lambda ()
+                     (url-retrieve b-url
+                                   (lambda (_events)
+                                     (goto-char (point-min))
+                                     (re-search-forward "\r?\n\r?\n")
+                                     (setq foreign (buffer-substring-no-properties
+                                                    (point) (point-max)))
+                                     (kill-buffer (current-buffer)))
+                                   nil t t)))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (emacs-anki-io-llm-test--idle 0.3)
+      (should (equal foreign "hello")))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-an-identity-encoded-reply-is-read ()
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply
+                 client "200 OK" '(("Content-Encoding" . "identity")) "{}"))))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reply-past-the-cap-is-refused-and-cleaned-up ()
+  "The server promises 100 MB and sends 300 KB at once; the cap is 50 KB."
+  (let ((processes (process-list)) (buffers (buffer-list))
+        (emacs-anki-io-llm-max-reply-bytes 50000))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--send-raw
+                   client "HTTP/1.1 200 OK\r\nContent-Length: 100000000"
+                   (make-string 300000 ?x)))))
+      (let* ((started (float-time))
+             (message (emacs-anki-io-llm-test--refusal
+                       (lambda () (emacs-anki-io-llm-test--wire-post url 10)))))
+        (should (< (- (float-time) started) 5))
+        (should (string-search "emacs-anki-io-llm-max-reply-bytes" message))
+        (should-not (string-search "xxxx" message)))
+      (emacs-anki-io-llm-test--idle 0.3)
+      (should-not (emacs-anki-io-llm-test--stray processes buffers))
+      (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reply-under-the-cap-is-read ()
+  (let ((emacs-anki-io-llm-max-reply-bytes 50000)
+        (body (make-string 30000 ?x)))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil body))))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) (cons 200 body))))))
 
 ;;; The prompt
 
