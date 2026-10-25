@@ -16,7 +16,9 @@
 OVERRIDES is a plist of keyword → value pairs for easy customisation:
   :card-id :note-id :ir-type :title :org-id :parent-org-id
   :priority :status :interval :a-factor :review-count :created
-  :ref-title :ref-author :ref-source :due :queue :tags"
+  :ref-title :ref-author :ref-source :due :is-due :queue :tags
+:due is Anki's day number, relative to the collection's creation; :is-due is
+the bridge's own answer to whether the card is due now."
   (let* ((card-id      (or (plist-get overrides :card-id)      1))
          (note-id      (or (plist-get overrides :note-id)      101))
          (ir-type      (or (plist-get overrides :ir-type)      "article"))
@@ -33,6 +35,7 @@ OVERRIDES is a plist of keyword → value pairs for easy customisation:
          (ref-author   (or (plist-get overrides :ref-author)   ""))
          (ref-source   (or (plist-get overrides :ref-source)   ""))
          (due          (or (plist-get overrides :due)          19900))
+         (is-due       (plist-get overrides :is-due))
          (queue        (if (plist-member overrides :queue)
                            (plist-get overrides :queue)
                          2))
@@ -40,6 +43,7 @@ OVERRIDES is a plist of keyword → value pairs for easy customisation:
     `((cardId . ,card-id)
       (noteId . ,note-id)
       (due    . ,due)
+      (isDue  . ,is-due)
       (queue  . ,queue)
       (tags   . ,tags)
       (fields . ((IRType        . ,ir-type)
@@ -178,6 +182,47 @@ OVERRIDES is a plist of keyword → value pairs for easy customisation:
         (should (string-match-p "P:15" output))
         ;; No author meta line (extract, no ref-author set)
         (should-not (string-match-p "·" output))))))
+
+;;; ─── Due today ─────────────────────────────────────────────────────────────
+
+(defun emacs-anki-ir-dashboard-test--due-today (&rest cards)
+  "Return the Due today figure the statistics panel shows for CARDS."
+  (let ((stats (emacs-anki-ir-dashboard--stats-string
+                (emacs-anki-ir-dashboard--build-tree cards))))
+    (should (string-match "Due today: +\\([0-9]+\\)" stats))
+    (string-to-number (match-string 1 stats))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-due-today-counts-past-and-today ()
+  "Due today counts cards due in the past and today, and no others.
+`due' is Anki's day number from the collection's creation, so it is the
+bridge's `isDue' that says which cards are due; cards due in 30 and 300 days
+used to be counted because `due' was compared with a calendar day count."
+  (should (= 2 (emacs-anki-ir-dashboard-test--due-today
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "past" :due 100 :is-due t)
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "today" :due 103 :is-due t)
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "soon" :due 133 :is-due nil)
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "far" :due 403 :is-due nil)))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-due-today-none-when-all-future ()
+  "No card is due today when every card is due later."
+  (should (= 0 (emacs-anki-ir-dashboard-test--due-today
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "soon" :due 133 :is-due nil)
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "far" :due 403 :is-due nil)))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-due-today-counts-extracts-in-tree ()
+  "A due extract under an article is counted, not just the roots."
+  (should (= 2 (emacs-anki-ir-dashboard-test--due-today
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "art" :is-due t)
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "ext" :ir-type "extract" :parent-org-id "art"
+                 :is-due t)))))
 
 (provide 'emacs-anki-ir-dashboard-test)
 ;;; emacs-anki-ir-dashboard-test.el ends here

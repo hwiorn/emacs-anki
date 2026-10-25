@@ -21,7 +21,9 @@
   priority status interval a-factor
   review-count created
   ref-title ref-author ref-source
-  due queue tags
+  due              ;; Anki day number, relative to the collection's creation
+  due-p            ;; non-nil when the bridge reports the card due now
+  queue tags
   children         ;; list of child items
   expanded-p       ;; tree fold state
   depth)           ;; nesting level (0=article, 1=extract, 2=cloze/qa)
@@ -85,6 +87,7 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
          (ref-author  (alist-get 'RefAuthor     fields))
          (ref-source  (alist-get 'RefSource     fields))
          (due         (alist-get 'due  card))
+         (due-p       (alist-get 'isDue card))
          (queue       (alist-get 'queue card))
          (tags        (alist-get 'tags  card)))
     (make-emacs-anki-ir-dashboard-item
@@ -104,6 +107,7 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
      :ref-author   ref-author
      :ref-source   ref-source
      :due          due
+     :due-p        due-p
      :queue        queue
      :tags         (if (listp tags) tags (list tags))
      :children     nil
@@ -382,12 +386,7 @@ Called by ewoc for each node."
          (art-dismissed (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "dismissed")) articles)))
          (ext-active    (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "active"))    extracts)))
          (ext-done      (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "done"))      extracts)))
-         (today         (time-to-days (current-time)))
-         (due-today     (length (seq-filter
-                                 (lambda (i)
-                                   (let ((d (emacs-anki-ir-dashboard-item-due i)))
-                                     (and d (<= d today))))
-                                 all)))
+         (due-today     (length (seq-filter #'emacs-anki-ir-dashboard-item-due-p all)))
          (intervals     (seq-map #'emacs-anki-ir-dashboard-item-interval all))
          (avg-interval  (if intervals
                             (/ (apply #'+ intervals) (float (length intervals)))
