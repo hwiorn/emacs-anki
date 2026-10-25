@@ -161,16 +161,15 @@ Returns sorted list of root items (those with no parent)."
 ;;; ─── View Filters ──────────────────────────────────────────────────────────
 
 (defun emacs-anki-ir-dashboard--flatten (items)
-  "Recursively flatten ITEMS tree into a single list, respecting expanded-p."
+  "Recursively flatten ITEMS tree into a single list, respecting expanded-p.
+Each item is followed by its visible descendants, in tree order."
   (let (result)
     (dolist (item items)
       (push item result)
-      (when (and (emacs-anki-ir-dashboard-item-expanded-p item)
-                 (emacs-anki-ir-dashboard-item-children item))
-        (setq result
-              (nconc result
-                     (emacs-anki-ir-dashboard--flatten
-                      (emacs-anki-ir-dashboard-item-children item))))))
+      (when (emacs-anki-ir-dashboard-item-expanded-p item)
+        (dolist (child (emacs-anki-ir-dashboard--flatten
+                        (emacs-anki-ir-dashboard-item-children item)))
+          (push child result))))
     (nreverse result)))
 
 (defun emacs-anki-ir-dashboard--flatten-all (items)
@@ -582,12 +581,12 @@ alongside the notes in a split window (preserving any side windows)."
 ;; Priority
 
 (defun emacs-anki-ir-dashboard--priority-up ()
-  "Increase priority of item at point (decrease numeric value, min 1)."
+  "Increase priority of item at point (decrease numeric value, min 0)."
   (interactive)
   (let* ((item (emacs-anki-ir-dashboard--item-at-point)))
     (unless item (user-error "No item at point"))
     (let* ((current  (emacs-anki-ir-dashboard-item-priority item))
-           (new-val  (max 1 (- current emacs-anki-ir-priority-step)))
+           (new-val  (max 0 (- current emacs-anki-ir-priority-step)))
            (note-id  (emacs-anki-ir-dashboard-item-note-id item)))
       (setf (emacs-anki-ir-dashboard-item-priority item) new-val)
       (when note-id

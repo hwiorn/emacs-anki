@@ -350,5 +350,69 @@ note the tree already holds."
       (should (string-match-p "(1 articles, 2 extracts)"
                               (emacs-anki-ir-dashboard--header))))))
 
+;;; ─── Flatten order and priority floor ──────────────────────────────────────
+
+(defun emacs-anki-ir-dashboard-test--tree ()
+  "Return roots r1 (children a, b) and r2 (children c, d), all expanded."
+  (let ((cards (list
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "r1" :priority "10")
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "a" :ir-type "extract" :parent-org-id "r1" :priority "10")
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "b" :ir-type "extract" :parent-org-id "r1" :priority "20")
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "r2" :priority "30")
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "c" :ir-type "extract" :parent-org-id "r2" :priority "10")
+                (emacs-anki-ir-dashboard-test--make-card
+                 :org-id "d" :ir-type "extract" :parent-org-id "r2" :priority "20"))))
+    (emacs-anki-ir-dashboard--build-tree cards)))
+
+(ert-deftest emacs-anki-ir-dashboard-test-flatten-is-document-order ()
+  "Flatten lists each parent before its children, children in tree order."
+  (should (equal (emacs-anki-ir-dashboard-test--child-ids
+                  (emacs-anki-ir-dashboard--flatten
+                   (emacs-anki-ir-dashboard-test--tree)))
+                 '("r1" "a" "b" "r2" "c" "d"))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-flatten-skips-collapsed-children ()
+  "Flatten leaves out the children of a collapsed item."
+  (let ((roots (emacs-anki-ir-dashboard-test--tree)))
+    (setf (emacs-anki-ir-dashboard-item-expanded-p (car roots)) nil)
+    (should (equal (emacs-anki-ir-dashboard-test--child-ids
+                    (emacs-anki-ir-dashboard--flatten roots))
+                   '("r1" "r2" "c" "d")))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-flatten-all-is-document-order ()
+  "Flatten-all agrees with flatten on order, collapsed or not."
+  (let ((roots (emacs-anki-ir-dashboard-test--tree)))
+    (setf (emacs-anki-ir-dashboard-item-expanded-p (car roots)) nil)
+    (should (equal (emacs-anki-ir-dashboard-test--child-ids
+                    (emacs-anki-ir-dashboard--flatten-all roots))
+                   '("r1" "a" "b" "r2" "c" "d")))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-priority-up-reaches-zero ()
+  "Raising priority stops at 0, the session's floor and the top of the scale.
+The dashboard stopped at 1, so an item could be raised further in a session
+than from the dashboard."
+  (let (written)
+    (with-temp-buffer
+      (let* ((item (emacs-anki-ir-dashboard--card-to-item
+                    (emacs-anki-ir-dashboard-test--make-card :priority "5")))
+             (emacs-anki-ir-priority-step 10))
+        (setq emacs-anki-ir-dashboard--ewoc
+              (ewoc-create (lambda (_) nil) nil nil t))
+        (ewoc-enter-last emacs-anki-ir-dashboard--ewoc item)
+        (goto-char (point-min))
+        (cl-letf (((symbol-function 'emacs-anki--rpc)
+                   (lambda (api args &optional _timeout)
+                     (when (equal api "note_update")
+                       (setq written (alist-get 'IRPriority (alist-get 'fields args))))
+                     t)))
+          (emacs-anki-ir-dashboard--priority-up))
+        (should (= (emacs-anki-ir-dashboard-item-priority item) 0))
+        (should (equal written "0"))))))
+
 (provide 'emacs-anki-ir-dashboard-test)
 ;;; emacs-anki-ir-dashboard-test.el ends here
