@@ -120,45 +120,59 @@
   "Test extract creates child subtree with standard emacs-anki properties (v2).
 v2 writes ANKI_DECK/ANKI_NOTE_TYPE/ANKI_TAGS and creates an IR Meta card;
 no ANKI_IR_* properties are written to org."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSome text to extract from here.\n")
-    (goto-char (point-min))
-    (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (&rest _) '((noteId . 999) (cardIds . (888)))))
-              ((symbol-function 'emacs-anki-ir-backend-highlight-region)
-               (lambda (&rest _) nil))
-              ((symbol-function 'emacs-anki-ir-backend-set-read-point)
-               (lambda (&rest _) nil))
-              ((symbol-function 'emacs-anki-ir-backend-get-source-ref)
-               (lambda (&rest _) '(:file "test.org" :heading "Article"))))
-      (let ((emacs-anki-ir--session
-             (make-emacs-anki-ir-session
-              :current-backend 'emacs-anki-ir-backend-org
-              :current-card (list (cons 'cardId 100)
-                                  (cons 'irPriority 50)
-                                  (cons 'fields '((RefTitle . "Source")
-                                                  (RefAuthor . "")
-                                                  (RefSource . "")))))))
-        ;; Select "text to extract"
-        (search-forward "text to extract")
-        (let ((transient-mark-mode t))
-          (set-mark (match-beginning 0))
-          (goto-char (match-end 0))
-          (activate-mark)
-          (emacs-anki-ir-extract))
-        ;; Verify child heading was created with standard properties
-        (goto-char (point-min))
-        (when (search-forward "ANKI_NOTE_TYPE" nil t)
+  (let ((rpc-calls nil))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSome text to extract from here.\n")
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (push (cons api args) rpc-calls)
+                   '((noteId . 999) (cardIds . (888)))))
+                ((symbol-function 'emacs-anki-ir-backend-highlight-region)
+                 (lambda (&rest _) nil))
+                ((symbol-function 'emacs-anki-ir-backend-set-read-point)
+                 (lambda (&rest _) nil))
+                ((symbol-function 'emacs-anki-ir-backend-get-source-ref)
+                 (lambda (&rest _) '(:file "test.org" :heading "Article"))))
+        (let ((emacs-anki-ir--session
+               (make-emacs-anki-ir-session
+                :current-backend 'emacs-anki-ir-backend-org
+                :current-card (list (cons 'cardId 100)
+                                    (cons 'irPriority 50)
+                                    (cons 'fields '((RefTitle . "Source")
+                                                    (RefAuthor . "")
+                                                    (RefSource . "")))))))
+          ;; Select "text to extract"
+          (search-forward "text to extract")
+          (let ((transient-mark-mode t))
+            (set-mark (match-beginning 0))
+            (goto-char (match-end 0))
+            (activate-mark)
+            (emacs-anki-ir-extract))
+          ;; Verify child heading was created with standard properties.  The
+          ;; search must find it: a search that finds nothing is an extract that
+          ;; did nothing, and that is the failure to catch.
+          (goto-char (point-min))
+          (should (search-forward "ANKI_NOTE_TYPE" nil t))
           (beginning-of-line)
           (org-back-to-heading t)
+          (should (= (org-outline-level) 2))
+          (should (string-match-p "text to extract" (org-get-heading t t t t)))
           ;; v2: standard emacs-anki properties
           (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Basic"))
           (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
           (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
           ;; v2: NO ANKI_IR_* org properties
           (should-not (org-entry-get nil "ANKI_IR_TYPE"))
-          (should-not (org-entry-get nil "ANKI_IR_PARENT")))))))
+          (should-not (org-entry-get nil "ANKI_IR_PARENT"))
+          (should (string-match-p "#\\+BEGIN_QUOTE\ntext to extract\n#\\+END_QUOTE"
+                                  (buffer-string)))
+          ;; The extract is a meta card under the article it came from.
+          (let ((fields (alist-get 'fields (cdr (assoc "note_create" rpc-calls)))))
+            (should (equal (alist-get 'IRType fields) "extract"))
+            (should (equal (alist-get 'ParentOrgID fields) "art-1"))
+            (should (equal (alist-get 'Content fields) "text to extract"))))))))
 
 (ert-deftest emacs-anki-ir-test-extract-from-a-pdf-window-during-a-session ()
   "Extracting from the PDF a session opened beside its org notes works.
@@ -235,16 +249,22 @@ No ANKI_IR_FROM property is written."
           (goto-char (match-end 0))
           (activate-mark)
           (emacs-anki-ir-cloze))
-        ;; Verify cloze heading
+        ;; Verify cloze heading.  The search must find it: finding nothing
+        ;; is a cloze that was never made.
         (goto-char (point-min))
-        (when (search-forward "ANKI_NOTE_TYPE" nil t)
-          (beginning-of-line)
-          (org-back-to-heading t)
-          (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Cloze"))
-          (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
-          (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
-          ;; v2: no ANKI_IR_FROM property
-          (should-not (org-entry-get nil "ANKI_IR_FROM")))))))
+        (should (search-forward "ANKI_NOTE_TYPE" nil t))
+        (beginning-of-line)
+        (org-back-to-heading t)
+        (should (= (org-outline-level) 2))
+        (should (equal (org-get-heading t t t t) "Cloze: emotion recognition"))
+        (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Cloze"))
+        (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
+        (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
+        ;; v2: no ANKI_IR_FROM property
+        (should-not (org-entry-get nil "ANKI_IR_FROM"))
+        (should (string-match-p
+                 "SSL representations improve {{c1::emotion recognition}}$"
+                 (buffer-substring (point) (point-max))))))))
 
 (ert-deftest emacs-anki-ir-test-priority-up-down ()
   "Test priority-up/down update the session card alist via RPC (v2).
