@@ -455,6 +455,90 @@ touched, and the count is of the ids asked for."
                      '((count . 1))))
       (should (equal (emacs-anki-elisp-cards-test--cols card 'queue) '(-1))))))
 
+;;; Incremental reading end to end on this backend
+
+(ert-deftest emacs-anki-elisp-cards-test-an-article-is-imported-queued-and-graded ()
+  "Import, queue and grade an article with the pure backend and nothing else.
+The article is imported, which provisions the IR Meta note type, makes the
+deck and creates the card; it is made due; the queue finds it from the fields
+the backend answers with; and a priority change and a Good grade reach the
+collection as the new interval and due date.  The only thing replaced is the
+session's own `--advance', which would end a one-card session and show a
+buffer."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((dir (make-temp-file "emacs-anki-ir" t))
+           (emacs-anki-ir-directory dir)
+           (org-id-track-globally nil)
+           (today (emacs-anki-elisp-cards-test--today)))
+      (unwind-protect
+          (progn
+            (emacs-anki-ir--import-create-article "On Reading" 50 "Some text.")
+            (let ((card (caar (sqlite-select (emacs-anki-elisp-cards-test--handle)
+                                             "select id from cards"))))
+              (should (equal (emacs-anki-elisp-cards-test--cols card 'type 'queue 'due)
+                             (list 2 2 (+ today 1))))
+              ;; Tomorrow has come.
+              (emacs-anki-elisp-cards-test--set card 'due today)
+              (let ((queue (emacs-anki-ir--build-queue)))
+                (should (= (length queue) 1))
+                (should (equal (alist-get 'irType (car queue)) "article"))
+                (should (= (alist-get 'irPriority (car queue)) 50))
+                (let ((emacs-anki-ir--session
+                       (make-emacs-anki-ir-session :queue queue
+                                                   :current-card (car queue)))
+                      (emacs-anki-ir-priority-step 10))
+                  (cl-letf (((symbol-function 'emacs-anki-ir--advance) #'ignore))
+                    (emacs-anki-ir-priority-up)
+                    (emacs-anki-ir-good))))
+              ;; Priority 40 grows a one-day interval by 1.2 + 5.7 * 0.4 = 3.48,
+              ;; and the card comes back in ceil(3.48) = 4 days.
+              (should (= (car (emacs-anki-elisp-cards-test--cols card 'due))
+                         (+ today 4)))
+              (let ((fields (alist-get 'fields
+                                       (car (emacs-anki-elisp-cards-test--rpc
+                                             "ir_all_cards")))))
+                (should (equal (alist-get 'IRPriority fields) "40"))
+                (should (< (abs (- (string-to-number (alist-get 'IRInterval fields)) 3.48))
+                           1e-9))
+                (should (equal (alist-get 'IRReviewCount fields) "1")))))
+        (delete-directory dir t)))))
+
+;;; Refusing what the backend cannot serve
+
+(ert-deftest emacs-anki-elisp-cards-test-a-command-names-the-api-its-backend-lacks ()
+  "An IR command that needs an API the backend does not serve says which.
+It names the backend and the API, and does not tell the user to start a
+bridge that is not in use.  The backend's own table of what it serves is
+narrowed, as it was before the card APIs were added; the capability check
+itself is the real one."
+  (emacs-anki-elisp-cards-test--with
+    (let ((emacs-anki-elisp--implemented
+           (cl-remove-if (lambda (entry)
+                           (member (car entry) '("ir_due_cards" "cards_suspend")))
+                         emacs-anki-elisp--implemented)))
+      (let ((err (should-error (emacs-anki-ir-read) :type 'user-error)))
+        (should (string-match-p "emacs-anki" (cadr err)))
+        (should (string-match-p "ir_due_cards" (cadr err)))
+        (should (string-match-p "cards_suspend" (cadr err)))
+        (should-not (string-match-p "bridge" (cadr err))))
+      ;; Each command asks for what it uses.  Reactivating needs neither of
+      ;; the two missing above, so it is refused for the one it does need.
+      (let ((emacs-anki-elisp--implemented
+             (cl-remove-if (lambda (entry) (equal (car entry) "cards_unsuspend"))
+                           emacs-anki-elisp--implemented)))
+        (let ((err (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+          (should (string-match-p "cards_unsuspend" (cadr err)))
+          (should-not (string-match-p "ir_due_cards\\|cards_suspend" (cadr err))))))))
+
+(ert-deftest emacs-anki-elisp-cards-test-an-unreachable-collection-is-not-a-bridge-problem ()
+  "Starting a session against a collection that cannot be opened blames neither
+the bridge nor the user's wish to start one: it says what the backend said."
+  (emacs-anki-elisp-cards-test--with
+    (let ((emacs-anki-collection-path ""))
+      (let ((err (should-error (emacs-anki-ir-read) :type 'user-error)))
+        (should (string-match-p "emacs-anki-collection-path" (cadr err)))
+        (should-not (string-match-p "Start bridge\\|emacs-anki-start" (cadr err)))))))
+
 ;;; Letting Anki judge
 ;;
 ;; Needs the bundled Anki.  Set EMACS_ANKI_REQUIRE_INTEROP to make a missing

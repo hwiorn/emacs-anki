@@ -25,13 +25,29 @@
 
 ;;; RPC wrapper
 
-(defun emacs-anki-ir--require-frontend ()
-  "Load `emacs-anki', which owns the bridge the IR commands talk to.
+(defconst emacs-anki-ir--session-apis
+  '("ir_due_cards" "note_update" "cards_set_due_date" "cards_suspend")
+  "What starting a reading session and grading its cards ask of the backend.")
+
+(defconst emacs-anki-ir--import-apis
+  '("note_type_ensure" "note_create" "cards_set_due_date")
+  "What importing an article asks of the backend.")
+
+(defun emacs-anki-ir--require-frontend (apis)
+  "Load `emacs-anki', then refuse unless the backend serves all of APIS.
+
 Called at run time by each autoloaded command rather than required at the
 top of this file: `emacs-anki' requires this module, and an autoload of this
 module alone would otherwise reach the bridge through functions that are
-not loaded."
-  (require 'emacs-anki))
+not loaded.
+
+The refusal names the backend and what it lacks.  Without it the first sign
+is a request failing part way through, which this module reports as the
+bridge being down -- wrong on a backend that has no bridge."
+  (require 'emacs-anki)
+  (when-let* ((missing (seq-remove #'emacs-anki-backend-supports-p apis)))
+    (user-error "[IR] The `%s' backend does not serve %s, which this command needs"
+                emacs-anki-backend (string-join missing ", "))))
 
 (defun emacs-anki-ir--rpc (api args &optional timeout)
   "Call bridge API with error handling.
@@ -280,7 +296,7 @@ needed.  Org headings are opened later in `--present-card'."
   "Start an incremental reading session.
 Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (interactive)
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--session-apis)
   (when emacs-anki-ir--session
     (user-error "IR session already active. Use Q to quit first"))
   (setq emacs-anki-ir--meta-model-ensured nil)
@@ -288,8 +304,12 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (let ((queue (condition-case err
                    (emacs-anki-ir--build-queue)
                  (error
-                  (user-error "[IR] Cannot reach Anki: %s. Start bridge with M-x emacs-anki-start"
-                              (error-message-string err))))))
+                  (user-error "[IR] Cannot reach Anki: %s%s"
+                              (error-message-string err)
+                              ;; Only the Python bridge is started by hand.
+                              (if (eq emacs-anki-backend 'anki-native)
+                                  ". Start bridge with M-x emacs-anki-start"
+                                ""))))))
     ;; Apply type filter if requested
     (when type-filter
       (setq queue (cl-remove-if-not
@@ -713,7 +733,8 @@ Updates Anki via RPC only."
 Unsuspends the Anki meta card and sets status back to active.
 Looks up the meta card by OrgID of the current heading."
   (interactive)
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend
+   '("browser_search" "cards_unsuspend" "cards_set_due_date" "note_update"))
   (let* ((org-id (org-entry-get nil "ID"))
          (ir-cards (when org-id
                      (emacs-anki-ir--rpc "browser_search"
@@ -1229,7 +1250,7 @@ absence is the answer a reader came for.
 
 Returns the matching rows, or nil when the collection holds none."
   (interactive)
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend '("browser_search"))
   (let* ((backend (or (emacs-anki-ir-backend--current)
                       (user-error "No IR backend for %s" major-mode)))
          (term (or term (emacs-anki-ir-backend-term-at-point backend))))
@@ -1489,7 +1510,7 @@ REFS is optional plist (:ref-title :ref-author :ref-source)."
   "Import selected region as a new IR article.
 Creates a per-article file in `emacs-anki-ir-directory'."
   (interactive)
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (unless (use-region-p) (user-error "No region selected"))
   (let* ((text (buffer-substring-no-properties (region-beginning) (region-end)))
          (source-file (buffer-file-name))
@@ -1510,7 +1531,7 @@ Creates a per-article file in `emacs-anki-ir-directory'."
 For org files: adds #+IR_ARTICLE_ID in-place, creates IR Meta card.
 For other files: creates per-article org file."
   (interactive)
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (let* ((source-file (buffer-file-name))
          (ext (when source-file (file-name-extension source-file)))
          (title (read-string "Article title: " (buffer-name)))
@@ -1557,7 +1578,7 @@ For other files: creates per-article org file."
   "Import FILE as an IR article.
 Creates a per-article org file in `emacs-anki-ir-directory'."
   (interactive "fImport file: ")
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (let* ((ext (file-name-extension file))
          (title (read-string "Article title: "
                              (file-name-sans-extension (file-name-nondirectory file))))
@@ -1633,7 +1654,7 @@ Creates a per-article org file in `emacs-anki-ir-directory'."
   "Import URL as an IR article.
 Creates a per-article org file with the fetched and rendered content."
   (interactive "sURL: ")
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (require 'url)
   (message "[IR] Fetching %s..." url)
   (let* ((response-buf (url-retrieve-synchronously url t))
@@ -1666,7 +1687,7 @@ Creates a per-article org file with the fetched and rendered content."
   "Register current org-noter heading as IR article.
 Creates an IR Meta card for the heading in-place."
   (interactive)
-  (emacs-anki-ir--require-frontend)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (unless (org-entry-get nil "NOTER_DOCUMENT")
     (user-error "Not an org-noter heading"))
   (let* ((title (org-get-heading t t t t))
