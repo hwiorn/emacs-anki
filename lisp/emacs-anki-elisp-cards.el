@@ -111,10 +111,12 @@ one.)"
                           (and (listp parsed) (assq-delete-all 'pos (copy-sequence parsed))))
                     :null-object :null :false-object :false)))
 
-(defun emacs-anki-elisp-cards--set-due-date-of (db card-id low high reset today now)
+(defun emacs-anki-elisp-cards--set-due-date-of (db card-id low high reset today now next-id)
   "Give CARD-ID in DB a due date between LOW and HIGH days from TODAY.
 RESET is as for `emacs-anki-elisp-cards-parse-days'; NOW is the second the
-change happens.  A card DB does not hold is skipped, as Anki skips it.
+change happens; NEXT-ID answers the id of the review-log row, as
+`emacs-anki-elisp-db-id-allocator' makes it.  A card DB does not hold is
+skipped, as Anki skips it.
 
 The card becomes a review card, whatever it was.  Its interval is the days
 chosen, but only when RESET is set or it was not already a review card: a
@@ -154,7 +156,7 @@ factor = ?, odue = ?, odid = 0, mod = ?, usn = ?, data = ? where id = ?"
        handle
        "insert into revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type) \
 values (?, ?, ?, 0, ?, ?, ?, 0, 4)"
-       (list (emacs-anki-elisp-db-free-id db "revlog" (* 1000 now))
+       (list (funcall next-id)
              card-id emacs-anki-elisp-cards--unsent
              (min new-ivl emacs-anki-elisp-cards--i32-max)
              (min ivl emacs-anki-elisp-cards--i32-max)
@@ -171,13 +173,14 @@ changes nothing."
   (pcase-let ((`(,low ,high ,reset) (emacs-anki-elisp-cards-parse-days days))
               (now (or now (floor (float-time))))
               (today (emacs-anki-elisp-db-today db)))
-    (emacs-anki-elisp-db-transaction
-     db
-     (lambda ()
-       (dolist (card-id card-ids)
-         (emacs-anki-elisp-cards--set-due-date-of
-          db card-id low high reset today now))
-       (emacs-anki-elisp-db-touch db)))))
+    (let ((next-id (emacs-anki-elisp-db-id-allocator db "revlog" (* 1000 now))))
+      (emacs-anki-elisp-db-transaction
+       db
+       (lambda ()
+         (dolist (card-id card-ids)
+           (emacs-anki-elisp-cards--set-due-date-of
+            db card-id low high reset today now next-id))
+         (emacs-anki-elisp-db-touch db))))))
 
 (defun emacs-anki-elisp-cards-suspend (db card-ids &optional now)
   "Suspend each of CARD-IDS in DB, and return how many that changed.

@@ -413,5 +413,19 @@ them is silently the other."
       (setq id (1+ id)))
     id))
 
+(defun emacs-anki-elisp-db-id-allocator (db table at)
+  "Return a function that answers a fresh id of TABLE in DB each time it is called.
+
+The first id is `emacs-anki-elisp-db-free-id' from AT and each next one is the
+first free id after the last it gave.  A call that needs many ids takes them
+from this one cursor: asking `db-free-id' for each from AT again made the
+Nth id cost N lookups, which was quadratic over a call (4,000 ids took 15
+seconds).  Rows added meanwhile are stepped over like any other."
+  (let ((next at))
+    (lambda ()
+      (let ((id (emacs-anki-elisp-db-free-id db table next)))
+        (setq next (1+ id))
+        id))))
+
 (provide 'emacs-anki-elisp-db)
 ;;; emacs-anki-elisp-db.el ends here

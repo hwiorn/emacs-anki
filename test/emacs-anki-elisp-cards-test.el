@@ -533,6 +533,41 @@ numbers of a range may come in either order."
       (should (equal (emacs-anki-elisp-cards-test--cols card 'type 'queue) '(0 0)))
       (should-not (emacs-anki-elisp-cards-test--revlog)))))
 
+(ert-deftest emacs-anki-elisp-cards-test-many-cards-get-review-log-ids-in-linear-time ()
+  "Four thousand cards in one call take their review-log ids in well under two seconds.
+Each id is the first millisecond at or after the second the call began that no
+review-log row holds.  Looking for it from that second again for every card
+meant a card paid for all the ids before it, which took 15 seconds for 4,000.
+The ids must still be distinct, and must go around rows that are already there."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((handle (emacs-anki-elisp-cards-test--handle))
+           (now (floor (float-time)))
+           (count 4000)
+           (ids (cl-loop for n from 1 to count collect (+ 5000 n)))
+           (taken '(0 1 2 5)))
+      (sqlite-execute handle "begin")
+      (dolist (id ids)
+        (sqlite-execute handle "insert into cards (id, nid, did, ord, mod, usn, type, \
+queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) \
+values (?, ?, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '')"
+                        (list id id)))
+      (dolist (offset taken)
+        (sqlite-execute handle "insert into revlog (id, cid, usn, ease, ivl, lastIvl, \
+factor, time, type) values (?, 1, 0, 0, 0, 0, 0, 0, 4)"
+                        (list (+ (* 1000 now) offset))))
+      (sqlite-execute handle "commit")
+      (let ((started (float-time)))
+        (emacs-anki-elisp-cards-set-due-date (emacs-anki-elisp--db) ids "1" now)
+        (should (< (- (float-time) started) 2.0)))
+      (let ((logged (mapcar #'car (sqlite-select handle "select id from revlog order by id"))))
+        (should (= (length logged) (+ count (length taken))))
+        (should (= (length (delete-dups (copy-sequence logged))) (length logged)))
+        ;; The new ids start at the first millisecond left free.
+        (should (equal (seq-take (seq-remove (lambda (id) (member (- id (* 1000 now)) taken))
+                                             logged)
+                                 3)
+                       (mapcar (lambda (offset) (+ (* 1000 now) offset)) '(3 4 6))))))))
+
 (ert-deftest emacs-anki-elisp-cards-test-card-ids-are-read-as-the-bridge-reads-them ()
   "Ids may arrive as a list, an array or a single `cardId', as decoded JSON gives.
 An id no card has is skipped silently, as in Anki, and the count is of the ids
