@@ -828,6 +828,31 @@ or by searching `auth-source' for ones and sending them."
         (should-not (string-match-p "Authorization"
                                     (car (emacs-anki-io-llm-test--seen 'a :request))))))))
 
+(ert-deftest emacs-anki-io-llm-test-abandon-leaves-a-connection-another-request-has-taken ()
+  "A request's `url-http-process' still names its connection after url.el has
+detached it for reuse, and a request made since may be using it: a redirect
+to the same host takes the connection the first request used.  Abandoning
+the first request must end only a connection that is still its own or nobody's."
+  (let (processes buffers)
+    (dolist (owner '(self other none))
+      (let* ((buffer (generate-new-buffer " *abandoned*"))
+             (other (generate-new-buffer " *other request*"))
+             (process (make-pipe-process
+                       :name "connection" :noquery t
+                       :buffer (pcase owner ('self buffer) ('other other)))))
+        (when (eq owner 'none) (set-process-buffer process nil))
+        (with-current-buffer buffer
+          (setq-local url-http-process process))
+        (set-process-sentinel process #'always)
+        (push process processes)
+        (push other buffers)
+        (emacs-anki-io-llm--abandon buffer)
+        (should-not (buffer-live-p buffer))
+        (should (eq (and (process-live-p process) t) (eq owner 'other)))
+        (should (eq (eq (process-sentinel process) #'ignore) (not (eq owner 'other))))))
+    (mapc #'delete-process processes)
+    (mapc #'kill-buffer buffers)))
+
 (ert-deftest emacs-anki-io-llm-test-wire-abandoning-a-reused-connection-is-not-a-resend ()
   "url.el sends a request again when its connection closes before any reply.
 That happens to a connection kept alive for reuse, which is open already

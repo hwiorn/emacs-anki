@@ -389,13 +389,15 @@ The process's sentinel and filter are silenced before it is deleted:
 the request again.  Once a reply is complete url.el detaches the connection
 from BUFFER and keeps it alive for reuse; `url-http-process', local to
 BUFFER, still names it, so it goes too and nothing of the request outlives
-the call."
+the call -- unless another live buffer has taken it since."
   (when (buffer-live-p buffer)
     (let ((process (or (get-buffer-process buffer)
                        (and (local-variable-p 'url-http-process buffer)
                             (buffer-local-value 'url-http-process buffer))))
           (kill-buffer-query-functions nil))
-      (when (processp process)
+      (when (and (processp process)
+                 (let ((owner (process-buffer process)))
+                   (or (eq owner buffer) (not (buffer-live-p owner)))))
         (set-process-sentinel process #'ignore)
         (set-process-filter process #'ignore)
         (delete-process process))

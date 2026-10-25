@@ -383,6 +383,31 @@ bound; the wire test `a-body-too-big-for-the-socket-...' shows the leak."
                                             (copy-sequence "body")))
     (should (equal seen '(t t)))))
 
+(ert-deftest emacs-anki-elisp-sync-test-abandon-leaves-a-connection-another-request-has-taken ()
+  "A request's `url-http-process' still names its connection after url.el has
+detached it for reuse, and a request made since may be using it: a redirect
+to the same host takes the connection the first request used.  Abandoning
+the first request must end only a connection that is still its own or nobody's."
+  (let (processes buffers)
+    (dolist (owner '(self other none))
+      (let* ((buffer (generate-new-buffer " *abandoned*"))
+             (other (generate-new-buffer " *other request*"))
+             (process (make-pipe-process
+                       :name "connection" :noquery t
+                       :buffer (pcase owner ('self buffer) ('other other)))))
+        (when (eq owner 'none) (set-process-buffer process nil))
+        (with-current-buffer buffer
+          (setq-local url-http-process process))
+        (set-process-sentinel process #'always)
+        (push process processes)
+        (push other buffers)
+        (emacs-anki-elisp-sync--abandon buffer)
+        (should-not (buffer-live-p buffer))
+        (should (eq (and (process-live-p process) t) (eq owner 'other)))
+        (should (eq (eq (process-sentinel process) #'ignore) (not (eq owner 'other))))))
+    (mapc #'delete-process processes)
+    (mapc #'kill-buffer buffers)))
+
 (ert-deftest emacs-anki-elisp-sync-test-plain-http-is-left-alone ()
   "A plain-HTTP endpoint is not given a TLS setting it cannot use.
 

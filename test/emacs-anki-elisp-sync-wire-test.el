@@ -181,6 +181,32 @@ would give up on a request that is still alive."
                                (car (emacs-anki-elisp-sync-wire-test--seen 'b))))
       (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
 
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-to-the-same-host-on-a-kept-alive-connection-is-answered ()
+  "The server redirects to its own address and keeps the connection open, so the
+redirected request is made on the connection the first one used, and its reply
+comes after a moment.  Ending the first request's connection from under the
+second made this wait out its timeout."
+  (let ((buffers (buffer-list)))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((url a (lambda (client request)
+                  (if (string-prefix-p "POST /sync/meta " request)
+                      (emacs-anki-elisp-sync-wire-test--reply
+                       client "307 Temporary Redirect"
+                       `(("Location" . ,(progn
+                                          (string-match "^Host: \\(.*\\)\r\n" request)
+                                          (concat "http://" (match-string 1 request)
+                                                  "/sync/second")))))
+                    (run-at-time 0.5 nil
+                                 (lambda ()
+                                   (when (process-live-p client)
+                                     (emacs-anki-elisp-sync-wire-test--reply
+                                      client "200 OK" nil "final"))))))))
+      (let ((started (float-time)))
+        (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "final")))
+        (should (< (- (float-time) started) 2)))
+      (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 2))
+      (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
+
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-timeout-after-a-redirect-ends-the-redirected-request ()
   (let ((processes (process-list)) (buffers (buffer-list)))
     (emacs-anki-elisp-sync-wire-test--with-wire

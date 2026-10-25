@@ -108,13 +108,17 @@ as an error."
 The process's sentinel and filter are silenced before it is deleted:
 `url-http-end-of-document-sentinel' answers a closed connection by sending
 the request again.  `url-http-process', local to BUFFER, names the connection
-even after url.el has detached it to keep for reuse, so it goes too."
+even after url.el has detached it to keep for reuse, so it goes too -- unless
+another live buffer has taken it since, as a redirect to the same host takes
+the connection the first request used."
   (when (buffer-live-p buffer)
     (let ((process (or (get-buffer-process buffer)
                        (and (local-variable-p 'url-http-process buffer)
                             (buffer-local-value 'url-http-process buffer))))
           (kill-buffer-query-functions nil))
-      (when (processp process)
+      (when (and (processp process)
+                 (let ((owner (process-buffer process)))
+                   (or (eq owner buffer) (not (buffer-live-p owner)))))
         (set-process-sentinel process #'ignore)
         (set-process-filter process #'ignore)
         (delete-process process))
