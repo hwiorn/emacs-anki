@@ -439,6 +439,46 @@ names the notes, as the bridge's `{count, noteIds, tags}' does."
                            '(9002)))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-note-tags-read-card-ids-as-the-bridge-does ()
+  "The card ids of a tag request are read as every other card API reads them.
+A vector, a string of digits and a single `cardId' name cards as the bridge's
+`_card_ids' lets them, and a list longer than SQLite's cap on bound variables
+is a list like any other: a thousand ids were answered with a refusal."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" nil 0) ("two" nil 0)))
+          (emacs-anki-elisp-test--add-card path 7777 9001)
+          (emacs-anki-elisp-test--searching path
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add" '((cardIds . [7777 9002]) (tags . ("vec"))))
+                           '((count . 2) (noteIds . (9001 9002)) (tags . ("vec")))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add" '((cardIds . ("7777" " 9002 ")) (tags . ("str"))))
+                           '((count . 2) (noteIds . (9001 9002)) (tags . ("str")))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove" '((cardId . 7777) (tags . ("vec"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("vec")))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove" '((cardId . "9002") (tags . ("str"))))
+                           '((count . 1) (noteIds . (9002)) (tags . ("str")))))
+            (dolist (ids '(["one"] (0) (-4) (1.5)))
+              (should-error (emacs-anki-elisp-dispatch
+                             "note_tags_add" `((cardIds . ,ids) (tags . ("t"))))
+                            :type 'user-error))
+            ;; 40000 cards of one note: more ids than SQLite binds at once.
+            (sqlite-execute
+             (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+             "with recursive n(i) as (select 100000 union all select i + 1 from n \
+where i < 140000) insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) select i,9001,2,0,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'' \
+from n")
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            `((cardIds . ,(number-sequence 100000 140000)) (tags . ("big"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("big")))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-note-tags-refuse-unknown-or-missing-ids ()
   "A card id no card has is refused, not skipped, and nothing is written."
   (let ((path (emacs-anki-elisp-fixture-make 11)))

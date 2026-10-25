@@ -439,5 +439,88 @@ print('SCM', col.db.scalar('select scm from col'))
               (should (equal (emacs-anki-elisp-interop-test--line output "SCM") scm))))
         (delete-directory dir t)))))
 
+(defconst emacs-anki-elisp-interop-test--tag-removals
+  '(("parent") ("PARENT") ("parent::child") ("par*") ("par") ("a") ("a::b") ("*::child")
+    ("x_y") ("x\\_y") ("a*b") ("parent" "child") ("Parent::Other") ("unï")
+    ("UNÏCODE") ("parent::") ("::child") ("zzz") ("a::b::c") ("*"))
+  "The tag arguments of `note_tags_remove', each tried on a note holding every tag.")
+
+(ert-deftest emacs-anki-elisp-interop-test-anki-removes-the-same-tags ()
+  "Removing a tag removes what Anki's `bulk_remove' removes, subtree included.
+Each case is a note holding the same dozen tags, one removal is made on it in a
+copy by Anki and in another here, and the tags left and the notes counted as
+changed are compared.  Measured: a tag takes its descendants with it (`parent'
+removes `parent::child' and `Parent::Other'), the match ignores case, and `*',
+`_' and a backslash are the characters they are, not patterns."
+  (emacs-anki-elisp-interop-test--with
+    (let* ((dir (make-temp-file "emacs-anki-interop" t))
+           (anki-copy (expand-file-name "anki.anki2" dir))
+           (here-copy (expand-file-name "here.anki2" dir))
+           (cases-file (expand-file-name "cases.json" dir))
+           (cases emacs-anki-elisp-interop-test--tag-removals))
+      (unwind-protect
+          (progn
+            (let ((coding-system-for-write 'utf-8))
+              (write-region (json-serialize (vconcat (mapcar #'vconcat cases)))
+                            nil cases-file nil 'silent))
+            (emacs-anki-elisp-interop-test--run
+             (format "
+import json
+from anki.collection import Collection
+col = Collection(%S)
+tags = ['parent', 'parent::child', 'Parent::Other', 'parentX', 'child', 'par', 'a::b::c',
+        'x_y', 'xzy', 'a*b', 'Un\\u00efcode', 'a::b']
+basic = col.models.by_name('Basic')
+deck = col.decks.id('Default')
+for i in range(len(json.load(open(%S, encoding='utf-8')))):
+    n = col.new_note(basic); n['Front'] = f'n{i}'; n.tags = list(tags); col.add_note(n, deck)
+col.close(downgrade=True)
+" anki-copy cases-file))
+            (copy-file anki-copy here-copy)
+            (let ((counts (json-parse-string
+                           (emacs-anki-elisp-interop-test--line
+                            (emacs-anki-elisp-interop-test--run
+                             (format "
+import json
+from anki.collection import Collection
+col = Collection(%S)
+ids = col.db.list('select id from notes order by id')
+cases = json.load(open(%S, encoding='utf-8'))
+counts = [col.tags.bulk_remove([nid], ' '.join(case)).count for nid, case in zip(ids, cases)]
+col.close(downgrade=True)
+print('COUNTS', json.dumps(counts))
+" anki-copy cases-file))
+                            "COUNTS")
+                           :array-type 'list))
+                  (here-counts nil))
+              (let* ((emacs-anki-backend 'emacs-anki)
+                     (emacs-anki-collection-path here-copy)
+                     (emacs-anki-elisp--db nil)
+                     (ids (mapcar #'car (sqlite-select
+                                         (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                                         "select id from notes order by id"))))
+                (cl-mapc (lambda (id case)
+                           (push (alist-get 'count
+                                            (emacs-anki-elisp-dispatch
+                                             "note_tags_remove"
+                                             `((noteIds . (,id)) (tags . ,case))))
+                                 here-counts))
+                         ids cases)
+                (emacs-anki-elisp-close))
+              (cl-flet ((tags-left (path)
+                          (let ((handle (sqlite-open path)))
+                            (unwind-protect
+                                (mapcar (lambda (row) (split-string (car row) " " t))
+                                        (sqlite-select handle "select tags from notes order by id"))
+                              (sqlite-close handle)))))
+                (cl-mapc (lambda (case anki here)
+                           (should (equal (list case here) (list case anki))))
+                         cases (tags-left anki-copy) (tags-left here-copy)))
+              (should (equal (nreverse here-counts) counts))
+              ;; Not vacuous: some removals took tags off and some took none.
+              (should (cl-some #'cl-plusp counts))
+              (should (memql 0 counts))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-interop-test)
 ;;; emacs-anki-elisp-interop-test.el ends here

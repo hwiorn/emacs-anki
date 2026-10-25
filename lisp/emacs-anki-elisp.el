@@ -833,27 +833,28 @@ it was actually a missed call."
   "Return the distinct note ids ARGS names, in the order it names them.
 
 `noteIds' wins when it is a non-empty list, the way the bridge's own
-`_note_ids_from_args' reads it; otherwise `cardIds' is mapped to the notes
-the cards belong to -- the study screen, the card view and the browser all
-send card ids and never note ids.  A card id no card has is refused rather
-than skipped: skipping it would answer for fewer notes than were asked about."
-  (let ((note-ids (alist-get 'noteIds args))
-        (card-ids (alist-get 'cardIds args)))
-    (cond
-     ((and (consp note-ids) (cl-every #'integerp note-ids))
-      (delete-dups (copy-sequence note-ids)))
-     ((and (consp card-ids) (cl-every #'integerp card-ids))
-      (let ((owners (sqlite-select
-                     (emacs-anki-elisp-db-handle db)
-                     (format "select id, nid from cards where id in (%s)"
-                             (mapconcat (lambda (_) "?") card-ids ", "))
-                     card-ids)))
+`_note_ids_from_args' reads it; otherwise `cardIds' or `cardId' is mapped to
+the notes the cards belong to -- the study screen, the card view and the
+browser all send card ids and never note ids.  The card ids are read as every
+other card API reads them (`emacs-anki-elisp--card-ids') and looked up through
+one JSON array rather than a bound variable each, which SQLite caps.  A card
+id no card has is refused rather than skipped: skipping it would answer for
+fewer notes than were asked about."
+  (let ((note-ids (alist-get 'noteIds args)))
+    (if (and (consp note-ids) (cl-every #'integerp note-ids))
+        (delete-dups (copy-sequence note-ids))
+      (let ((card-ids (emacs-anki-elisp--card-ids args))
+            (owners (make-hash-table)))
+        (dolist (row (sqlite-select
+                      (emacs-anki-elisp-db-handle db)
+                      "select id, nid from cards where id in (select value from json_each(?))"
+                      (list (json-serialize (vconcat card-ids)))))
+          (puthash (car row) (cadr row) owners))
         (delete-dups
          (mapcar (lambda (card-id)
-                   (or (cadr (assoc card-id owners))
+                   (or (gethash card-id owners)
                        (user-error "No card %s in this collection" card-id)))
-                 card-ids))))
-     (t (user-error "noteIds or cardIds must be a non-empty list of ids")))))
+                 card-ids))))))
 
 (defun emacs-anki-elisp--tags-edit (args edit)
   "Apply EDIT to the tags of every note ARGS names; answer as the bridge does.
@@ -907,13 +908,19 @@ with the tags and registers every tag it writes."
 (defun emacs-anki-elisp--note-tags-remove (args)
   "Answer `note_tags_remove' for ARGS.
 ARGS carries `noteIds' or `cardIds' and `tags', the tag names to remove from
-each note, matched ignoring case.  Removing a tag a note does not carry is a
-no-op that leaves the note unwritten, as Anki's `col.tags.bulk_remove' does."
+each note, matched ignoring case.  A tag takes its descendants with it, as in
+Anki's `col.tags.bulk_remove': removing `parent' removes `parent::child' too,
+though not `parentX'.  What is removed is the text given: `*', `_' and a
+backslash are not patterns here.  Removing a tag a note does not carry is a
+no-op that leaves the note unwritten."
   (emacs-anki-elisp--tags-edit
    args
    (lambda (current tags)
      (cl-remove-if (lambda (tag)
-                     (cl-member tag tags :test #'string-equal-ignore-case))
+                     (cl-some (lambda (removed)
+                                (or (string-equal-ignore-case tag removed)
+                                    (string-prefix-p (concat removed "::") tag t)))
+                              tags))
                    current))))
 
 ;;; Making and removing notes
