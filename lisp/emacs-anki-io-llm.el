@@ -238,6 +238,15 @@ A larger one is refused before anything is sent."
   "Seconds the built-in waits for the endpoint before giving up."
   :type 'integer :group 'emacs-anki)
 
+(defcustom emacs-anki-io-llm-max-reply-bytes (* 2 1024 1024)
+  "Largest reply, in bytes, the built-in will read from the endpoint.
+A reply is a short list of boxes.  url.el reads whatever arrives into
+memory, so a longer one is refused as soon as the wait sees the reply
+buffer past this size, and the request is ended.  A compressed reply is
+refused outright, whatever its size: it is not asked for, and url.el would
+expand it without limit."
+  :type 'integer :group 'emacs-anki)
+
 (defconst emacs-anki-io-llm--loopback-hosts '("localhost" "127.0.0.1" "[::1]")
   "Hosts for which plain http is allowed, for a model on this machine.")
 
@@ -403,6 +412,22 @@ calling back, so waiting for the callback would run out the timeout."
            (and (looking-at "HTTP/[0-9.]+ 40[17]")
                 (re-search-forward "\r?\n\r?\n" nil t))))))
 
+(defun emacs-anki-io-llm--oversize-p (buffer)
+  "Return non-nil when BUFFER holds more than `emacs-anki-io-llm-max-reply-bytes'."
+  (and (buffer-live-p buffer)
+       (> (buffer-size buffer) emacs-anki-io-llm-max-reply-bytes)))
+
+(defun emacs-anki-io-llm--encoded-p ()
+  "Return non-nil when the reply headers in this buffer name a content coding.
+`identity' is no coding."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((case-fold-search t)
+          (head-end (or (re-search-forward "\r?\n\r?\n" nil t) (point-max))))
+      (goto-char (point-min))
+      (and (re-search-forward "^Content-Encoding:[ \t]*\\([^ \t\r\n]+\\)" head-end t)
+           (not (equal (downcase (match-string 1)) "identity"))))))
+
 (defun emacs-anki-io-llm--error-symbol (events)
   "Return the name of the error symbol in url.el's callback EVENTS, or nil.
 Only the symbol: the rest of the error names the host and may name more."
@@ -446,12 +471,20 @@ proxy sees only the CONNECT.  `url-http-open-connections' is an empty table
 there, so no connection another request left for reuse is taken: it was
 opened under that request's proxy and certificate settings.
 
+The reply is bounded: no content coding is asked for (`url-mime-encoding-string'
+nil), a reply that names one anyway is refused and, in the POST's own buffer
+only, never decompressed -- url.el would expand it without limit -- and a reply
+buffer past `emacs-anki-io-llm-max-reply-bytes' ends the request with a
+`user-error'.  The size is checked as the wait polls, so what arrives between
+two polls can exceed it by that much.
+
 `url-do-setup' runs first, outside every binding here: it would otherwise run
 inside the first `url-retrieve' and its `setq's -- the Basic and Digest
 schemes, the no_proxy list -- would be undone on return while url.el counts
 itself set up."
   (url-do-setup)
   (let ((url-request-noninteractive t)
+        (url-mime-encoding-string nil)
         (url-registered-auth-schemes nil)
         (url-debug nil)
         (url-show-status nil)
@@ -478,10 +511,17 @@ itself set up."
                                                    reply (emacs-anki-io-llm--error-symbol events)))
                                            nil t t)
                            (error (setq reply (symbol-name (car err))) nil))))
-          (let ((deadline (+ (float-time) timeout)))
-            (while (and buffer (not done) (< (float-time) deadline)
-                        (not (emacs-anki-io-llm--challenged-p buffer)))
-              (accept-process-output nil 0.05)))
+          (cl-letf (((symbol-function 'url-handle-content-transfer-encoding)
+                     (let ((decode (symbol-function 'url-handle-content-transfer-encoding)))
+                       (lambda () (unless (eq (current-buffer) buffer) (funcall decode))))))
+            (let ((deadline (+ (float-time) timeout)))
+              (while (and buffer (not done) (< (float-time) deadline)
+                          (not (emacs-anki-io-llm--oversize-p buffer))
+                          (not (emacs-anki-io-llm--challenged-p buffer)))
+                (accept-process-output nil 0.05))))
+          (when (emacs-anki-io-llm--oversize-p buffer)
+            (user-error "The endpoint's reply is larger than %s (emacs-anki-io-llm-max-reply-bytes); it was not read"
+                        (file-size-human-readable emacs-anki-io-llm-max-reply-bytes)))
           (when (and (buffer-live-p buffer)
                      (or done (emacs-anki-io-llm--challenged-p buffer)))
             (with-current-buffer buffer
@@ -490,6 +530,9 @@ itself set up."
               (setq status (if (re-search-forward "^HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
                                (string-to-number (match-string 1))
                              0))
+              (goto-char (point-min))
+              (when (emacs-anki-io-llm--encoded-p)
+                (user-error "The endpoint answered with a compressed reply, which is refused (none was asked for)"))
               (goto-char (point-min))
               (when (re-search-forward "\r?\n\r?\n" nil t)
                 (setq reply (decode-coding-string

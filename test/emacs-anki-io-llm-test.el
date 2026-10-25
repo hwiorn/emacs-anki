@@ -1150,6 +1150,113 @@ checked against the endpoint, so a configured proxy is honoured."
         (should-not (emacs-anki-io-llm-test--key-seen-p 'proxy))
         (should-not (string-search "{\"p\":1}" (car seen)))))))
 
+;; url.el reads a reply into memory without limit, and decompresses a gzip
+;; reply whatever it asked for: 400 KB of gzip became 1.27 GB.
+
+(defun emacs-anki-io-llm-test--gzip (string)
+  "Return STRING compressed with the system's gzip, as unibyte bytes."
+  (should (executable-find "gzip"))
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert string)
+    (let ((coding-system-for-read 'binary) (coding-system-for-write 'binary))
+      (call-process-region (point-min) (point-max) "gzip" t t nil "-c" "-n"))
+    (buffer-string)))
+
+(defun emacs-anki-io-llm-test--send-raw (client head body)
+  "Send CLIENT the response HEAD (a string) then BODY (unibyte), unmodified."
+  (process-send-string client (concat head "\r\n\r\n" body)))
+
+(ert-deftest emacs-anki-io-llm-test-wire-no-compressed-reply-is-asked-for ()
+  (should url-mime-encoding-string)
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (should-not (string-match-p "^Accept-encoding:"
+                                (car (emacs-anki-io-llm-test--seen 'a :request))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-compressed-reply-is-refused-and-never-decompressed ()
+  "A server may send gzip whether or not it was asked to."
+  (let* ((compressed (emacs-anki-io-llm-test--gzip (make-string 2097152 0)))
+         (original (symbol-function 'zlib-decompress-region))
+         decompressed)
+    (should (< (length compressed) 10000))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--send-raw
+                   client (format "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d"
+                                  (length compressed))
+                   compressed))))
+      (cl-letf (((symbol-function 'zlib-decompress-region)
+                 (lambda (&rest args) (setq decompressed t) (apply original args))))
+        (should (string-search "compressed"
+                               (emacs-anki-io-llm-test--refusal
+                                (lambda () (emacs-anki-io-llm-test--wire-post url 5))))))
+      (should-not decompressed))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-another-request-waiting-meanwhile-still-has-its-reply-decompressed ()
+  "Refusing to decompress is for the POST's own reply and no other."
+  (let ((compressed (emacs-anki-io-llm-test--gzip "hello")) foreign)
+    (emacs-anki-io-llm-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-io-llm-test--send-raw
+                     client (format "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d"
+                                    (length compressed))
+                     compressed)))
+         (url a (lambda (client _request)
+                  (run-at-time 0.5 nil
+                               (lambda ()
+                                 (when (process-live-p client)
+                                   (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))))))
+      (run-at-time 0.2 nil
+                   (lambda ()
+                     (url-retrieve b-url
+                                   (lambda (_events)
+                                     (goto-char (point-min))
+                                     (re-search-forward "\r?\n\r?\n")
+                                     (setq foreign (buffer-substring-no-properties
+                                                    (point) (point-max)))
+                                     (kill-buffer (current-buffer)))
+                                   nil t t)))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (emacs-anki-io-llm-test--idle 0.3)
+      (should (equal foreign "hello")))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-an-identity-encoded-reply-is-read ()
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply
+                 client "200 OK" '(("Content-Encoding" . "identity")) "{}"))))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reply-past-the-cap-is-refused-and-cleaned-up ()
+  "The server promises 100 MB and sends 300 KB at once; the cap is 50 KB."
+  (let ((processes (process-list)) (buffers (buffer-list))
+        (emacs-anki-io-llm-max-reply-bytes 50000))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--send-raw
+                   client "HTTP/1.1 200 OK\r\nContent-Length: 100000000"
+                   (make-string 300000 ?x)))))
+      (let* ((started (float-time))
+             (message (emacs-anki-io-llm-test--refusal
+                       (lambda () (emacs-anki-io-llm-test--wire-post url 10)))))
+        (should (< (- (float-time) started) 5))
+        (should (string-search "emacs-anki-io-llm-max-reply-bytes" message))
+        (should-not (string-search "xxxx" message)))
+      (emacs-anki-io-llm-test--idle 0.3)
+      (should-not (emacs-anki-io-llm-test--stray processes buffers))
+      (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reply-under-the-cap-is-read ()
+  (let ((emacs-anki-io-llm-max-reply-bytes 50000)
+        (body (make-string 30000 ?x)))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil body))))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) (cons 200 body))))))
+
 ;;; The prompt
 
 (ert-deftest emacs-anki-io-llm-test-prompt-asks-for-json-boxes-in-the-chosen-coordinates ()

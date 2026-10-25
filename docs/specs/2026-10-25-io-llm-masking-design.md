@@ -136,6 +136,18 @@ Sending the user's image to a third party must be an act, not a side effect.
   bound to an empty table around the `url-retrieve` call, so the POST never
   takes one: an earlier request to `localhost:11434` made under a proxy would
   otherwise have carried the key to that proxy despite the binding above.
+- **The reply is bounded.** url.el reads whatever arrives into memory and
+  gunzips a `Content-Encoding: gzip` reply without limit (400 KB of gzip grew
+  Emacs to 1.27 GB; 400 MB of plain body to 1.79 GB).  `url-mime-encoding-string`
+  is nil, so no coding is asked for.  A server may send one anyway, so the POST
+  turns url.el's decoding off for its own buffer (`url-handle-content-transfer-encoding`
+  is shadowed for that buffer alone during the wait, so another request's gzip
+  reply is still decoded) and refuses a reply that names any coding but
+  `identity`.  The wait refuses a reply whose buffer passes
+  `emacs-anki-io-llm-max-reply-bytes` (2 MiB; a reply is a short list of boxes),
+  ending the request and its process and buffer like any other exit.  The check
+  runs at each 50 ms poll, so the buffer can overshoot the limit by what
+  arrives between two polls.
 - **url.el is set up first.** `url-do-setup` runs before any of these
   bindings.  It is otherwise run lazily inside the first `url-retrieve`, where
   its `setq`s of `url-registered-auth-schemes` and the no_proxy entry of
@@ -162,7 +174,8 @@ Sending the user's image to a third party must be an act, not a side effect.
   blocking is bounded by the operating system, not by this loop (untested: the
   socket tests speak plain http on loopback).
 - Errors are named: no function, no endpoint, no model, no key, size, type,
-  declined, no network, HTTP status, redirect, not JSON, no usable boxes.
+  declined, no network, HTTP status, redirect, reply too large, compressed reply,
+  not JSON, no usable boxes.
 - **Dependencies.** The command (and `emacs-anki-io-ocr-fill-masks`) requires
   `emacs-anki` when it runs, because it calls into it; it cannot rely on the
   caller having loaded it.
@@ -183,8 +196,7 @@ This module sends a user's file to the network with a credential.  A security
 review must look at `emacs-anki-io-llm.el` before it is released: the endpoint
 validation, the redirect and certificate settings, what happens to a request
 that outlives its timeout, the key's path from `auth-source` to the header, what every error and message can contain, and the
-reply-to-org-text path.  Known and accepted for now: the reply body is not
-size-capped beyond what `url.el` and the timeout bound, the request is
+reply-to-org-text path.  Known and accepted for now: the request is
 synchronous (it blocks Emacs up to the timeout, like OCR's `call-process`), and
 the model reads text inside the image, so an image can try to steer its own
 boxes -- the output is only boxes, and the block is the review surface.
@@ -208,7 +220,9 @@ the middle of the wait (it must carry no key, no body and not be a POST),
 a proxy configured for a loopback endpoint (a control proves it would have been
 used, and a connection left by that control is not reused), a https endpoint
 through a proxy (which sees only the CONNECT),
-cookies, a first use of url.el in the session (its setup must outlive the
+a reply streamed past the size cap, a gzip reply nobody asked for (never
+decompressed, while another request's own gzip reply is), no Accept-Encoding
+sent, cookies, a first use of url.el in the session (its setup must outlive the
 POST), `url-debug` on (a control proves the log would hold the key), what url.el sees while waiting, and the key on the wire in the
 style's one header.  Each was proved by mutation.  The key is a recognisable string; a test
 collects every `message` and every error string on success and every failure
