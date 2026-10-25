@@ -46,12 +46,12 @@ rm -f lisp/emacs-anki.elc lisp/emacs-anki-controller.elc
   -f batch-byte-compile test/emacs-anki-controller-test.el
 rm -f test/emacs-anki-controller-test.elc
 
-echo "--- ERT test suite (39 expected) ---"
+echo "--- ERT test suite (43 expected) ---"
 "$EMACS_BIN" -Q --batch -L lisp -L test -L lisp/vendor -l ert \
   -l test/emacs-anki-controller-test.el \
   -f ert-run-tests-batch-and-exit
 
-echo "--- helper unit tests (9 expected) ---"
+echo "--- helper unit tests (19 expected) ---"
 if command -v python3 >/dev/null 2>&1; then
   python3 -m unittest test.test_controller_helper
 else
