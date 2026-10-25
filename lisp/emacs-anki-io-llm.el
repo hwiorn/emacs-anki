@@ -147,15 +147,16 @@ line, not just at its start, so a `#+' is spaced apart even within one line."
 
 (defun emacs-anki-io-llm--box-to-rect (box width height coordinates)
   "Return (X Y W H CLAMPED-P) in image pixels for BOX, or nil when unusable.
-A box with a missing or non-numeric field, no positive size, or no area
-inside the WIDTH x HEIGHT image is unusable; one partly outside is clamped."
+A box with a missing or non-numeric field, or no area inside the WIDTH x
+HEIGHT image (a zero or negative size has none), is unusable; one partly
+outside is clamped."
   (let ((x (emacs-anki-io-llm--box-number box 'x))
         (y (emacs-anki-io-llm--box-number box 'y))
         (w (emacs-anki-io-llm--box-number box 'width))
         (h (emacs-anki-io-llm--box-number box 'height))
         (sx (if (eq coordinates 'pixel) 1 width))
         (sy (if (eq coordinates 'pixel) 1 height)))
-    (when (and x y w h (> w 0) (> h 0))
+    (when (and x y w h)
       (let* ((left (round (* x sx))) (top (round (* y sy)))
              (right (round (* (+ x w) sx))) (bottom (round (* (+ y h) sy)))
              (cl-left (max 0 (min left width))) (cl-top (max 0 (min top height)))

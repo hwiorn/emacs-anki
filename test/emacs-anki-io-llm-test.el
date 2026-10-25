@@ -72,6 +72,20 @@
     (let ((err (should-error (emacs-anki-io-llm--parse-reply reply) :type 'user-error)))
       (should (string-search "JSON" (error-message-string err))))))
 
+(ert-deftest emacs-anki-io-llm-test-the-search-for-json-is-bounded ()
+  "An oversize reply, or one buried in many bracket groups, is refused, not scanned."
+  (let ((box "[{\"x\":0,\"y\":0,\"width\":1,\"height\":1}]"))
+    (should (emacs-anki-io-llm--parse-reply
+             (concat (apply #'concat (make-list 10 "[1] ")) box)))
+    (should-error (emacs-anki-io-llm--parse-reply
+                   (concat (apply #'concat (make-list 70 "[1] ")) box))
+                  :type 'user-error)
+    (should (emacs-anki-io-llm--parse-reply
+             (concat box (make-string (- emacs-anki-io-llm--max-reply-chars (length box)) ?x))))
+    (should-error (emacs-anki-io-llm--parse-reply
+                   (concat box (make-string (- (1+ emacs-anki-io-llm--max-reply-chars) (length box)) ?x)))
+                  :type 'user-error)))
+
 (defvar emacs-anki-io-llm-test--pwned nil)
 
 (ert-deftest emacs-anki-io-llm-test-never-evaluates-the-reply ()
@@ -128,6 +142,26 @@
                    '(180 0 20 30)))
     (should (= (plist-get result :clamped) 1))
     (should (= (plist-get result :dropped) 0))))
+
+(ert-deftest emacs-anki-io-llm-test-clamps-and-drops-on-every-side ()
+  (let ((cases '(;; (x y w h) -> expected (x y w h) or nil when dropped
+                 ((-0.1 0.1 0.3 0.2) . (0 10 40 20))
+                 ((0.1 0.8 0.3 0.5) . (20 80 60 20))
+                 ((-0.5 0.1 0.2 0.2) . nil)
+                 ((0.1 -0.5 0.2 0.2) . nil)
+                 ((1.0 0.1 0.2 0.2) . nil)
+                 ((0.1 1.0 0.2 0.2) . nil))))
+    (dolist (case cases)
+      (let* ((result (emacs-anki-io-llm--boxes-to-masks
+                      (list (apply #'emacs-anki-io-llm-test--box (car case)))
+                      200 100 'normalized))
+             (mask (car (plist-get result :masks))))
+        (if (cdr case)
+            (should (equal (list (plist-get mask :x) (plist-get mask :y)
+                                 (plist-get mask :width) (plist-get mask :height))
+                           (cdr case)))
+          (should-not mask)
+          (should (= (plist-get result :dropped) 1)))))))
 
 (ert-deftest emacs-anki-io-llm-test-drops-unusable-boxes-and-counts-them ()
   (let* ((good (emacs-anki-io-llm-test--box 0.1 0.1 0.2 0.2 "good"))
@@ -367,6 +401,15 @@ only function that reaches url.el, so nothing here can touch a network."
         (should (equal (alist-get 'media_type source) "image/png"))
         (should (equal (alist-get 'data source) emacs-anki-io-llm-test--png-base64))
         (should (equal (alist-get 'text (cadr content)) "find regions"))))))
+
+(ert-deftest emacs-anki-io-llm-test-only-text-blocks-of-an-anthropic-reply-are-the-answer ()
+  (emacs-anki-io-llm-test--with-built-in
+    (setq emacs-anki-io-llm-test--reply
+          (lambda (&rest _)
+            (cons 200 (concat "{\"content\":[{\"type\":\"thinking\",\"text\":\"HIDDEN\"},"
+                              "{\"type\":\"text\",\"text\":\"[]\"},"
+                              "{\"type\":\"tool_use\",\"text\":\"HIDDEN\"}]}"))))
+    (should (equal (emacs-anki-io-llm-request image "p") "[]"))))
 
 (ert-deftest emacs-anki-io-llm-test-openai-request-shape ()
   (emacs-anki-io-llm-test--with-built-in
