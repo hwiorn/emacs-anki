@@ -468,10 +468,13 @@ url.el copies them into the request buffer there, and waiting runs timers
 and process filters, so any other url.el request started meanwhile would
 otherwise go out with the key and the image.  The same call binds
 `url-proxy-services' to nil for a loopback endpoint -- a proxy would be
-handed the request in cleartext -- and keeps the user's for https, where a
-proxy sees only the CONNECT.  `url-http-open-connections' is an empty table
-there, so no connection another request left for reuse is taken: it was
-opened under that request's proxy and certificate settings.
+handed the request in cleartext -- and, there too, `url-proxy-locator' to a
+function answering \"DIRECT\" (a locator can name a proxy with no
+`url-proxy-services') and `url-gateway-method' to `native' (a SOCKS gateway
+carries a connection to the loopback address as well).  For https it keeps
+the user's, where a proxy sees only the CONNECT.  `url-http-open-connections'
+is an empty table there, so no connection another request left for reuse is
+taken: it was opened under that request's proxy and certificate settings.
 
 The reply is bounded: no content coding is asked for (`url-mime-encoding-string'
 nil), a reply that names one anyway is refused and, in the POST's own buffer
@@ -498,13 +501,17 @@ itself set up."
     (unwind-protect
         (progn
           (setq buffer (let* ((host (emacs-anki-io-llm--endpoint-host url))
+                              (loopback (member host emacs-anki-io-llm--loopback-hosts))
                               (url-request-method "POST")
                               (url-request-extra-headers
                                (emacs-anki-io-llm--request-headers style host))
                               (url-request-data body)
                               (url-proxy-services
-                               (unless (member host emacs-anki-io-llm--loopback-hosts)
-                                 url-proxy-services))
+                               (unless loopback url-proxy-services))
+                              (url-proxy-locator
+                               (if loopback (lambda (&rest _) "DIRECT") url-proxy-locator))
+                              (url-gateway-method
+                               (if loopback 'native url-gateway-method))
                               (url-http-open-connections (make-hash-table :test 'equal)))
                          (condition-case err
                              (url-retrieve url

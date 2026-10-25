@@ -1151,6 +1151,61 @@ authentication scheme at all."
             (emacs-anki-io-llm--post url 'anthropic "{}" 1)))))
     (should (equal seen '(nil nil nil)))))
 
+(ert-deftest emacs-anki-io-llm-test-post-takes-no-proxy-locator-or-gateway-for-a-loopback-host ()
+  "`url-proxy-locator' can name a proxy with no `url-proxy-services', and a
+SOCKS `url-gateway-method' routes a connection to the loopback address too."
+  (let (seen)
+    (emacs-anki-io-llm-test--with-key-store
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (&rest _)
+                   (push (list (funcall url-proxy-locator
+                                        (url-generic-parse-url "http://127.0.0.1:8080/")
+                                        "127.0.0.1")
+                               url-gateway-method)
+                         seen)
+                   nil)))
+        (let ((url-proxy-locator (lambda (&rest _) "PROXY proxy.example.test:3128"))
+              (url-gateway-method 'socks))
+          (dolist (url '("http://localhost:8080/v1" "http://127.0.0.1:8080/v1"
+                         "http://[::1]:8080/v1"))
+            (emacs-anki-io-llm--post url 'anthropic "{}" 1)))))
+    (should (equal seen '(("DIRECT" native) ("DIRECT" native) ("DIRECT" native))))))
+
+(ert-deftest emacs-anki-io-llm-test-post-leaves-the-locator-and-gateway-for-an-https-endpoint ()
+  (let (seen)
+    (emacs-anki-io-llm-test--with-key-store
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (&rest _)
+                   (push (list (funcall url-proxy-locator
+                                        (url-generic-parse-url "https://api.example.test/")
+                                        "api.example.test")
+                               url-gateway-method)
+                         seen)
+                   nil)))
+        (let ((url-proxy-locator (lambda (&rest _) "PROXY proxy.example.test:3128"))
+              (url-gateway-method 'socks))
+          (emacs-anki-io-llm--post "https://api.example.test/v1" 'anthropic "{}" 1))))
+    (should (equal seen '(("PROXY proxy.example.test:3128" socks))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-proxy-locator-is-not-used-for-a-loopback-endpoint ()
+  "The control proves the locator would have handed the request to the proxy."
+  (emacs-anki-io-llm-test--with-wire
+      ((proxy-url proxy (lambda (client _request)
+                          (emacs-anki-io-llm-test--reply client "200 OK" nil "{\"via\":\"proxy\"}")))
+       (url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (let ((url-proxy-services nil)
+          (url-proxy-locator
+           (lambda (&rest _)
+             (format "PROXY 127.0.0.1:%d" (url-port (url-generic-parse-url proxy-url))))))
+      (kill-buffer (url-retrieve-synchronously url t t 5))
+      (should (= (length (emacs-anki-io-llm-test--seen 'proxy :request)) 1))
+      (should-not (emacs-anki-io-llm-test--seen 'a :request))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (should (emacs-anki-io-llm-test--key-seen-p 'a))
+      (should-not (emacs-anki-io-llm-test--key-seen-p 'proxy))
+      (should (= (length (emacs-anki-io-llm-test--seen 'proxy :request)) 1)))))
+
 (ert-deftest emacs-anki-io-llm-test-post-leaves-the-proxy-for-an-https-endpoint ()
   "A proxy sees only the CONNECT of an https request, and the certificate is
 checked against the endpoint, so a configured proxy is honoured."

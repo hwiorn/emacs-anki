@@ -123,7 +123,11 @@ Sending the user's image to a third party must be an act, not a side effect.
 - **No proxy for a loopback endpoint.** A `url-proxy-services` entry would send
   the whole request, key and image in cleartext, to the proxy even for
   `http://localhost`.  `url-proxy-services` is bound to nil around the
-  `url-retrieve` call when the endpoint host is loopback.  For an https
+  `url-retrieve` call when the endpoint host is loopback, and so are the two
+  other ways a request leaves for somewhere else: `url-proxy-locator`, which
+  can name a proxy with no `url-proxy-services` at all, becomes a function
+  answering "DIRECT", and `url-gateway-method`, which a SOCKS setting would
+  carry even a loopback connection through, is pinned to `native`.  For an https
   endpoint the user's proxy is kept on purpose: it is handed only the CONNECT
   line (the request travels inside the TLS session, which
   `gnutls-verify-error` verifies against the endpoint, not the proxy), and
