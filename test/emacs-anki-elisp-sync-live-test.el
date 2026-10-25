@@ -616,6 +616,44 @@ it ends up with hashes to the same thing this one wrote."
                            (secure-hash 'sha1 bytes))))
         (delete-directory dir t)))))
 
+(ert-deftest emacs-anki-elisp-sync-live-test-a-file-too-big-for-the-socket-put-here-reaches-the-server ()
+  "A media upload whose body the socket cannot hold reaches the server whole.
+The request is opened without waiting and url.el writes the body from its own
+sentinel, which blocks while the socket is full; 5 MiB is more than the 4 MiB
+a loopback socket's send buffer takes.  The server's own client then finds the
+file, byte for byte."
+  (emacs-anki-elisp-sync-live-test--with
+    (skip-unless (file-executable-p
+                  (expand-file-name "refs/anki-linux/python/bin/python3"
+                                    emacs-anki-elisp-sync-live-test--root)))
+    (let* ((dir (make-temp-file "emacs-anki-live-up-big" t))
+           (path (expand-file-name "collection.anki2" dir))
+           (name (format "big%d.png" (random 100000)))
+           (block (apply #'unibyte-string (cl-loop repeat 4096 collect (random 256))))
+           (bytes (apply #'concat (make-list (* 5 256) block))))
+      (unwind-protect
+          (let ((emacs-anki-backend 'emacs-anki)
+                (emacs-anki-collection-path path)
+                (emacs-anki-elisp--db nil))
+            (should (zerop (emacs-anki-elisp-sync-live-test--push-note "seed")))
+            (let ((key (emacs-anki-elisp-sync-login "probe" "probe")))
+              (emacs-anki-elisp-sync-download
+               key (emacs-anki-elisp-sync-session-key) path))
+            (let ((media-dir (expand-file-name "collection.media" dir))
+                  (coding-system-for-write 'binary))
+              (make-directory media-dir t)
+              (with-temp-file (expand-file-name name media-dir)
+                (set-buffer-multibyte nil)
+                (insert bytes)))
+            (let ((reply (emacs-anki-elisp-dispatch
+                          "sync_run" '((email . "probe") (password . "probe")))))
+              (should-not (alist-get 'mediaError reply))
+              (should (= (alist-get 'mediaUploaded reply) 1)))
+            (emacs-anki-elisp-close)
+            (should (equal (emacs-anki-elisp-sync-live-test--media-on-the-server name)
+                           (secure-hash 'sha1 bytes))))
+        (delete-directory dir t)))))
+
 (defun emacs-anki-elisp-sync-live-test--push-bulk-media (marker count size)
   "Have Anki's own client put COUNT random files of SIZE bytes on the test server.
 The files are named MARKER-N.png.  Return an alist of (NAME . SHA1) for what
