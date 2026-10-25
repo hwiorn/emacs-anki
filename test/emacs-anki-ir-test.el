@@ -47,15 +47,15 @@
     (should (equal (alist-get 'name spec) "IR Meta"))
     (should (equal (alist-get 'type spec) "basic"))
     (should (= (length (alist-get 'fields spec)) 17))
-    (should (member "IRType" (alist-get 'fields spec)))
-    (should (member "OrgID" (alist-get 'fields spec)))
-    (should (member "Title" (alist-get 'fields spec)))
-    (should (member "RefTitle" (alist-get 'fields spec)))
+    (should (member "IRType" (append (alist-get 'fields spec) nil)))
+    (should (member "OrgID" (append (alist-get 'fields spec) nil)))
+    (should (member "Title" (append (alist-get 'fields spec) nil)))
+    (should (member "RefTitle" (append (alist-get 'fields spec) nil)))
     ;; Verify templates follow existing ovcloze pattern
     (let ((templates (alist-get 'templates spec)))
       (should (= (length templates) 1))
-      (should (alist-get 'qfmt (car templates)))
-      (should (alist-get 'afmt (car templates))))))
+      (should (alist-get 'qfmt (aref templates 0)))
+      (should (alist-get 'afmt (aref templates 0))))))
 
 (ert-deftest emacs-anki-ir-test-ensure-meta-model-rpc ()
   "Test ensure-meta-model calls bridge with correct spec wrapper."
@@ -443,7 +443,7 @@ which an autoload of the IR module does not load."
 (ert-deftest emacs-anki-ir-test-meta-model-has-sync-fields ()
   "Test IR Meta model includes all sync fields."
   (let* ((spec (emacs-anki-ir--meta-model-spec))
-         (fields (alist-get 'fields spec)))
+         (fields (append (alist-get 'fields spec) nil)))
     (should (member "Content" fields))
     (should (member "IRPriority" fields))
     (should (member "IRInterval" fields))

@@ -76,21 +76,25 @@ Each imported article creates a separate .org file here."
 
 (defun emacs-anki-ir--meta-model-spec ()
   "Return IR Meta model specification for provisioning.
-Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'."
+Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'.
+`fields' and `templates' are vectors, the shape a JSON array has once decoded:
+the pure Emacs backend receives the spec as it is, without a JSON round trip,
+and reads a list of templates as one template."
   `((name . ,emacs-anki-ir-meta-note-type)
     (type . "basic")
-    (fields . ("IRType" "Title" "OrgID" "SourcePath" "SourceHash"
-               "ParentOrgID" "RefTitle" "RefAuthor" "RefSource"
-               "Content" "IRPriority" "IRInterval" "IRAFactor"
-               "IRReviewCount" "IRStatus" "IRReadPoint" "IRCreated"))
-    (templates . (((name . "Card 1")
-                   (qfmt . "<div class='ir-meta'>
+    (fields . ,(vconcat '("IRType" "Title" "OrgID" "SourcePath" "SourceHash"
+                          "ParentOrgID" "RefTitle" "RefAuthor" "RefSource"
+                          "Content" "IRPriority" "IRInterval" "IRAFactor"
+                          "IRReviewCount" "IRStatus" "IRReadPoint" "IRCreated")))
+    (templates . ,(vector
+                   '((name . "Card 1")
+                     (qfmt . "<div class='ir-meta'>
 <span class='ir-type'>{{IRType}}</span>
 <h2>{{Title}}</h2>
 <p class='ir-ref'>{{RefTitle}} &mdash; {{RefAuthor}}</p>
 <a href='org-protocol://ir-open?id={{OrgID}}'>Open in Emacs</a>
 </div>")
-                   (afmt . "<div class='ir-meta-back'>
+                     (afmt . "<div class='ir-meta-back'>
 <p>OrgID: {{OrgID}}</p>
 <p>Source: {{SourcePath}}</p>
 </div>"))))
