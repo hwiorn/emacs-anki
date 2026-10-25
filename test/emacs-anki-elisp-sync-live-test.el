@@ -35,15 +35,21 @@ find the bundled Anki, say -- has to take it here.")
   (add-to-list 'load-path
                (expand-file-name "lisp" emacs-anki-elisp-sync-live-test--root)))
 (require 'emacs-anki-elisp-sync)
+(require 'url-parse)
 (require 'emacs-anki-loopback-guard)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki)
 (require 'emacs-anki-elisp)
 
 (defun emacs-anki-elisp-sync-live-test--endpoint ()
-  "Return the test server's endpoint, or nil when none was configured."
+  "Return the test server's endpoint, or nil when none was configured.
+Anki's own client, a child process, connects to it too, where the loopback
+guard cannot see: refuse an endpoint that is not on this machine."
   (let ((v (getenv "EMACS_ANKI_TEST_SYNC_ENDPOINT")))
-    (and v (not (string-empty-p v)) v)))
+    (when (and v (not (string-empty-p v)))
+      (unless (emacs-anki-loopback-guard-host-p (url-host (url-generic-parse-url v)))
+        (error "EMACS_ANKI_TEST_SYNC_ENDPOINT must name this machine, not %s" v))
+      v)))
 
 (defmacro emacs-anki-elisp-sync-live-test--with (&rest body)
   "Run BODY against the configured test server, or skip.

@@ -23,11 +23,13 @@
 (require 'emacs-anki-io-llm)
 
 (ert-deftest emacs-anki-loopback-guard-test-names-on-this-machine-are-loopback ()
-  (dolist (host '("localhost" "LOCALHOST" "127.0.0.1" "127.0.0.2" "127.1.2.3" "::1" "[::1]"
-                  "localhost."))
+  (dolist (host '("localhost" "LOCALHOST" "127.0.0.1" "127.0.0.2" "127.1.2.3" "127.255.255.255"
+                  "127.0.0.0" "::1" "[::1]"))
     (should (emacs-anki-loopback-guard-host-p host)))
   (dolist (host '("sync.example.invalid" "example.invalid" "10.0.0.1" "128.0.0.1" "0.0.0.0"
-                  "127.0.0.1.evil.test" "evil.test" "::2" "localhost.evil.test"))
+                  "127.0.0.1.evil.test" "evil.test" "::2" "localhost.evil.test"
+                  "localhost." "127.0.0.1." "127.0.0.256" "127.0.0.08" "127.999.999.999"
+                  "127.0.0" "127.0.0.1.1" "127.0.0.-1"))
     (should-not (emacs-anki-loopback-guard-host-p host))))
 
 (ert-deftest emacs-anki-loopback-guard-test-a-connection-beyond-loopback-is-refused-and-recorded ()
@@ -40,6 +42,33 @@
                   :type 'emacs-anki-loopback-guard-refused)
     (should (equal emacs-anki-loopback-guard-refusals
                    '("sync.example.invalid" "example.invalid" "sync.example.invalid")))))
+
+(ert-deftest emacs-anki-loopback-guard-test-a-remote-address-beyond-loopback-is-refused ()
+  (let ((emacs-anki-loopback-guard-refusals nil))
+    (should-error (make-network-process :name "guarded" :remote [10 0 0 1 80])
+                  :type 'emacs-anki-loopback-guard-refused)
+    (should-error (make-network-process :name "guarded" :remote [0 0 0 0 0 0 0 2 80])
+                  :type 'emacs-anki-loopback-guard-refused)
+    (should (equal emacs-anki-loopback-guard-refusals
+                   '("[0 0 0 0 0 0 0 2 80]" "10.0.0.1")))
+    (should (emacs-anki-loopback-guard-host-p
+             (emacs-anki-loopback-guard--remote-host [127 0 0 1 80])))
+    (should (emacs-anki-loopback-guard-host-p
+             (emacs-anki-loopback-guard--remote-host [0 0 0 0 0 0 0 1 80])))))
+
+(ert-deftest emacs-anki-loopback-guard-test-a-test-that-swallows-a-refusal-is-failed ()
+  "The runner reports a failure for a test that passed while something was refused."
+  (let* ((emacs-anki-loopback-guard-refusals nil)
+         (swallowing (make-ert-test
+                      :name 'emacs-anki-loopback-guard-test--swallowing
+                      :body (lambda ()
+                              (ignore-errors
+                                (open-network-stream "guarded" nil "sync.example.invalid" 443)))))
+         (clean (make-ert-test
+                 :name 'emacs-anki-loopback-guard-test--clean :body (lambda () nil))))
+    (should (ert-test-failed-p (ert-run-test swallowing)))
+    (setq emacs-anki-loopback-guard-refusals nil)
+    (should (ert-test-passed-p (ert-run-test clean)))))
 
 (ert-deftest emacs-anki-loopback-guard-test-loopback-and-servers-are-not-refused ()
   (let ((emacs-anki-loopback-guard-refusals nil)
