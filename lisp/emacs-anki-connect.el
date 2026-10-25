@@ -327,22 +327,33 @@ different-length ones still take the same shape of comparison."
 ;;; The actions served
 
 (defconst emacs-anki-connect--actions
-  '(("version"                    nil                  emacs-anki-connect--version)
-    ("deckNames"                  "deck_tree_flat"     emacs-anki-connect--deck-names)
-    ("findNotes"                  "browser_search"     emacs-anki-connect--find-notes)
-    ("findCards"                  "browser_search"     emacs-anki-connect--find-cards)
-    ("addNote"                    "note_create"        emacs-anki-connect--add-note)
-    ("addNotes"                   "note_create"        emacs-anki-connect--add-notes)
-    ("updateNoteFields"           "note_update"        emacs-anki-connect--update-note-fields)
-    ("modelNames"                 "note_types_list"    emacs-anki-connect--model-names)
-    ("modelFieldNames"            "note_type_fields"   emacs-anki-connect--model-field-names)
-    ("notesInfo"                  "notes_info"         emacs-anki-connect--notes-info)
-    ("canAddNotes"                "notes_can_add"      emacs-anki-connect--can-add-notes)
-    ("canAddNotesWithErrorDetail" "notes_can_add"      emacs-anki-connect--can-add-notes-with-error-detail)
-    ("storeMediaFile"             "media_write_file"   emacs-anki-connect--store-media-file)
-    ("cardsInfo"                  "browser_card"       emacs-anki-connect--cards-info)
-    ("multi"                      nil                  emacs-anki-connect--multi))
-  "Each action served, the RPC API it needs, and the function answering it.
+  '(("version"                    nil                       emacs-anki-connect--version)
+    ("deckNames"                  ("deck_tree_flat")        emacs-anki-connect--deck-names)
+    ("findNotes"                  ("browser_search")        emacs-anki-connect--find-notes)
+    ("findCards"                  ("browser_search")        emacs-anki-connect--find-cards)
+    ("addNote"                    ("notes_can_add" "note_type_fields" "note_create")
+     emacs-anki-connect--add-note)
+    ("addNotes"                   ("notes_can_add" "note_type_fields" "note_create")
+     emacs-anki-connect--add-notes)
+    ("updateNoteFields"           ("notes_info" "note_update")
+     emacs-anki-connect--update-note-fields)
+    ("modelNames"                 ("note_types_list")       emacs-anki-connect--model-names)
+    ("modelFieldNames"            ("note_type_fields")      emacs-anki-connect--model-field-names)
+    ("notesInfo"                  ("notes_info")            emacs-anki-connect--notes-info)
+    ("canAddNotes"                ("notes_can_add")         emacs-anki-connect--can-add-notes)
+    ("canAddNotesWithErrorDetail" ("notes_can_add")
+     emacs-anki-connect--can-add-notes-with-error-detail)
+    ("storeMediaFile"             ("media_write_file")      emacs-anki-connect--store-media-file)
+    ("cardsInfo"                  ("browser_card")          emacs-anki-connect--cards-info)
+    ("multi"                      nil                       emacs-anki-connect--multi))
+  "Each action served, every RPC API it calls, and the function answering it.
+
+The second column is a list: EVERY backend API the action calls, not only the
+one it ends on.  `emacs-anki-connect--serve' checks all of them before the
+action runs, so a backend missing any one refuses the action by name instead
+of failing partway (or, for `addNotes', turning the failure into `[null]').
+The pure-backend test records the APIs each action really calls and fails when
+this column omits one.
 
 Fifteen of AnkiConnect's forty-seven. The original four are the
 conversation a dictionary add-on has just to add one note by hand: ask what
@@ -355,8 +366,8 @@ duplicate badge before the user commits
 added (`notesInfo'), attach audio or a screenshot (`storeMediaFile'), and
 the batch/search surface Yomitan also calls (`addNotes',
 `updateNoteFields', `findCards'). The last two are what Yomitan's own
-`_invokeMulti' and `cardsInfo' calls need (`multi', `cardsInfo').  An API
-of nil means the action is about this shim rather than about a collection,
+`_invokeMulti' and `cardsInfo' calls need (`multi', `cardsInfo').  A nil
+list means the action is about this shim rather than about a collection,
 so no backend is consulted -- true of `version' and, in a different way, of
 `multi', which consults a backend once per action inside it rather than
 itself.  `canAddNotes' and `canAddNotesWithErrorDetail' share one API and
@@ -752,7 +763,7 @@ class those two were already guarded against (MINOR-6, round 3 review)."
     (vconcat
      (mapcar
       (lambda (note)
-        (condition-case nil
+        (condition-case err
             (let ((check (car (emacs-anki-connect--notes-can-add
                                `((notes . ,(list note)))))))
               (if (alist-get 'canAdd check)
@@ -761,6 +772,9 @@ class those two were already guarded against (MINOR-6, round 3 review)."
                                                   (emacs-anki-connect--note-payload note)))
                       :null)
                 :null))
+          ;; The backend not serving an API is not a failure of this note:
+          ;; null for it would hide that every note in the batch fails alike.
+          (emacs-anki-unsupported (signal (car err) (cdr err)))
           (error :null)))
       notes))))
 
@@ -933,7 +947,7 @@ action they refuse."
   "Return what ACTION answers for PARAMS.
 
 Signals `emacs-anki-connect-unsupported', naming ACTION, when this shim does
-not implement it or the active backend does not serve the API behind it.
+not implement it or the active backend does not serve one of the APIs behind it.
 The second check happens before the call rather than after the failure, so a
 backend that cannot do the work is reported as such instead of as whatever
 error it raised on the way down."
@@ -941,10 +955,11 @@ error it raised on the way down."
     (unless entry
       (emacs-anki-connect--refuse (if (stringp action) action "(none given)")
                                   "not implemented by this endpoint"))
-    (let ((api (nth 1 entry)))
-      (when (and api (not (emacs-anki-backend-supports-p api)))
+    (let ((missing (seq-find (lambda (api) (not (emacs-anki-backend-supports-p api)))
+                             (nth 1 entry))))
+      (when missing
         (emacs-anki-connect--refuse
-         action (format "the active backend does not serve %s" api)))
+         action (format "the active backend does not serve %s" missing)))
       (funcall (nth 2 entry) params))))
 
 (defun emacs-anki-connect--envelope-p (request)
