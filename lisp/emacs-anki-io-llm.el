@@ -631,6 +631,7 @@ org block before exporting."
   (unless emacs-anki-io-llm-function
     (user-error "LLM masking is off; set emacs-anki-io-llm-function (for example to #'emacs-anki-io-llm-request) to turn it on"))
   (require 'org)
+  (require 'emacs-anki)
   (unless (derived-mode-p 'org-mode)
     (user-error "Must be in org-mode buffer"))
   (org-back-to-heading t)

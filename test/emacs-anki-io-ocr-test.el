@@ -1482,5 +1482,37 @@ one column used to become single masks."
           (texts (mapcar (lambda (m) (plist-get m :ocr-text)) masks)))
      (should (equal texts (apply #'append rows))))))
 
+(ert-deftest emacs-anki-io-ocr-test-the-command-runs-after-loading-only-this-module ()
+  "The command calls into `emacs-anki' itself, so it loads it rather than
+trusting the caller to have: a clean Emacs that requires only this module
+gets as far as looking for tesseract, which is set to something absent."
+  (let* ((lisp (file-name-directory (locate-library "emacs-anki-io-ocr")))
+         (emacs (expand-file-name invocation-name invocation-directory))
+         (dir (make-temp-file "emacs-anki-io-ocr-test" t))
+         (image (expand-file-name "p.png" dir))
+         (form `(progn
+                  (require 'emacs-anki-io-ocr)
+                  (require 'org)
+                  (setq emacs-anki-io-ocr-command "no-such-tesseract-for-this-test")
+                  (princ (with-temp-buffer
+                           (org-mode)
+                           (insert (format "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: %s\n:END:\n%s"
+                                           ,image
+                                           "#+begin_io_masks\n#+end_io_masks\n"))
+                           (goto-char (point-min))
+                           (condition-case err
+                               (emacs-anki-io-ocr-fill-masks)
+                             (user-error (error-message-string err))
+                             (error (car err))))))))
+    (unwind-protect
+        (progn
+          (with-temp-file image (insert "not a real png, path only"))
+          (with-temp-buffer
+            (should (= 0 (call-process emacs nil '(t nil) nil "-Q" "--batch" "-L" lisp
+                                       "-L" (expand-file-name "vendor" lisp)
+                                       "--eval" (prin1-to-string form))))
+            (should (string-prefix-p "tesseract not found" (buffer-string)))))
+      (delete-directory dir t))))
+
 (provide 'emacs-anki-io-ocr-test)
 ;;; emacs-anki-io-ocr-test.el ends here

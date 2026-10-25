@@ -1369,6 +1369,45 @@ as `?', not sent to the terminal."
 
 ;;; Wiring
 
+(defconst emacs-anki-io-llm-test--tiny-png
+  (unibyte-string #x89 ?P ?N ?G 13 10 26 10 0 0 0 13 ?I ?H ?D ?R 0 0 0 10 0 0 0 10
+                  8 2 0 0 0 0 0 0 0)
+  "The bytes of a PNG header declaring a 10 x 10 image, enough to read its size.")
+
+(ert-deftest emacs-anki-io-llm-test-the-command-runs-after-loading-only-this-module ()
+  "The command calls into `emacs-anki' itself, so it loads it rather than
+trusting the caller to have: a clean Emacs that requires only this module
+can run it."
+  (let* ((lisp (file-name-directory (locate-library "emacs-anki-io-llm")))
+         (emacs (expand-file-name invocation-name invocation-directory))
+         (dir (make-temp-file "emacs-anki-io-llm-test" t))
+         (image (expand-file-name "p.png" dir))
+         (form `(progn
+                  (require 'emacs-anki-io-llm)
+                  (require 'org)
+                  (setq emacs-anki-io-llm-function (lambda (&rest _) "[]")
+                        emacs-anki-io-llm-confirm-send nil)
+                  (princ (with-temp-buffer
+                           (org-mode)
+                           (insert (format "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: %s\n:END:\n%s"
+                                           ,image
+                                           "#+begin_io_masks\n#+end_io_masks\n"))
+                           (goto-char (point-min))
+                           (condition-case err
+                               (progn (emacs-anki-io-llm-fill-masks) 'ran)
+                             (error (car err))))))))
+    (unwind-protect
+        (progn
+          (with-temp-file image
+            (set-buffer-multibyte nil)
+            (insert emacs-anki-io-llm-test--tiny-png))
+          (with-temp-buffer
+            (should (= 0 (call-process emacs nil '(t nil) nil "-Q" "--batch" "-L" lisp
+                                       "-L" (expand-file-name "vendor" lisp)
+                                       "--eval" (prin1-to-string form))))
+            (should (equal (buffer-string) "ran"))))
+      (delete-directory dir t))))
+
 (ert-deftest emacs-anki-io-llm-test-loading-emacs-anki-provides-the-command-off-by-default ()
   "A clean Emacs that loads `emacs-anki' has the command, with the feature off."
   (let* ((lisp (file-name-directory (locate-library "emacs-anki")))
