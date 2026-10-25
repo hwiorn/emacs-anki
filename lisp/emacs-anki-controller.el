@@ -99,7 +99,8 @@ as 0.0; only changes above this magnitude are emitted."
   "The emacs-anki context to use for binding lookup.
 Set by `emacs-anki-controller--track-context' when a study, deck list,
 deck detail or card browser buffer enters its major mode, and while the mode
-is on whenever the selected window shows another buffer.")
+is on whenever the selected window shows another buffer, `global' for one
+outside emacs-anki.")
 
 (defconst emacs-anki-controller--mode-contexts
   '((emacs-anki-study-mode . reviewer)
@@ -108,21 +109,28 @@ is on whenever the selected window shows another buffer.")
     (emacs-anki-browser-mode . browser))
   "Major modes of emacs-anki buffers and the binding context each selects.")
 
+(defun emacs-anki-controller--buffer-context ()
+  "Return the binding context of the current buffer's major mode, or nil."
+  (cdr (seq-find (lambda (entry) (derived-mode-p (car entry)))
+                 emacs-anki-controller--mode-contexts)))
+
 (defun emacs-anki-controller--track-context ()
   "Select the binding context for the major mode just entered.
 Runs from the mode hooks of `emacs-anki-controller--mode-contexts'."
-  (let ((entry (seq-find (lambda (entry) (derived-mode-p (car entry)))
-                         emacs-anki-controller--mode-contexts)))
-    (when entry
-      (setq emacs-anki-controller--context (cdr entry)))))
+  (when-let* ((context (emacs-anki-controller--buffer-context)))
+    (setq emacs-anki-controller--context context)))
 
 (defun emacs-anki-controller--track-selected-buffer (&rest _)
   "Select the binding context of the buffer the selected window shows.
 Runs from `window-state-change-functions' while `emacs-anki-controller-mode'
 is on, so a switch between emacs-anki buffers with `C-x b' or `C-x o'
-changes the context, which entering a major mode alone would not."
-  (with-current-buffer (window-buffer (selected-window))
-    (emacs-anki-controller--track-context)))
+changes the context, which entering a major mode alone would not.  A buffer
+of no emacs-anki mode selects `global', so the controller does not go on
+driving the study commands from an unrelated buffer."
+  (setq emacs-anki-controller--context
+        (or (with-current-buffer (window-buffer (selected-window))
+              (emacs-anki-controller--buffer-context))
+            'global)))
 
 (dolist (entry emacs-anki-controller--mode-contexts)
   (add-hook (intern (format "%s-hook" (car entry)))

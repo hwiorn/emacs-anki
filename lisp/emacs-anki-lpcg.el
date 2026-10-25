@@ -5,6 +5,7 @@
 
 (require 'subr-x)
 (require 'cl-lib)
+(require 'seq)
 
 (defvar emacs-anki-org-lpcg-note-type)
 
@@ -152,41 +153,88 @@ note per line owns just its `ANKI_NOTE_ID'."
                  (org-entry-get (point) "ANKI_NOTE_ID" nil))))
     (mapcar #'string-to-number (split-string (or raw "") "[, ]+" t))))
 
+(defun emacs-anki--org-lpcg-reviewed-count (note-ids)
+  "Return how many of the notes NOTE-IDS have at least one reviewed card."
+  (let ((rows (alist-get 'rows
+                         (emacs-anki--rpc
+                          "browser_search"
+                          `((query . ,(mapconcat (lambda (id) (format "nid:%d" id))
+                                                 note-ids " OR "))
+                            (limit . 100000))))))
+    (length (seq-uniq
+             (cl-loop for row in (append rows nil)
+                      when (> (or (alist-get 'reps row) 0) 0)
+                      collect (alist-get 'noteId row))))))
+
+(defun emacs-anki--org-lpcg-confirm-drop (surplus-ids line-count)
+  "Ask before the notes SURPLUS-IDS are deleted for a poem of LINE-COUNT lines.
+The question says how many of them have been reviewed, the history that goes
+with them.  Signal a `user-error' when the answer is no."
+  (unless (yes-or-no-p
+           (format (concat "The poem has %d lines now: drop %d surplus LPCG notes "
+                           "(%d reviewed, their review history is lost)? ")
+                   line-count (length surplus-ids)
+                   (emacs-anki--org-lpcg-reviewed-count surplus-ids)))
+    (user-error "LPCG push cancelled, no notes were changed")))
+
+(defun emacs-anki--org-lpcg-create-line-notes (specs)
+  "Create the notes of SPECS in one batch and return (RUN . STRAYS).
+RUN is the ids of the notes from the first spec up to the first that failed,
+which is what the heading can record, as it identifies a note by its place.
+STRAYS are the ids of notes created after a failure: they sit at no recorded
+line."
+  (let* ((response (emacs-anki--rpc
+                    "notes_create_batch"
+                    `((notes . ,(vconcat (emacs-anki--org-prepare-note-specs-for-create specs)))
+                      (continueOnError . t))
+                    120))
+         (by-index (make-vector (length specs) nil)))
+    (dolist (row (append (alist-get 'results response) nil))
+      (aset by-index (alist-get 'index row)
+            (alist-get 'noteId (alist-get 'result row))))
+    (let* ((ids (append by-index nil))
+           (run (seq-take-while #'identity ids)))
+      (cons run (delq nil (seq-drop ids (length run)))))))
+
 (defun emacs-anki--org-push-line-notes (specs)
   "Create or update the notes of one LPCG heading, SPECS being one per line.
-With as many recorded ids as lines the notes are edited in place, which keeps
-their review history.  Otherwise the recorded notes are removed and every line
-is created anew, as the Image Occlusion Enhanced push does.  The ids are
-written to `ANKI_LPCG_NOTE_IDS' and the first to `ANKI_NOTE_ID'."
+The notes the heading already has are edited in place, which keeps their
+review history; lines beyond them are created.  Notes beyond the lines are
+deleted, after asking, as that drops their history.  The ids are written to
+`ANKI_LPCG_NOTE_IDS' and the first to `ANKI_NOTE_ID', also when only some of
+the new lines were created."
   (save-excursion
     (org-back-to-heading t)
     (let* ((old-ids (emacs-anki--org-lpcg-heading-note-ids))
-           (ids
-            (if (= (length old-ids) (length specs))
-                (progn
-                  (emacs-anki--rpc
-                   "notes_update_batch"
-                   `((notes . ,(vconcat
-                                (cl-mapcar
-                                 (lambda (id spec)
-                                   `((noteId . ,id)
-                                     (fields . ,(alist-get 'fields spec))))
-                                 old-ids specs)))))
-                  old-ids)
-              (when old-ids
-                (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat old-ids)))))
-              (let* ((prepared (emacs-anki--org-prepare-note-specs-for-create specs))
-                     (response (emacs-anki--rpc
-                                "notes_create_batch"
-                                `((notes . ,(vconcat prepared))) 120)))
-                (delq nil (mapcar (lambda (row)
-                                    (alist-get 'noteId (alist-get 'result row)))
-                                  (alist-get 'results response)))))))
+           (kept (seq-take old-ids (length specs)))
+           (surplus (seq-drop old-ids (length specs)))
+           (ids kept)
+           strays)
+      (when surplus
+        (emacs-anki--org-lpcg-confirm-drop surplus (length specs)))
+      (when kept
+        (emacs-anki--rpc
+         "notes_update_batch"
+         `((notes . ,(vconcat
+                      (cl-mapcar
+                       (lambda (id spec)
+                         `((noteId . ,id)
+                           (fields . ,(alist-get 'fields spec))))
+                       kept specs))))))
+      (if surplus
+          (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat surplus))))
+        (when (< (length kept) (length specs))
+          (let ((created (emacs-anki--org-lpcg-create-line-notes
+                          (seq-drop specs (length kept)))))
+            (setq ids (append kept (car created))
+                  strays (cdr created)))))
       (when ids
         (org-entry-put (point) "ANKI_LPCG_NOTE_IDS"
                        (mapconcat #'number-to-string ids ","))
         (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string (car ids))))
       (emacs-anki--mark-dirty 'org-create)
+      (when strays
+        (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat strays)))))
       (unless (= (length ids) (length specs))
         (user-error "Created %d of %d LPCG line notes" (length ids) (length specs)))
       (message "LPCG heading pushed as %d line notes" (length ids)))))

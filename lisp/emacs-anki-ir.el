@@ -51,12 +51,14 @@ bridge being down -- wrong on a backend that has no bridge."
                 emacs-anki-backend (string-join missing ", "))))
 
 (defun emacs-anki-ir--rpc (api args &optional timeout)
-  "Call bridge API with error handling.
-Returns result on success, nil on error (with user message)."
+  "Call backend API with error handling.
+Returns result on success, nil on error (with user message naming the
+backend: the pure Elisp one has no bridge to blame)."
   (condition-case err
       (emacs-anki--rpc api args (or timeout 10))
     (error
-     (message "[IR] Bridge error on %s: %s" api (error-message-string err))
+     (message "[IR] The `%s' backend failed on %s: %s"
+              emacs-anki-backend api (error-message-string err))
      nil)))
 
 ;;; Configuration
@@ -259,7 +261,7 @@ range is clamped rather than extrapolated."
 ;;; Queue
 
 (defun emacs-anki-ir--fetch-due-cards ()
-  "Fetch all due cards from the IR deck via bridge."
+  "Fetch all due cards from the IR deck through the configured backend."
   (emacs-anki--rpc "ir_due_cards" `((deck . ,emacs-anki-ir-deck)) 30))
 
 (defun emacs-anki-ir--classify-card (card)
@@ -756,7 +758,8 @@ Looks up the meta card by OrgID of the current heading.  A backend failure
 signals instead of reading as a missing card."
   (interactive)
   (emacs-anki-ir--require-frontend
-   '("browser_search" "cards_unsuspend" "cards_set_due_date" "note_update"))
+   '("browser_search" "notes_info" "cards_unsuspend" "cards_set_due_date"
+     "note_update"))
   (let* ((org-id (org-entry-get nil "ID"))
          (card (car (when org-id (emacs-anki-ir--meta-cards-for-org-id org-id)))))
     (unless card
@@ -817,11 +820,13 @@ during a session) the notes buffer of the session's current card."
 
 (defun emacs-anki-ir--region-bounds (backend)
   "Return the active region as (BEG . END), or nil when BACKEND reads it.
-In a session the selection of a buffer that is not an org buffer is the
-backend's to read: pdf-tools keeps its own, which is not an Emacs region.
+Only the PDF backend has a selection that is not an Emacs region -- pdf-tools
+keeps its own -- so only there is the lack of a region left to the backend.
 Everywhere else an active region is required."
   (cond ((use-region-p) (cons (region-beginning) (region-end)))
-        ((and backend (not (derived-mode-p 'org-mode))) nil)
+        ((and (eq backend 'emacs-anki-ir-backend-pdf)
+              (not (derived-mode-p 'org-mode)))
+         nil)
         (t (user-error "No region selected"))))
 
 (defun emacs-anki-ir--selected-text (backend bounds)
@@ -1075,6 +1080,7 @@ they are the child headings, and for an EWW buffer the horizontal rules.
 PDF and EPUB sources are refused: their split points are pages and chapters,
 not buffer positions."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (let ((backend (emacs-anki-ir-backend--current)))
     (unless backend
       (user-error "No IR backend for this buffer; splitting needs a backend"))
@@ -1792,6 +1798,7 @@ extracts in them with the IR Meta cards.  QA and cloze headings have no meta
 card by design and are not checked.  A backend failure signals an error
 instead of being reported as every card missing."
   (interactive)
+  (emacs-anki-ir--require-frontend '("ir_all_cards"))
   (let ((files (emacs-anki-ir--collect-ir-files))
         (org-items nil)
         (issues nil))
@@ -1843,6 +1850,8 @@ by design.  Extracts made before the extract tag existed are recognised by
 shape (see `emacs-anki-ir--extract-heading-p').  A backend failure aborts the
 repair rather than reading as a missing card."
   (interactive)
+  (emacs-anki-ir--require-frontend
+   (cons "browser_search" emacs-anki-ir--import-apis))
   (let ((files (emacs-anki-ir--collect-ir-files))
         (fixed 0))
     (dolist (file files)

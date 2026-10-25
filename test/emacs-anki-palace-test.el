@@ -36,6 +36,7 @@
 (require 'emacs-anki)
 (require 'emacs-anki-elisp)
 (require 'emacs-anki-elisp-fixture)
+(require 'emacs-anki-real-collection)
 
 (defun emacs-anki-palace-test--note (note-id index name &optional concept symbol)
   "Return a note shaped like `browser_card' returns one.
@@ -253,6 +254,42 @@ a search the backend could not run."
        (should (string-search "No palace called" (error-message-string err))))
      (let ((emacs-anki-palace-note-type "No Such Type"))
        (should-error (emacs-anki-palace--notes "Home") :type 'user-error)))))
+
+(defun emacs-anki-palace-test--locus-names (palace-name)
+  "Return the LocusName of every locus `palace--notes' finds for PALACE-NAME."
+  (mapcar (lambda (note) (emacs-anki-palace--field "LocusName" note))
+          (emacs-anki-palace--notes palace-name)))
+
+(ert-deftest emacs-anki-palace-test-a-name-is-searched-literally ()
+  "A palace name holding `_', `*' or a backslash finds that palace and no other.
+
+`_' and `*' are wildcards in an Anki search, so the name `My_Home' also
+matched the palace `My Home' and the walk stopped with \"These notes are 2
+palaces\".  Each pair below differs only in what the wildcard would match."
+  (emacs-anki-real-collection-with path
+    (let ((spec (emacs-anki-palace-note-type-spec)))
+      (emacs-anki--rpc
+       "note_type_ensure"
+       `((spec . ,(mapcar (lambda (entry)
+                            (if (memq (car entry) '(fields templates))
+                                (cons (car entry) (vconcat (cdr entry)))
+                              entry))
+                          spec)))))
+    (dolist (locus '(("My_Home" "under-score") ("My Home" "space")
+                     ("Star*" "asterisk") ("Starship" "ship")
+                     ("Back\\slash" "backslash") ("Back\\\\slash" "double")))
+      (emacs-anki--rpc
+       "note_create"
+       `((deck . "Default") (noteType . ,emacs-anki-palace-note-type)
+         (fields . (("PalaceName" . ,(nth 0 locus))
+                    ("LocusIndex" . "1")
+                    ("LocusName" . ,(nth 1 locus)))))))
+    (should (equal (emacs-anki-palace-test--locus-names "My_Home") '("under-score")))
+    (should (equal (emacs-anki-palace-test--locus-names "My Home") '("space")))
+    (should (equal (emacs-anki-palace-test--locus-names "Star*") '("asterisk")))
+    (should (equal (emacs-anki-palace-test--locus-names "Starship") '("ship")))
+    (should (equal (emacs-anki-palace-test--locus-names "Back\\slash") '("backslash")))
+    (should (equal (emacs-anki-palace-test--locus-names "Back\\\\slash") '("double")))))
 
 (provide 'emacs-anki-palace-test)
 ;;; emacs-anki-palace-test.el ends here

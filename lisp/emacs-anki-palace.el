@@ -450,7 +450,11 @@ cut, because a walk that stops short reads as a finished one."
     (user-error "Palace name %S contains a quote, which no query can carry"
                 palace-name))
   (let* ((query (format "\"note:%s\" \"PalaceName:%s\""
-                        emacs-anki-palace-note-type palace-name))
+                        emacs-anki-palace-note-type
+                        ;; `*' and `_' are wildcards in an Anki search, and
+                        ;; a backslash escapes them: each is made literal so a
+                        ;; name matches only itself.
+                        (replace-regexp-in-string "[\\*_]" "\\\\\\&" palace-name)))
          (response (emacs-anki--rpc "browser_search"
                                     `((query . ,query)
                                       (limit . ,emacs-anki-palace-locus-limit))

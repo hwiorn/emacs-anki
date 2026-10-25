@@ -3089,13 +3089,24 @@ before the one being learned."
     (should (equal (nth 8 sequences) "009"))
     (should (equal (nth 11 sequences) "012"))))
 
-(defun emacs-anki-test--lpcg-push (org-text created-ids)
-  "Push the LPCG heading ORG-TEXT; the batch create answers CREATED-IDS.
-Return (PROPERTIES . CALLS): the heading's drawer as an alist afterwards, and
-the (API . ARGS) of every RPC made, in order."
+(defun emacs-anki-test--lpcg-push (org-text created-ids &rest options)
+  "Push the LPCG heading ORG-TEXT with every RPC stubbed; describe what happened.
+The batch create answers CREATED-IDS, handed out in order to the notes that
+succeed.  OPTIONS is a plist: :fail-indexes are the positions in the create
+batch that fail, which `continueOnError' reports in `errors' and leaves out of
+`results'; :create-error makes the whole call signal instead; :reviewed lists
+the note ids whose card has been reviewed, as `browser_search' reports them;
+:confirm is the answer given to `yes-or-no-p' (default t).
+Return a plist: :properties the heading's drawer afterwards (an alist),
+:calls the (API . ARGS) of every RPC made, in order, :prompts what
+`yes-or-no-p' asked and :error the error the push signalled, or nil."
   (let ((emacs-anki-org-export-note-fields-on-push nil)
         (emacs-anki--sync-dirty nil)
-        calls)
+        (fail-indexes (plist-get options :fail-indexes))
+        (create-error (plist-get options :create-error))
+        (reviewed (plist-get options :reviewed))
+        (confirm (if (plist-member options :confirm) (plist-get options :confirm) t))
+        calls prompts err props)
     (with-temp-buffer
       (insert org-text)
       (org-mode)
@@ -3105,30 +3116,69 @@ the (API . ARGS) of every RPC made, in order."
                    (setq calls (append calls (list (cons api args))))
                    (pcase api
                      ("notes_create_batch"
-                      `((count . ,(length created-ids))
-                        (results . ,(cl-loop for id in created-ids for i from 0
-                                             collect `((index . ,i)
-                                                       (result . ((noteId . ,id))))))))
+                      (when create-error
+                        (error "create exploded"))
+                      (let ((ids created-ids)
+                            results errors)
+                        (dotimes (i (length (alist-get 'notes args nil nil #'equal)))
+                          (if (memq i fail-indexes)
+                              (push `((index . ,i) (error . "boom")) errors)
+                            (push `((index . ,i) (result . ((noteId . ,(pop ids)))))
+                                  results)))
+                        `((count . ,(length results))
+                          (failed . ,(length errors))
+                          (results . ,(nreverse results))
+                          (errors . ,(nreverse errors)))))
+                     ("browser_search"
+                      `((total . ,(length reviewed))
+                        (rows . ,(mapcar (lambda (id) `((noteId . ,id) (reps . 3)))
+                                         reviewed))))
                      (_ '((count . 1))))))
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (prompt)
+                   (setq prompts (append prompts (list prompt)))
+                   confirm))
                 ((symbol-function 'message) #'ignore))
-        (unwind-protect
+        (condition-case caught
             (emacs-anki-org-push-subtree)
-          (goto-char (point-min))))
-      (cons (org-entry-properties nil 'standard) calls))))
+          (error (setq err caught)))
+        (goto-char (point-min))
+        (setq props (org-entry-properties nil 'standard))))
+    (list :properties props :calls calls :prompts prompts :error err)))
+
+(defun emacs-anki-test--lpcg-prop (result name)
+  "Return the drawer property NAME in the push RESULT."
+  (cdr (assoc name (plist-get result :properties))))
+
+(defun emacs-anki-test--lpcg-apis (result)
+  "Return the names of the RPCs the push RESULT made, in order."
+  (mapcar #'car (plist-get result :calls)))
+
+(defun emacs-anki-test--lpcg-args (result api)
+  "Return the arguments of the first RPC API in the push RESULT."
+  (cdr (assoc api (plist-get result :calls))))
+
+(defun emacs-anki-test--lpcg-rows (result api)
+  "Return the note rows RPC API of the push RESULT was given, as a list."
+  (append (alist-get 'notes (emacs-anki-test--lpcg-args result api) nil nil #'equal)
+          nil))
+
+(defun emacs-anki-test--lpcg-ids (result api)
+  "Return the note ids RPC API of the push RESULT was asked to delete."
+  (append (alist-get 'noteIds (emacs-anki-test--lpcg-args result api) nil nil #'equal)
+          nil))
 
 (ert-deftest emacs-anki-org-lpcg-push-creates-every-line-and-records-the-ids ()
   "One batch creates a note per line; ids land in ANKI_LPCG_NOTE_IDS like IOE's."
-  (let* ((result (emacs-anki-test--lpcg-push
-                  (emacs-anki-test--lpcg-org '("Alpha" "Beta" "Gamma"))
-                  '(11 12 13)))
-         (props (car result))
-         (calls (cdr result)))
-    (should (equal (mapcar #'car calls) '("note_type_ensure" "notes_create_batch")))
-    (should (= (length (alist-get 'notes (cdr (assoc "notes_create_batch" calls))
-                                  nil nil #'equal))
-               3))
-    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "11,12,13"))
-    (should (equal (cdr (assoc "ANKI_NOTE_ID" props)) "11"))))
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org '("Alpha" "Beta" "Gamma"))
+                 '(11 12 13))))
+    (should-not (plist-get result :error))
+    (should (equal (emacs-anki-test--lpcg-apis result)
+                   '("note_type_ensure" "notes_create_batch")))
+    (should (= (length (emacs-anki-test--lpcg-rows result "notes_create_batch")) 3))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12,13"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_NOTE_ID") "11"))))
 
 (ert-deftest emacs-anki-org-lpcg-repush-updates-the-notes-in-place ()
   "With as many recorded ids as lines, a re-push edits the notes: no delete.
@@ -3140,55 +3190,121 @@ typo."
                    '("Alpha" "Beta") nil
                    ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
                   nil))
-         (props (car result))
-         (calls (cdr result))
-         (rows (append (alist-get 'notes (cdr (assoc "notes_update_batch" calls))
-                                  nil nil #'equal)
-                       nil)))
-    (should (equal (mapcar #'car calls) '("notes_update_batch")))
+         (rows (emacs-anki-test--lpcg-rows result "notes_update_batch")))
+    (should-not (plist-get result :error))
+    (should (equal (emacs-anki-test--lpcg-apis result) '("notes_update_batch")))
     (should (equal (mapcar (lambda (row) (alist-get 'noteId row)) rows) '(11 12)))
     (should (equal (alist-get "Line" (alist-get 'fields (cadr rows)) nil nil #'equal)
                    "Beta"))
-    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "11,12"))))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12"))))
 
-(ert-deftest emacs-anki-org-lpcg-repush-with-another-line-count-replaces-the-notes ()
-  "A poem that gained a line cannot reuse the old notes: they are removed.
+(ert-deftest emacs-anki-org-lpcg-repush-with-a-new-line-keeps-the-old-notes ()
+  "A poem that gained a line edits the notes it has and creates only the new one.
 
-Keeping them would leave a stale note for every line that moved."
+Replacing every note over one added line threw away the review history of all
+the lines that were already learned."
   (let* ((result (emacs-anki-test--lpcg-push
                   (emacs-anki-test--lpcg-org
                    '("Alpha" "Beta" "Gamma") nil
                    ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
-                  '(21 22 23)))
-         (props (car result))
-         (calls (cdr result)))
-    (should (equal (mapcar #'car calls)
-                   '("notes_delete" "note_type_ensure" "notes_create_batch")))
-    (should (equal (append (alist-get 'noteIds (cdr (assoc "notes_delete" calls))
-                                      nil nil #'equal)
-                           nil)
+                  '(23)))
+         (created (emacs-anki-test--lpcg-rows result "notes_create_batch")))
+    (should-not (plist-get result :error))
+    (should (equal (emacs-anki-test--lpcg-apis result)
+                   '("notes_update_batch" "note_type_ensure" "notes_create_batch")))
+    (should (equal (mapcar (lambda (row) (alist-get 'noteId row))
+                           (emacs-anki-test--lpcg-rows result "notes_update_batch"))
                    '(11 12)))
-    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "21,22,23"))
-    (should (equal (cdr (assoc "ANKI_NOTE_ID" props)) "21"))))
+    (should (= (length created) 1))
+    (should (equal (emacs-anki-test--spec-field (car created) "Line") "Gamma"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12,23"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_NOTE_ID") "11"))))
 
 (ert-deftest emacs-anki-org-lpcg-repush-adopts-a-legacy-whole-poem-note ()
-  "A heading pushed before per-line notes owns one ANKI_NOTE_ID; it is replaced."
-  (let* ((result (emacs-anki-test--lpcg-push
-                  (emacs-anki-test--lpcg-org '("Alpha" "Beta") nil ":ANKI_NOTE_ID: 7\n")
-                  '(31 32)))
-         (props (car result))
-         (calls (cdr result)))
-    (should (equal (append (alist-get 'noteIds (cdr (assoc "notes_delete" calls))
-                                      nil nil #'equal)
-                           nil)
+  "A heading pushed before per-line notes owns one ANKI_NOTE_ID: line one reuses it."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org '("Alpha" "Beta") nil ":ANKI_NOTE_ID: 7\n")
+                 '(32))))
+    (should-not (plist-get result :error))
+    (should-not (member "notes_delete" (emacs-anki-test--lpcg-apis result)))
+    (should (equal (mapcar (lambda (row) (alist-get 'noteId row))
+                           (emacs-anki-test--lpcg-rows result "notes_update_batch"))
                    '(7)))
-    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "31,32"))))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "7,32"))))
 
-(ert-deftest emacs-anki-org-lpcg-push-reports-a-line-that-was-not-created ()
-  "A batch that answers for fewer notes than lines is an error."
-  (should-error
-   (emacs-anki-test--lpcg-push (emacs-anki-test--lpcg-org '("Alpha" "Beta")) '(41))
-   :type 'user-error))
+(ert-deftest emacs-anki-org-lpcg-repush-with-fewer-lines-asks-before-dropping-notes ()
+  "Notes beyond the poem's new length go only after the user agrees.
+
+The prompt says how many of them have been reviewed, because that is the
+history that would be lost; the surviving notes are edited, not recreated."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("Alpha" "Beta") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12,13,14,15\n")
+                 nil :reviewed '(13 14))))
+    (should-not (plist-get result :error))
+    (should (= (length (plist-get result :prompts)) 1))
+    (should (string-match-p "3 surplus" (car (plist-get result :prompts))))
+    (should (string-match-p "2 reviewed" (car (plist-get result :prompts))))
+    (should (equal (emacs-anki-test--lpcg-apis result)
+                   '("browser_search" "notes_update_batch" "notes_delete")))
+    (should (equal (alist-get 'query
+                              (emacs-anki-test--lpcg-args result "browser_search"))
+                   "nid:13 OR nid:14 OR nid:15"))
+    (should (equal (emacs-anki-test--lpcg-ids result "notes_delete") '(13 14 15)))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-with-fewer-lines-declined-changes-nothing ()
+  "Declining the prompt leaves the notes and the recorded ids as they were."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("Alpha" "Beta") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12,13\n")
+                 nil :reviewed '(13) :confirm nil)))
+    (should (eq (car (plist-get result :error)) 'user-error))
+    (should (equal (emacs-anki-test--lpcg-apis result) '("browser_search")))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12,13"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-with-a-failing-create-keeps-the-recorded-ids ()
+  "When creating the added line fails, no note is lost and the ids still match.
+
+The old order deleted every note first, so a failing create left the heading
+naming ids that no longer existed."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org
+                  '("Alpha" "Beta" "Gamma") nil
+                  ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
+                 nil :create-error t)))
+    (should (plist-get result :error))
+    (should-not (member "notes_delete" (emacs-anki-test--lpcg-apis result)))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "11,12"))))
+
+(ert-deftest emacs-anki-org-lpcg-push-records-the-ids-of-a-partial-create ()
+  "A batch that created some lines records those ids, then reports the rest.
+
+The create goes on past a failing line (`continueOnError'), so the ids are the
+unbroken run from the first line; a note created after a gap would sit at the
+wrong line and is removed again, it has no history to lose."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org '("A" "B" "C" "D"))
+                 '(41 42 43) :fail-indexes '(2))))
+    (should (eq (car (plist-get result :error)) 'user-error))
+    (should (string-match-p "2 of 4" (cadr (plist-get result :error))))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS") "41,42"))
+    (should (equal (emacs-anki-test--lpcg-prop result "ANKI_NOTE_ID") "41"))
+    (should (eq (alist-get 'continueOnError
+                           (emacs-anki-test--lpcg-args result "notes_create_batch"))
+                t))
+    (should (equal (emacs-anki-test--lpcg-ids result "notes_delete") '(43)))))
+
+(ert-deftest emacs-anki-org-lpcg-push-with-every-create-failing-records-nothing ()
+  "A first push whose notes all fail leaves the heading without ids."
+  (let ((result (emacs-anki-test--lpcg-push
+                 (emacs-anki-test--lpcg-org '("A" "B"))
+                 nil :fail-indexes '(0 1))))
+    (should (eq (car (plist-get result :error)) 'user-error))
+    (should-not (emacs-anki-test--lpcg-prop result "ANKI_LPCG_NOTE_IDS"))
+    (should-not (member "notes_delete" (emacs-anki-test--lpcg-apis result)))))
 
 (ert-deftest emacs-anki-org-lpcg-sync-refuses-a-multi-line-heading ()
   "Sync tracks one note id per heading, so it must not quietly sync one line."
