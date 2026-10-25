@@ -350,3 +350,34 @@ the process variable and kills the process buffer."
             (should-not (buffer-live-p buffer))))
       (emacs-anki-controller-mode -1)
       (delete-file program))))
+
+;; ---------------------------------------------------------------------
+;; STATUS messages
+;; ---------------------------------------------------------------------
+
+(defun emacs-anki-controller-test--status-message (line)
+  "Return the message produced by dispatching helper LINE, or nil."
+  (let ((messages nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (apply #'format-message fmt args) messages))))
+      (emacs-anki-controller--on-line line 'reviewer))
+    (car messages)))
+
+(ert-deftest test-status-unavailable-reports-no-gamepad ()
+  "STATUS unavailable tells the user no gamepad was detected."
+  (should (equal (emacs-anki-controller-test--status-message
+                  "STATUS unavailable\n")
+                 "emacs-anki-controller: no gamepad detected")))
+
+(ert-deftest test-status-unsupported-reports-platform ()
+  "STATUS unsupported tells the user the platform is not supported."
+  (should (equal (emacs-anki-controller-test--status-message
+                  "STATUS unsupported\n")
+                 "emacs-anki-controller: controller not supported on this platform")))
+
+(ert-deftest test-status-unknown-kind-is-echoed ()
+  "An unrecognised STATUS kind is still surfaced."
+  (should (equal (emacs-anki-controller-test--status-message
+                  "STATUS wobbly\n")
+                 "emacs-anki-controller: wobbly")))

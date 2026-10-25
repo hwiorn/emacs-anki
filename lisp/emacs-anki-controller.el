@@ -183,8 +183,8 @@ sees why the helper went inert."
 after this line, so the sentinel will fire next; this function only
 emits the user-visible message."
   (pcase kind
-    ("unavailable" (message "emacs-anki-controller: no gamepad detected"))
-    ("unsupported" (message "emacs-anki-controller: controller not supported on this platform"))
+    ('unavailable (message "emacs-anki-controller: no gamepad detected"))
+    ('unsupported (message "emacs-anki-controller: controller not supported on this platform"))
     (_ (message "emacs-anki-controller: %s" kind))))
 
 (defun emacs-anki-controller--filter (proc string)
