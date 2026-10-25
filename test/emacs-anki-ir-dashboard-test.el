@@ -414,5 +414,19 @@ than from the dashboard."
         (should (= (emacs-anki-ir-dashboard-item-priority item) 0))
         (should (equal written "0"))))))
 
+(ert-deftest emacs-anki-ir-dashboard-test-refuses-a-backend-without-ir-all-cards ()
+  "The dashboard names what the backend lacks instead of opening empty.
+`emacs-anki-ir--rpc' turns a backend failure into nil, which the dashboard
+drew as an empty tree."
+  (dolist (command '(emacs-anki-ir-dashboard emacs-anki-ir-dashboard--refresh-data))
+    (let (fetched)
+      (cl-letf (((symbol-function 'emacs-anki-backend-supports-p)
+                 (lambda (api &optional _backend) (not (equal api "ir_all_cards"))))
+                ((symbol-function 'emacs-anki-ir-dashboard--fetch)
+                 (lambda () (setq fetched t) nil)))
+        (let ((err (should-error (funcall command) :type 'user-error)))
+          (should (string-match-p "ir_all_cards" (error-message-string err))))
+        (should-not fetched)))))
+
 (provide 'emacs-anki-ir-dashboard-test)
 ;;; emacs-anki-ir-dashboard-test.el ends here

@@ -471,6 +471,7 @@ Called by ewoc for each node."
 (defun emacs-anki-ir-dashboard--refresh-data ()
   "Invalidate cache, re-fetch data, and refresh the dashboard."
   (interactive)
+  (emacs-anki-ir--require-frontend '("ir_all_cards"))
   (emacs-anki-ir-dashboard--invalidate-cache)
   (setq emacs-anki-ir-dashboard--roots (emacs-anki-ir-dashboard--fetch))
   (emacs-anki-ir-dashboard--refresh))
@@ -759,6 +760,7 @@ alongside the notes in a split window (preserving any side windows)."
 (defun emacs-anki-ir-dashboard ()
   "Open the IR Dashboard."
   (interactive)
+  (emacs-anki-ir--require-frontend '("ir_all_cards"))
   (let ((buf (get-buffer-create "*IR Dashboard*")))
     (with-current-buffer buf
       (unless (derived-mode-p 'emacs-anki-ir-dashboard-mode)
