@@ -606,10 +606,25 @@ note and card ids a real answer carries.")
     (import-url "note_create"
                 (let ((file (expand-file-name "in.html" emacs-anki-ir-directory)))
                   (with-temp-file file (insert "<title>T</title><p>text</p>"))
-                  (emacs-anki-ir-import-url (concat "file://" file)))))
-  "Each autoloaded IR command as (NAME API FORM).
+                  (emacs-anki-ir-import-url (concat "file://" file))))
+    ;; Not autoloaded, but reached by anyone who loaded the module.
+    (check-integrity "ir_all_cards" (emacs-anki-ir-check-integrity))
+    (repair "note_create"
+            (progn
+              (with-temp-file (expand-file-name "a.org" emacs-anki-ir-directory)
+                (insert "* T\n:PROPERTIES:\n:ID: x1\n:ANKI_NOTE_TYPE: Basic\n"
+                        ":ANKI_TAGS: ir ir-extract\n:END:\n"))
+              (emacs-anki-ir-repair)))
+    (split "note_create"
+           (with-temp-buffer
+             (org-mode)
+             (insert "* Art\n:PROPERTIES:\n:ID: art1\n:END:\n"
+                     "** One\nbody one\n** Two\nbody two\n")
+             (goto-char (point-min))
+             (emacs-anki-ir-split))))
+  "Each IR command that reaches the backend as (NAME API FORM).
 FORM runs in a fresh Emacs that has required only `emacs-anki-ir'; API is the
-bridge request the command is expected to have made by the time it returns.")
+backend request the command is expected to have made by the time it returns.")
 
 (ert-deftest emacs-anki-ir-test-fetch-due-cards-needs-only-the-ir-module ()
   "`emacs-anki-ir--fetch-due-cards' is defined by the IR module itself."
@@ -619,9 +634,9 @@ bridge request the command is expected to have made by the time it returns.")
     (should (equal result '(0 . "t")))))
 
 (ert-deftest emacs-anki-ir-test-commands-work-with-only-the-ir-module-loaded ()
-  "Each autoloaded IR command reaches the bridge in a process that required
+  "Each IR command that reaches the backend does so in a process that required
 nothing but `emacs-anki-ir'.  The bridge entry points belong to `emacs-anki',
-which an autoload of the IR module does not load."
+which loading the IR module alone does not load."
   (dolist (probe emacs-anki-ir-test--autoload-probes)
     (pcase-let ((`(,name ,api ,form) probe))
       (let ((result
@@ -642,6 +657,56 @@ which an autoload of the IR module does not load."
         (ert-info ((format "%s: %s" name (cdr result)))
           (should (equal 0 (car result)))
           (should (string-match-p (regexp-quote api) (cdr result))))))))
+
+(defmacro emacs-anki-ir-test--without-api (api &rest body)
+  "Run BODY with the pure Elisp backend chosen and not serving API."
+  (declare (indent 1))
+  `(progn
+     (require 'emacs-anki-elisp)
+     (let ((emacs-anki-backend 'emacs-anki)
+           (emacs-anki-elisp--implemented
+            (cl-remove-if (lambda (entry) (equal (car entry) ,api))
+                          emacs-anki-elisp--implemented)))
+       ,@body)))
+
+(ert-deftest emacs-anki-ir-test-maintenance-commands-name-the-api-a-backend-lacks ()
+  "Integrity check, repair and split refuse a backend that cannot serve them.
+The refusal names the backend and the API before any work is done, as the
+autoloaded commands do, instead of failing part way through."
+  (dolist (probe '(("ir_all_cards" emacs-anki-ir-check-integrity)
+                   ("note_create" emacs-anki-ir-repair)
+                   ("note_create" emacs-anki-ir-split)))
+    (emacs-anki-ir-test--without-api (car probe)
+      (with-temp-buffer
+        (org-mode)
+        (let ((err (should-error (funcall (cadr probe)) :type 'user-error)))
+          (should (string-match-p "[`‘]emacs-anki['’] backend" (cadr err)))
+          (should (string-match-p (car probe) (cadr err))))))))
+
+(ert-deftest emacs-anki-ir-test-reactivate-asks-for-notes-info ()
+  "Reactivating reads the card's status through `notes_info', so it asks for it."
+  (emacs-anki-ir-test--without-api "notes_info"
+    (with-temp-buffer
+      (org-mode)
+      (let ((err (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+        (should (string-match-p "notes_info" (cadr err)))))))
+
+(ert-deftest emacs-anki-ir-test-a-backend-failure-names-the-backend ()
+  "A failed call is reported against the backend in use, not as a bridge fault.
+On the pure Elisp backend there is no bridge to blame."
+  (dolist (backend '(emacs-anki anki-native))
+    (let ((emacs-anki-backend backend)
+          (told nil))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (&rest _) (error "No such deck")))
+                ((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (setq told (apply #'format format-string args)))))
+        (should-not (emacs-anki-ir--rpc "note_update" nil))
+        (should (string-match-p (format "`%s' backend" backend) told))
+        (should (string-match-p "note_update" told))
+        (should (string-match-p "No such deck" told))
+        (should-not (string-match-p "Bridge" told))))))
 
 (ert-deftest emacs-anki-ir-test-collect-ir-files ()
   "Test IR file collection from ir-directory only (v2; no inbox-file)."
