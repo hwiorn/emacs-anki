@@ -185,6 +185,15 @@ See `emacs-anki-mindmap-card-limit' for how much of the collection is read."
               (emacs-anki-mindmap--group-by #'cadr (cdr deck-group)))))
      by-deck)))
 
+(defun emacs-anki-mindmap--dot-id (&rest parts)
+  "Return PARTS joined with \"/\" as one quoted dot identifier.
+The quote and the backslash are escaped, so no deck, note type or title
+can end the identifier early."
+  (concat "\""
+          (replace-regexp-in-string "[\\\"]" "\\\\\\&"
+                                    (mapconcat #'identity parts "/"))
+          "\""))
+
 (defun emacs-anki-mindmap-render-dot (tree)
   "Render TREE (as returned by `emacs-anki-mindmap-build-tree') as dot source.
 The result is a complete Graphviz digraph, one node per (deck,
@@ -194,17 +203,17 @@ each model to its deck."
     (insert "digraph mindmap {\n  rankdir=LR;\n  node [shape=box];\n")
     (dolist (deck-group tree)
       (let* ((deck (car deck-group))
-             (deck-id (format "\"%s\"" deck))
+             (deck-id (emacs-anki-mindmap--dot-id deck))
              (models (cadr deck-group)))
         (insert (format "  %s;\n" deck-id))
         (dolist (model-group models)
           (let* ((model (car model-group))
-                 (model-id (format "\"%s/%s\"" deck model))
+                 (model-id (emacs-anki-mindmap--dot-id deck model))
                  (titles (cadr model-group)))
             (insert (format "  %s;\n" model-id))
             (insert (format "  %s -> %s;\n" deck-id model-id))
             (dolist (title titles)
-              (let ((title-id (format "\"%s/%s/%s\"" deck model title)))
+              (let ((title-id (emacs-anki-mindmap--dot-id deck model title)))
                 (insert (format "  %s;\n" title-id))
                 (insert (format "  %s -> %s;\n" model-id title-id))))))))
     (insert "}\n")

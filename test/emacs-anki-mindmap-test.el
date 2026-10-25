@@ -226,6 +226,21 @@ as both backends answer it, in the middle of the batch."
     (should (equal (mapcar #'car emacs-anki-mindmap-test--calls)
                    '("browser_search")))))
 
+(ert-deftest emacs-anki-mindmap-test-render-dot-escapes-quotes-and-backslashes ()
+  "A quote or backslash in a deck, note type or title cannot break the dot syntax.
+Each is escaped inside its quoted identifier; with the quoted strings
+removed nothing but statement syntax is left, which is what makes `dot'
+parse the file."
+  (let* ((tree '(("De\"ck\\x" (("Mo\"del" ("say \"hi\" \\ bye"))))))
+         (dot (emacs-anki-mindmap-render-dot tree))
+         (outside-strings
+          (replace-regexp-in-string "\"\\(?:[^\"\\]\\|\\\\.\\)*\"" "" dot)))
+    (should (string-match-p (regexp-quote "\"De\\\"ck\\\\x\";") dot))
+    (should (string-match-p
+             (regexp-quote "\"De\\\"ck\\\\x/Mo\\\"del/say \\\"hi\\\" \\\\ bye\";")
+             dot))
+    (should-not (string-match-p "[\"\\]" outside-strings))))
+
 (ert-deftest emacs-anki-mindmap-test-render-dot-shape ()
   "render-dot returns a digraph with at least one node and one edge.
 Allium: dot-emit, entity render-dot on-call."
