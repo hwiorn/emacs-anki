@@ -140,6 +140,21 @@ MIN-CONFIDENCE, MIN-HEIGHT, and LEADER-LINE-REGEXP default to the
             (not (string-match-p leader-line-regexp (plist-get word :text)))))
      words)))
 
+(defun emacs-anki-io-ocr--low-confidence-count (tsv)
+  "Return how many words in tesseract TSV fall below the confidence threshold.
+The same comparison `emacs-anki-io-ocr--filter-words' makes, so this is the
+number of recognised words it drops for being too uncertain."
+  (cl-count-if (lambda (word)
+                 (< (plist-get word :conf) emacs-anki-io-ocr-min-confidence))
+               (emacs-anki-io-ocr--parse-tsv tsv)))
+
+(defun emacs-anki-io-ocr--dropped-note (dropped)
+  "Return the clause telling the reader DROPPED words were left out, or \"\"."
+  (if (> dropped 0)
+      (format "; dropped %d word(s) below confidence %d"
+              dropped emacs-anki-io-ocr-min-confidence)
+    ""))
+
 (defun emacs-anki-io-ocr--group-lines (words)
   "Group WORDS sharing (:page :block :par :line) into line boxes.
 
@@ -491,9 +506,11 @@ shown and no graphical frame."
                                        (error-message-string err)))))
              (tsv (emacs-anki-io-ocr--run image-path))
              (dims (ignore-errors (emacs-anki-io--image-dimensions image-path)))
-             (masks (emacs-anki-io-ocr--tsv-to-masks tsv (car-safe dims) (cdr-safe dims))))
+             (masks (emacs-anki-io-ocr--tsv-to-masks tsv (car-safe dims) (cdr-safe dims)))
+             (dropped-note (emacs-anki-io-ocr--dropped-note
+                            (emacs-anki-io-ocr--low-confidence-count tsv))))
         (when (null masks)
-          (message "OCR found no masks; existing masks kept")
+          (message "OCR found no masks; existing masks kept%s" dropped-note)
           (cl-return-from emacs-anki-io-ocr-fill-masks nil))
         (when (and existing
                    (not (yes-or-no-p (format "OCR found %d mask(s); replace %d existing mask(s) with them? "
@@ -501,7 +518,7 @@ shown and no graphical frame."
           (message "OCR masks not written; existing masks kept")
           (cl-return-from emacs-anki-io-ocr-fill-masks nil))
         (emacs-anki-io--replace-masks-block masks)
-        (message "OCR proposed %d mask(s)" (length masks))))))
+        (message "OCR proposed %d mask(s)%s" (length masks) dropped-note)))))
 
 (provide 'emacs-anki-io-ocr)
 ;;; emacs-anki-io-ocr.el ends here
