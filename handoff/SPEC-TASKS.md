@@ -653,9 +653,9 @@ back to the parent so "built but unreachable" could be checked in one place.
   against a bundled Anki (a local, gitignored `refs` symlink to the main
   checkout's own bundled Anki, not committed; without the flag, same
   count): 1307 tests, 0 unexpected, 11 skipped — all 11 are
-  `emacs-anki-elisp-sync-live-test-*`, which need real AnkiWeb
-  credentials; none used or available this round, per this round's own
-  constraint (not a gap this round introduced — the same live-sync
+  `emacs-anki-elisp-sync-live-test-*`, which need a local Anki sync server
+  (`probe:probe`, `EMACS_ANKI_TEST_SYNC_ENDPOINT`), not AnkiWeb; none was
+  running this round, per this round's own constraint (not a gap this round introduced — the same live-sync
   tests skip under every prior round's evidence above too).
   `lisp/emacs-anki.el` byte-compiles clean with `byte-compile-error-on-
   warn` bound to `t` (a pre-existing, unrelated `Unused lexical
@@ -1144,8 +1144,9 @@ back to the parent so "built but unreachable" could be checked in one place.
   `condition-case` so a payload it cannot encode still gets a readable reply
   instead of dropping the connection.
   Verification: full ERT (`test/*-test.el`, 45 files) 1070/1070 as expected
-  (0 unexpected, 15 skipped — live-sync/interop needing real AnkiWeb/Anki
-  install, unchanged from before this round); bridge suite
+  (0 unexpected, 15 skipped — live-sync needing a local Anki sync server
+  (never AnkiWeb) and interop needing a bundled Anki install, unchanged from
+  before this round); bridge suite
   (`python3 -m unittest test.test_bridge`, bundled-Anki `python3` +
   `PYTHONPATH`) 119/119; byte-compile clean, warnings as errors, on every
   changed `.el` file. Every fix follows RED (failing test against the
@@ -2176,3 +2177,66 @@ section.
   `docs/requirements/2026-10-12-mindmap-1.allium` · Plan:
   `docs/plans/2026-10-12-mindmap-1-plan.md`. MINDMAP-1
   closed: 2026-10-12.
+
+## Review: REVIEW-2026-10-25 (2026-10-25)
+
+Three independent reviews of the absorbed features (pure Emacs backend and
+sync; incremental reading, LWT and mindmap; card add-ons) ran against the state
+before the fixes below. Seven fix workstreams followed, each merged on `main`.
+Range: `git log --oneline 7058ff9..main`.
+
+- 🏗 **REVIEW-2026-10-25** Completion review **pending**. The verdict has not
+  been persisted through `omnia_task_review`, so no item in this section is
+  done. Report `Review pending` until a reviewer verdict and its evidence are
+  recorded.
+- 🏗 **REVIEW-2026-10-25-GATE** Full-gate regression fixed in `7058ff9`: the
+  IR register test clobbered `emacs-anki--rpc`, and a hint test was stale. Review
+  verdict pending with the rest of this section.
+- 🏗 **REVIEW-2026-10-25-FINDINGS** The three reviews all returned REQUEST
+  CHANGES. Their headline findings are not recorded in this entry, because the
+  reviewer reports were not attached to this update. Fill them in from the
+  reports before the review is closed.
+- 🏗 **REVIEW-2026-10-25-FIXES** Fix workstreams, grouped by topic. Git history
+  does not label them, so the grouping below is by merge and by commit subject:
+  - Pure backend serving and sync (`f9bcea3`, from `63a4455` to `ee1d870`):
+    card, note, media and search APIs; the AnkiConnect action table; login
+    refusal; auto-sync capability check.
+  - Incremental reading core (`2a32d0d`, from `387ca1f` to `8842217`): backend
+    refusals by name, extract selection, meta card fields, orphaned cards,
+    priority mid-session, PDF/EPUB import.
+  - IR dashboard and integrity (`eb19c34`, from `c434b1e` to `6e96be8`): integrity
+    check reads real rows, repair recreates extracts only, split refuses
+    page and chapter backends, reactivate reads `IRStatus`, `isDue` in bridge
+    rows, due-today count.
+  - Card add-ons (`9b9cbeb`, from `786bf62` to `4568eee`): LPCG one note per
+    line, heatmap legend, stats date labels, OCR drop count, image editor scale.
+  - LWT and mindmap (`2ea6d5a`, from `156d083` to `145ceb3`): note type name,
+    registration retry, status reads, dictionary autoload and reload, mindmap
+    rows, dot escaping, reused text buffer.
+  - LLM masking (`f941519`, from `1abc003` to `230f9c4`): design contract,
+    reply parser, built-in https request with auth-source key, confirmed sends,
+    mutation tests.
+  - Controller (direct commits, `5b50113` to `01580db`): bindings bound to real
+    commands, press-only dispatch, helper line buffering, abnormal exit
+    handling, context tracking from mode hooks, D-pad from hat axes.
+- 🏗 **REVIEW-2026-10-25-GATE-RESULT** Gate reported as 1647 tests, 0
+  unexpected, 0 skipped, with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
+  `EMACS_ANKI_REQUIRE_INTEROP` forced. This figure is taken from the review
+  brief and was not re-run for this entry. Re-run and record the evidence
+  before marking it done.
+- ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
+  a third-party endpoint when enabled. It needs a security review before
+  release. Off by default.
+- ⏳ **LPCG-SYNC-MULTILINE** Org sync for multi-line LPCG headings is not
+  implemented. Sync refuses them by name (`emacs-anki-lpcg-sync-unsupported`).
+  Use `emacs-anki-org-push-subtree`.
+- ⏳ **PDF-TOOLS-VERIFY** Real pdf-tools verification has not been done.
+- ⏳ **CONTROLLER-HARDWARE** The controller has not been checked on real
+  hardware.
+- ⏳ **ANKIWEB-PROD** Production AnkiWeb is unverified. Sync has been tested
+  against a local Anki sync server only.
+- ⏳ **LWT-DASHBOARD** The LWT dashboard line that would read the IR register
+  queue (LEARN-TEXTS-1C) is deferred.
+- ⏳ **PURE-ISDUE** The pure backend's IR rows omit `isDue`, so the IR
+  dashboard's due-today count reads zero on that backend. Found while
+  checking the docs for this entry.
