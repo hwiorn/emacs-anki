@@ -15,6 +15,8 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'url)
+(require 'nsm)
+(require 'gnutls)
 
 (defun emacs-anki-tls-fixture--free-port ()
   "Return a localhost port nothing is listening on."
