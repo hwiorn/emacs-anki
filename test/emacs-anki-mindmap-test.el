@@ -241,6 +241,46 @@ parse the file."
              dot))
     (should-not (string-match-p "[\"\\]" outside-strings))))
 
+(ert-deftest emacs-anki-mindmap-test-notes-with-one-title-are-separate-dot-nodes ()
+  "Two notes of one deck and note type with the same title are two nodes.
+The identifier was the path alone, so Graphviz merged them into one box with
+two edges.  Each node keeps the title as its label."
+  (emacs-anki-mindmap-test--with-backend
+      ((list (emacs-anki-mindmap-test--card 1 10 "D")
+             (emacs-anki-mindmap-test--card 2 11 "D")
+             (emacs-anki-mindmap-test--card 3 12 "D"))
+       (list (cons 10 (emacs-anki-mindmap-test--note 10 "Basic" "Front" "same" "Back" "a"))
+             (cons 11 (emacs-anki-mindmap-test--note 11 "Basic" "Front" "same" "Back" "b"))
+             (cons 12 (emacs-anki-mindmap-test--note 12 "Basic" "Front" "other" "Back" "c"))))
+    (let* ((dot (emacs-anki-mindmap-render-dot (emacs-anki-mindmap-build-tree)))
+           (declared (let (ids start)
+                       (while (string-match
+                               "^  \\(\"[^\"]*\"\\) \\[label=\"\\([^\"]*\\)\"\\];$" dot start)
+                         (push (cons (match-string 1 dot) (match-string 2 dot)) ids)
+                         (setq start (match-end 0)))
+                       (nreverse ids))))
+      (should (equal (mapcar #'cdr declared) '("same" "same" "other")))
+      (should (= 3 (length (delete-dups (mapcar #'car declared)))))
+      (dolist (entry declared)
+        (should (= 1 (cl-count-if
+                      (lambda (line) (string-suffix-p (concat " -> " (car entry) ";") line))
+                      (split-string dot "\n"))))))))
+
+(ert-deftest emacs-anki-mindmap-test-a-title-that-looks-like-a-numbered-duplicate ()
+  "A real title `a #2' next to two titles `a' still gets an identifier of its own."
+  (let* ((dot (emacs-anki-mindmap-render-dot '(("D" (("M" ("a" "a" "a #2"))))))))
+    (should (= 3 (length (delete-dups
+                          (let (ids start)
+                            (while (string-match "^  \\(\"[^\"]*\"\\) \\[label=" dot start)
+                              (push (match-string 1 dot) ids)
+                              (setq start (match-end 0)))
+                            ids)))))))
+
+(ert-deftest emacs-anki-mindmap-test-dot-label-is-escaped ()
+  "A quote or backslash in a title is escaped inside the label as well."
+  (let ((dot (emacs-anki-mindmap-render-dot '(("D" (("M" ("a \"b\" \\ c"))))))))
+    (should (string-match-p (regexp-quote "[label=\"a \\\"b\\\" \\\\ c\"];") dot))))
+
 (ert-deftest emacs-anki-mindmap-test-render-dot-shape ()
   "render-dot returns a digraph with at least one node and one edge.
 Allium: dot-emit, entity render-dot on-call."
@@ -343,6 +383,32 @@ The second open sees changed data and shows only it, not both."
       (should (equal (emacs-anki-mindmap-test--mindmap-buffers) (list first)))
       (with-current-buffer second
         (should (equal (buffer-string) "* Latin\n** Basic\n*** salve\n"))))))
+
+(ert-deftest emacs-anki-mindmap-test-svg-view-reuses-one-buffer ()
+  "Opening the mindmap with `dot' refreshes `*mindmap-svg*', not a new buffer each time.
+`shr-render-region' is stood in for: the buffer handling is under test, not
+the image display."
+  (let ((first-svg (make-temp-file "mindmap-first" nil ".svg" "<svg>first</svg>"))
+        (second-svg (make-temp-file "mindmap-second" nil ".svg" "<svg>second</svg>"))
+        (out nil) first second)
+    (when (get-buffer "*mindmap-svg*") (kill-buffer "*mindmap-svg*"))
+    (unwind-protect
+        (cl-letf (((symbol-function 'emacs-anki-mindmap-build-tree) (lambda () nil))
+                  ((symbol-function 'emacs-anki-mindmap-render) (lambda (&rest _) out))
+                  ((symbol-function 'shr-render-region) #'ignore))
+          (save-window-excursion
+            (setq out first-svg first (emacs-anki-mindmap-open))
+            (setq out second-svg second (emacs-anki-mindmap-open))
+            (should (eq first second))
+            (should (equal (cl-remove-if-not
+                            (lambda (buf) (string-prefix-p "*mindmap-svg*" (buffer-name buf)))
+                            (buffer-list))
+                           (list first)))
+            (with-current-buffer second
+              (should (equal (buffer-string) "<svg>second</svg>")))))
+      (when (get-buffer "*mindmap-svg*") (kill-buffer "*mindmap-svg*"))
+      (delete-file first-svg)
+      (delete-file second-svg))))
 
 (ert-deftest emacs-anki-mindmap-test-production-carries-no-test-spy ()
   "Recording RPC calls is the test's job (it stubs `emacs-anki--rpc' itself)."

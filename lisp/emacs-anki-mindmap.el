@@ -186,20 +186,38 @@ See `emacs-anki-mindmap-card-limit' for how much of the collection is read."
               (emacs-anki-mindmap--group-by #'cadr (cdr deck-group)))))
      by-deck)))
 
-(defun emacs-anki-mindmap--dot-id (&rest parts)
-  "Return PARTS joined with \"/\" as one quoted dot identifier.
+(defun emacs-anki-mindmap--dot-quote (string)
+  "Return STRING as one quoted dot string.
 The quote and the backslash are escaped, so no deck, note type or title
-can end the identifier early."
+can end the string early."
   (concat "\""
-          (replace-regexp-in-string "[\\\"]" "\\\\\\&"
-                                    (mapconcat #'identity parts "/"))
+          (replace-regexp-in-string "[\\\"]" "\\\\\\&" string)
           "\""))
+
+(defun emacs-anki-mindmap--dot-id (&rest parts)
+  "Return PARTS joined with \"/\" as one quoted dot identifier."
+  (emacs-anki-mindmap--dot-quote (mapconcat #'identity parts "/")))
+
+(defun emacs-anki-mindmap--unused-dot-id (deck model title used)
+  "Return the identifier for TITLE under DECK and MODEL not yet in table USED.
+It is the plain path while that is free and numbered after it otherwise; the
+identifier is recorded in USED."
+  (let ((n 1) id)
+    (while (gethash (setq id (emacs-anki-mindmap--dot-id
+                              deck model
+                              (if (= n 1) title (format "%s #%d" title n))))
+                    used)
+      (cl-incf n))
+    (puthash id t used)
+    id))
 
 (defun emacs-anki-mindmap-render-dot (tree)
   "Render TREE (as returned by `emacs-anki-mindmap-build-tree') as dot source.
 The result is a complete Graphviz digraph, one node per (deck,
 model, title) triple.  Edges connect each title to its model and
-each model to its deck."
+each model to its deck.  Notes that share a title under one deck and note
+type are separate nodes: a title node's identifier carries a running number
+from the second one on, and its label is always the title."
   (with-temp-buffer
     (insert "digraph mindmap {\n  rankdir=LR;\n  node [shape=box];\n")
     (dolist (deck-group tree)
@@ -210,12 +228,14 @@ each model to its deck."
         (dolist (model-group models)
           (let* ((model (car model-group))
                  (model-id (emacs-anki-mindmap--dot-id deck model))
-                 (titles (cadr model-group)))
+                 (titles (cadr model-group))
+                 (used (make-hash-table :test 'equal)))
             (insert (format "  %s;\n" model-id))
             (insert (format "  %s -> %s;\n" deck-id model-id))
             (dolist (title titles)
-              (let ((title-id (emacs-anki-mindmap--dot-id deck model title)))
-                (insert (format "  %s;\n" title-id))
+              (let ((title-id (emacs-anki-mindmap--unused-dot-id deck model title used)))
+                (insert (format "  %s [label=%s];\n"
+                                title-id (emacs-anki-mindmap--dot-quote title)))
                 (insert (format "  %s -> %s;\n" model-id title-id))))))))
     (insert "}\n")
     (buffer-string)))
@@ -272,9 +292,11 @@ Otherwise, switch to the `*mindmap*' text-tree buffer."
          (out (emacs-anki-mindmap-render tree)))
     (if (stringp out)
         (progn
-          (switch-to-buffer (generate-new-buffer "*mindmap-svg*"))
-          (insert-file-contents out)
-          (shr-render-region (point-min) (point-max))
+          (switch-to-buffer (get-buffer-create "*mindmap-svg*"))
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert-file-contents out)
+            (shr-render-region (point-min) (point-max)))
           (current-buffer))
       (switch-to-buffer out)
       out)))
