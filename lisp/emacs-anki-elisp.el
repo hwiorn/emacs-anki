@@ -981,6 +981,34 @@ default to true.  A schema change is refused -- see
         (fieldCount . ,(plist-get result :field-count))
         (templateCount . ,(plist-get result :template-count))))))
 
+(defun emacs-anki-elisp--note-types-list (_args)
+  "Answer `note_types_list': every note type name.
+
+Ordered ignoring case, which is how Anki's notetype table orders them, so
+`apple' comes before `Basic'."
+  (sort (mapcar (lambda (entry) (alist-get 'name (cdr entry)))
+                (emacs-anki-elisp-db-models (emacs-anki-elisp--db)))
+        (lambda (a b) (string< (downcase a) (downcase b)))))
+
+(defun emacs-anki-elisp--note-type-fields (args)
+  "Answer `note_type_fields' for ARGS: one note type's field names, in order.
+
+The note type is named by `modelName' or `name', trimmed the bridge's way and
+found ignoring case.  A missing or unknown name is refused: unlike
+`emacs-anki-elisp-note--notetype' this never stands in the current note type,
+because the caller asked about a particular one."
+  (let* ((raw (or (alist-get 'modelName args) (alist-get 'name args)))
+         (name (emacs-anki-elisp-note--bridge-trim (if raw (format "%s" raw) "")))
+         (model (and (not (string-empty-p name))
+                     (cdr (emacs-anki-elisp-db-find-named
+                           (emacs-anki-elisp-db-models (emacs-anki-elisp--db))
+                           name)))))
+    (when (string-empty-p name)
+      (user-error "modelName is required"))
+    (unless model
+      (user-error "Note type not found: %s" name))
+    (emacs-anki-elisp-note--field-names model)))
+
 (defun emacs-anki-elisp--notes-delete (args)
   "Answer `notes_delete' for ARGS: `deleted' is the count asked for."
   `((deleted . ,(emacs-anki-elisp-notes-delete (emacs-anki-elisp--db)
@@ -1037,6 +1065,8 @@ transaction, as each is its own call in the bridge."
     ("note_tags_add" . emacs-anki-elisp--note-tags-add)
     ("note_tags_remove" . emacs-anki-elisp--note-tags-remove)
     ("note_type_ensure" . emacs-anki-elisp--note-type-ensure)
+    ("note_type_fields" . emacs-anki-elisp--note-type-fields)
+    ("note_types_list" . emacs-anki-elisp--note-types-list)
     ("note_update" . emacs-anki-elisp--note-update)
     ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)
     ("notes_delete" . emacs-anki-elisp--notes-delete)

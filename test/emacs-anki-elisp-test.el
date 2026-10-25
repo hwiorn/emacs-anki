@@ -508,6 +508,54 @@ writes nothing."
             (should (= -1 (nth 2 (emacs-anki-elisp-test--note-row path 9001))))))
       (delete-file path))))
 
+(defconst emacs-anki-elisp-test--apple-spec
+  '((name . "apple Cards")
+    (fields . ["Word" "Meaning" "Extra"])
+    (templates . [((name . "Card 1") (qfmt . "{{Word}}")
+                   (afmt . "{{FrontSide}}<hr id=answer>{{Meaning}}"))]))
+  "A note type whose lower-case name sorts before the fixture's `Basic'.")
+
+(ert-deftest emacs-anki-elisp-test-note-types-list-names-every-type-in-anki-order ()
+  "`note_types_list' answers every note type name, ordered ignoring case.
+`apple Cards' sorts before `Basic' only under a case-folding order, which is
+what Anki's notetype table uses."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-dispatch "note_type_ensure"
+                               `((spec . ,emacs-anki-elisp-test--apple-spec)))
+    (should (equal (emacs-anki-elisp-dispatch "note_types_list")
+                   '("apple Cards" "Basic")))))
+
+(ert-deftest emacs-anki-elisp-test-note-type-fields-lists-fields-in-order ()
+  "`note_type_fields' answers one note type's field names in their stored
+order, finds the note type ignoring case and surrounding whitespace, and
+accepts `name' as the bridge does."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-dispatch "note_type_ensure"
+                               `((spec . ,emacs-anki-elisp-test--apple-spec)))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_fields" '((modelName . "Basic")))
+                   '("Front" "Back")))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_fields" '((modelName . "  APPLE cards ")))
+                   '("Word" "Meaning" "Extra")))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "note_type_fields" '((name . "Basic")))
+                   '("Front" "Back")))))
+
+(ert-deftest emacs-anki-elisp-test-note-type-fields-refuses-missing-and-unknown ()
+  "An empty name is not `the current note type' here, and an unknown one is
+refused by name: AnkiConnect's `modelFieldNames' answers for a named type."
+  (emacs-anki-elisp-test--with-collection path
+    (should-error (emacs-anki-elisp-dispatch "note_type_fields" nil)
+                  :type 'user-error)
+    (should-error (emacs-anki-elisp-dispatch
+                   "note_type_fields" '((modelName . "  ")))
+                  :type 'user-error)
+    (let ((err (should-error (emacs-anki-elisp-dispatch
+                              "note_type_fields" '((modelName . "Nope")))
+                             :type 'user-error)))
+      (should (string-search "Nope" (cadr err))))))
+
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
   (let ((path (emacs-anki-elisp-fixture-make 11)))
