@@ -45,6 +45,18 @@ When nil, `emacs-anki-controller-mode' refuses to enable."
                  (file :tag "Helper script"))
   :group 'emacs-anki-controller)
 
+(defcustom emacs-anki-controller-profile nil
+  "Pad layout the helper decodes, passed as its `--profile' flag.
+`default' is the common Xbox layout with the triggers as buttons 6 and 7
+and Select/Start as buttons 8 and 9.  `xpad' is the layout of the Linux
+xpad driver, where the triggers are axes and Back/Start are buttons 6 and 7.
+When nil no flag is passed, and the helper reads the environment variable
+EMACS_ANKI_CONTROLLER_PROFILE, else uses `default'."
+  :type '(choice (const :tag "Helper's own choice" nil)
+                 (const :tag "Default layout" default)
+                 (const :tag "Linux xpad driver" xpad))
+  :group 'emacs-anki-controller)
+
 (defcustom emacs-anki-controller-bindings
   '(("reviewer" (("A"   . emacs-anki-study-show-answer)
                  ("LB"  . emacs-anki-study-answer-again)
@@ -276,7 +288,10 @@ mode off, so the mode never claims a helper that is gone."
          (proc (make-process
                 :name "emacs-anki-controller-helper"
                 :buffer buf
-                :command (list emacs-anki-controller-helper-program)
+                :command (append (list emacs-anki-controller-helper-program)
+                                 (when emacs-anki-controller-profile
+                                   (list "--profile"
+                                         (symbol-name emacs-anki-controller-profile))))
                 :filter #'emacs-anki-controller--filter
                 :sentinel #'emacs-anki-controller--sentinel
                 :coding 'utf-8-emacs-unix

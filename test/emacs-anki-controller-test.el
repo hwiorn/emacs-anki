@@ -351,6 +351,32 @@ the process variable and kills the process buffer."
       (emacs-anki-controller-mode -1)
       (delete-file program))))
 
+(defun emacs-anki-controller-test--spawned-command (profile)
+  "Return the command line `emacs-anki-controller--start' spawns with PROFILE."
+  (let ((emacs-anki-controller-helper-program "/path/to/helper")
+        (emacs-anki-controller-bindings '(("global" nil)))
+        (emacs-anki-controller-profile profile)
+        (emacs-anki-controller--process nil)
+        (command nil))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args) (setq command (plist-get args :command)) nil)))
+      (unwind-protect (emacs-anki-controller--start)
+        (when emacs-anki-controller--process (delete-process emacs-anki-controller--process))))
+    command))
+
+(ert-deftest test-helper-is-spawned-without-a-profile-flag-by-default ()
+  "With no profile set the command line is the helper alone, as it was."
+  (should (null emacs-anki-controller-profile))
+  (should (equal (emacs-anki-controller-test--spawned-command nil)
+                 '("/path/to/helper"))))
+
+(ert-deftest test-helper-is-spawned-with-the-chosen-profile ()
+  "A chosen pad profile reaches the helper as its `--profile' flag."
+  (should (equal (emacs-anki-controller-test--spawned-command 'xpad)
+                 '("/path/to/helper" "--profile" "xpad")))
+  (should (equal (emacs-anki-controller-test--spawned-command 'default)
+                 '("/path/to/helper" "--profile" "default"))))
+
 ;; ---------------------------------------------------------------------
 ;; STATUS messages
 ;; ---------------------------------------------------------------------
