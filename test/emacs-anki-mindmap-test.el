@@ -296,5 +296,58 @@ Allium: entity open on-call, terminal-first."
         (should (bufferp buf))
         (should (string-match-p "\\*mindmap" (buffer-name buf)))))))
 
+(defmacro emacs-anki-mindmap-test--without-dot (&rest body)
+  "Run BODY without Graphviz `dot' and with no `*mindmap*' buffer around."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'emacs-anki-mindmap--dot-available-p)
+              (lambda () nil)))
+     (when (get-buffer "*mindmap*") (kill-buffer "*mindmap*"))
+     (unwind-protect (progn ,@body)
+       (when (get-buffer "*mindmap*") (kill-buffer "*mindmap*")))))
+
+(defun emacs-anki-mindmap-test--mindmap-buffers ()
+  "Return the live buffers whose name starts with `*mindmap'."
+  (cl-remove-if-not (lambda (buf) (string-prefix-p "*mindmap" (buffer-name buf)))
+                    (buffer-list)))
+
+(ert-deftest emacs-anki-mindmap-test-text-view-is-an-org-outline ()
+  "The no-dot view is an `org-mode' buffer with the tree as Org headings.
+A title that starts with `*' stays inside its heading line."
+  (emacs-anki-mindmap-test--with-backend
+      ((list (emacs-anki-mindmap-test--card 1 10 "Spanish"))
+       (list (cons 10 (emacs-anki-mindmap-test--note
+                       10 "Basic" "Front" "* not a heading" "Back" "b"))))
+    (emacs-anki-mindmap-test--without-dot
+      (with-current-buffer (emacs-anki-mindmap-open)
+        (should (derived-mode-p 'org-mode))
+        (should (equal (buffer-string)
+                       "* Spanish\n** Basic\n*** * not a heading\n"))
+        (should buffer-read-only)
+        (goto-char (point-max))
+        (org-back-to-heading t)
+        (should (= 3 (org-current-level)))
+        (should (equal (org-get-heading t t t t) "* not a heading"))))))
+
+(ert-deftest emacs-anki-mindmap-test-text-view-reuses-one-buffer ()
+  "Opening the mindmap again refreshes `*mindmap*' instead of making another.
+The second open sees changed data and shows only it, not both."
+  (emacs-anki-mindmap-test--without-dot
+    (let (first second)
+      (emacs-anki-mindmap-test--with-backend (nil)
+        (setq first (emacs-anki-mindmap-open)))
+      (emacs-anki-mindmap-test--with-backend
+          ((list (emacs-anki-mindmap-test--card 1 10 "Latin"))
+           (list (cons 10 (emacs-anki-mindmap-test--note 10 "Basic" "Front" "salve" "Back" "hi"))))
+        (setq second (emacs-anki-mindmap-open)))
+      (should (eq first second))
+      (should (equal (emacs-anki-mindmap-test--mindmap-buffers) (list first)))
+      (with-current-buffer second
+        (should (equal (buffer-string) "* Latin\n** Basic\n*** salve\n"))))))
+
+(ert-deftest emacs-anki-mindmap-test-production-carries-no-test-spy ()
+  "Recording RPC calls is the test's job (it stubs `emacs-anki--rpc' itself)."
+  (should-not (boundp 'emacs-anki-mindmap--rpc-calls))
+  (should-not (fboundp 'emacs-anki-mindmap--record-rpc)))
+
 (provide 'emacs-anki-mindmap-test)
 ;;; emacs-anki-mindmap-test.el ends here

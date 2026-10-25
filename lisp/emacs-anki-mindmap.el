@@ -35,6 +35,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'org)
 
 (declare-function emacs-anki--rpc "emacs-anki" (api &optional args timeout))
 
@@ -220,21 +221,23 @@ each model to its deck."
     (buffer-string)))
 
 (defun emacs-anki-mindmap--render-text-buffer (tree)
-  "Render TREE as a plain-text outline in a new buffer.
-The buffer is named `*mindmap*' and returned.  No external
-dependencies; this is the fallback when `dot' is not on PATH."
-  (let ((buf (generate-new-buffer "*mindmap*")))
+  "Render TREE as an Org outline in the `*mindmap*' buffer and return it.
+Deck, note type and title are headings of level 1, 2 and 3.  The buffer
+is reused: its contents are replaced, not a new buffer made, each time.
+No external dependencies; this is the fallback when `dot' is not on PATH."
+  (let ((buf (get-buffer-create "*mindmap*")))
     (with-current-buffer buf
-      (dolist (deck-group tree)
-        (let* ((deck (car deck-group))
-               (models (cadr deck-group)))
-          (insert (format "* %s\n" deck))
-          (dolist (model-group models)
-            (let* ((model (car model-group))
-                   (titles (cadr model-group)))
-              (insert (format "** %s\n" model))
-              (dolist (title titles)
-                (insert (format "*** %s\n" title))))))))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (dolist (deck-group tree)
+          (insert (format "* %s\n" (car deck-group)))
+          (dolist (model-group (cadr deck-group))
+            (insert (format "** %s\n" (car model-group)))
+            (dolist (title (cadr model-group))
+              (insert (format "*** %s\n" title)))))
+        (org-mode)
+        (goto-char (point-min)))
+      (setq buffer-read-only t))
     buf))
 
 (defun emacs-anki-mindmap-render (tree &optional outfile)
