@@ -439,6 +439,46 @@ names the notes, as the bridge's `{count, noteIds, tags}' does."
                            '(9002)))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-note-tags-read-card-ids-as-the-bridge-does ()
+  "The card ids of a tag request are read as every other card API reads them.
+A vector, a string of digits and a single `cardId' name cards as the bridge's
+`_card_ids' lets them, and a list longer than SQLite's cap on bound variables
+is a list like any other: a thousand ids were answered with a refusal."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" nil 0) ("two" nil 0)))
+          (emacs-anki-elisp-test--add-card path 7777 9001)
+          (emacs-anki-elisp-test--searching path
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add" '((cardIds . [7777 9002]) (tags . ("vec"))))
+                           '((count . 2) (noteIds . (9001 9002)) (tags . ("vec")))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add" '((cardIds . ("7777" " 9002 ")) (tags . ("str"))))
+                           '((count . 2) (noteIds . (9001 9002)) (tags . ("str")))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove" '((cardId . 7777) (tags . ("vec"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("vec")))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove" '((cardId . "9002") (tags . ("str"))))
+                           '((count . 1) (noteIds . (9002)) (tags . ("str")))))
+            (dolist (ids '(["one"] (0) (-4) (1.5)))
+              (should-error (emacs-anki-elisp-dispatch
+                             "note_tags_add" `((cardIds . ,ids) (tags . ("t"))))
+                            :type 'user-error))
+            ;; 40000 cards of one note: more ids than SQLite binds at once.
+            (sqlite-execute
+             (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+             "with recursive n(i) as (select 100000 union all select i + 1 from n \
+where i < 140000) insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) select i,9001,2,0,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'' \
+from n")
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            `((cardIds . ,(number-sequence 100000 140000)) (tags . ("big"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("big")))))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-note-tags-refuse-unknown-or-missing-ids ()
   "A card id no card has is refused, not skipped, and nothing is written."
   (let ((path (emacs-anki-elisp-fixture-make 11)))
@@ -1174,6 +1214,95 @@ backend used to refuse outright."
     (pcase-dolist (`(,query . ,fronts) emacs-anki-elisp-test--field-search-cases)
       (should (equal (list query (emacs-anki-elisp-test--search-fronts query))
                      (list query fronts))))))
+
+(defconst emacs-anki-elisp-test--field-prefilter-queries
+  '("front:100%" "front:100%*" "front:*%*" "front:50\\_%" "front:50_%" "front:a\\\\b" "front:*\\\\*"
+    "front:\\*" "front:*\\**" "front:\\_" "front:_" "front:__" "front:b_c" "front:B\\_C"
+    "front:%" "front:%%" "front:_%" "front:x\\:y" "front:\\-a"
+    "front:Ünï*" "front:ünï*" "front:UNÏ*" "front:üni*" "front:*é*"
+    "front:needle*" "front:NEEDLE" "front:*eEdL*" "front:ne*dle" "front:n_edle"
+    "back:100%" "*:100%*" "fr*:b_c" "front:100%*sure" "front:*sure" "front:sure*")
+  "Value globs that a SQL pre-filter on the note's fields must not narrow.
+Each carries a character LIKE reads as its own -- `%', `_' and the backslash --
+or one Anki reads as a pattern, or a letter whose case or accents differ.")
+
+(defun emacs-anki-elisp-test--field-prefilter-notes ()
+  "Add the notes `--field-prefilter-queries' are asked of, to the held collection."
+  (dolist (front '("100%" "100% sure" "1000 sure" "50_%" "50x%" "a\\b" "ab" "a*b" "b_c" "bxc"
+                   "B_C" "%" "%%" "x" "xy" "(x)" "x:y" "-a" "a\"b" "Ünï" "ünïcode"
+                   "UNÏCODE" "ünicode" "café" "café" "needle" "NEEDLE" "Needle haystack"
+                   "multi\nneedle" "_" "__" "*" "**"))
+    (emacs-anki-elisp-dispatch
+     "note_create" `((deck . "Default") (noteType . "Basic")
+                     (fields . (("Front" . ,front) ("Back" . "100%")))))))
+
+(ert-deftest emacs-anki-elisp-test-search-field-prefilter-never-narrows-the-result ()
+  "A field search finds what matching every note of the type finds.
+Narrowing the notes in SQL before the glob is matched is only allowed to save
+work: the answer is the one the glob gives over all of them, for globs made of
+the characters the narrowing reads in a way of its own."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--field-corpus)
+    (emacs-anki-elisp-test--field-prefilter-notes)
+    (let ((db (emacs-anki-elisp--db)))
+      (dolist (query emacs-anki-elisp-test--field-prefilter-queries)
+        (let* ((name-glob (substring query 0 (string-match ":" query)))
+               (value-glob (substring query (1+ (string-match ":" query))))
+               (name-regexp (emacs-anki-elisp--search-glob
+                             (ucs-normalize-NFC-string name-glob) query))
+               (value-regexp (emacs-anki-elisp--search-glob
+                              (ucs-normalize-NFC-string value-glob) query))
+               (expected nil))
+          ;; Every note, every field of every note type: no narrowing at all.
+          (dolist (entry (emacs-anki-elisp-db-models db))
+            (let ((indices (let ((at -1))
+                             (delq nil (mapcar
+                                        (lambda (field-name)
+                                          (setq at (1+ at))
+                                          (and (emacs-anki-elisp--search-glob-match-p
+                                                name-regexp field-name)
+                                               at))
+                                        (emacs-anki-elisp-note--field-names (cdr entry)))))))
+              (dolist (row (sqlite-select (emacs-anki-elisp-db-handle db)
+                                          "select id, cast(flds as blob) from notes where mid = ?"
+                                          (list (alist-get 'id (cdr entry)))))
+                (let ((fields (split-string (emacs-anki-elisp-db-text (nth 1 row)) (string 31))))
+                  (when (cl-some (lambda (index)
+                                   (and (nth index fields)
+                                        (emacs-anki-elisp--search-glob-match-p
+                                         value-regexp (nth index fields))))
+                                 indices)
+                    (push (nth 0 row) expected))))))
+          (should (equal (list query
+                               (sort (mapcar (lambda (row) (alist-get 'noteId row))
+                                             (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                               "browser_search"
+                                                               `((query . ,query) (limit . 1000)))))
+                                     #'<))
+                         (list query (sort (delete-dups expected) #'<)))))))))
+
+(ert-deftest emacs-anki-elisp-test-search-field-matches-only-the-notes-that-hold-the-literal ()
+  "A field search does not match every note of the type against its glob.
+`front:needle*' can only find a note whose fields hold `needle', so the other
+notes are not read and matched one by one -- which is what made one term cost
+a second on fifty thousand notes."
+  (emacs-anki-elisp-test--with-collection path
+    (dotimes (n 300)
+      (emacs-anki-elisp-dispatch
+       "note_create" `((deck . "Default") (noteType . "Basic")
+                       (fields . (("Front" . ,(format "word %d" n)) ("Back" . "x"))))))
+    (emacs-anki-elisp-dispatch
+     "note_create" `((deck . "Default") (noteType . "Basic")
+                     (fields . (("Front" . "Needle in it") ("Back" . "x")))))
+    (let ((matches 0)
+          (original (symbol-function 'emacs-anki-elisp--search-glob-match-p)))
+      (cl-letf (((symbol-function 'emacs-anki-elisp--search-glob-match-p)
+                 (lambda (regexp text)
+                   (cl-incf matches)
+                   (funcall original regexp text))))
+        (should (equal (emacs-anki-elisp-test--search-fronts "front:needle*")
+                       '("Needle in it"))))
+      (should (< matches 20)))))
 
 (ert-deftest emacs-anki-elisp-test-search-refuses-the-terms-it-cannot-compile-by-name ()
   "Anki's other `key:value' terms, in any case, and the regex and

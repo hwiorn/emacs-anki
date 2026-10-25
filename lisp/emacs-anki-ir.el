@@ -1845,7 +1845,9 @@ instead of being reported as every card missing."
 (defun emacs-anki-ir-repair ()
   "Repair IR integrity issues.
 Recreates, and schedules, the meta card of every extract heading that has
-none.  Only extracts are recreated: QA and cloze headings have no meta card
+none, as `emacs-anki-ir-extract' makes one: its IRInterval is
+`emacs-anki-ir-extract-initial-interval' and the card is due that many days
+out, rounded up.  Only extracts are recreated: QA and cloze headings have no meta card
 by design.  Extracts made before the extract tag existed are recognised by
 shape (see `emacs-anki-ir--extract-heading-p').  A backend failure aborts the
 repair rather than reading as a missing card."
@@ -1863,7 +1865,10 @@ repair rather than reading as a missing card."
                          ((emacs-anki-ir--extract-heading-p))
                          ((null (emacs-anki-ir--meta-cards-for-org-id org-id))))
                (let ((card-id (emacs-anki-ir--create-meta-card
-                               org-id "extract" (org-get-heading t t t t))))
+                               org-id "extract" (org-get-heading t t t t)
+                               `((IRInterval
+                                  . ,(number-to-string
+                                      emacs-anki-ir-extract-initial-interval))))))
                  (when card-id
                    (emacs-anki-ir--rpc
                     "cards_set_due_date"

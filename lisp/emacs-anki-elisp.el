@@ -833,27 +833,28 @@ it was actually a missed call."
   "Return the distinct note ids ARGS names, in the order it names them.
 
 `noteIds' wins when it is a non-empty list, the way the bridge's own
-`_note_ids_from_args' reads it; otherwise `cardIds' is mapped to the notes
-the cards belong to -- the study screen, the card view and the browser all
-send card ids and never note ids.  A card id no card has is refused rather
-than skipped: skipping it would answer for fewer notes than were asked about."
-  (let ((note-ids (alist-get 'noteIds args))
-        (card-ids (alist-get 'cardIds args)))
-    (cond
-     ((and (consp note-ids) (cl-every #'integerp note-ids))
-      (delete-dups (copy-sequence note-ids)))
-     ((and (consp card-ids) (cl-every #'integerp card-ids))
-      (let ((owners (sqlite-select
-                     (emacs-anki-elisp-db-handle db)
-                     (format "select id, nid from cards where id in (%s)"
-                             (mapconcat (lambda (_) "?") card-ids ", "))
-                     card-ids)))
+`_note_ids_from_args' reads it; otherwise `cardIds' or `cardId' is mapped to
+the notes the cards belong to -- the study screen, the card view and the
+browser all send card ids and never note ids.  The card ids are read as every
+other card API reads them (`emacs-anki-elisp--card-ids') and looked up through
+one JSON array rather than a bound variable each, which SQLite caps.  A card
+id no card has is refused rather than skipped: skipping it would answer for
+fewer notes than were asked about."
+  (let ((note-ids (alist-get 'noteIds args)))
+    (if (and (consp note-ids) (cl-every #'integerp note-ids))
+        (delete-dups (copy-sequence note-ids))
+      (let ((card-ids (emacs-anki-elisp--card-ids args))
+            (owners (make-hash-table)))
+        (dolist (row (sqlite-select
+                      (emacs-anki-elisp-db-handle db)
+                      "select id, nid from cards where id in (select value from json_each(?))"
+                      (list (json-serialize (vconcat card-ids)))))
+          (puthash (car row) (cadr row) owners))
         (delete-dups
          (mapcar (lambda (card-id)
-                   (or (cadr (assoc card-id owners))
+                   (or (gethash card-id owners)
                        (user-error "No card %s in this collection" card-id)))
-                 card-ids))))
-     (t (user-error "noteIds or cardIds must be a non-empty list of ids")))))
+                 card-ids))))))
 
 (defun emacs-anki-elisp--tags-edit (args edit)
   "Apply EDIT to the tags of every note ARGS names; answer as the bridge does.
@@ -907,13 +908,19 @@ with the tags and registers every tag it writes."
 (defun emacs-anki-elisp--note-tags-remove (args)
   "Answer `note_tags_remove' for ARGS.
 ARGS carries `noteIds' or `cardIds' and `tags', the tag names to remove from
-each note, matched ignoring case.  Removing a tag a note does not carry is a
-no-op that leaves the note unwritten, as Anki's `col.tags.bulk_remove' does."
+each note, matched ignoring case.  A tag takes its descendants with it, as in
+Anki's `col.tags.bulk_remove': removing `parent' removes `parent::child' too,
+though not `parentX'.  What is removed is the text given: `*', `_' and a
+backslash are not patterns here.  Removing a tag a note does not carry is a
+no-op that leaves the note unwritten."
   (emacs-anki-elisp--tags-edit
    args
    (lambda (current tags)
      (cl-remove-if (lambda (tag)
-                     (cl-member tag tags :test #'string-equal-ignore-case))
+                     (cl-some (lambda (removed)
+                                (or (string-equal-ignore-case tag removed)
+                                    (string-prefix-p (concat removed "::") tag t)))
+                              tags))
                    current))))
 
 ;;; Making and removing notes
@@ -1616,6 +1623,47 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
+(defun emacs-anki-elisp--search-deck (db value term)
+  "Compile `deck:VALUE' for TERM into a (SQL . PARAMS) cons, as Anki reads it.
+
+`*' alone is every card and `filtered' is every card held in a filtered deck.
+`current' is the current deck's name.  Any other VALUE is a glob on a deck's
+full name -- `*' a run, `_' one character, a backslash an escape as in a field
+search -- that selects a deck and every deck beneath it, case folded as deck
+names are.  A card is found under the deck it is in and under the deck it
+came from, which differ for a card held in a filtered deck; negation selects
+the rest.  A name no deck has is an empty result, not an error."
+  (cond
+   ((equal value "*") (cons "1" nil))
+   ((equal value "filtered") (cons "c.odid != 0" nil))
+   (t
+    (let* ((glob (if (equal value "current")
+                     (or (alist-get 'name (emacs-anki-elisp-db-deck
+                                           db (or (alist-get 'curDeck
+                                                             (emacs-anki-elisp-db-config db))
+                                                  1)))
+                         "")
+                   value))
+           (regexp (emacs-anki-elisp--search-glob
+                    (ucs-normalize-NFC-string glob) term
+                    (lambda (char) (regexp-quote (string char)))))
+           (case-fold-search t)
+           (ids nil))
+      (dolist (entry (emacs-anki-elisp-db-decks db))
+        (let ((parts (split-string (or (alist-get 'name (cdr entry)) "") "::"))
+              (prefix nil))
+          ;; Anki anchors the pattern at the start of the name and needs the
+          ;; end of the name or a separator after it: so the pattern must
+          ;; match the name, or the name cut short at a separator.
+          (when (cl-loop for part in parts
+                         do (setq prefix (if prefix (concat prefix "::" part) part))
+                         thereis (string-match-p regexp prefix))
+            (push (alist-get 'id (cdr entry)) ids))))
+      (if ids
+          (let ((list (mapconcat #'number-to-string ids ", ")))
+            (cons (format "(c.did in (%s) or c.odid in (%s))" list list) nil))
+        (cons "0" nil))))))
+
 (defconst emacs-anki-elisp--search-keys
   ;; Every prefix Anki's search parser gives a meaning of its own, found by
   ;; sending each one a value it cannot accept and seeing which answered with a
@@ -1631,15 +1679,13 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
       (format "[%c%c]" (downcase char) (upcase char))
     (regexp-quote (string char))))
 
-(defun emacs-anki-elisp--search-glob (text term)
-  "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
-
-`*' is any run of characters, newlines included, and `_' is one.  A backslash
-makes the next character itself, for the eight Anki defines it for -- `\\',
-`\"', `*', `_', `:', `(', `)', `-' -- and any other escape, or one with nothing
-after it, refuses TERM by name as Anki refuses it.  Case is folded for ASCII
-letters only: measured, `front:école' does not find `ÉCOLE' in Anki,
-so a Unicode fold here would find more than Anki does."
+(defun emacs-anki-elisp--search-glob-parts (text term)
+  "Return TEXT, an Anki glob, as its parts, in order.
+A part is the symbol `run' for `*', which is any run of characters, newlines
+included; `one' for `_', which is one character; or the character itself.  A
+backslash makes the next character itself, for the eight Anki defines it for --
+`\\', `\"', `*', `_', `:', `(', `)', `-' -- and any other escape, or one with
+nothing after it, refuses TERM by name as Anki refuses it."
   (let ((i 0) (n (length text)) (parts nil))
     (while (< i n)
       (let ((ch (aref text i)))
@@ -1648,13 +1694,59 @@ so a Unicode fold here would find more than Anki does."
           (let ((next (and (< (1+ i) n) (aref text (1+ i)))))
             (unless (memq next '(?\\ ?\" ?* ?_ ?: ?\( ?\) ?-))
               (emacs-anki-elisp--search-refuse term))
-            (push (emacs-anki-elisp--search-glob-char next) parts)
+            (push next parts)
             (setq i (1+ i))))
-         ((eq ch ?*) (push "[^z-a]*" parts))
-         ((eq ch ?_) (push "[^z-a]" parts))
-         (t (push (emacs-anki-elisp--search-glob-char ch) parts))))
+         ((eq ch ?*) (push 'run parts))
+         ((eq ch ?_) (push 'one parts))
+         (t (push ch parts))))
       (setq i (1+ i)))
-    (concat "\\`" (apply #'concat (nreverse parts)) "\\'")))
+    (nreverse parts)))
+
+(defun emacs-anki-elisp--search-glob (text term &optional literal)
+  "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
+LITERAL turns a character that stands for itself into its regexp, which is
+`--search-glob-char' (ASCII case folded) unless given.  See
+`--search-glob-parts' for the glob's syntax.
+
+Case is folded for ASCII letters only: measured, `front:école' does not find
+`ÉCOLE' in Anki, so a Unicode fold here would find more than Anki does."
+  (let ((literal (or literal #'emacs-anki-elisp--search-glob-char)))
+    (concat "\\`"
+            (mapconcat (lambda (part)
+                         (pcase part
+                           ('run "[^z-a]*")
+                           ('one "[^z-a]")
+                           (_ (funcall literal part))))
+                       (emacs-anki-elisp--search-glob-parts text term) "")
+            "\\'")))
+
+(defconst emacs-anki-elisp--search-like-limit 1000
+  "The longest SQL LIKE pattern a search narrows by.
+SQLite refuses a longer one outright, and a search must not fail for being
+narrowed.")
+
+(defun emacs-anki-elisp--search-glob-like (text term)
+  "Return a SQL LIKE pattern that every field matching TEXT, an Anki glob, fits.
+
+The pattern matches any text that holds a match of the glob, so a note none of
+whose fields hold the glob's literal characters has no field the glob matches
+and need not be read.  It may match more than the glob does -- `*' there is
+`%' here, which also crosses the field separator -- and never less.  LIKE folds
+ASCII letters and nothing else, as the glob does.  Answers nil when the glob
+holds no literal character to narrow by, or would make a pattern past
+`--search-like-limit'.  The pattern is for a LIKE whose escape is a backslash."
+  (let ((parts (emacs-anki-elisp--search-glob-parts text term)))
+    (when (cl-some #'characterp parts)
+      (let ((like (format "%%%s%%"
+                          (mapconcat (lambda (part)
+                                       (pcase part
+                                         ('run "%")
+                                         ('one "_")
+                                         (_ (emacs-anki-elisp--search-escape
+                                             (string part)))))
+                                     parts ""))))
+        (when (<= (length like) emacs-anki-elisp--search-like-limit)
+          like)))))
 
 (defun emacs-anki-elisp--search-glob-match-p (regexp text)
   "Return non-nil when REGEXP, from `--search-glob', matches all of TEXT."
@@ -1691,16 +1783,20 @@ The field name is a glob too, and a note type without such a field has no
 match.  The value is matched against the whole raw field -- markup and all --
 so `front:dog' does not find `<b>dog</b>'.  The notes are chosen here, a note
 type at a time, rather than in SQL: the field wanted is the Nth of a text
-column, and SQL's own case folding is not Anki's for anything but ASCII.
+column, and SQL's own case folding is not Anki's for anything but ASCII.  SQL
+only narrows the notes read to those whose fields hold the glob's literal
+text (`--search-glob-like'); the glob alone decides which of them match.
 `re:' and `nc:' at the start of the value mean a regex and a no-combining
 match in Anki, and are refused rather than read as text."
   (when (string-match-p "\\`\\(?:re\\|nc\\):" (downcase value-glob))
     (emacs-anki-elisp--search-refuse term))
-  (let ((name-regexp (emacs-anki-elisp--search-glob
-                      (ucs-normalize-NFC-string name-glob) term))
-        (value-regexp (emacs-anki-elisp--search-glob
-                       (ucs-normalize-NFC-string value-glob) term))
-        (ids nil))
+  (let* ((name-regexp (emacs-anki-elisp--search-glob
+                       (ucs-normalize-NFC-string name-glob) term))
+         (value-regexp (emacs-anki-elisp--search-glob
+                        (ucs-normalize-NFC-string value-glob) term))
+         (like (emacs-anki-elisp--search-glob-like
+                (ucs-normalize-NFC-string value-glob) term))
+         (ids nil))
     (dolist (entry (emacs-anki-elisp-db-models db))
       (let* ((model (cdr entry))
              (indices (let ((at -1))
@@ -1712,9 +1808,11 @@ match in Anki, and are refused rather than read as text."
                                           at))
                                    (emacs-anki-elisp-note--field-names model))))))
         (when indices
-          (dolist (row (sqlite-select (emacs-anki-elisp-db-handle db)
-                                      "select id, cast(flds as blob) from notes where mid = ?"
-                                      (list (alist-get 'id model))))
+          (dolist (row (sqlite-select
+                        (emacs-anki-elisp-db-handle db)
+                        (concat "select id, cast(flds as blob) from notes where mid = ?"
+                                (and like " and flds like ? escape '\\'"))
+                        (cons (alist-get 'id model) (and like (list like)))))
             (let ((fields (split-string (emacs-anki-elisp-db-text (nth 1 row))
                                         (string 31))))
               (when (cl-some (lambda (index)
@@ -1756,13 +1854,7 @@ a deck whose real name has parens, `emacs-anki.el' and
    ((and (not quoted) (string-match-p "[()]" term))
     (emacs-anki-elisp--search-refuse term))
    ((string-prefix-p "deck:" term)
-    (let ((ids (emacs-anki-elisp--search-deck-ids db (substring term 5))))
-      ;; A name no deck has is an empty result rather than an error: asking
-      ;; whether a deck holds anything is a reasonable thing to ask.
-      (if ids
-          (cons (format "c.did in (%s)" (mapconcat #'number-to-string ids ", "))
-                nil)
-        (cons "0" nil))))
+    (emacs-anki-elisp--search-deck db (substring term 5) term))
    ;; CRITICAL-R9-1: `emacs-anki--org-sync-batch-fetch-import-hashes' asks
    ;; for exactly this term, combined with `OR' (see
    ;; `emacs-anki-elisp--compile-query'), to resolve a whole sync batch's

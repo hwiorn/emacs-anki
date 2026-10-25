@@ -129,6 +129,23 @@ def main() -> int:
         card(col, "suspended again")
         col.sched.unsuspend_cards([cid])
         card(col, "unsuspended")
+    show("6. a new card's position, a relearning card and a buried one")
+    due_date("new card held in a filtered deck", "3", lambda c, i: c.db.execute(
+        "update cards set queue=0, due=-99999, odue=3, odid=did, did=1 where id=?", i))
+    due_date("new card already recording a position", "3", lambda c, i: c.db.execute(
+        "update cards set data='{\"pos\":7}' where id=?", i))
+    due_date("relearning card, interval kept", "5", lambda c, i: c.db.execute(
+        "update cards set type=3, queue=3, due=4, ivl=3, factor=2100, left=1001 where id=?", i))
+    due_date("relearning card, interval reset", "5!", lambda c, i: c.db.execute(
+        "update cards set type=3, queue=3, due=4, ivl=3, factor=2100 where id=?", i))
+    for queue in (-2, -3):
+        col, cid = fresh()
+        print(f"-- buried review card, queue {queue}, unsuspended without being suspended")
+        col.db.execute("update cards set type=2, queue=?, due=10, ivl=10, mod=5, usn=7 "
+                       "where id=?", queue, cid)
+        card(col, "before")
+        col.sched.unsuspend_cards([cid])
+        card(col, "unsuspended")
     return 0
 
 

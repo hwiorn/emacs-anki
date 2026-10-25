@@ -81,6 +81,49 @@ second; opening must wait it out."
         (when (process-live-p process) (delete-process process))
         (when (file-exists-p marker) (delete-file marker))))))
 
+(ert-deftest emacs-anki-elisp-db-test-names-a-lock-that-outlasts-the-wait ()
+  "A collection still locked after the busy timeout is reported as locked.
+It is a collection, and a good one: calling it `not an Anki collection' sends
+the user to look for a corrupt file when the cause is Anki, or a bridge, having
+it open.  Here a second Emacs holds the lock for far longer than the wait."
+  (emacs-anki-elisp-fixture-with 11 path
+    (let* ((marker (make-temp-file "emacs-anki-locked"))
+           (_ (delete-file marker))
+           (process (start-process
+                     "emacs-anki-locker" nil
+                     (expand-file-name invocation-name invocation-directory)
+                     "-Q" "--batch" "--eval"
+                     (format "(let ((db (sqlite-open %S)))
+                                (sqlite-execute db \"begin exclusive\")
+                                (write-region \"\" nil %S)
+                                (sleep-for 30))"
+                             path marker))))
+      (unwind-protect
+          (let ((deadline (+ (float-time) 10)))
+            (while (and (not (file-exists-p marker)) (< (float-time) deadline))
+              (accept-process-output process 0.05))
+            (should (file-exists-p marker))
+            (let ((message (cadr (should-error (emacs-anki-elisp-db-open path)
+                                               :type 'user-error))))
+              (should (string-match-p "locked" message))
+              (should (string-match-p (regexp-quote path) message))
+              (should-not (string-match-p "not an Anki collection" message))))
+        (when (process-live-p process) (delete-process process))
+        (when (file-exists-p marker) (delete-file marker))))))
+
+(ert-deftest emacs-anki-elisp-db-test-names-a-file-that-is-no-collection ()
+  "A database with no `col' table is `not an Anki collection', not a lock."
+  (let ((path (make-temp-file "emacs-anki-not-a-collection" nil ".anki2")))
+    (unwind-protect
+        (let ((handle (sqlite-open path)))
+          (sqlite-execute handle "create table other (id integer)")
+          (sqlite-close handle)
+          (let ((message (cadr (should-error (emacs-anki-elisp-db-open path)
+                                             :type 'user-error))))
+            (should (string-match-p "not an Anki collection" message))
+            (should-not (string-match-p "locked by another process" message))))
+      (delete-file path))))
+
 ;;; The col row
 
 (ert-deftest emacs-anki-elisp-db-test-reads-col-json ()

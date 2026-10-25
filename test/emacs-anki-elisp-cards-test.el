@@ -253,6 +253,94 @@ A deck no card is in is an empty answer, not an error."
                      (emacs-anki-elisp-cards-test--rpc "ir_all_cards" :deck "IR")))
       (should (null (emacs-anki-elisp-cards-test--rpc "ir_all_cards" :deck "Nothing here"))))))
 
+;;; Cards held in a filtered deck
+
+(defun emacs-anki-elisp-cards-test--hold-in-filtered-deck (card-id)
+  "Put CARD-ID in a filtered deck, as Anki does when it builds one.
+The card keeps the deck it came from as its original deck and its due as its
+original due, and takes the filtered deck's place in the queue.  Return the
+filtered deck's id."
+  (let ((handle (emacs-anki-elisp-cards-test--handle))
+        (filtered 99))
+    (sqlite-execute handle "update col set decks = json_set(decks, '$.\"99\"', \
+json('{\"id\":99,\"name\":\"Filt\",\"dyn\":1}'))")
+    (emacs-anki-elisp-cards-test--set
+     card-id 'odid (car (emacs-anki-elisp-cards-test--cols card-id 'did))
+     'odue (car (emacs-anki-elisp-cards-test--cols card-id 'due))
+     'did filtered 'due -100000)
+    filtered))
+
+(ert-deftest emacs-anki-elisp-cards-test-ir-listings-include-a-card-held-in-a-filtered-deck ()
+  "A card of the deck in a filtered deck is still a card of the deck.
+Anki's `deck:IR' finds it by the deck it came from, so the bridge lists it, and
+a due card held away by a filtered deck is not lost from the IR queue."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((today (emacs-anki-elisp-cards-test--today))
+           (cards (emacs-anki-elisp-cards-test--make-cards 3)))
+      (dolist (card cards)
+        (emacs-anki-elisp-cards-test--set card 'type 2 'queue 2 'due today 'ivl 3))
+      (emacs-anki-elisp-cards-test--hold-in-filtered-deck (nth 1 cards))
+      (dolist (api '("ir_due_cards" "ir_all_cards"))
+        (let ((rows (emacs-anki-elisp-cards-test--rpc api :deck "IR")))
+          (should (equal (mapcar (lambda (row) (alist-get 'cardId row)) rows) cards))
+          (should (cl-every (lambda (row) (eq (alist-get 'isDue row) t)) rows)))))))
+
+(ert-deftest emacs-anki-elisp-cards-test-repair-finds-the-meta-card-held-in-a-filtered-deck ()
+  "Repair does not make a second meta note for an extract whose card is held away.
+It looks for the extract's meta card with a `deck:IR' search, which must find a
+card a filtered deck holds; a card it could not find was a card it created again."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((dir (make-temp-file "emacs-anki-ir" t))
+           (emacs-anki-ir-directory dir)
+           (card (car (emacs-anki-elisp-cards-test--make-cards 1))))
+      (unwind-protect
+          (progn
+            (with-temp-file (expand-file-name "article.org" dir)
+              (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\n"
+                      "** Extract\n:PROPERTIES:\n:ID: org-IR-1\n:ANKI_DECK: IR\n"
+                      ":ANKI_NOTE_TYPE: Basic\n:ANKI_TAGS: ir ir-extract\n:END:\nbody\n"))
+            (emacs-anki-elisp-cards-test--hold-in-filtered-deck card)
+            (let ((notes-before (caar (sqlite-select (emacs-anki-elisp-cards-test--handle)
+                                                     "select count(*) from notes"))))
+              (emacs-anki-ir-repair)
+              (should (= (caar (sqlite-select (emacs-anki-elisp-cards-test--handle)
+                                              "select count(*) from notes"))
+                         notes-before))))
+        (dolist (buf (buffer-list))
+          (when (and (buffer-file-name buf) (string-prefix-p dir (buffer-file-name buf)))
+            (with-current-buffer buf (set-buffer-modified-p nil))
+            (kill-buffer buf)))
+        (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-cards-test-repair-writes-the-interval-it-schedules ()
+  "A repaired extract's IRInterval is the interval its card is scheduled by.
+`emacs-anki-ir-extract' writes the extract interval to IRInterval and schedules
+the card its ceiling in days out; repair wrote the article interval, 1.0, and
+scheduled two days out, so the field and the due date disagreed from the start."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((dir (make-temp-file "emacs-anki-ir" t))
+           (emacs-anki-ir-directory dir)
+           (emacs-anki-ir-extract-initial-interval 2.5)
+           (today (emacs-anki-elisp-cards-test--today)))
+      (unwind-protect
+          (progn
+            (with-temp-file (expand-file-name "article.org" dir)
+              (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\n"
+                      "** Extract\n:PROPERTIES:\n:ID: ex-1\n:ANKI_DECK: IR\n"
+                      ":ANKI_NOTE_TYPE: Basic\n:ANKI_TAGS: ir ir-extract\n:END:\nbody\n"))
+            (emacs-anki-ir-repair)
+            (let* ((row (car (emacs-anki-elisp-cards-test--rpc "ir_all_cards" :deck "IR")))
+                   (card (alist-get 'cardId row)))
+              (should (equal (alist-get 'OrgID (alist-get 'fields row)) "ex-1"))
+              (should (equal (alist-get 'IRInterval (alist-get 'fields row)) "2.5"))
+              (should (equal (emacs-anki-elisp-cards-test--cols card 'due 'ivl)
+                             (list (+ today 3) 3)))))
+        (dolist (buf (buffer-list))
+          (when (and (buffer-file-name buf) (string-prefix-p dir (buffer-file-name buf)))
+            (with-current-buffer buf (set-buffer-modified-p nil))
+            (kill-buffer buf)))
+        (delete-directory dir t)))))
+
 ;;; Setting a due date
 
 (ert-deftest emacs-anki-elisp-cards-test-a-new-card-given-a-due-date-becomes-a-review-card ()
@@ -282,6 +370,22 @@ new card, and a manual-reschedule entry in the review log."
          (should (equal (list usn ease ivl last-ivl factor time type)
                         '(-1 0 3 0 2500 0 4))))
         (rows (ert-fail (format "expected one review log row, got %S" rows)))))))
+
+(ert-deftest emacs-anki-elisp-cards-test-a-new-card-records-the-position-anki-records ()
+  "The position a new card remembers is the one it stood at, measured on Anki.
+A card held in a filtered deck stood at its original due, not at the filtered
+deck's place; a position already recorded is replaced, other keys are kept
+after it, and data that is not a JSON object is replaced by the position."
+  (emacs-anki-elisp-cards-test--with
+    (let ((cards (emacs-anki-elisp-cards-test--make-cards 4)))
+      (emacs-anki-elisp-cards-test--set (nth 0 cards) 'due -99999 'odue 3 'odid 1 'did 99)
+      (emacs-anki-elisp-cards-test--set (nth 1 cards) 'due 12 'data "{\"pos\":7}")
+      (emacs-anki-elisp-cards-test--set (nth 2 cards) 'due 13 'data "{\"pos\":7,\"cd\":\"x\"}")
+      (emacs-anki-elisp-cards-test--set (nth 3 cards) 'due 14 'data "not json")
+      (emacs-anki-elisp-cards-test--rpc "cards_set_due_date" :cardIds cards :days "1")
+      (should (equal (mapcar (lambda (card) (car (emacs-anki-elisp-cards-test--cols card 'data)))
+                             cards)
+                     '("{\"pos\":3}" "{\"pos\":12}" "{\"pos\":13,\"cd\":\"x\"}" "{\"pos\":14}"))))))
 
 (ert-deftest emacs-anki-elisp-cards-test-today-is-an-interval-of-one-day ()
   "Due today still means an interval of at least one day, as in Anki."
@@ -527,6 +631,29 @@ touched, and the count is of the ids asked for."
       (should (equal (emacs-anki-elisp-cards-test--cols (car (last cards)) 'mod 'usn)
                      '(1 7))))))
 
+(ert-deftest emacs-anki-elisp-cards-test-unsuspend-also-unburies ()
+  "Unsuspending puts a buried card back in its queue, as Anki's unsuspend does.
+Measured on Anki 26.8.1: queues -2 and -3 go to the queue the type implies, with
+the change marked unsent, and a card in a live queue is not touched."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((today (emacs-anki-elisp-cards-test--today))
+           (cards (emacs-anki-elisp-cards-test--make-cards 4)))
+      (emacs-anki-elisp-cards-test--set (nth 0 cards) 'type 2 'queue -3 'due (+ today 4) 'ivl 4)
+      (emacs-anki-elisp-cards-test--set (nth 1 cards) 'type 2 'queue -2 'due (+ today 4) 'ivl 4)
+      (emacs-anki-elisp-cards-test--set (nth 2 cards) 'type 0 'queue -2)
+      (emacs-anki-elisp-cards-test--set (nth 3 cards) 'type 2 'queue 2 'due (+ today 4) 'ivl 4)
+      (dolist (card cards)
+        (emacs-anki-elisp-cards-test--set card 'mod 1 'usn 7))
+      (should (equal (emacs-anki-elisp-cards-test--rpc "cards_unsuspend" :cardIds cards)
+                     '((count . 4))))
+      (should (equal (mapcar (lambda (card) (car (emacs-anki-elisp-cards-test--cols card 'queue)))
+                             cards)
+                     '(2 2 0 2)))
+      (dolist (card (butlast cards))
+        (should (equal (emacs-anki-elisp-cards-test--cols card 'usn) '(-1))))
+      (should (equal (emacs-anki-elisp-cards-test--cols (car (last cards)) 'mod 'usn)
+                     '(1 7))))))
+
 (ert-deftest emacs-anki-elisp-cards-test-suspend-and-unsuspend-refuse-missing-ids ()
   "The ids are validated as for a due date, and nothing is written when they fail."
   (emacs-anki-elisp-cards-test--with
@@ -683,8 +810,9 @@ from revlog order by cid, id"))
 
 (ert-deftest emacs-anki-elisp-cards-test-anki-writes-the-same-columns ()
   "Anki and this backend leave the same schedule in two copies of one collection.
-Thirteen cards, one in each state a due date, a suspension or an unsuspension
-treats differently, are changed in one copy by Anki and in the other here, and
+Twenty cards, one in each state a due date, a suspension or an unsuspension
+treats differently -- among them a new card held in a filtered deck, one that
+already records a position, relearning cards, and buried ones -- are changed in one copy by Anki and in the other here, and
 the cards and review logs are compared.  Then Anki opens the copy made here and
 checks it: what it reads before the check is what it reads after, so there was
 nothing to repair."
@@ -701,7 +829,7 @@ col = Collection(%S)
 ir = col.decks.id('IR')
 other = col.decks.id('Other')
 basic = col.models.by_name('Basic')
-for i in range(13):
+for i in range(20):
     n = col.new_note(basic); n['Front'] = f'f{i}'; col.add_note(n, ir)
 ids = col.db.list('select id from cards order by id')
 def setup(i, sql):
@@ -717,6 +845,13 @@ setup(9, 'type=1, queue=1, due=1792891999, left=1001')
 setup(10, 'type=3, queue=3, due=4, ivl=3')
 setup(11, 'type=2, queue=-3, due=10, ivl=10')
 setup(12, 'type=2, queue=-1, due=10, ivl=10, factor=2300')
+setup(13, f'type=0, queue=0, due=-99999, odue=3, odid={ir}, did={other}')
+setup(14, 'data=\\'{\"pos\":7}\\'')
+setup(15, 'type=3, queue=3, due=4, ivl=3, factor=2100, left=1001')
+setup(16, 'type=3, queue=3, due=4, ivl=3, factor=2100')
+setup(17, 'type=2, queue=-3, due=10, ivl=10, usn=7')
+setup(18, 'type=0, queue=-2, usn=7')
+setup(19, 'type=2, queue=2, due=10, ivl=10, usn=7')
 col.close(downgrade=True)
 " anki-copy)))
             (copy-file anki-copy here-copy)
@@ -733,6 +868,8 @@ for i in (8, 9, 10, 11):
     col.sched.suspend_cards([ids[i]])
     col.sched.unsuspend_cards([ids[i]])
 col.sched.suspend_cards([ids[12]])
+due([ids[13]], '3'); due([ids[14]], '2'); due([ids[15]], '5'); due([ids[16]], '5!')
+col.sched.unsuspend_cards([ids[17], ids[18], ids[19]])
 col.close(downgrade=True)
 " anki-copy)))
             ;; This backend makes the same changes in the other.
@@ -752,14 +889,20 @@ col.close(downgrade=True)
                 (dolist (n '(8 9 10 11))
                   (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds (nth-card n))
                   (emacs-anki-elisp-cards-test--rpc "cards_unsuspend" :cardIds (nth-card n)))
-                (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds (nth-card 12)))
+                (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds (nth-card 12))
+                (dolist (change '((13 . "3") (14 . "2") (15 . "5") (16 . "5!")))
+                  (emacs-anki-elisp-cards-test--rpc
+                   "cards_set_due_date" :cardIds (nth-card (car change))
+                   :days (cdr change)))
+                (emacs-anki-elisp-cards-test--rpc
+                 "cards_unsuspend" :cardIds (list (nth 17 ids) (nth 18 ids) (nth 19 ids))))
               (emacs-anki-elisp-close))
             (let ((anki-rows (emacs-anki-elisp-cards-test--interop-rows anki-copy))
                   (here-rows (emacs-anki-elisp-cards-test--interop-rows here-copy)))
               (should (equal (car here-rows) (car anki-rows)))
               (should (equal (cadr here-rows) (cadr anki-rows)))
               ;; Not vacuous: the rows really changed.
-              (should (= (length (cadr anki-rows)) 7)))
+              (should (= (length (cadr anki-rows)) 11)))
             (let ((output (emacs-anki-elisp-cards-test--anki
                            (concat emacs-anki-elisp-cards-test--interop-cards
                                    (format "
@@ -773,6 +916,124 @@ col.fix_integrity()
 print('SAME', before == state())
 " here-copy)))))
               (should (string-match-p "^SAME True$" output))))
+        (delete-directory dir t)))))
+
+;;; Decks, filtered decks and the search that names them
+
+(defconst emacs-anki-elisp-cards-test--filtered-deck-script
+  "from anki.collection import Collection
+col = Collection(%S)
+basic = col.models.by_name('Basic')
+def add(front, did):
+    n = col.new_note(basic); n['Front'] = front; col.add_note(n, did)
+ir = col.decks.id('IR'); other = col.decks.id('Other')
+add('ir1', ir); add('ir2', ir); add('sub1', col.decks.id('IR::Sub'))
+add('oth1', other); add('oth2', other); add('oth3', other)
+for name in ['A.B', 'AxB', 'a+b', 'x_y', 'xzy', 'My Deck', '\\u00dcn\\u00ef', '\\u00dcn\\u00ef::Sub']:
+    add('d:' + name, col.decks.id(name))
+def filtered(name, search):
+    deck = col.sched.get_or_create_filtered_deck(0)
+    deck.name = name
+    del deck.config.search_terms[:]
+    term = deck.config.search_terms.add()
+    term.search = search; term.limit = 100; term.order = 0
+    col.sched.add_or_update_filtered_deck(deck)
+filtered('Filt', 'front:ir1 or front:sub1 or front:oth1')
+filtered('IR::FiltChild', 'front:oth2')
+col.close(downgrade=True)
+"
+  "Anki builds the collection the deck searches are judged on.
+IR, IR::Sub and Other hold cards, and two filtered decks hold others away from
+their homes: `Filt' takes one card each from IR, IR::Sub and Other, and
+`IR::FiltChild', which is the current deck, takes one from Other.  A third of
+the decks have names a search reads as a pattern.")
+
+(defconst emacs-anki-elisp-cards-test--deck-queries
+  '("deck:IR" "deck:ir" "deck:IR::Sub" "deck:Other" "deck:Filt" "deck:IR::FiltChild"
+    "deck:Default" "deck:nothing" "deck:filtered" "deck:FILTERED" "deck:current"
+    "deck:*" "deck:IR*" "deck:I*" "deck:Fil*" "deck:*::Sub" "deck:IR::" "deck:IR::*"
+    "deck:*::*" "deck:*b" "deck:*ir" "deck:A*" "deck:ir*b" "deck:i_" "deck:x_y"
+    "deck:x\\_y" "deck:\\*" "deck:IR\\*" "deck:IR\\:\\:Sub" "deck:A.B" "deck:a.b" "deck:a+b"
+    "deck:\"My Deck\"" "deck:\"IR::Sub\"" "deck:\"IR\\:\\:Sub\"" "deck:\"IR\""
+    "deck:\"Ünï::*\"" "deck:ünï" "deck:ÜNÏ" "deck:ünï::sub" "deck:Ünï*"
+    "-deck:IR" "-deck:Other" "-deck:Filt" "-deck:filtered" "-deck:*" "-deck:x_y"
+    "deck:IR deck:Filt" "deck:IR -deck:Filt" "deck:IR -deck:IR::Sub"
+    "deck:IR OR deck:Other" "deck:current deck:IR" "deck:\"IR::Sub\" OR deck:Filt"
+    ;; Anki refuses these escapes, and so must this backend.
+    "deck:A\\.B" "deck:IR\\" "deck:\\i" "deck:i\\r")
+  "The deck terms judged against Anki: subtrees, negation, filtered decks, patterns.")
+
+(defun emacs-anki-elisp-cards-test--anki-search (path queries)
+  "Return what Anki finds for each of QUERIES in the collection at PATH.
+The answer is a list of (QUERY . SORTED-CARD-IDS), the ids being nil when Anki
+refuses the query as invalid, which is told apart by the symbol `refused'."
+  (let ((queries-file (make-temp-file "emacs-anki-queries" nil ".json")))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8))
+            (write-region (json-serialize (vconcat queries)) nil queries-file nil 'silent))
+          (let ((output (emacs-anki-elisp-cards-test--anki
+                         (format "import json
+from anki.collection import Collection
+col = Collection(%S)
+out = []
+for query in json.load(open(%S, encoding='utf-8')):
+    try:
+        out.append(sorted(col.find_cards(query)))
+    except Exception:
+        out.append(None)
+col.close(downgrade=False)
+print('RESULT ' + json.dumps(out))
+" path queries-file))))
+            (unless (string-match "^RESULT \\(.*\\)$" output)
+              (error "Anki did not answer: %s" output))
+            (cl-mapcar (lambda (query ids) (cons query (if (eq ids :null) 'refused ids)))
+                       queries
+                       (append (json-parse-string (match-string 1 output)
+                                                  :array-type 'list :null-object :null)
+                               nil))))
+      (delete-file queries-file))))
+
+(defun emacs-anki-elisp-cards-test--here-search (query)
+  "Return the sorted card ids this backend finds for QUERY, or `refused'."
+  (condition-case nil
+      (sort (mapcar (lambda (row) (alist-get 'cardId row))
+                    (alist-get 'rows (emacs-anki-elisp-cards-test--rpc
+                                      "browser_search" :query query :limit 5000)))
+            #'<)
+    (emacs-anki-unsupported 'refused)))
+
+(ert-deftest emacs-anki-elisp-cards-test-deck-searches-agree-with-anki-over-filtered-decks ()
+  "A `deck:' term finds what Anki finds, filtered decks and patterns included.
+Anki matches a card by the deck it is in and by the deck it came from, so a
+card held in a filtered deck is found under both; `deck:filtered' is every
+card held in one; `deck:current' is the current deck; and `*' and `_' in a name
+are a pattern, as in a field search.  Negation selects the rest.  A refusal
+by Anki is a refusal here."
+  (emacs-anki-elisp-cards-test--with-anki
+    (let* ((dir (make-temp-file "emacs-anki-cards" t))
+           (path (expand-file-name "decks.anki2" dir)))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-cards-test--anki
+             (format emacs-anki-elisp-cards-test--filtered-deck-script path))
+            (copy-file path (expand-file-name "here.anki2" dir))
+            (let ((anki (emacs-anki-elisp-cards-test--anki-search
+                         path emacs-anki-elisp-cards-test--deck-queries))
+                  (here-copy (expand-file-name "here.anki2" dir)))
+              (let ((emacs-anki-backend 'emacs-anki)
+                    (emacs-anki-collection-path here-copy)
+                    (emacs-anki-elisp--db nil))
+                (unwind-protect
+                    (progn
+                      (pcase-dolist (`(,query . ,expected) anki)
+                        (should (equal (list query (emacs-anki-elisp-cards-test--here-search query))
+                                       (list query expected))))
+                      ;; Not vacuous: the filtered decks really hold cards away from home.
+                      (should (= 4 (length (cdr (assoc "deck:filtered" anki)))))
+                      (should (cdr (assoc "deck:IR" anki)))
+                      (should (cl-find 'refused anki :key #'cdr)))
+                  (emacs-anki-elisp-close)))))
         (delete-directory dir t)))))
 
 (provide 'emacs-anki-elisp-cards-test)
