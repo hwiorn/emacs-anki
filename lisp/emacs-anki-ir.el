@@ -1849,10 +1849,10 @@ instead of being reported as every card missing."
 Recreates, and schedules, the meta card of every extract heading that has
 none, as `emacs-anki-ir-extract' makes one: its IRInterval is
 `emacs-anki-ir-extract-initial-interval' and the card is due that many days
-out, rounded up.  Only extracts are recreated: QA and cloze headings have no meta card
-by design.  Extracts made before the extract tag existed are recognised by
-shape (see `emacs-anki-ir--extract-heading-p').  A backend failure aborts the
-repair rather than reading as a missing card."
+out, rounded up.  Only extracts are recreated: QA and cloze headings have no
+meta card by design.  Extracts made before the extract tag existed are
+recognised by shape (see `emacs-anki-ir--extract-heading-p').  A backend
+failure aborts the repair rather than reading as a missing card."
   (interactive)
   (emacs-anki-ir--require-frontend
    (cons "browser_search" emacs-anki-ir--import-apis))
