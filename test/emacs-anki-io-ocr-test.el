@@ -1243,6 +1243,33 @@ above the new block instead of gone."
       (should (equal (length masks) 1))
       (should (equal (plist-get (car masks) :ocr-text) "Fresh")))))
 
+(ert-deftest emacs-anki-io-ocr-test-masks-block-survives-terminator-inside-text ()
+  "OCR text holding the block markers, mid-line or after a newline, round-trips.
+
+The terminator was searched for anywhere on a line, so a recognized `#+end_io_masks'
+inside a mask's `:ocr-text' ended the block early and the rest of the s-expression
+landed in the user's file as org text."
+  (let* ((texts '("see #+end_io_masks here" "a #+begin_io_masks b"
+                  "line\n#+end_io_masks\n* Injected"))
+         (masks (emacs-anki-io-ocr--boxes-to-masks
+                 (mapcar (lambda (text) (list :left 1 :top 1 :width 5 :height 5 :text text))
+                         texts))))
+    (emacs-anki-io-ocr-test--with-heading
+      (goto-char (point-min))
+      (emacs-anki-io--replace-masks-block masks)
+      (should (equal (count-matches "^\\*" (point-min) (point-max)) 1))
+      (should (equal (mapcar (lambda (m) (plist-get m :ocr-text))
+                             (emacs-anki-io--parse-org-masks-block
+                              (emacs-anki-io--read-org-masks-block)))
+                     texts))
+      (goto-char (point-min))
+      (emacs-anki-io--replace-masks-block (list (list :id 1 :type 'rect :ocr-text "Fresh")))
+      (should (equal (count-matches "^\\*" (point-min) (point-max)) 1))
+      (should (equal (mapcar (lambda (m) (plist-get m :ocr-text))
+                             (emacs-anki-io--parse-org-masks-block
+                              (emacs-anki-io--read-org-masks-block)))
+                     '("Fresh"))))))
+
 (ert-deftest emacs-anki-io-ocr-test-replace-masks-block-nil-without-a-block ()
   "Returns nil and touches nothing when the subtree has no masks block."
   (emacs-anki-io-ocr-test--with-heading

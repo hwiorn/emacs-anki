@@ -999,14 +999,28 @@ Returns propertized string with image, or nil if rendering not possible."
   "Parse s-expression masks from org #+begin_io_masks block."
   (car (read-from-string (concat "(" (string-trim block-text) ")"))))
 
+(defconst emacs-anki-io--masks-begin-regexp "^[ \t]*#\\+begin_io_masks[ \t]*$"
+  "Matches the line that opens a masks block, and only a whole line.
+Anchored at both ends: a marker inside a mask's text, mid-line, is not one.")
+
+(defconst emacs-anki-io--masks-end-regexp "^[ \t]*#\\+end_io_masks[ \t]*$"
+  "Matches the line that closes a masks block, as a whole line only.")
+
+(defun emacs-anki-io--print-mask (mask)
+  "Return MASK printed on one line.
+Newlines and control characters are escaped, so no line of the printed text
+can be a block marker whatever a mask's `:ocr-text' holds."
+  (let ((print-escape-control-characters t))
+    (format "%S" mask)))
+
 (defun emacs-anki-io--read-org-masks-block ()
   "Read the #+begin_io_masks block from current org subtree."
   (save-excursion
     (org-back-to-heading t)
     (let ((end (save-excursion (org-end-of-subtree t t) (point))))
-      (when (re-search-forward "#\\+begin_io_masks" end t)
+      (when (re-search-forward emacs-anki-io--masks-begin-regexp end t)
         (let ((start (1+ (line-end-position))))
-          (when (re-search-forward "#\\+end_io_masks" end t)
+          (when (re-search-forward emacs-anki-io--masks-end-regexp end t)
             (let ((block-end (line-beginning-position)))
               (buffer-substring-no-properties start block-end))))))))
 
@@ -1167,7 +1181,7 @@ Opens the mask editor.  On finish, creates cards or org heading."
                         "Image Occlusion Enhanced"
                       "Image Occlusion"))
          (deck (or (bound-and-true-p emacs-anki-org-default-deck) "Default"))
-         (masks-sexp (mapconcat (lambda (m) (format "%S" m)) masks "\n ")))
+         (masks-sexp (mapconcat #'emacs-anki-io--print-mask masks "\n ")))
     (goto-char (point-max))
     (unless (bolp) (insert "\n"))
     (insert (format "* Image Occlusion: %s\n" (file-name-sans-extension img-name)))
@@ -1268,15 +1282,15 @@ Shared by `emacs-anki-io-ocr-fill-masks' and
 of this logic."
   (save-excursion
     (let ((end (save-excursion (org-end-of-subtree t t) (point))))
-      (when (re-search-forward "#\\+begin_io_masks" end t)
+      (when (re-search-forward emacs-anki-io--masks-begin-regexp end t)
         (let ((block-start (line-beginning-position)))
-          (when (re-search-forward "#\\+end_io_masks" end t)
+          (when (re-search-forward emacs-anki-io--masks-end-regexp end t)
             (let ((block-end (1+ (line-end-position))))
               (delete-region block-start block-end)
               (goto-char block-start)
               (insert "#+begin_io_masks\n")
               (insert (format "%s\n"
-                              (mapconcat (lambda (m) (format "%S" m)) masks "\n ")))
+                              (mapconcat #'emacs-anki-io--print-mask masks "\n ")))
               (insert "#+end_io_masks\n")
               t)))))))
 

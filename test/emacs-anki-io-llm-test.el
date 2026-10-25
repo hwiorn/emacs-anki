@@ -210,9 +210,6 @@
                            :masks))
          (text (plist-get (car masks) :ocr-text)))
     (should-not (string-match-p "[\n\r[:cntrl:]]" text))
-    ;; The block reader looks for the terminator anywhere on a line, not only
-    ;; at a line start, so the marker must not survive inside the text either.
-    (should-not (string-match-p "#\\+" text))
     (should (<= (length text) emacs-anki-io-llm--max-text-length))
     (with-temp-buffer
       (org-mode)
@@ -225,6 +222,26 @@
                      1))
       (should (equal (count-matches "^\\*" (point-min) (point-max)) 1))
       (should (equal (count-matches "^#\\+end_io_masks" (point-min) (point-max)) 1)))))
+
+(ert-deftest emacs-anki-io-llm-test-text-with-mid-line-terminator-round-trips ()
+  "A reply's text holding the block terminator mid-line is kept as written."
+  (let* ((text "see #+end_io_masks and #+begin_io_masks here")
+         (masks (plist-get (emacs-anki-io-llm--boxes-to-masks
+                            (list (emacs-anki-io-llm-test--box 0 0 0.5 0.5 text))
+                            100 100 'normalized)
+                           :masks)))
+    (should (equal (plist-get (car masks) :ocr-text) text))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: /x.png\n:END:\n"
+              "#+begin_io_masks\n#+end_io_masks\n* Next\n")
+      (goto-char (point-min))
+      (emacs-anki-io--replace-masks-block masks)
+      (should (equal (plist-get (car (emacs-anki-io--parse-org-masks-block
+                                      (emacs-anki-io--read-org-masks-block)))
+                                :ocr-text)
+                     text))
+      (should (equal (count-matches "^\\*" (point-min) (point-max)) 2)))))
 
 (ert-deftest emacs-anki-io-llm-test-reply-to-masks-composes-parse-and-convert ()
   (let ((result (emacs-anki-io-llm--reply-to-masks

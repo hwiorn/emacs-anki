@@ -129,14 +129,12 @@ is read as Lisp: only `json-parse-string' looks at it."
 (defun emacs-anki-io-llm--clean-text (text)
   "Return TEXT as one line of single-spaced printable text, bounded, or nil.
 The org masks block is line-oriented: a reply holding a newline and
-`#+end_io_masks' would otherwise end the block early and put the rest into
-the user's file as org text.  `emacs-anki-io--read-org-masks-block' and
-`emacs-anki-io--replace-masks-block' look for that terminator anywhere on a
-line, not just at its start, so a `#+' is spaced apart even within one line."
+`#+end_io_masks' would otherwise put the rest into the user's file as org
+text.  Flattening to one line keeps it inside the block, whose markers
+`emacs-anki-io--read-org-masks-block' and `emacs-anki-io--replace-masks-block'
+accept only as a whole line."
   (when (stringp text)
-    (let ((flat (replace-regexp-in-string
-                 "#\\+" "# +"
-                 (string-join (split-string text "[[:space:][:cntrl:]]+" t) " "))))
+    (let ((flat (string-join (split-string text "[[:space:][:cntrl:]]+" t) " ")))
       (unless (string-empty-p flat)
         (truncate-string-to-width flat emacs-anki-io-llm--max-text-length)))))
 
