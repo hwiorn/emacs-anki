@@ -2185,18 +2185,37 @@ sync; incremental reading, LWT and mindmap; card add-ons) ran against the state
 before the fixes below. Seven fix workstreams followed, each merged on `main`.
 Range: `git log --oneline 7058ff9..main`.
 
-- 🏗 **REVIEW-2026-10-25** Completion review **pending**. The verdict has not
-  been persisted through `omnia_task_review`, so no item in this section is
-  done. Report `Review pending` until a reviewer verdict and its evidence are
-  recorded.
-- 🏗 **REVIEW-2026-10-25-GATE** Full-gate regression fixed in `7058ff9`: the
-  IR register test clobbered `emacs-anki--rpc`, and a hint test was stale. Review
-  verdict pending with the rest of this section.
-- 🏗 **REVIEW-2026-10-25-FINDINGS** The three reviews all returned REQUEST
-  CHANGES. Their headline findings are not recorded in this entry, because the
-  reviewer reports were not attached to this update. Fill them in from the
-  reports before the review is closed.
-- 🏗 **REVIEW-2026-10-25-FIXES** Fix workstreams, grouped by topic. Git history
+- ✅ **REVIEW-2026-10-25** Completion review **approved** (2026-10-25, review
+  job `cfd9ae0e-9459-4f82-9fc5-46ab3af80a09`, persisted through
+  `omnia_task_review`). Reviewer: an independent code-reviewer agent, round-8
+  scoped re-review of `2e798a6..b3fd2af`: CEO, Engineering Manager and Release
+  Manager all APPROVED. Earlier rounds each returned REQUEST CHANGES and were
+  fixed; every round reproduced the old symptom on the older tree. Scope of the
+  approval: the code, tests and docs of fix rounds 1 to 8 (`7058ff9..b3fd2af`).
+  `88cd607` (loopback guard gaps, test-only) came after the approval and was
+  verified by the full gate, not by a separate reviewer pass. Not verified, and
+  listed as open items below: real AnkiWeb, an interactive (non-batch) Emacs,
+  a native-compiled Emacs, real pdf-tools, real controller hardware, Graphviz.
+- ✅ **REVIEW-2026-10-25-GATE** Full-gate regression fixed in `7058ff9`: the
+  IR register test clobbered `emacs-anki--rpc` at load time (the single-process
+  suite lost the real dispatcher: 24 failures), and a hint test still assumed
+  the pure backend refuses tag commands.
+- ✅ **REVIEW-2026-10-25-FINDINGS** Headline findings of the three first
+  reviews, all REQUEST CHANGES:
+  - Backend and sync: AnkiConnect `addNote` broke and `addNotes` answered
+    `[null]` on the pure backend (the tests stubbed the backend); tag commands
+    refused `cardIds`; auto-sync never ran on the pure backend.
+  - Incremental reading, LWT and mindmap: LWT push sent a note type key neither
+    backend reads, so it failed after any other note was created; LWT needed
+    hand-written init; the mindmap was always empty against real rows;
+    PDF/EPUB import created no heading; priority changes were ignored by the
+    next grade; reactivate, check-integrity, repair and split read fields no
+    row carries; IR did not run on the pure backend.
+  - Card add-ons and controller: the controller's default bindings named
+    commands that do not exist and one press fired twice; LLM masking was not
+    implemented (only OCR); LPCG made one note per poem, not per line;
+    `palace-open` and the IOE format failed on the pure backend.
+- ✅ **REVIEW-2026-10-25-FIXES** Fix workstreams, grouped by topic. Git history
   does not label them, so the grouping below is by merge and by commit subject:
   - Pure backend serving and sync (`f9bcea3`, from `63a4455` to `ee1d870`):
     card, note, media and search APIs; the AnkiConnect action table; login
@@ -2219,27 +2238,24 @@ Range: `git log --oneline 7058ff9..main`.
   - Controller (direct commits, `5b50113` to `01580db`): bindings bound to real
     commands, press-only dispatch, helper line buffering, abnormal exit
     handling, context tracking from mode hooks, D-pad from hat axes.
-- 🏗 **REVIEW-2026-10-25-GATE-RESULT** Gate reported as 1647 tests, 0
-  unexpected, 0 skipped, with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
-  `EMACS_ANKI_REQUIRE_INTEROP` forced. This figure is taken from the review
-  brief and was not re-run for this entry. Re-run and record the evidence
-  before marking it done.
-- 🏗 **REVIEW-2026-10-25-RE-REVIEW** An independent re-review verified every
+- ✅ **REVIEW-2026-10-25-GATE-RESULT** The first gate after the merged fixes was
+  1647 tests, 0 unexpected, 0 skipped (live sync and interop forced). Each later
+  round re-ran it on its final tree; the final figure is in ROUND-9.
+- ✅ **REVIEW-2026-10-25-RE-REVIEW** An independent re-review verified every
   original finding above as FIXED. It returned REQUEST CHANGES with four new
   MAJOR defects:
   - io-llm sends the API key after a late redirect.
   - LPCG re-push deletes review history.
   - `deck:` ignores filtered decks (odid).
   - Pure card APIs diverge from Anki in filtered, position and buried states.
-- 🏗 **REVIEW-2026-10-25-RE-REVIEW-FIX** A third fix round for those four
-  defects is in progress. Its gate is reported as 1677 tests, 0 unexpected,
-  0 skipped. These figures are from the brief and were not re-run for this
-  entry.
-- 🏗 **REVIEW-2026-10-25-PURE-ISDUE** The pure backend's IR rows now carry
+- ✅ **REVIEW-2026-10-25-RE-REVIEW-FIX** A third fix round closed those four
+  defects (gate 1677 tests, 0 unexpected, 0 skipped on its final tree);
+  rounds 4 to 8 below followed the later re-reviews.
+- ✅ **REVIEW-2026-10-25-PURE-ISDUE** The pure backend's IR rows now carry
   `isDue` (`831f3fb`), so the due-today count matches the bridge. This closes
-  the earlier open item of that name. The review verdict stays pending.
-- 🏗 **REVIEW-2026-10-25-ROUND-4** A fourth fix round, each measured against
-  Anki 26.8.1 (`6ea027d..418d92c`); the review verdict stays pending:
+  the earlier open item of that name.
+- ✅ **REVIEW-2026-10-25-ROUND-4** A fourth fix round, each measured against
+  Anki 26.8.1 (`6ea027d..418d92c`):
   - `deck:` compares names in Anki's native form (`::` as one character, so
     `_` and `*` can match it; components trimmed, control characters dropped,
     empty ones `blank`), and `deck:current` is taken literally (`6ea027d`).
@@ -2256,8 +2272,8 @@ Range: `git log --oneline 7058ff9..main`.
     LIKE-limit wording is corrected, and a field glob near it is answered or
     refused as Anki does; Emacs could not compile a glob over about 5,000
     characters, which is now matched without a regexp (`418d92c`).
-- 🏗 **REVIEW-2026-10-25-ROUND-5** A fifth fix round for the independent
-  re-review of round four (`359125a..HEAD`); the review verdict stays pending.
+- ✅ **REVIEW-2026-10-25-ROUND-5** A fifth fix round for the independent
+  re-review of round four (`359125a..HEAD`).
   Each fix is judged against Anki 26.8.1, a stub server on loopback or a real
   `openssl s_server`, and each new test was mutation-checked:
   - Sync transport (`1b8f157`): the connection is opened without waiting, so a
@@ -2291,9 +2307,8 @@ Range: `git log --oneline 7058ff9..main`.
   - Noted, not fixed: `config_get` still answers an empty `currentModel` for a
     dangling `curModel` where Anki answers a notetype; card ids are not read
     with all of Python's `int()` (underscores, other scripts' digits).
-- 🏗 **REVIEW-2026-10-25-ROUND-6** A sixth fix round for the independent
-  re-review of the sync transport (`700242b..HEAD`); the review verdict stays
-  pending. Each fix was shown on the wire; the new tests were mutation-checked
+- ✅ **REVIEW-2026-10-25-ROUND-6** A sixth fix round for the independent
+  re-review of the sync transport (`700242b..HEAD`). Each fix was shown on the wire; the new tests were mutation-checked
   one mutant at a time, but not every one was also run against the code before
   its fix (see ROUND-8 for the ones that passed there):
   - Certificate check (`39046a9`): `gnutls-verify-error` was decided by a
@@ -2337,9 +2352,8 @@ Range: `git log --oneline 7058ff9..main`.
     fresh connection per request, so its in-call write is covered by a test
     that stands the write in with advice on `url-retrieve`, not by a real
     blocked write.
-- 🏗 **REVIEW-2026-10-25-ROUND-7** A seventh round, for the scoped re-review of
-  `fc4ca33` (which returned REQUEST CHANGES: two MAJOR, three MINOR); the
-  review verdict stays pending. Each fix was shown on the wire or by a fresh
+- ✅ **REVIEW-2026-10-25-ROUND-7** A seventh round, for the scoped re-review of
+  `fc4ca33` (which returned REQUEST CHANGES: two MAJOR, three MINOR). Each fix was shown on the wire or by a fresh
   process. The claim written here, that each new test was mutation-checked, was
   too strong: the slow-write test passed on `fc4ca33` (its stub stalled only
   connections opened after the first answer, so the old reused connection was
@@ -2384,9 +2398,9 @@ Range: `git log --oneline 7058ff9..main`.
     connection that opens while the call waits; no test makes one. A server
     that closes a connection mid-write kills a batch Emacs with SIGPIPE
     (batch mode keeps the default); not reproduced interactively.
-- 🏗 **REVIEW-2026-10-25-ROUND-8** An eighth round, for the scoped re-review of
+- ✅ **REVIEW-2026-10-25-ROUND-8** An eighth round, for the scoped re-review of
   `2e798a6` (all code fixes verified; REQUEST CHANGES for the tests, five
-  minors and two nits); the review verdict stays pending. Each fix was run
+  minors and two nits). Each fix was run
   against the code before it (RED) and against a mutant:
   - Slow-write test: the stub now stops reading for 1 s after EVERY answer,
     reused connection included, and drops a reply into a reset connection. It
@@ -2429,6 +2443,28 @@ Range: `git log --oneline 7058ff9..main`.
     0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
     `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
     run.
+- ✅ **REVIEW-2026-10-25-ROUND-9** After the round-8 approval (`88cd607`, test
+  only): the loopback guard (`test/emacs-anki-loopback-guard.el`) judged
+  `127.0.0.256`, `127.0.0.08` and `127.0.0.1.` as loopback although the
+  resolver reads them as names, let `make-network-process :remote` through,
+  needed `subr-x` to load alone, and flagged a refusal only inside the wire and
+  live macros. Now: canonical octets only, no trailing dot, `:remote` vectors
+  judged, `subr-x` required, any ERT test during which something was refused
+  is marked failed (advice on `ert-run-test`), and the live sync test refuses an
+  endpoint that is not this machine (Anki's client is a child process the guard
+  cannot see). Final gate on `88cd607`: 1830 tests, 0 unexpected, 0 skipped, in
+  one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
+  `EMACS_ANKI_REQUIRE_INTEROP` set, against a fresh local Anki 26.8.1 sync
+  server; `verify-ir-register.sh`, `verify-mindmap.sh` and
+  `verify-controller-helper.sh` exit 0; Python tests 149 OK. The only refusals
+  in the run were the guard's own tests.
+  Disclosure: during round seven a reviewer's probe called
+  `emacs-anki-elisp-sync-login` outside the live test's endpoint macro and sent
+  two throwaway `probe:probe` login requests to `https://sync.ankiweb.net/`
+  (HTTP 403 each; no real account or credential was involved). The guard exists
+  to prevent a repeat. Emacs 29.4 itself can hang at 100% CPU in tight loops
+  that create and delete loopback servers and url.el connections (reproduced
+  without project code); bound a gate run with `timeout -s KILL`.
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
@@ -2439,6 +2475,17 @@ Range: `git log --oneline 7058ff9..main`.
 - ⏳ **CONTROLLER-HARDWARE** The controller has not been checked on real
   hardware.
 - ⏳ **ANKIWEB-PROD** Production AnkiWeb is unverified. Sync has been tested
-  against a local Anki sync server only.
+  against a local Anki sync server only; the per-request TLS cost to AnkiWeb is
+  unmeasured.
+- ⏳ **INTERACTIVE-EMACS** The sync and io-llm transport was verified in batch
+  Emacs 29.4 only (not interactive, not native-compiled).
+- ⏳ **PURE-BACKEND-LEFTOVERS** Known and accepted differences: `deck:""` returns
+  empty where Anki errors; Anki rewrites a card's `data` on any write while the
+  pure backend keeps unknown keys; `config_get` answers an empty `currentModel`
+  for a dangling `curModel`; card ids are not read with all of Python's `int()`
+  forms; the search tokenizer is quadratic on 50,000-character terms; a `deck:`
+  pattern over about 5,000 characters hits the regexp limit; auto-sync runs
+  synchronously inside a timer on the pure backend; the notes-create batch id
+  allocation may be quadratic.
 - ⏳ **LWT-DASHBOARD** The LWT dashboard line that would read the IR register
   queue (LEARN-TEXTS-1C) is deferred.
