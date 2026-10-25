@@ -33,17 +33,37 @@
 (require 'emacs-anki-elisp)
 (require 'emacs-anki-elisp-fixture)
 
+(defconst emacs-anki-connect-pure-test--models
+  (concat "{\"7\":{\"id\":7,\"name\":\"Basic\",\"did\":null,\"type\":0,"
+          "\"latexsvg\":false,\"css\":\"\","
+          "\"flds\":[{\"name\":\"Front\",\"ord\":0,\"sticky\":false},"
+          "{\"name\":\"Back\",\"ord\":1,\"sticky\":false}],"
+          "\"tmpls\":[{\"name\":\"Card 1\",\"ord\":0,\"qfmt\":\"{{Front}}\","
+          "\"afmt\":\"{{FrontSide}}<hr id=answer>{{Back}}\"}]}}")
+  "The fixture's Basic note type with the template a real one always has.")
+
 (defmacro emacs-anki-connect-pure-test--with (&rest body)
-  "Run BODY against a fresh schema-11 collection on the pure Emacs backend."
+  "Run BODY against a fresh schema-11 collection on the pure Emacs backend.
+The Basic note type has a template, so a card can be shown, and the media
+folder and record beside the collection go with it."
   (declare (indent 0))
   `(let* ((path (emacs-anki-elisp-fixture-make 11))
           (emacs-anki-backend 'emacs-anki)
           (emacs-anki-collection-path path)
           (emacs-anki-elisp--db nil)
           (emacs-anki-connect-api-key nil))
-     (unwind-protect (progn ,@body)
+     (unwind-protect
+         (progn
+           (sqlite-execute (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                           "update col set models = ?"
+                           (list emacs-anki-connect-pure-test--models))
+           ,@body)
        (emacs-anki-elisp-close)
-       (when (file-exists-p path) (delete-file path)))))
+       (when (file-exists-p path) (delete-file path))
+       (let ((media (concat (file-name-sans-extension path) ".media")))
+         (when (file-directory-p media) (delete-directory media t)))
+       (let ((record (concat (file-name-sans-extension path) ".media.db2")))
+         (when (file-exists-p record) (delete-file record))))))
 
 (defun emacs-anki-connect-pure-test--ask (action &optional params)
   "Return the reply to one AnkiConnect request for ACTION with PARAMS.
@@ -207,6 +227,113 @@ turned that failure into `[null]'.  Nothing is written by a refused request."
         (should (zerop (length (emacs-anki-connect-pure-test--result
                                 (emacs-anki-connect-pure-test--ask
                                  "findNotes" '((query . "")))))))))))
+
+(ert-deftest emacs-anki-connect-pure-test-pure-backend-serves-every-action-api ()
+  "Every API any served action lists is served by the pure Emacs backend.
+An action whose API is missing is refused up front, by name; this is the
+inventory of what that refusal would still be hiding."
+  (let ((emacs-anki-backend 'emacs-anki) (gaps nil))
+    (dolist (entry emacs-anki-connect--actions)
+      (dolist (api (nth 1 entry))
+        (unless (emacs-anki-backend-supports-p api)
+          (push (cons (car entry) api) gaps))))
+    (should (equal gaps nil))))
+
+(defvar emacs-anki-connect-pure-test--called nil
+  "The backend APIs the action under test called, newest first.")
+
+(defun emacs-anki-connect-pure-test--record (rpc api &rest args)
+  "Advice for `emacs-anki--rpc': remember API, then answer as RPC does.
+Passes through to the real backend; nothing is stubbed."
+  (push api emacs-anki-connect-pure-test--called)
+  (apply rpc api args))
+
+(ert-deftest emacs-anki-connect-pure-test-table-lists-every-api-an-action-calls ()
+  "What `emacs-anki-connect--actions' lists for an action is what it calls.
+Each action is run for real against the collection while every
+`emacs-anki--rpc' call is recorded; a call the table does not list is an API
+the up-front check never looked at, which is the defect this file exists for."
+  (emacs-anki-connect-pure-test--with
+    (let* ((note-id (emacs-anki-connect-pure-test--result
+                     (emacs-anki-connect-pure-test--ask
+                      "addNote" `((note . ,(emacs-anki-connect-pure-test--note "traced"))))))
+           (card-id (aref (emacs-anki-connect-pure-test--result
+                           (emacs-anki-connect-pure-test--ask
+                            "findCards" '((query . "traced"))))
+                          0))
+           (requests
+            `(("version")
+              ("deckNames")
+              ("findNotes" (query . "traced"))
+              ("findCards" (query . "traced"))
+              ("addNote" (note . ,(emacs-anki-connect-pure-test--note "added")))
+              ("addNotes" (notes . [,(emacs-anki-connect-pure-test--note "batched")]))
+              ("updateNoteFields" (note . ((id . ,note-id) (fields . ((Back . "b"))))))
+              ("modelNames")
+              ("modelFieldNames" (modelName . "Basic"))
+              ("notesInfo" (notes . [,note-id]))
+              ("canAddNotes" (notes . [,(emacs-anki-connect-pure-test--note "q")]))
+              ("canAddNotesWithErrorDetail"
+               (notes . [,(emacs-anki-connect-pure-test--note "q")]))
+              ("storeMediaFile" (filename . "a.txt") (data . "aGk="))
+              ("cardsInfo" (cards . [,card-id])))))
+      (advice-add 'emacs-anki--rpc :around #'emacs-anki-connect-pure-test--record)
+      (unwind-protect
+          (dolist (request requests)
+            (let ((emacs-anki-connect-pure-test--called nil)
+                  (entry (assoc (car request) emacs-anki-connect--actions)))
+              (let ((reply (emacs-anki-connect-pure-test--ask
+                            (car request) (cdr request))))
+                (should (eq (alist-get 'error reply) :null)))
+              (let ((unlisted (seq-difference
+                               (delete-dups (copy-sequence
+                                             emacs-anki-connect-pure-test--called))
+                               (nth 1 entry))))
+                (should (equal (list (car request) unlisted)
+                               (list (car request) nil))))))
+        (advice-remove 'emacs-anki--rpc #'emacs-anki-connect-pure-test--record)))))
+
+(ert-deftest emacs-anki-connect-pure-test-store-media-file-writes-the-bytes ()
+  "`storeMediaFile' decodes base64 into the media folder and answers the name
+Anki would have used -- lowercased, so `Photo.PNG' answers `photo.png'."
+  (emacs-anki-connect-pure-test--with
+    (let* ((bytes (apply #'unibyte-string (number-sequence 0 255)))
+           (name (emacs-anki-connect-pure-test--result
+                  (emacs-anki-connect-pure-test--ask
+                   "storeMediaFile"
+                   `((filename . "Photo.PNG")
+                     (data . ,(base64-encode-string bytes t)))))))
+      (should (equal name "photo.png"))
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally
+         (expand-file-name
+          name (concat (file-name-sans-extension emacs-anki-collection-path) ".media")))
+        (should (equal (buffer-string) bytes))))))
+
+(ert-deftest emacs-anki-connect-pure-test-cards-info-describes-a-card ()
+  "`cardsInfo' answers each card's deck, note type and sides, and `{}' for a
+card that is not there (nil, which serializes as `{}'), keeping the positions of
+the ids asked for."
+  (emacs-anki-connect-pure-test--with
+    (let* ((note-id (emacs-anki-connect-pure-test--result
+                     (emacs-anki-connect-pure-test--ask
+                      "addNote" `((note . ,(emacs-anki-connect-pure-test--note "shown"))))))
+           (card-id (aref (emacs-anki-connect-pure-test--result
+                           (emacs-anki-connect-pure-test--ask
+                            "findCards" '((query . "shown"))))
+                          0))
+           (info (emacs-anki-connect-pure-test--result
+                  (emacs-anki-connect-pure-test--ask
+                   "cardsInfo" `((cards . [,card-id 424242]))))))
+      (should (= (length info) 2))
+      (should (equal (alist-get 'cardId (aref info 0)) card-id))
+      (should (equal (alist-get 'note (aref info 0)) note-id))
+      (should (equal (alist-get 'deckName (aref info 0)) "Default"))
+      (should (equal (alist-get 'modelName (aref info 0)) "Basic"))
+      (should (string-search "shown" (alist-get 'question (aref info 0))))
+      (should (string-search "back" (alist-get 'answer (aref info 0))))
+      (should (null (aref info 1))))))
 
 (ert-deftest emacs-anki-connect-pure-test-add-notes-does-not-swallow-an-unsupported-backend ()
   "A backend that stops serving an API mid-request is not a refused note.

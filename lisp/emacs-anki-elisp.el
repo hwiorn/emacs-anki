@@ -1183,6 +1183,100 @@ which answers none, and must otherwise be a list or array."
                   (error `((canAdd . nil) (error . ,(error-message-string err))))))
               (append notes nil)))))
 
+;;; Media written by a client
+
+(defun emacs-anki-elisp--media-text-bytes (data)
+  "Return DATA as the bytes a client's text is written as.
+
+The bridge writes `str(data).encode(\"utf-8\")'.  A string is encoded that way;
+a unibyte string comes out unchanged, which is what lets bytes Python's `str'
+cannot hold make the round trip.  A number is its digits and nothing at all is
+empty."
+  (cond ((null data) "")
+        ((numberp data) (number-to-string data))
+        (t (encode-coding-string data 'utf-8 t))))
+
+(defun emacs-anki-elisp--media-name (raw)
+  "Return RAW, a media filename, trimmed the bridge's way and without a separator.
+Refuses the empty name and a name carrying `/', as the bridge's own `basename'
+comparison does; what normalizing later removes from the rest is Anki's call."
+  (let ((name (emacs-anki-elisp-note--bridge-trim (if raw (format "%s" raw) ""))))
+    (cons name (and (not (string-empty-p name))
+                    (string-equal (file-name-nondirectory name) name)))))
+
+(defun emacs-anki-elisp--media-write-batch (args)
+  "Answer `media_write_batch' for ARGS: write each of `files', answer the count.
+
+Each entry is `name' and `data', the data text written as UTF-8 -- see
+`emacs-anki-elisp--media-text-bytes'.  Entries are written as they are
+validated, so one refused part-way leaves the earlier ones written, which is
+what the bridge does too."
+  (let ((files (append (alist-get 'files args) nil))
+        (media (emacs-anki-elisp-media-open (emacs-anki-elisp--collection-path)))
+        (written 0))
+    (unless files
+      (user-error "files list is required and must not be empty"))
+    (unwind-protect
+        (dolist (entry files)
+          (let* ((checked (emacs-anki-elisp--media-name (alist-get 'name entry)))
+                 (name (car checked)))
+            (when (string-empty-p name)
+              ;; Signalled rather than formatted: `user-error' would turn the
+              ;; bridge's ASCII quotes into curly ones.
+              (signal 'user-error (list "each file entry requires a 'name'")))
+            (unless (cdr checked)
+              (user-error "filename must not include path separators: %s" name))
+            (emacs-anki-elisp-media-write
+             media name (emacs-anki-elisp--media-text-bytes (alist-get 'data entry)))
+            (cl-incf written)))
+      (emacs-anki-elisp-media-close media))
+    `((written . ,written))))
+
+(defun emacs-anki-elisp--media-write-file (args)
+  "Answer `media_write_file' for ARGS: write one file, answer the name it has.
+
+`data' is base64 when `encoding' is `base64' or `b64' and UTF-8 text when it is
+`utf8', `utf-8' or absent.  `deleteExisting', true unless given, removes a file
+already held under the name as given first, so the new bytes keep the name and
+are not set aside under a checksum.  The error wording is the bridge's.
+
+Emacs's base64 decoder, told to skip what is not in the alphabet as Python's is,
+also accepts a missing `=' and text after a pad, which Python refuses.  The
+bytes it reads are the ones the sender meant, so it is not tightened."
+  (let* ((checked (emacs-anki-elisp--media-name (alist-get 'name args)))
+         (name (car checked))
+         (data (alist-get 'data args))
+         (encoding (downcase (emacs-anki-elisp-note--bridge-trim
+                              (format "%s" (or (alist-get 'encoding args) "utf8"))))))
+    (when (string-empty-p name)
+      (user-error "name is required"))
+    (unless (and (cdr checked) (not (string-search "\0" name)))
+      (user-error "filename must not include path separators: %s" name))
+    (when (member name '("." ".."))
+      (user-error "filename must not be . or ..: %s" name))
+    (when (or (null data) (equal data ""))
+      (user-error "data is required"))
+    (let* ((bytes (cond
+                   ((member encoding '("base64" "b64"))
+                    (let ((text (format "%s" data)))
+                      (when (string-match-p "[^\0-\177]" text)
+                        (user-error "data is not valid base64: %s"
+                                    "string argument should contain only ASCII characters"))
+                      (base64-decode-string text nil t)))
+                   ((member encoding '("utf8" "utf-8"))
+                    (emacs-anki-elisp--media-text-bytes data))
+                   (t (user-error "unsupported encoding: %s" encoding))))
+           (media (emacs-anki-elisp-media-open (emacs-anki-elisp--collection-path))))
+      (unwind-protect
+          (progn
+            (when (and (emacs-anki-elisp--json-bool args 'deleteExisting t)
+                       (emacs-anki-elisp-media-safe-name-p name))
+              (let ((existing (expand-file-name
+                               name (emacs-anki-elisp-media-directory media))))
+                (when (file-regular-p existing) (delete-file existing))))
+            `((filename . ,(emacs-anki-elisp-media-write media name bytes))))
+        (emacs-anki-elisp-media-close media)))))
+
 (defun emacs-anki-elisp--notes-delete (args)
   "Answer `notes_delete' for ARGS: `deleted' is the count asked for."
   `((deleted . ,(emacs-anki-elisp-notes-delete (emacs-anki-elisp--db)
@@ -1236,6 +1330,8 @@ transaction, as each is its own call in the bridge."
     ("browser_search" . emacs-anki-elisp--browser-search)
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
+    ("media_write_batch" . emacs-anki-elisp--media-write-batch)
+    ("media_write_file" . emacs-anki-elisp--media-write-file)
     ("note_create" . emacs-anki-elisp--note-create)
     ("note_tags_add" . emacs-anki-elisp--note-tags-add)
     ("note_tags_remove" . emacs-anki-elisp--note-tags-remove)

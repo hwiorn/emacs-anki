@@ -679,6 +679,171 @@ and a `notes' that is no list is refused."
     (should-error (emacs-anki-elisp-dispatch "notes_can_add" '((notes . "ab")))
                   :type 'user-error)))
 
+;;; Media written by a client
+
+(defmacro emacs-anki-elisp-test--with-media (dir &rest body)
+  "Run BODY serving a collection whose media folder is bound to DIR.
+The folder and the record beside the collection go with it."
+  (declare (indent 1))
+  `(emacs-anki-elisp-test--with-collection path
+     (let ((,dir (file-name-as-directory (concat (file-name-sans-extension path) ".media"))))
+       (unwind-protect (progn ,@body)
+         (when (file-directory-p ,dir) (delete-directory ,dir t))
+         (let ((record (concat (file-name-sans-extension path) ".media.db2")))
+           (when (file-exists-p record) (delete-file record)))))))
+
+(defun emacs-anki-elisp-test--media-bytes (dir name)
+  "Return the bytes of NAME in the media folder DIR."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally (expand-file-name name dir))
+    (buffer-string)))
+
+(defconst emacs-anki-elisp-test--all-bytes
+  (apply #'unibyte-string (number-sequence 0 255))
+  "Every byte value once, which no text encoding round-trips.")
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-writes-text-as-utf-8 ()
+  "`media_write_batch' writes each file's text as UTF-8 and counts them, as the
+bridge's `col.media.write_data(name, data.encode(\"utf-8\"))' does.  Line
+endings, a NUL and non-ASCII text arrive as written."
+  (emacs-anki-elisp-test--with-media dir
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_batch"
+                    `((files . ,(vector '((name . "one.svg") (data . "<svg/>\r\n한글\0end"))
+                                        '((name . "two.svg") (data . ""))))))
+                   '((written . 2))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "one.svg")
+                   (encode-coding-string "<svg/>\r\n한글\0end" 'utf-8)))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "two.svg") ""))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-is-binary-safe ()
+  "A unibyte string is bytes, not text: all 256 values come back untouched,
+where encoding it as text would turn every byte above 127 into two."
+  (emacs-anki-elisp-test--with-media dir
+    (emacs-anki-elisp-dispatch
+     "media_write_batch"
+     `((files . (((name . "all.bin") (data . ,emacs-anki-elisp-test--all-bytes))))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "all.bin")
+                   emacs-anki-elisp-test--all-bytes))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-refuses-as-the-bridge-does ()
+  "An empty list, a nameless entry and a name with a path separator are each
+refused with the bridge's wording.  Entries before the refused one stay
+written, as in the bridge, which writes as it validates."
+  (emacs-anki-elisp-test--with-media dir
+    (dolist (case `((nil . "files list is required and must not be empty")
+                    (,(vector '((data . "x"))) . "each file entry requires a 'name'")
+                    (,(vector '((name . "  ") (data . "x")))
+                     . "each file entry requires a 'name'")))
+      (let ((err (should-error (emacs-anki-elisp-dispatch
+                                "media_write_batch" `((files . ,(car case))))
+                               :type 'user-error)))
+        (should (equal (cadr err) (cdr case)))))
+    (let ((err (should-error
+                (emacs-anki-elisp-dispatch
+                 "media_write_batch"
+                 `((files . ,(vector '((name . "ok.svg") (data . "x"))
+                                     '((name . "sub/dir.svg") (data . "y"))))))
+                :type 'user-error)))
+      (should (equal (cadr err) "filename must not include path separators: sub/dir.svg")))
+    (should (file-exists-p (expand-file-name "ok.svg" dir)))
+    (should-not (file-exists-p (expand-file-name "dir.svg" dir)))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-batch-names-files-as-anki-does ()
+  "The name is stripped, normalised and, when it collides with other bytes,
+given a checksum -- the same `write_data' rules `media_write_file' follows."
+  (emacs-anki-elisp-test--with-media dir
+    (emacs-anki-elisp-dispatch
+     "media_write_batch"
+     `((files . ,(vector '((name . " Mixed.SVG ") (data . "1"))
+                         '((name . "mixed.svg") (data . "2"))))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "mixed.svg") "1"))
+    (should (equal (emacs-anki-elisp-test--media-bytes
+                    dir (concat "mixed-" (secure-hash 'sha1 "2") ".svg"))
+                   "2"))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-round-trips-base64 ()
+  "`media_write_file' decodes base64 to bytes -- all 256 values, untouched --
+and answers the name it wrote."
+  (emacs-anki-elisp-test--with-media dir
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_file"
+                    `((name . "all.bin") (encoding . "base64")
+                      (data . ,(base64-encode-string emacs-anki-elisp-test--all-bytes t))))
+                   '((filename . "all.bin"))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "all.bin")
+                   emacs-anki-elisp-test--all-bytes))
+    ;; Output wrapped at a fixed width, a common encoder default, is accepted.
+    (emacs-anki-elisp-dispatch
+     "media_write_file"
+     `((name . "wrapped.bin") (encoding . "b64")
+       (data . ,(base64-encode-string emacs-anki-elisp-test--all-bytes nil))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "wrapped.bin")
+                   emacs-anki-elisp-test--all-bytes))
+    ;; A character outside the alphabet is discarded, not a refusal: Python's
+    ;; non-validating b64decode does the same.
+    (emacs-anki-elisp-dispatch
+     "media_write_file"
+     '((name . "stray.txt") (encoding . "base64") (data . "a*Gk=")))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "stray.txt") "hi"))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-defaults-to-utf-8-text ()
+  "Without an `encoding' the data is text and is written as UTF-8."
+  (emacs-anki-elisp-test--with-media dir
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_file" '((name . "note.txt") (data . "한글\r\n")))
+                   '((filename . "note.txt"))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "note.txt")
+                   (encode-coding-string "한글\r\n" 'utf-8)))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-replaces-unless-told-not-to ()
+  "`deleteExisting' defaults to true: a name already held is replaced and keeps
+its name.  With it false the new bytes go under the checksum name and the old
+file stays, and the answer names which."
+  (emacs-anki-elisp-test--with-media dir
+    (emacs-anki-elisp-dispatch "media_write_file" '((name . "a.txt") (data . "old")))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "media_write_file" '((name . "a.txt") (data . "new")))
+                   '((filename . "a.txt"))))
+    (should (equal (emacs-anki-elisp-test--media-bytes dir "a.txt") "new"))
+    (let ((answer (emacs-anki-elisp-dispatch
+                   "media_write_file"
+                   '((name . "a.txt") (data . "newer") (deleteExisting . :false)))))
+      (should (equal (alist-get 'filename answer)
+                     (concat "a-" (secure-hash 'sha1 "newer") ".txt")))
+      (should (equal (emacs-anki-elisp-test--media-bytes dir "a.txt") "new")))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-refuses-as-the-bridge-does ()
+  "Each refusal the bridge makes, with its wording, and nothing is written."
+  (emacs-anki-elisp-test--with-media dir
+    (dolist (case '((((data . "x")) . "name is required")
+                    (((name . "  ") (data . "x")) . "name is required")
+                    (((name . "a/b") (data . "x"))
+                     . "filename must not include path separators: a/b")
+                    (((name . "a\0b") (data . "x"))
+                     . "filename must not include path separators: a\0b")
+                    (((name . ".") (data . "x")) . "filename must not be . or ..: .")
+                    (((name . "..") (data . "x")) . "filename must not be . or ..: ..")
+                    (((name . "a.txt")) . "data is required")
+                    (((name . "a.txt") (data . "")) . "data is required")
+                    (((name . "a.txt") (data . "x") (encoding . "latin1"))
+                     . "unsupported encoding: latin1")))
+      (let ((err (should-error (emacs-anki-elisp-dispatch "media_write_file" (car case))
+                               :type 'user-error)))
+        (should (equal (cadr err) (cdr case)))))
+    (should-not (and (file-directory-p dir) (directory-files dir nil "\\`[^.]")))))
+
+(ert-deftest emacs-anki-elisp-test-media-write-file-refuses-undecodable-base64 ()
+  "Text that is not ASCII is not base64; the refusal names what was wrong."
+  (emacs-anki-elisp-test--with-media dir
+    (let ((err (should-error (emacs-anki-elisp-dispatch
+                              "media_write_file"
+                              '((name . "a.bin") (data . "한글") (encoding . "base64")))
+                             :type 'user-error)))
+      (should (string-prefix-p "data is not valid base64: " (cadr err))))
+    (should-not (file-exists-p (expand-file-name "a.bin" dir)))))
+
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
   (let ((path (emacs-anki-elisp-fixture-make 11)))
