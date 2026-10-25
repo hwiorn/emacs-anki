@@ -120,6 +120,12 @@ Sending the user's image to a third party must be an act, not a side effect.
   that stay around the wait.  Those restrict rather than expose: an unrelated
   request started during the wait is also not redirected or authenticated, a
   cost of at most `emacs-anki-io-llm-timeout` seconds that is not a disclosure.
+- **url.el is set up first.** `url-do-setup` runs before any of these
+  bindings.  It is otherwise run lazily inside the first `url-retrieve`, where
+  its `setq`s of `url-registered-auth-schemes` and the no_proxy entry of
+  `url-proxy-services` land on the POST's own bindings and are undone on return
+  while `url-setup-done` stays t, leaving the rest of the session with no
+  authentication scheme registered.
 - **url.el is made inert while it waits.** `url-request-noninteractive` is t (no
   question can be asked, including the network security manager's), no
   authentication scheme is registered (a 401 or 407 can neither prompt nor have
@@ -183,7 +189,8 @@ short, a reused connection, a 401 under each scheme (no prompt, no lookup, no
 second request), a stored Basic credential for the host (url.el sends it
 unasked unless no scheme is registered), another request started by a timer in
 the middle of the wait (it must carry no key, no body and not be a POST),
-cookies, `url-debug` on (a control proves the log would hold the key), what url.el sees while waiting, and the key on the wire in the
+cookies, a first use of url.el in the session (its setup must outlive the
+POST), `url-debug` on (a control proves the log would hold the key), what url.el sees while waiting, and the key on the wire in the
 style's one header.  Each was proved by mutation.  The key is a recognisable string; a test
 collects every `message` and every error string on success and every failure
 path and asserts it appears in none of them (and that it *was* sent, so the

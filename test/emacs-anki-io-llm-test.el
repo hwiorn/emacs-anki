@@ -1055,6 +1055,21 @@ left behind."
         (should-not (string-match-p "^Authorization:" posted))
         (should-not (string-search (base64-encode-string "stored-user:stored-pass" t) posted))))))
 
+(ert-deftest emacs-anki-io-llm-test-wire-url-el-is-set-up-before-the-restrictive-bindings ()
+  "`url-do-setup' runs inside the first `url-retrieve' and `setq's what it
+sets up -- the Basic and Digest schemes, the proxies named by no_proxy.  Run
+under the POST's own bindings, that setup was undone when the POST returned
+while `url-setup-done' stayed t, leaving this Emacs's url.el with no
+authentication scheme at all."
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (let ((url-setup-done nil) (url-registered-auth-schemes nil))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (should url-setup-done)
+      (should (assoc "basic" url-registered-auth-schemes))
+      (should (assoc "digest" url-registered-auth-schemes)))))
+
 ;;; The prompt
 
 (ert-deftest emacs-anki-io-llm-test-prompt-asks-for-json-boxes-in-the-chosen-coordinates ()

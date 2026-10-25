@@ -438,7 +438,13 @@ kept, and `url-debug' is off so the request is not logged.
 The method, headers and body are bound around the `url-retrieve' call alone:
 url.el copies them into the request buffer there, and waiting runs timers
 and process filters, so any other url.el request started meanwhile would
-otherwise go out with the key and the image."
+otherwise go out with the key and the image.
+
+`url-do-setup' runs first, outside every binding here: it would otherwise run
+inside the first `url-retrieve' and its `setq's -- the Basic and Digest
+schemes, the no_proxy list -- would be undone on return while url.el counts
+itself set up."
+  (url-do-setup)
   (let ((url-request-noninteractive t)
         (url-registered-auth-schemes nil)
         (url-debug nil)
