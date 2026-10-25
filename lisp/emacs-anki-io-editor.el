@@ -827,9 +827,9 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
 
 ;;; Double-Click Handler
 
-(defun emacs-anki-io-editor--handle-double-click (event)
-  "Handle double-click EVENT.  In path mode, close the path."
-  (interactive "e")
+(defun emacs-anki-io-editor--handle-double-click ()
+  "Handle a double-click.  In path mode, close the path."
+  (interactive)
   (when (and (eq emacs-anki-io-editor--current-tool 'path)
              emacs-anki-io-editor--path-points
              (>= (length emacs-anki-io-editor--path-points) 3))
