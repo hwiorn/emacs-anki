@@ -277,6 +277,52 @@ saving then serialises it once."
       (should (equal (org-entry-get nil "ANKI_IR_HIGHLIGHTS")
                      "highlighted words|17")))))
 
+(defun emacs-anki-ir-test--due-cards (count org-id-prefix)
+  "Return COUNT due IR Meta cards whose OrgIDs start with ORG-ID-PREFIX."
+  (cl-loop for n from 1 to count
+           collect `((cardId . ,n) (noteId . ,(+ 1000 n)) (modelName . "IR Meta")
+                     (fields . ((IRType . "article") (Title . ,(format "T%d" n))
+                                (OrgID . ,(format "%s%d" org-id-prefix n))
+                                (IRPriority . "50") (IRCreated . "2026-01-01")
+                                (IRReviewCount . "0"))))))
+
+(ert-deftest emacs-anki-ir-test-many-orphan-cards-do-not-crash-the-session ()
+  "A queue of 400 cards whose headings are gone is skipped, not recursed into.
+Every card is skipped, so the session ends cleanly instead of overflowing the
+Lisp stack and leaving a half-started session behind."
+  (require 'emacs-anki-ir-dashboard)
+  (let ((emacs-anki-ir--session nil))
+    (cl-letf (((symbol-function 'emacs-anki-ir--fetch-due-cards)
+               (lambda () (emacs-anki-ir-test--due-cards 400 "gone-")))
+              ((symbol-function 'org-id-find) #'ignore)
+              ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+              ((symbol-function 'emacs-anki-ir-dashboard-sidebar-open) #'ignore)
+              ((symbol-function 'emacs-anki-ir-dashboard-sidebar-close) #'ignore)
+              ((symbol-function 'pop-to-buffer) #'ignore)
+              ((symbol-function 'message) #'ignore))
+      (emacs-anki-ir-read)
+      (should-not emacs-anki-ir--session))))
+
+(ert-deftest emacs-anki-ir-test-failed-start-leaves-no-session ()
+  "A start that signals must not leave `emacs-anki-ir--session' set.
+A leftover session makes every later `emacs-anki-ir-read' refuse to start."
+  (require 'emacs-anki-ir-dashboard)
+  (with-temp-buffer
+    (org-mode)
+    (let ((buffer (current-buffer))
+          (emacs-anki-ir--session nil))
+      (cl-letf (((symbol-function 'emacs-anki-ir--fetch-due-cards)
+                 (lambda () (emacs-anki-ir-test--due-cards 1 "here-")))
+                ((symbol-function 'org-id-find)
+                 (lambda (&rest _) (set-marker (make-marker) 1 buffer)))
+                ((symbol-function 'switch-to-buffer)
+                 (lambda (&rest _) (error "Display failed")))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                ((symbol-function 'emacs-anki-ir-dashboard-sidebar-open) #'ignore)
+                ((symbol-function 'message) #'ignore))
+        (should-error (emacs-anki-ir-read))
+        (should-not emacs-anki-ir--session)))))
+
 (ert-deftest emacs-anki-ir-test-collect-ir-files ()
   "Test IR file collection from ir-directory only (v2; no inbox-file)."
   (let* ((dir (make-temp-file "ir-dir" t))

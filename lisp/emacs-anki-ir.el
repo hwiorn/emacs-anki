@@ -298,7 +298,14 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
       (message "[IR] Session started: %d cards" (length queue))
       (when (require 'emacs-anki-ir-dashboard nil t)
         (emacs-anki-ir-dashboard-sidebar-open))
-      (emacs-anki-ir--advance))))
+      ;; A start that signals must not leave the session set: it would make
+      ;; every later `emacs-anki-ir-read' refuse to start.
+      (let (started)
+        (unwind-protect
+            (progn (emacs-anki-ir--advance)
+                   (setq started t))
+          (unless started
+            (setq emacs-anki-ir--session nil)))))))
 
 ;;;###autoload
 (defun emacs-anki-ir-read-articles ()
@@ -313,32 +320,36 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (emacs-anki-ir-read "extract"))
 
 (defun emacs-anki-ir--advance ()
-  "Advance to next card in queue.  Skips content cards."
-  (when-let* ((session emacs-anki-ir--session))
-    (let* ((idx (1+ (emacs-anki-ir-session-current-index session)))
-           (queue (emacs-anki-ir-session-queue session)))
-      ;; Skip content cards iteratively
-      (while (and (< idx (length queue))
-                  (eq (emacs-anki-ir--classify-card (nth idx queue)) 'content))
-        (message "[IR] Skipping content card %d/%d -- review via M-x emacs-anki-study"
-                 (1+ idx) (length queue))
-        (cl-incf idx))
-      (if (< idx (length queue))
-          (progn
-            (setf (emacs-anki-ir-session-current-index session) idx)
-            (emacs-anki-ir--present-card (nth idx queue))
-            (when (require 'emacs-anki-ir-dashboard nil t)
-              (emacs-anki-ir-dashboard-sidebar-refresh)))
-        ;; Queue exhausted -- check later-queue
-        (let ((later (emacs-anki-ir-session-later-queue session)))
-          (if later
-              (progn
-                (setf (emacs-anki-ir-session-queue session) (nreverse later)
-                      (emacs-anki-ir-session-later-queue session) nil
-                      (emacs-anki-ir-session-current-index session) -1)
-                (message "[IR] Processing %d deferred cards" (length (emacs-anki-ir-session-queue session)))
-                (emacs-anki-ir--advance))
-            (emacs-anki-ir--end-session)))))))
+  "Advance to the next card in the queue that can be presented.
+Content cards, and cards whose heading is gone, are passed over.  This loops
+rather than recurses: a queue of many such cards would otherwise overflow the
+Lisp stack and leave the session half started."
+  (let (presented)
+    (while (and emacs-anki-ir--session (not presented))
+      (let* ((session emacs-anki-ir--session)
+             (idx (1+ (emacs-anki-ir-session-current-index session)))
+             (queue (emacs-anki-ir-session-queue session)))
+        ;; Skip content cards iteratively
+        (while (and (< idx (length queue))
+                    (eq (emacs-anki-ir--classify-card (nth idx queue)) 'content))
+          (message "[IR] Skipping content card %d/%d -- review via M-x emacs-anki-study"
+                   (1+ idx) (length queue))
+          (cl-incf idx))
+        (cond
+         ((< idx (length queue))
+          (setf (emacs-anki-ir-session-current-index session) idx)
+          (setq presented (emacs-anki-ir--present-card (nth idx queue))))
+         ;; Queue exhausted -- check later-queue
+         ((emacs-anki-ir-session-later-queue session)
+          (setf (emacs-anki-ir-session-queue session)
+                (nreverse (emacs-anki-ir-session-later-queue session))
+                (emacs-anki-ir-session-later-queue session) nil
+                (emacs-anki-ir-session-current-index session) -1)
+          (message "[IR] Processing %d deferred cards"
+                   (length (emacs-anki-ir-session-queue session))))
+         (t (emacs-anki-ir--end-session)))))
+    (when (and presented (require 'emacs-anki-ir-dashboard nil t))
+      (emacs-anki-ir-dashboard-sidebar-refresh))))
 
 ;;; PDF source helpers
 
@@ -402,7 +413,9 @@ Alias for `emacs-anki-ir--open-source-side-by-side' for backward compatibility."
 
 (defun emacs-anki-ir--present-card (card)
   "Present CARD: find org heading via OrgID and open it.
-All scheduling state is read from the card alist, not org properties."
+All scheduling state is read from the card alist, not org properties.
+Return non-nil when the card was presented, nil when its heading is gone;
+moving on to another card is left to `emacs-anki-ir--advance'."
   (let ((session emacs-anki-ir--session))
     (setf (emacs-anki-ir-session-current-card session) card)
     ;; Disable reading-mode in previous buffer before switching
@@ -437,9 +450,10 @@ All scheduling state is read from the card alist, not org properties."
                 (emacs-anki-ir--open-source-side-by-side source card)))
             (emacs-anki-ir-reading-mode 1)
             (setq header-line-format
-                  '(:eval (emacs-anki-ir--header-line))))
+                  '(:eval (emacs-anki-ir--header-line)))
+            t)
         (message "[IR] Org heading not found for OrgID %s, skipping" (or org-id "nil"))
-        (emacs-anki-ir--advance)))))
+        nil))))
 
 (defun emacs-anki-ir--end-session ()
   "Display statistics buffer, restore window config, clear session."
