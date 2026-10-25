@@ -595,5 +595,78 @@ recreate a duplicate meta card for every extract."
         (org-back-to-heading t)
         (should (equal (org-entry-get nil "ANKI_TAGS") "ir ir-extract"))))))
 
+(defun emacs-anki-ir-test--integrity-report (card-org-ids)
+  "Run the integrity check with meta cards for CARD-ORG-IDS.
+Return (MESSAGE . REPORT): the final message, and the text of the
+*IR Integrity* buffer, or nil when no report buffer was written."
+  (let (said)
+    (when (get-buffer "*IR Integrity*") (kill-buffer "*IR Integrity*"))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                 (should (equal api "ir_all_cards"))
+                 (mapcar #'emacs-anki-ir-test--meta-row card-org-ids)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (emacs-anki-ir-check-integrity))
+    (prog1 (cons said (when-let* ((buf (get-buffer "*IR Integrity*")))
+                        (with-current-buffer buf (buffer-string))))
+      (when (get-buffer "*IR Integrity*") (kill-buffer "*IR Integrity*")))))
+
+(ert-deftest emacs-anki-ir-test-integrity-all-present ()
+  "With a meta card for the article and for each extract the check is clean."
+  (emacs-anki-ir-test--with-ir-dir
+    (let ((result (emacs-anki-ir-test--integrity-report
+                   '("art-1" "ex-1" "ex-legacy"))))
+      (should (string-match-p "all OK (3 items verified)" (car result)))
+      (should-not (cdr result)))))
+
+(ert-deftest emacs-anki-ir-test-integrity-flags-only-missing-cards ()
+  "Only the article and the extract without a card are flagged.
+QA and cloze headings have no meta card by design, and the extract that does
+have one must not be reported (the check used to flag every heading)."
+  (emacs-anki-ir-test--with-ir-dir
+    (let* ((result (emacs-anki-ir-test--integrity-report '("ex-1")))
+           (report (cdr result)))
+      (should (string-match-p "2 issue" (car result)))
+      (should (string-match-p "art-1" report))
+      (should (string-match-p "ex-legacy" report))
+      (should-not (string-match-p "ex-1" report))
+      (should-not (string-match-p "qa-1" report))
+      (should-not (string-match-p "cl-1" report)))))
+
+(ert-deftest emacs-anki-ir-test-integrity-in-place-article-keyword ()
+  "In a file imported in place the article is the heading named by the
+IR_ARTICLE_ID keyword, wherever it sits."
+  (let* ((dir (make-temp-file "ir-dir" t))
+         (emacs-anki-ir-directory dir))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "inplace.org" dir)
+            (insert "#+IR_ARTICLE_ID: second\n* Notes\n:PROPERTIES:\n:ID: first\n:END:\n"
+                    "* Paper\n:PROPERTIES:\n:ID: second\n:END:\n"))
+          (let ((report (cdr (emacs-anki-ir-test--integrity-report nil))))
+            (should (string-match-p "second" report))
+            (should-not (string-match-p "first" report))))
+      (dolist (buf (buffer-list))
+        (when (and (buffer-file-name buf)
+                   (string-prefix-p dir (buffer-file-name buf)))
+          (with-current-buffer buf (set-buffer-modified-p nil))
+          (kill-buffer buf)))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-ir-test-integrity-backend-failure-is-an-error ()
+  "A backend failure is signalled, not reported as every card missing."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (said)
+      (when (get-buffer "*IR Integrity*") (kill-buffer "*IR Integrity*"))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (&rest _) (error "Bridge is down")))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+        (let ((err (should-error (emacs-anki-ir-check-integrity))))
+          (should (string-match-p "Bridge is down" (error-message-string err)))))
+      (should-not said)
+      (should-not (get-buffer "*IR Integrity*")))))
+
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here

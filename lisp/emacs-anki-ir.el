@@ -1680,45 +1680,53 @@ Creates an IR Meta card for the heading in-place."
         (cl-pushnew f files :test #'string=)))
     files))
 
+(defun emacs-anki-ir--file-article-id ()
+  "Return the OrgID of the article the current org buffer holds, or nil.
+An article imported in place names its heading with `#+IR_ARTICLE_ID:'; a
+per-article file holds the article as its first heading."
+  (save-excursion
+    (goto-char (point-min))
+    (if (re-search-forward "^#\\+IR_ARTICLE_ID:[ \t]*\\(.+?\\)[ \t]*$" nil t)
+        (match-string-no-properties 1)
+      (unless (org-at-heading-p) (outline-next-heading))
+      (org-entry-get nil "ID"))))
+
 (defun emacs-anki-ir-check-integrity ()
   "Check integrity of IR data between org files and Anki.
-Scans IR directory for org files and cross-references with Anki meta cards."
+Scans IR directory for org files and cross-references the articles and
+extracts in them with the IR Meta cards.  QA and cloze headings have no meta
+card by design and are not checked.  A backend failure signals an error
+instead of being reported as every card missing."
   (interactive)
   (let ((files (emacs-anki-ir--collect-ir-files))
         (org-items nil)
-        (anki-cards nil)
         (issues nil))
-    ;; Phase 1: Collect org-side headings with IDs
+    ;; Phase 1: Collect the org-side articles and extracts
     (dolist (file files)
       (when (file-exists-p file)
         (with-current-buffer (find-file-noselect file)
-          (org-map-entries
-           (lambda ()
-             (when-let* ((id (org-entry-get nil "ID")))
-               (push (list :file file
-                           :heading (org-get-heading t t t t)
-                           :org-id id
-                           :note-type (org-entry-get nil "ANKI_NOTE_TYPE"))
-                     org-items)))))))
-    ;; Phase 2: Fetch Anki-side IR meta cards
-    (condition-case err
-        (setq anki-cards (alist-get 'rows
-                                    (emacs-anki-ir--rpc "browser_search"
-                                                     `((query . ,(format "\"deck:%s\"" emacs-anki-ir-deck)))
-                                                     30)))
-      (error (push (format "Bridge error: %s" (error-message-string err)) issues)))
-    ;; Phase 3: Cross-reference
+          (let ((article-id (emacs-anki-ir--file-article-id)))
+            (org-map-entries
+             (lambda ()
+               (when-let* ((id (org-entry-get nil "ID"))
+                           (kind (cond ((equal id article-id) "article")
+                                       ((emacs-anki-ir--extract-heading-p) "extract"))))
+                 (push (list :file file
+                             :heading (org-get-heading t t t t)
+                             :org-id id
+                             :kind kind)
+                       org-items))))))))
+    ;; Phase 2: Fetch the OrgIDs of the Anki-side IR meta cards
     (let ((anki-org-id-set (make-hash-table :test 'equal)))
-      (dolist (card (if (listp anki-cards) anki-cards nil))
-        (when-let* ((fields (alist-get 'fields card))
-                    (org-id (alist-get 'OrgID fields)))
-          (when (not (string-empty-p org-id))
-            (puthash org-id t anki-org-id-set))))
-      ;; Check org headings with IDs have a corresponding meta card
+      (dolist (card (emacs-anki--rpc "ir_all_cards" `((deck . ,emacs-anki-ir-deck)) 30))
+        (when-let* ((org-id (alist-get 'OrgID (alist-get 'fields card)))
+                    ((not (string-empty-p org-id))))
+          (puthash org-id t anki-org-id-set)))
+      ;; Phase 3: Check each org item has a corresponding meta card
       (dolist (item org-items)
-        (when (and (plist-get item :note-type)  ;; only check emacs-anki notes
-                   (not (gethash (plist-get item :org-id) anki-org-id-set)))
-          (push (format "NO META CARD: %s in %s (org-id: %s)"
+        (unless (gethash (plist-get item :org-id) anki-org-id-set)
+          (push (format "NO META CARD for %s: %s in %s (org-id: %s)"
+                        (plist-get item :kind)
                         (plist-get item :heading)
                         (file-name-nondirectory (plist-get item :file))
                         (plist-get item :org-id))
