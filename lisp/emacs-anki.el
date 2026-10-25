@@ -9880,6 +9880,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 (require 'emacs-anki-mchoice)
 (require 'emacs-anki-image-occlusion)
 (require 'emacs-anki-io-ocr)
+(require 'emacs-anki-io-llm)
 
 ;; Incremental Reading
 (require 'emacs-anki-ir)

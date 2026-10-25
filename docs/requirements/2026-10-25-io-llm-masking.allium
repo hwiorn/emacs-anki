@@ -4,7 +4,7 @@
 rule llm-is-off-by-default: emacs-anki-io-llm-function is nil by default and emacs-anki-io-llm-fill-masks then refuses by name before reading the key store, the network or the image; loading the module opens no connection
 rule provider-seam: emacs-anki-io-llm-function is called with (IMAGE-PATH PROMPT) and returns the model's reply text; the built-in emacs-anki-io-llm-request is one such function, not a special case
 
-entity LlmReply accepts-fenced-json: the reply wraps its JSON in a markdown code fence (with or without a language tag) → the fence is stripped and the JSON is read
+entity LlmReply accepts-fenced-json: the reply wraps its JSON in a markdown code fence (with or without a language tag) → the JSON inside it is read, the fence being passed over like any other prose
 entity LlmReply tolerates-surrounding-prose: the reply has prose before or after the JSON → the first bracket-balanced, string-aware candidate that parses as an array of objects (or an object holding one under masks, regions or boxes) is used; a bracketed number in the prose is not mistaken for it
 entity LlmReply accepts-an-empty-array: the reply is an empty array → it is a valid answer meaning the model found nothing, not an error
 entity LlmReply refuses-non-json: no candidate in the reply parses as boxes → the command refuses, naming that the reply was not usable JSON, and writes nothing
