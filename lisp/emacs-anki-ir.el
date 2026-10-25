@@ -140,6 +140,26 @@ TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fie
     (let ((card-ids (alist-get 'cardIds result)))
       (when card-ids (car card-ids)))))
 
+;;; Meta card lookup
+
+(defun emacs-anki-ir--meta-cards-for-org-id (org-id)
+  "Return the `browser_search' rows of the IR Meta cards for ORG-ID.
+Calls the backend directly rather than through `emacs-anki-ir--rpc': that
+wrapper turns a failure into nil, and a caller that creates or reports on
+cards would read an outage as \"no card\".  Rows carry card and note ids but
+no note fields; read those with `emacs-anki-ir--meta-status' and the like."
+  (alist-get 'rows
+             (emacs-anki--rpc "browser_search"
+                              `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
+                                                  emacs-anki-ir-deck org-id)))
+                              10)))
+
+(defun emacs-anki-ir--meta-status (note-id)
+  "Return the IRStatus string of the IR Meta note NOTE-ID, or nil.
+`notes_info' answers each field as a `value'/`order' object."
+  (let ((row (car (emacs-anki--rpc "notes_info" `((notes . (,note-id))) 10))))
+    (alist-get 'value (alist-get 'IRStatus (alist-get 'fields row)))))
+
 ;;; Card field helpers (v2: read scheduling state from card alist)
 
 (defun emacs-anki-ir--card-field (card field-name)
@@ -673,20 +693,14 @@ Updates Anki via RPC only."
 (defun emacs-anki-ir-reactivate ()
   "Reactivate a done or dismissed IR article/extract.
 Unsuspends the Anki meta card and sets status back to active.
-Looks up the meta card by OrgID of the current heading."
+Looks up the meta card by OrgID of the current heading.  A backend failure
+signals instead of reading as a missing card."
   (interactive)
   (let* ((org-id (org-entry-get nil "ID"))
-         (ir-cards (when org-id
-                     (emacs-anki-ir--rpc "browser_search"
-                                      `((query . ,(format "\"deck:%s\" \"OrgID:%s\""
-                                                          emacs-anki-ir-deck org-id)))
-                                      10)))
-         (rows (alist-get 'rows ir-cards))
-         (card (car rows)))
+         (card (car (when org-id (emacs-anki-ir--meta-cards-for-org-id org-id)))))
     (unless card
       (user-error "No IR Meta card found for this heading"))
-    (let* ((fields (alist-get 'fields card))
-           (status (alist-get 'IRStatus fields)))
+    (let ((status (emacs-anki-ir--meta-status (alist-get 'noteId card))))
       (unless (member status '("done" "dismissed"))
         (user-error "Status is '%s', not done or dismissed" status))
       (let ((card-id (alist-get 'cardId card)))

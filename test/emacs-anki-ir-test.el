@@ -1,4 +1,3 @@
-;; test/emacs-anki-ir-test.el
 ;;; emacs-anki-ir-test.el --- Tests for IR (v2) -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -243,46 +242,105 @@ Priority is stored in Anki, not in org properties."
     (should (member "IRReadPoint" fields))
     (should (member "IRCreated" fields))))
 
+(defun emacs-anki-ir-test--search-row (card-id note-id)
+  "Return a `browser_search' row as the bridge and the pure backend answer it.
+Real rows carry no `fields'; the note's fields come from `notes_info'."
+  `((cardId . ,card-id) (noteId . ,note-id) (deck . "IR") (front . "x")
+    (queue . -1) (due . 5) (lapses . 0) (ivl . 0) (factor . 0) (reps . 0)))
+
+(defun emacs-anki-ir-test--note-info (note-id status)
+  "Return a `notes_info' row for an IR Meta note with IRStatus STATUS.
+Fields are `{value, order}' objects, as both backends answer them."
+  `((noteId . ,note-id) (modelName . "IR Meta") (tags . ("ir"))
+    (fields . ((IRType . ((value . "extract") (order . 0)))
+               (OrgID . ((value . "heading-uuid") (order . 2)))
+               (IRStatus . ((value . ,status) (order . 14)))))
+    (cards . (888))))
+
+(defvar emacs-anki-ir-test--calls nil
+  "RPC calls made by `emacs-anki-ir-test--reactivate-rpc', newest first.")
+
+(defun emacs-anki-ir-test--reactivate-rpc (status)
+  "Return an RPC stub for reactivation with IRStatus STATUS.
+Every call is pushed onto `emacs-anki-ir-test--calls' as (API . ARGS)."
+  (lambda (api args &optional _timeout)
+    (push (cons api args) emacs-anki-ir-test--calls)
+    (cond
+     ((equal api "browser_search")
+      `((total . 1) (rows . (,(emacs-anki-ir-test--search-row 888 999)))))
+     ((equal api "notes_info")
+      (list (emacs-anki-ir-test--note-info 999 status)))
+     (t t))))
+
 (ert-deftest emacs-anki-ir-test-reactivate ()
-  "Test reactivate unsuspends card via RPC; no org property changes (v2)."
+  "Reactivate reads IRStatus through `notes_info', unsuspends, reschedules and
+writes IRStatus back; no org property changes (v2).
+Fixture rows have the real shapes: search rows carry no `fields'."
   (with-temp-buffer
     (org-mode)
     (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
     (goto-char (point-min))
-    (let (unsuspend-called set-due-called)
+    (let ((emacs-anki-ir-test--calls nil))
       (cl-letf (((symbol-function 'emacs-anki--rpc)
-                 (lambda (api args &optional _timeout)
-                   (cond
-                    ((equal api "browser_search")
-                     ;; Return a fake card with done status
-                     `((rows . (((cardId . 888)
-                                 (noteId . 999)
-                                 (fields . ((IRStatus . "done"))))))))
-                    ((equal api "cards_unsuspend")
-                     (setq unsuspend-called t) t)
-                    ((equal api "cards_set_due_date")
-                     (setq set-due-called t) t)
-                    ((equal api "note_update") t)
-                    (t t)))))
+                 (emacs-anki-ir-test--reactivate-rpc "done")))
         (emacs-anki-ir-reactivate)
-        (should unsuspend-called)
-        (should set-due-called)
+        (should (assoc "cards_unsuspend" emacs-anki-ir-test--calls))
+        (should (equal (alist-get 'cardIds (cdr (assoc "cards_set_due_date" emacs-anki-ir-test--calls)))
+                       '(888)))
+        (let ((update (cdr (assoc "note_update" emacs-anki-ir-test--calls))))
+          (should (equal (alist-get 'noteId update) 999))
+          (should (equal (alist-get 'IRStatus (alist-get 'fields update)) "active")))
         ;; v2: no ANKI_IR_STATUS org property written
         (should-not (org-entry-get nil "ANKI_IR_STATUS"))))))
 
+(ert-deftest emacs-anki-ir-test-reactivate-dismissed ()
+  "A dismissed item is reactivated the same way as a done one."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (let ((emacs-anki-ir-test--calls nil))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (emacs-anki-ir-test--reactivate-rpc "dismissed")))
+        (emacs-anki-ir-reactivate)
+        (should (assoc "cards_unsuspend" emacs-anki-ir-test--calls))))))
+
 (ert-deftest emacs-anki-ir-test-reactivate-error-on-active ()
-  "Test reactivate errors when card status is already active (v2)."
+  "Test reactivate errors when card status is already active (v2).
+The message names the real status, not nil."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (let ((emacs-anki-ir-test--calls nil))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (emacs-anki-ir-test--reactivate-rpc "active")))
+        (let ((err (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+          (should (string-match-p "Status is .active." (cadr err))))
+        (should-not (assoc "cards_unsuspend" emacs-anki-ir-test--calls))))))
+
+(ert-deftest emacs-anki-ir-test-reactivate-no-meta-card ()
+  "A heading with no IR Meta card is reported as such."
   (with-temp-buffer
     (org-mode)
     (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
     (goto-char (point-min))
     (cl-letf (((symbol-function 'emacs-anki--rpc)
-               (lambda (api _args &optional _timeout)
-                 (when (equal api "browser_search")
-                   `((rows . (((cardId . 888)
-                               (noteId . 999)
-                               (fields . ((IRStatus . "active")))))))))))
-      (should-error (emacs-anki-ir-reactivate) :type 'user-error))))
+               (lambda (&rest _) '((total . 0) (rows . nil)))))
+      (let ((err (should-error (emacs-anki-ir-reactivate) :type 'user-error)))
+        (should (string-match-p "No IR Meta card" (cadr err)))))))
+
+(ert-deftest emacs-anki-ir-test-reactivate-surfaces-backend-failure ()
+  "A backend failure is reported as a failure, not as a missing meta card."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Test\n:PROPERTIES:\n:ID: heading-uuid\n:END:\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) (error "Bridge is down"))))
+      (let ((err (should-error (emacs-anki-ir-reactivate))))
+        (should-not (eq (car err) 'user-error))
+        (should (string-match-p "Bridge is down" (error-message-string err)))))))
 
 (ert-deftest emacs-anki-ir-test-build-queue-from-anki-fields ()
   "Test queue building reads priority from Anki fields, not org."
