@@ -77,20 +77,20 @@ group the deck names in its `conf' field."
   "Return DATA, a card's data column, recording POSITION as its new-card position.
 
 Anki remembers where a new card stood when it stops being new, so that
-forgetting it can put it back.  An existing position is kept, and every other
-key stays where it was; `pos' is written first, which is the order Anki writes
-the column in.  DATA that is not a JSON object is returned untouched rather
-than rewritten into something it was not."
-  (let ((parsed (if (or (null data) (string-empty-p data))
-                    nil
+forgetting it can put it back.  Measured, it records the position again
+whatever the card already recorded: the new one replaces the old.  Every other
+key stays where it was and `pos' is written first, which is the order Anki
+writes the column in.  DATA that is not a JSON object is replaced by one that
+holds only the position, as Anki replaces it.  (Anki also drops a key it has no
+use for; a key of that kind is kept here, since only a hand-written column has
+one.)"
+  (let ((parsed (unless (or (null data) (string-empty-p data))
                   (condition-case nil
                       (json-parse-string data :object-type 'alist)
-                    (error 'invalid)))))
-    (cond
-     ((eq parsed 'invalid) data)
-     ((assq 'pos parsed) data)
-     (t (json-serialize (cons (cons 'pos position) parsed)
-                        :null-object :null :false-object :false)))))
+                    (error nil)))))
+    (json-serialize (cons (cons 'pos position)
+                          (and (listp parsed) (assq-delete-all 'pos (copy-sequence parsed))))
+                    :null-object :null :false-object :false)))
 
 (defun emacs-anki-elisp-cards--set-due-date-of (db card-id low high reset today now)
   "Give CARD-ID in DB a due date between LOW and HIGH days from TODAY.
@@ -123,8 +123,10 @@ factor = ?, odue = ?, odid = 0, mod = ?, usn = ?, data = ? where id = ?"
        (list home (+ today days) new-ivl new-factor
              (if (/= odid 0) 0 odue)
              now emacs-anki-elisp-cards--unsent
+             ;; A card held in a filtered deck stood at its original due.
              (if (= type 0)
-                 (emacs-anki-elisp-cards--remember-position data due)
+                 (emacs-anki-elisp-cards--remember-position
+                  data (if (/= odid 0) odue due))
                data)
              card-id))
       ;; Anki logs a manual reschedule as a review with no answer: ease 0, no
@@ -189,8 +191,9 @@ where id = ? and queue != ?"
 (defun emacs-anki-elisp-cards-unsuspend (db card-ids &optional now)
   "Unsuspend each of CARD-IDS in DB, returning each to the queue its type implies.
 
-A card that is not suspended is left exactly as it is.  NOW is the second the
-change happens."
+Anki's unsuspend puts back every card taken out of its queue, buried ones
+(queues -2 and -3) as well as suspended ones (-1).  A card that is in none of
+those is left exactly as it is.  NOW is the second the change happens."
   (let ((now (or now (floor (float-time))))
         (changed 0))
     (emacs-anki-elisp-db-transaction
@@ -200,8 +203,8 @@ change happens."
          (when-let* ((row (car (sqlite-select
                                 (emacs-anki-elisp-db-handle db)
                                 "select type, due from cards \
-where id = ? and queue = ?"
-                                (list card-id emacs-anki-elisp-cards--queue-suspended)))))
+where id = ? and queue < 0"
+                                (list card-id)))))
            (sqlite-execute (emacs-anki-elisp-db-handle db)
                            "update cards set queue = ?, mod = ?, usn = ? where id = ?"
                            (list (emacs-anki-elisp-cards--restored-queue

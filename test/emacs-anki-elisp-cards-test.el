@@ -342,6 +342,22 @@ new card, and a manual-reschedule entry in the review log."
                         '(-1 0 3 0 2500 0 4))))
         (rows (ert-fail (format "expected one review log row, got %S" rows)))))))
 
+(ert-deftest emacs-anki-elisp-cards-test-a-new-card-records-the-position-anki-records ()
+  "The position a new card remembers is the one it stood at, measured on Anki.
+A card held in a filtered deck stood at its original due, not at the filtered
+deck's place; a position already recorded is replaced, other keys are kept
+after it, and data that is not a JSON object is replaced by the position."
+  (emacs-anki-elisp-cards-test--with
+    (let ((cards (emacs-anki-elisp-cards-test--make-cards 4)))
+      (emacs-anki-elisp-cards-test--set (nth 0 cards) 'due -99999 'odue 3 'odid 1 'did 99)
+      (emacs-anki-elisp-cards-test--set (nth 1 cards) 'due 12 'data "{\"pos\":7}")
+      (emacs-anki-elisp-cards-test--set (nth 2 cards) 'due 13 'data "{\"pos\":7,\"cd\":\"x\"}")
+      (emacs-anki-elisp-cards-test--set (nth 3 cards) 'due 14 'data "not json")
+      (emacs-anki-elisp-cards-test--rpc "cards_set_due_date" :cardIds cards :days "1")
+      (should (equal (mapcar (lambda (card) (car (emacs-anki-elisp-cards-test--cols card 'data)))
+                             cards)
+                     '("{\"pos\":3}" "{\"pos\":12}" "{\"pos\":13,\"cd\":\"x\"}" "{\"pos\":14}"))))))
+
 (ert-deftest emacs-anki-elisp-cards-test-today-is-an-interval-of-one-day ()
   "Due today still means an interval of at least one day, as in Anki."
   (emacs-anki-elisp-cards-test--with
@@ -586,6 +602,29 @@ touched, and the count is of the ids asked for."
       (should (equal (emacs-anki-elisp-cards-test--cols (car (last cards)) 'mod 'usn)
                      '(1 7))))))
 
+(ert-deftest emacs-anki-elisp-cards-test-unsuspend-also-unburies ()
+  "Unsuspending puts a buried card back in its queue, as Anki's unsuspend does.
+Measured on Anki 26.8.1: queues -2 and -3 go to the queue the type implies, with
+the change marked unsent, and a card in a live queue is not touched."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((today (emacs-anki-elisp-cards-test--today))
+           (cards (emacs-anki-elisp-cards-test--make-cards 4)))
+      (emacs-anki-elisp-cards-test--set (nth 0 cards) 'type 2 'queue -3 'due (+ today 4) 'ivl 4)
+      (emacs-anki-elisp-cards-test--set (nth 1 cards) 'type 2 'queue -2 'due (+ today 4) 'ivl 4)
+      (emacs-anki-elisp-cards-test--set (nth 2 cards) 'type 0 'queue -2)
+      (emacs-anki-elisp-cards-test--set (nth 3 cards) 'type 2 'queue 2 'due (+ today 4) 'ivl 4)
+      (dolist (card cards)
+        (emacs-anki-elisp-cards-test--set card 'mod 1 'usn 7))
+      (should (equal (emacs-anki-elisp-cards-test--rpc "cards_unsuspend" :cardIds cards)
+                     '((count . 4))))
+      (should (equal (mapcar (lambda (card) (car (emacs-anki-elisp-cards-test--cols card 'queue)))
+                             cards)
+                     '(2 2 0 2)))
+      (dolist (card (butlast cards))
+        (should (equal (emacs-anki-elisp-cards-test--cols card 'usn) '(-1))))
+      (should (equal (emacs-anki-elisp-cards-test--cols (car (last cards)) 'mod 'usn)
+                     '(1 7))))))
+
 (ert-deftest emacs-anki-elisp-cards-test-suspend-and-unsuspend-refuse-missing-ids ()
   "The ids are validated as for a due date, and nothing is written when they fail."
   (emacs-anki-elisp-cards-test--with
@@ -742,8 +781,9 @@ from revlog order by cid, id"))
 
 (ert-deftest emacs-anki-elisp-cards-test-anki-writes-the-same-columns ()
   "Anki and this backend leave the same schedule in two copies of one collection.
-Thirteen cards, one in each state a due date, a suspension or an unsuspension
-treats differently, are changed in one copy by Anki and in the other here, and
+Twenty cards, one in each state a due date, a suspension or an unsuspension
+treats differently -- among them a new card held in a filtered deck, one that
+already records a position, relearning cards, and buried ones -- are changed in one copy by Anki and in the other here, and
 the cards and review logs are compared.  Then Anki opens the copy made here and
 checks it: what it reads before the check is what it reads after, so there was
 nothing to repair."
@@ -760,7 +800,7 @@ col = Collection(%S)
 ir = col.decks.id('IR')
 other = col.decks.id('Other')
 basic = col.models.by_name('Basic')
-for i in range(13):
+for i in range(20):
     n = col.new_note(basic); n['Front'] = f'f{i}'; col.add_note(n, ir)
 ids = col.db.list('select id from cards order by id')
 def setup(i, sql):
@@ -776,6 +816,13 @@ setup(9, 'type=1, queue=1, due=1792891999, left=1001')
 setup(10, 'type=3, queue=3, due=4, ivl=3')
 setup(11, 'type=2, queue=-3, due=10, ivl=10')
 setup(12, 'type=2, queue=-1, due=10, ivl=10, factor=2300')
+setup(13, f'type=0, queue=0, due=-99999, odue=3, odid={ir}, did={other}')
+setup(14, 'data=\\'{\"pos\":7}\\'')
+setup(15, 'type=3, queue=3, due=4, ivl=3, factor=2100, left=1001')
+setup(16, 'type=3, queue=3, due=4, ivl=3, factor=2100')
+setup(17, 'type=2, queue=-3, due=10, ivl=10, usn=7')
+setup(18, 'type=0, queue=-2, usn=7')
+setup(19, 'type=2, queue=2, due=10, ivl=10, usn=7')
 col.close(downgrade=True)
 " anki-copy)))
             (copy-file anki-copy here-copy)
@@ -792,6 +839,8 @@ for i in (8, 9, 10, 11):
     col.sched.suspend_cards([ids[i]])
     col.sched.unsuspend_cards([ids[i]])
 col.sched.suspend_cards([ids[12]])
+due([ids[13]], '3'); due([ids[14]], '2'); due([ids[15]], '5'); due([ids[16]], '5!')
+col.sched.unsuspend_cards([ids[17], ids[18], ids[19]])
 col.close(downgrade=True)
 " anki-copy)))
             ;; This backend makes the same changes in the other.
@@ -811,14 +860,20 @@ col.close(downgrade=True)
                 (dolist (n '(8 9 10 11))
                   (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds (nth-card n))
                   (emacs-anki-elisp-cards-test--rpc "cards_unsuspend" :cardIds (nth-card n)))
-                (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds (nth-card 12)))
+                (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds (nth-card 12))
+                (dolist (change '((13 . "3") (14 . "2") (15 . "5") (16 . "5!")))
+                  (emacs-anki-elisp-cards-test--rpc
+                   "cards_set_due_date" :cardIds (nth-card (car change))
+                   :days (cdr change)))
+                (emacs-anki-elisp-cards-test--rpc
+                 "cards_unsuspend" :cardIds (list (nth 17 ids) (nth 18 ids) (nth 19 ids))))
               (emacs-anki-elisp-close))
             (let ((anki-rows (emacs-anki-elisp-cards-test--interop-rows anki-copy))
                   (here-rows (emacs-anki-elisp-cards-test--interop-rows here-copy)))
               (should (equal (car here-rows) (car anki-rows)))
               (should (equal (cadr here-rows) (cadr anki-rows)))
               ;; Not vacuous: the rows really changed.
-              (should (= (length (cadr anki-rows)) 7)))
+              (should (= (length (cadr anki-rows)) 11)))
             (let ((output (emacs-anki-elisp-cards-test--anki
                            (concat emacs-anki-elisp-cards-test--interop-cards
                                    (format "
