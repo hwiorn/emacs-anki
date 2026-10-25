@@ -72,6 +72,26 @@
                t)))
     (should (emacs-anki-ir--ensure-meta-model))))
 
+(ert-deftest emacs-anki-ir-test-ensure-meta-model-is-cached-only-after-success ()
+  "A failed provisioning is not remembered as done.
+`emacs-anki-ir--rpc' swallows errors, so the flag was set after a failure and
+the note type was never asked for again."
+  (let ((emacs-anki-ir--meta-model-ensured nil)
+        (calls 0) (fail t))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _)
+                 (cl-incf calls)
+                 (when fail (error "bridge down"))
+                 t)))
+      (should-error (emacs-anki-ir--ensure-meta-model))
+      (should-not emacs-anki-ir--meta-model-ensured)
+      (setq fail nil)
+      (should (emacs-anki-ir--ensure-meta-model))
+      (should emacs-anki-ir--meta-model-ensured)
+      (should (= calls 2))
+      (emacs-anki-ir--ensure-meta-model)
+      (should (= calls 2)))))
+
 (ert-deftest emacs-anki-ir-test-queue-sort ()
   "Test queue sorting by priority."
   (let ((cards

@@ -94,9 +94,7 @@ Each imported article creates a separate .org file here."
 (defun emacs-anki-ir--meta-model-spec ()
   "Return IR Meta model specification for provisioning.
 Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'.
-`fields' and `templates' are vectors, the shape a JSON array has once decoded:
-the pure Emacs backend receives the spec as it is, without a JSON round trip,
-and reads a list of templates as one template."
+`fields' and `templates' are vectors, the shape a JSON array has once decoded."
   `((name . ,emacs-anki-ir-meta-note-type)
     (type . "basic")
     (fields . ,(vconcat '("IRType" "Title" "OrgID" "SourcePath" "SourceHash"
@@ -124,11 +122,13 @@ and reads a list of templates as one template."
 
 (defun emacs-anki-ir--ensure-meta-model ()
   "Ensure IR Meta note type exists in Anki.
-Caches result to avoid redundant RPC calls within a session."
+Caches result to avoid redundant RPC calls within a session.  A backend
+failure signals and is not cached: `emacs-anki-ir--rpc' would turn it into
+nil, and the note type would then be taken for provisioned."
   (unless emacs-anki-ir--meta-model-ensured
-    (emacs-anki-ir--rpc "note_type_ensure"
-                        `((spec . ,(emacs-anki-ir--meta-model-spec)))
-                        20)
+    (emacs-anki--rpc "note_type_ensure"
+                     `((spec . ,(emacs-anki-ir--meta-model-spec)))
+                     20)
     (setq emacs-anki-ir--meta-model-ensured t))
   t)
 
