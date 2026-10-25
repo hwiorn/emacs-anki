@@ -255,7 +255,7 @@ normalized here."
 ;; Primary marker: `:around' always returns before reaching here.
 ;; The marker exists so `cl-defgeneric' finds at least one primary
 ;; and does not raise `cl-no-primary-method' on 0-arg calls.
-(cl-defmethod emacs-anki-lwt-dict-lookup (surface &optional backend)
+(cl-defmethod emacs-anki-lwt-dict-lookup (_surface &optional backend)
   (error "emacs-anki-lwt-dict: internal: :around should have returned (backend=%S)"
          backend))
 
