@@ -469,7 +469,7 @@ at point cannot be located."
              (created (emacs-anki--rpc
                        "note_create"
                        (list (cons 'deck "LWT")
-                             (cons 'modelName "LWT-Term")
+                             (cons 'noteType "LWT-Term")
                              (cons 'fields fields))))
              (note-id (alist-get 'noteId created)))
         (when note-id

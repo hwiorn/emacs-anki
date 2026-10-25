@@ -331,8 +331,10 @@ the first push in BODY re-issues `note_type_ensure'."
 (ert-deftest test-push-term-calls-note-create-with-lwt-term-shape ()
   "With `P' pressed in `*LWT-Lookup*' and one entry shown, the
 stubbed `emacs-anki--rpc' receives a `note_create' call whose
-args carry `modelName = \"LWT-Term\"' and a `fields' alist
-whose keys are exactly `Word', `Reading', `Translation',
+args carry `noteType = \"LWT-Term\"' (the key both backends read;
+`modelName' is ignored by them, so a push naming the note type
+that way silently lands in whatever note type is current) and a
+`fields' alist whose keys are exactly `Word', `Reading', `Translation',
 `Context', `Status', `Session' (the documented LWT-Term field
 set).  Field values come from the entry shown, and the
 buffer shows a `card #N created' line."
@@ -358,7 +360,14 @@ buffer shows a `card #N created' line."
    (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
           (create-args (cadr (assoc "note_create" ordered))))
      (should create-args)
-     (should (equal (alist-get 'modelName create-args) "LWT-Term"))
+     ;; Both backends resolve the note type from `noteType' /
+     ;; `notetype' / `model' (scripts/emacs_anki_bridge.py
+     ;; `note_create', `emacs-anki-elisp--note-create'); `modelName'
+     ;; is read by neither.  The earlier assertion pinned
+     ;; `modelName', which only worked while `note_type_ensure' had
+     ;; just made LWT-Term the current note type.
+     (should (equal (alist-get 'noteType create-args) "LWT-Term"))
+     (should-not (assq 'modelName create-args))
      (let* ((fields (alist-get 'fields create-args))
             (field-keys (mapcar (lambda (k) (symbol-name (car k))) fields)))
        (should (equal (sort (copy-sequence field-keys) #'string<)

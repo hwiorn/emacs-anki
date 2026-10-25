@@ -191,5 +191,70 @@ col.close()
                              "' LWT::status::3 '"))))
         (delete-directory dir t)))))
 
+(ert-deftest emacs-anki-lwt-e2e-test-push-survives-other-note-type-between-pushes ()
+  "A push still lands in LWT-Term after another note type became current.
+
+`note_create' moves the collection's current note type to the one it
+just used, so a Basic note created between two pushes leaves Basic
+current.  The second push must name LWT-Term explicitly (`noteType');
+relying on the current note type fails with `Unknown fields for note
+type: Context, ...'.  The same happens on the first push of a fresh
+Emacs session when LWT-Term already exists but is not current."
+  (emacs-anki-lwt-e2e-test--with
+    (let* ((dir (make-temp-file "emacs-anki-lwt-e2e" t))
+           (collection (expand-file-name "collection.anki2" dir))
+           (dict (expand-file-name "lwt-dict.tsv" dir)))
+      (unwind-protect
+          (progn
+            (emacs-anki-lwt-e2e-test--run
+             (format "
+from anki.collection import Collection
+col = Collection(%S)
+col.close(downgrade=True)
+" collection))
+            (emacs-anki-lwt-e2e-test--write-tsv
+             dict
+             '(("alpha" "" "first letter" "greek")
+               ("beta"  "" "second letter" "greek")))
+            (let* ((emacs-anki-backend 'emacs-anki)
+                   (emacs-anki-collection-path collection)
+                   (emacs-anki-elisp--db nil)
+                   (emacs-anki-lwt-dict-source dict)
+                   (emacs-anki-lwt-dict-backend 'tsv)
+                   (emacs-anki-lwt--notetype-registered nil))
+              (emacs-anki-elisp--db)
+              (emacs-anki-lwt-dict-load)
+              (cl-flet ((push-word
+                          (word status)
+                          (with-temp-buffer
+                            (insert word)
+                            (goto-char (point-min))
+                            (emacs-anki-lwt-lookup-at-point)
+                            (with-current-buffer
+                                (get-buffer emacs-anki-lwt-lookup-buffer-name)
+                              (funcall (intern (format "emacs-anki-lwt-mark-status-%d"
+                                                       status)))))))
+                (push-word "alpha" 3)
+                (emacs-anki--rpc "note_create"
+                                 '((deck . "Default")
+                                   (noteType . "Basic")
+                                   (fields . ((Front . "q") (Back . "a")))))
+                (push-word "beta" 2))
+              (emacs-anki-elisp-close))
+            (let ((output (emacs-anki-lwt-e2e-test--run
+                           (format "
+from anki.collection import Collection
+col = Collection(%S)
+rows = col.db.all('select n.id, m.name, n.flds from notes n join notetypes m on m.id = n.mid order by n.id')
+for _nid, model, flds in rows:
+    print('NOTE', model, repr(flds.split(chr(31))[0]))
+col.close()
+" collection))))
+              (should (equal (split-string output "\n" t)
+                             '("NOTE LWT-Term 'alpha'"
+                               "NOTE Basic 'q'"
+                               "NOTE LWT-Term 'beta'")))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-lwt-e2e-test)
 ;;; emacs-anki-lwt-e2e-test.el ends here
