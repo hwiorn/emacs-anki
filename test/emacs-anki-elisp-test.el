@@ -679,6 +679,55 @@ and a `notes' that is no list is refused."
     (should-error (emacs-anki-elisp-dispatch "notes_can_add" '((notes . "ab")))
                   :type 'user-error)))
 
+;;; An incremental sync's own bookkeeping
+
+(defconst emacs-anki-elisp-test--quiet-server-replies
+  '(("start" . "{\"cards\":[],\"decks\":[],\"notes\":[]}")
+    ("applyGraves" . "null")
+    ("applyChanges" . "{\"models\":[],\"decks\":[[],[]],\"tags\":[]}")
+    ("chunk" . "{\"done\":true}")
+    ("applyChunk" . "null")
+    ("sanityCheck2" . "{\"status\":\"ok\",\"c\":null,\"s\":null}")
+    ("finish" . "1789313154849"))
+  "What a server with nothing of its own to add answers at each step.")
+
+(ert-deftest emacs-anki-elisp-test-incremental-sync-stamps-what-it-sent-with-the-servers-number ()
+  "After a normal incremental sync every row that was waiting at -1 carries the
+server's update number, and a row an earlier sync had already stamped keeps its
+own.  A row left at -1 is sent again on every later sync; one stamped with the
+wrong number is skipped by a sync that should have carried it.
+
+Offline: the server is a transport that answers each step, so this runs in the
+ordinary suite instead of only against a live server, where it skips."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--add-notes path 2 '(("sent before" nil 0) ("pending" nil 0)))
+    (let ((db (sqlite-open path)))
+      (sqlite-execute db "update notes set usn = 3 where id = 9001")
+      (sqlite-execute db "update cards set usn = 3 where id = 9001")
+      (sqlite-execute db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (1000,9002,-1,3,1,0,2500,1000,0)")
+      (sqlite-execute db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (900,9001,3,3,1,0,2500,1000,0)")
+      (sqlite-close db))
+    (let ((emacs-anki-elisp-sync--transport
+           (lambda (url _body)
+             (cons 200 (or (cdr (assoc (file-name-nondirectory url)
+                                       emacs-anki-elisp-test--quiet-server-replies))
+                           "null")))))
+      (let ((answer (emacs-anki-elisp--sync-incrementally
+                     "key" "session" '((usn . 9) (mod . 100)))))
+        (should (equal (alist-get 'status answer) "synced"))
+        (should (= (alist-get 'sent answer) 3))))
+    (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))))
+      (should (equal (sqlite-select handle "select id, usn from notes order by id")
+                     '((9001 3) (9002 9))))
+      (should (equal (sqlite-select handle "select id, usn from cards order by id")
+                     '((9001 3) (9002 9))))
+      (should (equal (sqlite-select handle "select id, usn from revlog order by id")
+                     '((900 3) (1000 9))))
+      (should (equal (caar (sqlite-select handle "select usn from col")) 10)))
+    (should-not (emacs-anki-elisp--pending-local-changes-p))))
+
 ;;; Media written by a client
 
 (defmacro emacs-anki-elisp-test--with-media (dir &rest body)
