@@ -38,6 +38,7 @@
 (require 'emacs-anki)
 (require 'emacs-anki-elisp)
 (require 'emacs-anki-elisp-fixture)
+(require 'emacs-anki-loopback-guard)
 
 (declare-function org-back-to-heading "org" (&optional invisible-ok))
 (declare-function org-entry-get "org" (pom property &optional inherit literal-nil))

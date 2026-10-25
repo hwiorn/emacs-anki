@@ -20,6 +20,7 @@
   (when (and root (file-directory-p (expand-file-name "lisp" root)))
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki-elisp-sync)
+(require 'emacs-anki-loopback-guard)
 (require 'emacs-anki-elisp-zip)
 
 ;;; The body on the wire

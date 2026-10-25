@@ -26,6 +26,7 @@
 (require 'org)
 (require 'emacs-anki-tls-fixture)
 (require 'emacs-anki-batch-fixture)
+(require 'emacs-anki-loopback-guard)
 
 ;;; Reply parsing
 
@@ -696,7 +697,8 @@ What a server saw is added to `emacs-anki-io-llm-test--wire'."
 (defmacro emacs-anki-io-llm-test--with-wire (bindings &rest body)
   "Run BODY with stub servers started from BINDINGS, then stop them all.
 BINDINGS is a list of (URL-VAR NAME HANDLER [ON-CONNECT]); URL-VAR is bound, in
-order, so a later HANDLER can name an earlier server's URL."
+order, so a later HANDLER can name an earlier server's URL.  The test fails if
+the loopback guard refused a host meanwhile."
   (declare (indent 1))
   `(let ((emacs-anki-io-llm-test--wire nil)
          (emacs-anki-io-llm-test--wire-processes nil))
@@ -706,7 +708,7 @@ order, so a later HANDLER can name an earlier server's URL."
                             (emacs-anki-io-llm-test--serve ',(nth 1 binding) ,(nth 2 binding)
                                                            ,(nth 3 binding))))
                         bindings)
-           ,@body)
+           (emacs-anki-loopback-guard-ensure-clean ,@body))
        (mapc #'delete-process emacs-anki-io-llm-test--wire-processes))))
 
 (defun emacs-anki-io-llm-test--reply (client status &optional headers body)

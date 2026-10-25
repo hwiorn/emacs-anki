@@ -24,6 +24,7 @@
     (add-to-list 'load-path (expand-file-name "lisp" root))))
 (require 'emacs-anki)
 (require 'emacs-anki-elisp-fixture)
+(require 'emacs-anki-loopback-guard)
 
 ;;; Reachability
 

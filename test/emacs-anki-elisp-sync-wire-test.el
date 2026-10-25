@@ -24,6 +24,7 @@
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-tls-fixture)
 (require 'emacs-anki-batch-fixture)
+(require 'emacs-anki-loopback-guard)
 
 (defconst emacs-anki-elisp-sync-wire-test--body "CREDENTIAL-IN-THE-BODY"
   "What a sync request carries that no other request may see.")
@@ -73,7 +74,8 @@ is accepted."
 (defmacro emacs-anki-elisp-sync-wire-test--with-wire (bindings &rest body)
   "Run BODY with stub servers started from BINDINGS, then stop them all.
 BINDINGS is a list of (URL-VAR NAME HANDLER [ON-CONNECT [HOST]]); URL-VAR is
-bound in order, so a later HANDLER can name an earlier server's URL."
+bound in order, so a later HANDLER can name an earlier server's URL.  The test
+fails if the loopback guard refused a host meanwhile."
   (declare (indent 1))
   `(let ((emacs-anki-elisp-sync-wire-test--log nil)
          (emacs-anki-elisp-sync-wire-test--processes nil))
@@ -84,7 +86,7 @@ bound in order, so a later HANDLER can name an earlier server's URL."
                              ',(nth 1 binding) ,(nth 2 binding) ,(nth 3 binding)
                              ,(nth 4 binding))))
                         bindings)
-           ,@body)
+           (emacs-anki-loopback-guard-ensure-clean ,@body))
        (mapc #'delete-process emacs-anki-elisp-sync-wire-test--processes))))
 
 (defun emacs-anki-elisp-sync-wire-test--reply (client status &optional headers body)

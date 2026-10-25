@@ -35,6 +35,7 @@ find the bundled Anki, say -- has to take it here.")
   (add-to-list 'load-path
                (expand-file-name "lisp" emacs-anki-elisp-sync-live-test--root)))
 (require 'emacs-anki-elisp-sync)
+(require 'emacs-anki-loopback-guard)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki)
 (require 'emacs-anki-elisp)
@@ -50,14 +51,15 @@ find the bundled Anki, say -- has to take it here.")
 With EMACS_ANKI_REQUIRE_LIVE_SYNC set, a missing server fails instead of
 skipping.  A skipped test is green, which makes this file useless as a
 release gate unless something can insist it actually ran -- and there is no
-CI here to insist on its own."
+CI here to insist on its own.  The test fails if the loopback guard refused a
+host meanwhile: the endpoint is the test server's, never AnkiWeb."
   (declare (indent 0))
   `(let ((endpoint (emacs-anki-elisp-sync-live-test--endpoint)))
      (if (getenv "EMACS_ANKI_REQUIRE_LIVE_SYNC")
          (should endpoint)
        (skip-unless endpoint))
      (let ((emacs-anki-sync-endpoint endpoint))
-       ,@body)))
+       (emacs-anki-loopback-guard-ensure-clean ,@body))))
 
 (ert-deftest emacs-anki-elisp-sync-live-test-server-accepts-the-uncompressed-path ()
   "A real Anki server answers a multipart request with no compression.
