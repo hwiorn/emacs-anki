@@ -1216,7 +1216,8 @@ either stream, and no process or request buffer left."
 `url-retrieve' returns left the request alive: the buffer was unknown to the
 caller and the timer that would have found it was cancelled.  url.el then sent
 it in the background, outside every binding.  Nothing may be alive afterwards,
-and the server is not asked twice."
+and the server is not sent the request at all: the request is ended before
+its body is written, and url.el's background resend never happens."
   (dolist (failure '((quit) (error "boom")))
     (let ((processes (process-list)) (buffers (buffer-list)))
       (emacs-anki-io-llm-test--with-wire ((url a (lambda (&rest _) nil)))
@@ -1230,7 +1231,7 @@ and the server is not asked twice."
             (quit nil)))
         (emacs-anki-io-llm-test--idle 0.5)
         (should-not (emacs-anki-io-llm-test--stray processes buffers))
-        (should (<= (length (emacs-anki-io-llm-test--seen 'a :request)) 1))
+        (should-not (emacs-anki-io-llm-test--seen 'a :request))
         (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients)))))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-the-deadline-leaves-a-request-with-an-equal-body-alone ()
