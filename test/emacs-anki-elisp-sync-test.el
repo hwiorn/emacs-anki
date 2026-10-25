@@ -463,6 +463,58 @@ endpoint is itself http on loopback and so is the target."
       (should (eq (and (emacs-anki-elisp-sync--redirect-allowed-p target endpoint) t)
                   allowed)))))
 
+(ert-deftest emacs-anki-elisp-sync-test-redirect-targets-with-unusual-hosts ()
+  "The host the policy judges is the host url.el connects to.
+Each row is (ENDPOINT TARGET HOST ALLOWED): HOST is what `url-generic-parse-url'
+reads as TARGET's host, which url.el opens the connection to, and is written
+out here from the URL's syntax, not computed.  A percent-escape, a NUL, a
+user name, a backslash, a fragment or a query must not make the host look like
+an AnkiWeb one while the connection goes elsewhere, nor the other way round."
+  (let ((emacs-anki-elisp-sync-redirect-hosts nil))
+    (pcase-dolist (`(,endpoint ,target ,host ,allowed)
+                   '(("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net%2f@evil.test/" "evil.test" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net%00.evil.test/"
+                      "sync2.ankiweb.net\0.evil.test" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2%2eankiweb.net/" "sync2%2eankiweb.net" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://[::1%25lo]/" "[::1%lo]" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net:443@evil.test" "evil.test" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net\\@evil.test" "evil.test" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://evil.test#@sync2.ankiweb.net" "evil.test" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://evil.test?@sync2.ankiweb.net/" "evil.test" nil)
+                     ;; the same forms with an allowed host, where they are fine
+                     ("https://sync.ankiweb.net/"
+                      "https://evil.test@sync2.ankiweb.net/" "sync2.ankiweb.net" t)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net#@evil.test" "sync2.ankiweb.net" t)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net?@evil.test/" "sync2.ankiweb.net" t)
+                     ;; loopback
+                     ("http://127.0.0.1:8080/"
+                      "http://evil.test@127.0.0.1:9/" "127.0.0.1" t)
+                     ("http://127.0.0.1:8080/"
+                      "http://127.0.0.1:9#@evil.test/" "127.0.0.1" t)
+                     ("http://127.0.0.1:8080/"
+                      "http://127.0.0.1:9?@evil.test/" "127.0.0.1" t)
+                     ("http://127.0.0.1:8080/"
+                      "http://127.0.0.1:9\\@evil.test/" "evil.test" nil)
+                     ("http://127.0.0.1:8080/"
+                      "http://127.0.0.1%2f@evil.test/" "evil.test" nil)
+                     ("http://127.0.0.1:8080/"
+                      "http://127.0.0.1%00.evil.test/" "127.0.0.1\0.evil.test" nil)
+                     ("http://127.0.0.1:8080/"
+                      "http://[::1%25lo]:9/" "[::1%lo]" nil)))
+      (should (equal (url-host (url-generic-parse-url target)) host))
+      (should (eq (and (emacs-anki-elisp-sync--redirect-allowed-p target endpoint) t)
+                  allowed)))))
+
 (ert-deftest emacs-anki-elisp-sync-test-redirect-hosts-add-exact-hosts ()
   (let ((emacs-anki-elisp-sync-redirect-hosts '("Shard.Example.NET" "127.0.0.2")))
     (should (emacs-anki-elisp-sync--redirect-allowed-p

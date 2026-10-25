@@ -252,6 +252,49 @@ thirty, is off: with it on this reached the second host."
       (should (= connections 0))
       (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
 
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-goes-to-the-host-the-policy-judged ()
+  "A Location the policy allows because of the host it reads must connect to
+that host.  Each of these spells a loopback host after a user name, a fragment
+or a query, with another name where a careless reading would find the host; the
+request must reach the loopback server, addressed as such."
+  (dolist (spelling '("http://evil.test@127.0.0.1:%d/sync/second"
+                      "http://127.0.0.1:%d#@evil.test/sync/second"
+                      "http://127.0.0.1:%d?@evil.test/sync/second"))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b")))
+         (url a (lambda (client _request)
+                  (emacs-anki-elisp-sync-wire-test--redirect
+                   client "307 Temporary Redirect"
+                   (format spelling (url-port (url-generic-parse-url b-url)))))))
+      (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "from-b")))
+      (let ((request (car (emacs-anki-elisp-sync-wire-test--seen 'b))))
+        (should (string-match
+                 (format "^Host: 127\\.0\\.0\\.1:%d\r\n"
+                         (url-port (url-generic-parse-url b-url)))
+                 request))
+        (should (string-suffix-p emacs-anki-elisp-sync-wire-test--body request))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-whose-host-is-another-is-refused-however-it-is-spelled ()
+  "These Locations put a loopback address where a careless reading would find
+the host, and name another host where url.el finds it.  Each is refused, and
+the loopback server, which the server that answered the first request names,
+is not sent the body."
+  (dolist (spelling '("http://127.0.0.1:%d\\@evil.test/sync/second"
+                      "http://127.0.0.1%%2f@evil.test:%d/sync/second"
+                      "http://127.0.0.1%%00.evil.test:%d/sync/second"))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b")))
+         (url a (lambda (client _request)
+                  (emacs-anki-elisp-sync-wire-test--redirect
+                   client "307 Temporary Redirect"
+                   (format spelling (url-port (url-generic-parse-url b-url)))))))
+      (should-error (emacs-anki-elisp-sync-wire-test--post url)
+                    :type 'emacs-anki-sync-failed)
+      (emacs-anki-elisp-sync-wire-test--idle 0.2)
+      (should-not (emacs-anki-elisp-sync-wire-test--seen 'b)))))
+
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-to-a-host-the-user-listed-is-followed ()
   (let ((emacs-anki-elisp-sync-redirect-hosts '("127.0.0.2")))
     (emacs-anki-elisp-sync-wire-test--with-wire
