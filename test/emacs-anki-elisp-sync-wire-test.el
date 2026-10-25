@@ -23,6 +23,7 @@
 (require 'nsm)
 (require 'emacs-anki-elisp-sync)
 (require 'emacs-anki-tls-fixture)
+(require 'emacs-anki-batch-fixture)
 
 (defconst emacs-anki-elisp-sync-wire-test--body "CREDENTIAL-IN-THE-BODY"
   "What a sync request carries that no other request may see.")
@@ -47,9 +48,10 @@
           (substring buffered 0 end))))))
 
 (defun emacs-anki-elisp-sync-wire-test--serve (name handler &optional on-connect host)
-  "Listen on a free port of loopback address HOST (127.0.0.1) as NAME; return the URL.
-HANDLER is called with (CLIENT REQUEST) for every whole request; ON-CONNECT,
-when given, with (CLIENT) as each connection is accepted."
+  "Listen on a free port of loopback address HOST as NAME; return the URL.
+HOST is 127.0.0.1 unless given.  HANDLER is called with (CLIENT REQUEST) for
+every whole request; ON-CONNECT, when given, with (CLIENT) as each connection
+is accepted."
   (let ((server (make-network-process
                  :name (symbol-name name) :server t :host (or host "127.0.0.1") :service t
                  :family 'ipv4 :noquery t :coding 'binary
@@ -528,6 +530,56 @@ buffer outlives it.  The guard timer only stops a failing run from hanging."
       (should-not (emacs-anki-elisp-sync-wire-test--stray-processes processes))
       (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
 
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-deadline-in-the-middle-of-the-body-is-no-error-in-a-batch-emacs ()
+  "The deadline can fall while url.el's sentinel is writing the body, and
+ending the request there made the write signal `Output file descriptor of
+127.0.0.1 is closed' inside the sentinel.  ERT binds `debug-on-error', which
+hides that, so the scenario runs in a child `emacs -Q --batch': there the error
+printed a backtrace holding the whole request, credential included, exited 255,
+and returned after the deadline had long passed."
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((url a (lambda (&rest _) nil)
+            (lambda (client) (set-process-filter client t))))
+    (pcase-let ((`(,exit ,stdout ,stderr)
+                 (emacs-anki-batch-fixture-run
+                  `(progn
+                     (require 'emacs-anki-elisp-sync)
+                     (let* ((emacs-anki-elisp-sync--timeout 1)
+                            (emacs-anki-sync-endpoint ,(replace-regexp-in-string
+                                                        "/sync/meta\\'" "/" url))
+                            (started (float-time))
+                            (result (emacs-anki-elisp-sync--url-transport
+                                     ,url (concat ,emacs-anki-elisp-sync-wire-test--body
+                                                  (make-string (* 16 1024 1024) ?x)))))
+                       (princ (format "%S %.2f" result (- (float-time) started))))))))
+      (should (eq exit 0))
+      (dolist (stream (list stdout stderr))
+        (should-not (string-search "Backtrace" stream))
+        (should-not (string-search "Error" stream))
+        (should-not (string-search emacs-anki-elisp-sync-wire-test--body stream)))
+      (should (string-match "\\`(0) \\([0-9.]+\\)" stdout))
+      (should (< (string-to-number (match-string 1 stdout)) 2)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-the-wait-ends-at-the-deadline-without-its-timer ()
+  "The timer ends a request at the deadline even while the body is being
+written, but the wait must not depend on it alone: with the timer gone the
+loop used to wait for a reply that never came.  The guard only stops a failing
+run from hanging."
+  (let ((processes (process-list)) (buffers (buffer-list))
+        (started (float-time)) (guard nil) (result nil))
+    (emacs-anki-elisp-sync-wire-test--with-wire ((url a (lambda (&rest _) nil)))
+      (setq guard (run-at-time 8 nil (lambda () (signal 'quit nil))))
+      (unwind-protect
+          (setq result (condition-case nil
+                           (cl-letf (((symbol-function 'run-at-time) (lambda (&rest _) nil)))
+                             (emacs-anki-elisp-sync-wire-test--post url 0.5))
+                         (quit 'hung)))
+        (cancel-timer guard))
+      (should (equal result '(0)))
+      (should (< (- (float-time) started) 3))
+      (should-not (emacs-anki-elisp-sync-wire-test--stray-processes processes))
+      (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
+
 (defmacro emacs-anki-elisp-sync-wire-test--with-untrusted-tls (vars &rest body)
   "Run BODY with a TLS server whose certificate is not trusted, binding VARS.
 VARS is (PORT RECEIVED), as `emacs-anki-tls-fixture-with-server' binds them.
@@ -543,7 +595,7 @@ body back."
          ,@body))))
 
 (defun emacs-anki-elisp-sync-wire-test--refused-at-once (url)
-  "Run the transport against URL; the request must fail at once, not at the timeout.
+  "Run the transport against URL; it must fail at once, not at the timeout.
 A TLS handshake gnutls refuses leaves the process `failed' and url.el's
 sentinel never runs, so only the transport's own check ends the wait."
   (let ((started (float-time)))

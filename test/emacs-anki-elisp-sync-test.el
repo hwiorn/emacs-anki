@@ -510,6 +510,29 @@ as the user set it."
         (emacs-anki-elisp-sync--url-transport url (copy-sequence "body")))
       (should (equal seen (list :bound checked))))))
 
+(ert-deftest emacs-anki-elisp-sync-test-the-sentinel-guard-drops-only-what-follows-the-end-of-the-request ()
+  "An error from url.el's sentinel is dropped once the request's buffer is gone,
+which is when the deadline ended the request under the write that signalled it,
+and is signalled as it was while the request lives: a failure nothing else
+reports must not be hidden by the guard."
+  (let* ((buffer (generate-new-buffer " *guarded-request*"))
+         (process (make-pipe-process :name "guarded-request" :buffer buffer :noquery t))
+         (events nil))
+    (unwind-protect
+        (progn
+          (set-process-sentinel process
+                                (lambda (_process event)
+                                  (push event events)
+                                  (error "Output file descriptor of 127.0.0.1 is closed")))
+          (emacs-anki-elisp-sync--guard-sentinel buffer)
+          (should-error (funcall (process-sentinel process) process "open\n")
+                        :type 'error)
+          (set-process-buffer process nil)
+          (kill-buffer buffer)
+          (should-not (funcall (process-sentinel process) process "finished\n"))
+          (should (equal (nreverse events) '("open\n" "finished\n"))))
+      (delete-process process))))
+
 ;;; Defects the review found
 
 (ert-deftest emacs-anki-elisp-sync-test-gate-survives-host-spellings ()

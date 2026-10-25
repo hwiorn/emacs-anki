@@ -403,6 +403,28 @@ the call -- unless another live buffer has taken it since."
         (delete-process process))
       (kill-buffer buffer))))
 
+(defun emacs-anki-io-llm--guard-sentinel (buffer)
+  "Keep what url.el's sentinel signals after BUFFER's request ended from escaping.
+url.el writes the body from the sentinel of the request's process, and that
+write waits for the socket to take it, running timers, the deadline's among
+them.  The deadline ends the request there, deleting the process under the
+write, and the write then signals `Output file descriptor of HOST is closed'
+from inside the sentinel.  Nothing is waiting for that error: Emacs reports it
+as `error in process sentinel', and a batch Emacs prints a backtrace, request
+and key included, and exits.  So the sentinel is wrapped, and an error raised
+once BUFFER is gone is dropped; one raised while the request lives is signalled
+as it was."
+  (let ((process (and (buffer-live-p buffer) (get-buffer-process buffer))))
+    (when (and (processp process) (process-sentinel process))
+      (let ((sentinel (process-sentinel process)))
+        (set-process-sentinel
+         process
+         (lambda (process event)
+           (condition-case err
+               (funcall sentinel process event)
+             (error (when (buffer-live-p buffer)
+                      (signal (car err) (cdr err)))))))))))
+
 (defun emacs-anki-io-llm--challenged-p (buffer)
   "Return non-nil when BUFFER holds a whole 401 or 407 reply.
 url.el consumes an authentication challenge it has no scheme for without
@@ -454,7 +476,11 @@ The request is made with `url-retrieve' and waited for here, because
 request: a reply arriving later was handled with url.el's global defaults,
 which follow redirects and resend the headers.  Here the request, its
 process and its buffer end on every way out -- reply, timeout, error, quit --
-so nothing answers after this function has returned.
+so nothing answers after this function has returned.  A timer ends the request
+at the deadline even while url.el is still writing the body, which the wait
+cannot see, and the sentinel is guarded against the error that write then
+signals (`emacs-anki-io-llm--guard-sentinel'); the wait also reads the clock,
+so it ends at the deadline without the timer.
 
 While it is waited for: a redirect is not followed (`url-max-redirections'
 is 0 in the request's own buffer, which leaves the 3xx reply there; bound for
@@ -500,7 +526,8 @@ itself set up."
         (gnutls-verify-error (if (string-prefix-p "https://" url t)
                                  t
                                gnutls-verify-error))
-        (buffer nil) (done nil) (status 0) (reply nil))
+        (deadline (+ (float-time) timeout))
+        (expiry nil) (buffer nil) (done nil) (status 0) (reply nil))
     (unwind-protect
         (progn
           (setq buffer (let* ((host (emacs-anki-io-llm--endpoint-host url))
@@ -525,15 +552,17 @@ itself set up."
                                            nil t t)
                            (error (setq reply (symbol-name (car err))) nil))))
           (when (buffer-live-p buffer)
-            (with-current-buffer buffer (setq-local url-max-redirections 0)))
+            (with-current-buffer buffer (setq-local url-max-redirections 0))
+            (emacs-anki-io-llm--guard-sentinel buffer))
+          (setq expiry (run-at-time (max 0 (- deadline (float-time))) nil
+                                    (lambda () (emacs-anki-io-llm--abandon buffer))))
           (cl-letf (((symbol-function 'url-handle-content-transfer-encoding)
                      (let ((decode (symbol-function 'url-handle-content-transfer-encoding)))
                        (lambda () (unless (eq (current-buffer) buffer) (funcall decode))))))
-            (let ((deadline (+ (float-time) timeout)))
-              (while (and buffer (not done) (< (float-time) deadline)
-                          (not (emacs-anki-io-llm--oversize-p buffer))
-                          (not (emacs-anki-io-llm--challenged-p buffer)))
-                (accept-process-output nil 0.05))))
+            (while (and buffer (not done) (< (float-time) deadline)
+                        (not (emacs-anki-io-llm--oversize-p buffer))
+                        (not (emacs-anki-io-llm--challenged-p buffer)))
+              (accept-process-output nil 0.05)))
           (when (emacs-anki-io-llm--oversize-p buffer)
             (user-error "The endpoint's reply is larger than %s (emacs-anki-io-llm-max-reply-bytes); it was not read"
                         (file-size-human-readable emacs-anki-io-llm-max-reply-bytes)))
@@ -553,6 +582,7 @@ itself set up."
                 (setq reply (decode-coding-string
                              (buffer-substring-no-properties (point) (point-max))
                              'utf-8))))))
+      (when expiry (cancel-timer expiry))
       (emacs-anki-io-llm--abandon buffer))
     (cons status reply)))
 

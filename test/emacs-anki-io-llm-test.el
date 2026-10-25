@@ -25,6 +25,7 @@
 (require 'emacs-anki-io-llm)
 (require 'org)
 (require 'emacs-anki-tls-fixture)
+(require 'emacs-anki-batch-fixture)
 
 ;;; Reply parsing
 
@@ -669,18 +670,19 @@ Content-Length names have arrived."
           (process-put client :request (substring buffered end))
           (substring buffered 0 end))))))
 
-(defun emacs-anki-io-llm-test--serve (name handler)
+(defun emacs-anki-io-llm-test--serve (name handler &optional on-connect)
   "Listen on a free localhost port as NAME and return the base URL.
 HANDLER is called with (CLIENT REQUEST) for every whole request a
-connection carries.  What a server saw is added to
-`emacs-anki-io-llm-test--wire'."
+connection carries, ON-CONNECT with (CLIENT) as each connection is accepted.
+What a server saw is added to `emacs-anki-io-llm-test--wire'."
   (let ((server (make-network-process
                  :name (symbol-name name) :server t :host "127.0.0.1" :service t
                  :family 'ipv4 :noquery t :coding 'binary
                  :log (lambda (_server client _message)
                         (push client emacs-anki-io-llm-test--wire-processes)
                         (push (list name :accept) emacs-anki-io-llm-test--wire)
-                        (process-put client :request ""))
+                        (process-put client :request "")
+                        (when on-connect (funcall on-connect client)))
                  :filter (lambda (client chunk)
                            (process-put client :request
                                         (concat (process-get client :request) chunk))
@@ -693,15 +695,16 @@ connection carries.  What a server saw is added to
 
 (defmacro emacs-anki-io-llm-test--with-wire (bindings &rest body)
   "Run BODY with stub servers started from BINDINGS, then stop them all.
-BINDINGS is a list of (URL-VAR NAME HANDLER); URL-VAR is bound, in order, so
-a later HANDLER can name an earlier server's URL."
+BINDINGS is a list of (URL-VAR NAME HANDLER [ON-CONNECT]); URL-VAR is bound, in
+order, so a later HANDLER can name an earlier server's URL."
   (declare (indent 1))
   `(let ((emacs-anki-io-llm-test--wire nil)
          (emacs-anki-io-llm-test--wire-processes nil))
      (unwind-protect
          (let* ,(mapcar (lambda (binding)
                           `(,(nth 0 binding)
-                            (emacs-anki-io-llm-test--serve ',(nth 1 binding) ,(nth 2 binding))))
+                            (emacs-anki-io-llm-test--serve ',(nth 1 binding) ,(nth 2 binding)
+                                                           ,(nth 3 binding))))
                         bindings)
            ,@body)
        (mapc #'delete-process emacs-anki-io-llm-test--wire-processes))))
@@ -763,6 +766,13 @@ url.el's, and is answered with `emacs-anki-io-llm-test--foreign-entry'."
                           emacs-anki-io-llm-test--foreign-entry)
                  (list (list :secret (lambda () emacs-anki-io-llm-test--key)))))))
     (emacs-anki-io-llm--post url 'anthropic "{\"p\":1}" timeout)))
+
+(defun emacs-anki-io-llm-test--wire-post-body (url body timeout)
+  "Like `emacs-anki-io-llm-test--wire-post', sending BODY."
+  (cl-letf (((symbol-function 'auth-source-search)
+             (lambda (&rest _)
+               (list (list :secret (lambda () emacs-anki-io-llm-test--key))))))
+    (emacs-anki-io-llm--post url 'anthropic body timeout)))
 
 (defun emacs-anki-io-llm-test--key-seen-p (name)
   "Return non-nil when a request server NAME logged carries the test key."
@@ -1031,6 +1041,101 @@ would have printed what it was sent."
       (emacs-anki-io-llm-test--idle 0.3)
       (should-not (string-search emacs-anki-io-llm-test--key (funcall received)))
       (should-not (string-search "{\"p\":1}" (funcall received))))))
+
+(ert-deftest emacs-anki-io-llm-test-the-sentinel-guard-drops-only-what-follows-the-end-of-the-request ()
+  "An error from url.el's sentinel is dropped once the request's buffer is gone,
+which is when the deadline ended the request under the write that signalled it,
+and is signalled as it was while the request lives: a failure nothing else
+reports must not be hidden by the guard."
+  (let* ((buffer (generate-new-buffer " *guarded-request*"))
+         (process (make-pipe-process :name "guarded-request" :buffer buffer :noquery t))
+         (events nil))
+    (unwind-protect
+        (progn
+          (set-process-sentinel process
+                                (lambda (_process event)
+                                  (push event events)
+                                  (error "Output file descriptor of 127.0.0.1 is closed")))
+          (emacs-anki-io-llm--guard-sentinel buffer)
+          (should-error (funcall (process-sentinel process) process "open\n")
+                        :type 'error)
+          (set-process-buffer process nil)
+          (kill-buffer buffer)
+          (should-not (funcall (process-sentinel process) process "finished\n"))
+          (should (equal (nreverse events) '("open\n" "finished\n"))))
+      (delete-process process))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-server-that-stops-reading-ends-the-request-at-the-deadline ()
+  "A body too big for the socket, to a server that never reads it, keeps url.el's
+write blocked inside its sentinel, where a wait that only polled the clock never
+runs.  The deadline ends the request all the same, and no process or buffer
+outlives it.  The guard timer only stops a failing run from hanging."
+  (let ((processes (process-list)) (buffers (buffer-list))
+        (started (float-time)) (guard nil) (result nil))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (&rest _) nil)
+              (lambda (client) (set-process-filter client t))))
+      (setq guard (run-at-time 8 nil (lambda () (signal 'quit nil))))
+      (unwind-protect
+          (setq result (condition-case nil
+                           (emacs-anki-io-llm-test--wire-post-body
+                            url (make-string (* 16 1024 1024) ?x) 1)
+                         (quit 'hung)))
+        (cancel-timer guard))
+      (should (equal result '(0)))
+      (should (< (- (float-time) started) 4))
+      (should-not (emacs-anki-io-llm-test--stray processes buffers)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-deadline-in-the-middle-of-the-body-is-no-error-in-a-batch-emacs ()
+  "The deadline can fall while url.el's sentinel is writing the body, and ending
+the request there made the write signal `Output file descriptor of 127.0.0.1 is
+closed' inside the sentinel.  ERT binds `debug-on-error', which hides that, so
+the scenario runs in a child `emacs -Q --batch': there the error printed a
+backtrace holding the whole request, key included, and exited 255."
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (&rest _) nil)
+            (lambda (client) (set-process-filter client t))))
+    (pcase-let ((`(,exit ,stdout ,stderr)
+                 (emacs-anki-batch-fixture-run
+                  `(progn
+                     (require 'cl-lib)
+                     (require 'emacs-anki-io-llm)
+                     (let* ((started (float-time))
+                            (result (cl-letf (((symbol-function 'auth-source-search)
+                                               (lambda (&rest _)
+                                                 (list (list :secret
+                                                             (lambda ()
+                                                               ,emacs-anki-io-llm-test--key))))))
+                                      (emacs-anki-io-llm--post
+                                       ,url 'anthropic
+                                       (make-string (* 16 1024 1024) ?x) 1))))
+                       (princ (format "%S %.2f" result (- (float-time) started))))))))
+      (should (eq exit 0))
+      (dolist (stream (list stdout stderr))
+        (should-not (string-search "Backtrace" stream))
+        (should-not (string-search "Error" stream))
+        (should-not (string-search emacs-anki-io-llm-test--key stream)))
+      (should (string-match "\\`(0) \\([0-9.]+\\)" stdout))
+      (should (< (string-to-number (match-string 1 stdout)) 2)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-the-wait-ends-at-the-deadline-without-its-timer ()
+  "The deadline ends a request even while the body is being written, by a
+timer, but the wait must not depend on the timer alone: with it gone the loop
+used to wait for a reply that never came.  The guard only stops a failing run
+from hanging."
+  (let ((processes (process-list)) (buffers (buffer-list))
+        (started (float-time)) (guard nil) (result nil))
+    (emacs-anki-io-llm-test--with-wire ((url a (lambda (&rest _) nil)))
+      (setq guard (run-at-time 8 nil (lambda () (signal 'quit nil))))
+      (unwind-protect
+          (setq result (condition-case nil
+                           (cl-letf (((symbol-function 'run-at-time) (lambda (&rest _) nil)))
+                             (emacs-anki-io-llm-test--wire-post url 0.5))
+                         (quit 'hung)))
+        (cancel-timer guard))
+      (should (equal result '(0)))
+      (should (< (- (float-time) started) 3))
+      (should-not (emacs-anki-io-llm-test--stray processes buffers)))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-a-timeout-leaves-no-process-or-buffer-behind ()
   (let ((processes (process-list)) (buffers (buffer-list)))

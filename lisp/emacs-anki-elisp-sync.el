@@ -141,6 +141,28 @@ the connection the first request used."
         (delete-process process))
       (kill-buffer buffer))))
 
+(defun emacs-anki-elisp-sync--guard-sentinel (buffer)
+  "Keep what url.el's sentinel signals after BUFFER's request ended from escaping.
+url.el writes the body from the sentinel of the request's process, and that
+write waits for the socket to take it, running timers, the deadline's among
+them.  The deadline ends the request there, deleting the process under the
+write, and the write then signals `Output file descriptor of HOST is closed'
+from inside the sentinel.  Nothing is waiting for that error: Emacs reports it
+as `error in process sentinel', and a batch Emacs prints a backtrace, request
+and credential included, and exits.  So the sentinel is wrapped, and an error
+raised once BUFFER is gone is dropped; one raised while the request lives is
+signalled as it was."
+  (let ((process (and (buffer-live-p buffer) (get-buffer-process buffer))))
+    (when (and (processp process) (process-sentinel process))
+      (let ((sentinel (process-sentinel process)))
+        (set-process-sentinel
+         process
+         (lambda (process event)
+           (condition-case err
+               (funcall sentinel process event)
+             (error (when (buffer-live-p buffer)
+                      (signal (car err) (cdr err)))))))))))
+
 (defun emacs-anki-elisp-sync--failed-p (buffer)
   "Return non-nil when the connection filling BUFFER failed to open.
 A TLS handshake that gnutls refuses -- the certificate is not trusted --
@@ -208,8 +230,9 @@ float-time DEADLINE, which is a different answer from a server saying no.
 LOCATION is the reply's Location header, or nil.  A redirect is not followed
 here (`url-max-redirections' is 0 in the request's own buffer, which leaves
 the 3xx reply there): what a redirect may be sent to is for
-`emacs-anki-elisp-sync--url-transport' to decide.  BODY may carry a credential and is left as it is.  The reply
-buffer is killed on every path, and no error escapes carrying the request.
+`emacs-anki-elisp-sync--url-transport' to decide.  BODY may carry a credential
+and is left as it is.  The reply buffer is killed on every path, and no error
+escapes carrying the request.
 
 The request is made with `url-retrieve' and waited for here, not with
 `url-retrieve-synchronously', for three reasons.  The method, headers and body
@@ -264,12 +287,14 @@ answered request leaves url.el's connection in its pool, as before."
                                         nil t t)
                         (error nil))))
           (when (buffer-live-p buf)
-            (with-current-buffer buf (setq-local url-max-redirections 0)))
+            (with-current-buffer buf (setq-local url-max-redirections 0))
+            (emacs-anki-elisp-sync--guard-sentinel buf))
           (setq expiry (run-at-time (max 0 (- deadline (float-time))) nil
                                     (lambda () (emacs-anki-elisp-sync--abandon buf))))
           (condition-case nil
               (while (and (buffer-live-p buf)
                           (not answered)
+                          (< (float-time) deadline)
                           (not (emacs-anki-elisp-sync--failed-p buf)))
                 (accept-process-output nil 0.05))
             (error nil))
