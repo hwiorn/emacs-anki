@@ -219,3 +219,51 @@ Every other test stubs the table; this one reads the shipped value."
     (dolist (ctx emacs-anki-controller-bindings)
       (dolist (pair (cadr ctx))
         (should (commandp (cdr pair)))))))
+
+;; ---------------------------------------------------------------------
+;; Process filter line buffering
+;; ---------------------------------------------------------------------
+
+(defmacro emacs-anki-controller-test--with-filter-proc (calls &rest body)
+  "Run BODY with PROC bound to a pipe process and the filter feeding CALLS.
+CALLS is a symbol; it collects the name of each button that dispatches."
+  (declare (indent 1))
+  `(let* ((,calls nil)
+          (emacs-anki-controller-bindings
+           '(("reviewer" (("A" . emacs-anki-controller-test--spy-a)
+                          ("B" . emacs-anki-controller-test--spy-b)))))
+          (emacs-anki-controller--context 'reviewer)
+          (proc (make-pipe-process :name "emacs-anki-controller-test"
+                                   :noquery t)))
+     (unwind-protect
+         (cl-letf (((symbol-function 'emacs-anki-controller-test--spy-a)
+                    (lambda () (push 'a ,calls)))
+                   ((symbol-function 'emacs-anki-controller-test--spy-b)
+                    (lambda () (push 'b ,calls))))
+           ,@body)
+       (delete-process proc))))
+
+(ert-deftest test-filter-chunk-without-newline-does-not-dispatch-early ()
+  "A chunk with no trailing LF is held back; the LF that completes it
+dispatches the line exactly once."
+  (emacs-anki-controller-test--with-filter-proc calls
+    (emacs-anki-controller--filter proc "BUTTON_DOWN A")
+    (should (null calls))
+    (emacs-anki-controller--filter proc "\n")
+    (should (equal calls '(a)))))
+
+(ert-deftest test-filter-line-split-across-chunks-is-reassembled ()
+  "A line split mid-token across two chunks is dispatched once, whole."
+  (emacs-anki-controller-test--with-filter-proc calls
+    (emacs-anki-controller--filter proc "BUTTON_DO")
+    (emacs-anki-controller--filter proc "WN A\n")
+    (should (equal calls '(a)))))
+
+(ert-deftest test-filter-complete-line-then-partial-keeps-the-partial ()
+  "Complete lines dispatch immediately; the trailing partial line joins
+the next chunk."
+  (emacs-anki-controller-test--with-filter-proc calls
+    (emacs-anki-controller--filter proc "BUTTON_DOWN A\nBUTTON_DOWN")
+    (should (equal calls '(a)))
+    (emacs-anki-controller--filter proc " B\nBUTTON_UP B\n")
+    (should (equal calls '(b a)))))

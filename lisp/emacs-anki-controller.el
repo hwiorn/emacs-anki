@@ -187,27 +187,21 @@ emits the user-visible message."
     ("unsupported" (message "emacs-anki-controller: controller not supported on this platform"))
     (_ (message "emacs-anki-controller: %s" kind))))
 
-(defun emacs-anki-controller--filter (_proc string)
-  "Process filter: split STRING into lines and dispatch each.
-A single `process-filter' call may contain multiple lines; we
-split on LF and dispatch each."
-  (let ((start 0)
-        (end 0)
-        (len (length string))
-        (context (emacs-anki-controller--current-context)))
-    (while (< end len)
-      (setq end (string-search "\n" string start))
-      (when (null end)
-        ;; No terminator: drop the partial line so it can join the
-        ;; next chunk; but we still feed a bare string through so
-        ;; the parser is exercised on every chunk.
-        (when (< start len)
-          (emacs-anki-controller--on-line
-           (substring string start) context))
-        (setq end len))
-      (let ((line (substring string start end)))
-        (emacs-anki-controller--on-line line context))
-      (setq start (1+ end)))))
+(defun emacs-anki-controller--filter (proc string)
+  "Process filter: dispatch each complete line in STRING.
+Output arrives in arbitrary chunks, so the text after the last LF is
+kept on PROC and prepended to the next chunk; only complete lines are
+dispatched."
+  (let* ((data (concat (process-get proc 'emacs-anki-controller-pending)
+                       string))
+         (start 0)
+         (end nil))
+    (while (setq end (string-search "\n" data start))
+      (emacs-anki-controller--on-line
+       (substring data start end)
+       (emacs-anki-controller--current-context))
+      (setq start (1+ end)))
+    (process-put proc 'emacs-anki-controller-pending (substring data start))))
 
 (defun emacs-anki-controller--sentinel (proc event)
   "Process sentinel: clean up the process object on exit."
