@@ -266,9 +266,8 @@ into cards, with everything scheduled by Anki.
 - The pure backend serves the card calls IR uses, implemented in
   `lisp/emacs-anki-elisp-cards.el`. `scripts/measure-ir-card-columns.py` records
   what Anki itself writes for a due date and for suspension, which that module
-  follows. Its `ir_due_cards` and
-  `ir_all_cards` rows omit `isDue`, which only the bridge sends, so the dashboard's
-  due-today count stays at zero there. Use the bridge for that count.
+  follows. Its `ir_due_cards` and `ir_all_cards` rows carry `isDue`, the flag the
+  dashboard's due-today count reads, so that count is the same on both backends.
 
 **Splitting** (`C-c i s`) asks the active backend where the source divides — for
 Org that is the child headings — and makes one extract per segment. Sources
@@ -403,7 +402,7 @@ Enable with:
 M-x emacs-anki-controller-mode
 ```
 
-The default bindings run the real commands, in three contexts:
+The default bindings run the real commands, in four contexts:
 
 | Context | Buffer | Bindings |
 |---|---|---|
@@ -418,6 +417,18 @@ Override the table by setting `emacs-anki-controller-bindings` from your init
 file. It is a defcustom alist of `(CONTEXT . ((EVENT . SYMBOL) ...))`, looked up
 per context and then in `global`.
 
+The helper decodes one of two pad layouts, passed as its `--profile` flag:
+
+- `default` (the default): the common Xbox layout. The triggers are buttons 6
+  (LT) and 7 (RT); Select and Start are buttons 8 and 9.
+- `xpad`: the Linux `xpad` driver layout. The triggers are axes 2 (LT) and 5
+  (RT); Back and Start are buttons 6 and 7.
+
+Choose one with `emacs-anki-controller-profile` (`default` or `xpad`), which
+passes the flag. When it is nil, the helper reads `EMACS_ANKI_CONTROLLER_PROFILE`
+from its environment, and else uses `default`. The flag wins over the variable.
+An unknown name makes the helper exit 2 with the known names on stderr.
+
 macOS / Windows are out of scope for v1: the helper emits
 `STATUS unsupported` and the adapter shows a one-shot "controller not
 supported on this platform" message. The mode stays on so a future
@@ -429,8 +440,8 @@ Verify locally with:
 bash scripts/verify-controller-helper.sh
 ```
 
-`test/emacs-anki-controller-test.el` has 39 ERT tests, and
-`test/test_controller_helper.py` has 9 helper tests. The helper smoke runs the
+`test/emacs-anki-controller-test.el` has 43 ERT tests, and
+`test/test_controller_helper.py` has 19 helper tests. The helper smoke runs the
 helper for 1 s and expects `STATUS unavailable` on a host without a gamepad.
 
 ## Memory Palace
@@ -847,7 +858,6 @@ Search compiles the subset it can answer honestly: `deck:`, `nid:`, `tag:`,
 `OR` (in any case, unless quoted). It refuses the rest by naming the term:
 `prop:` and the other prefixes Anki gives a meaning to, parentheses outside
 quotes, and a bare `AND`. A term it cannot compile is never dropped, because a
-dropped term answers a different question and reports it as success. A term it cannot compile is never dropped: a
 dropped term answers a different question and reports it as success.
 
 **It syncs in both directions.** Cards, notes, reviews, deletions, and the
