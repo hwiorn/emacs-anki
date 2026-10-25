@@ -222,12 +222,18 @@ may not be any host under co.uk."
            parent))))
 
 (defconst emacs-anki-elisp-sync--host-syntax
-  "\\`\\(?:\\(?:[a-z0-9-]+\\.\\)*[a-z0-9-]+\\.?\\|\\[[0-9a-f:.]+\\]\\)\\'"
+  "\\`\\(?:\\(?:[a-z0-9-]+\\.\\)*[a-z0-9-]+\\|\\[[0-9a-f:.]+\\]\\)\\'"
   "What a host may be to be sent a redirected request: dot-separated labels of
 letters, digits and hyphens, none empty, or a bracketed IPv6 literal.  Anything
 else -- a character that was a percent-escape, a control, a space, a character
 of another script, an empty label -- is refused, however it parses, because
-it is not certain that what is judged is what the connection is made to.")
+it is not certain that what is judged is what the connection is made to.  A
+trailing dot is refused too: the resolver takes `127.0.0.1.' for a name, not
+the address the policy compared with the endpoint's.  A redirect to a
+fully qualified `sync2.ankiweb.net.' is therefore refused; AnkiWeb names no
+host that way.  `emacs-anki-elisp-sync--ankiweb-p' still reads a trailing dot
+away, so a gate that is shut for `sync.ankiweb.net' stays shut for the name
+with a dot.")
 
 (defun emacs-anki-elisp-sync--redirect-allowed-p (target endpoint)
   "Return non-nil when a request to ENDPOINT may be redirected to TARGET.

@@ -421,7 +421,7 @@ endpoint is itself http on loopback and so is the target."
                      ("https://sync.ankiweb.net/" "https://sync.ankiweb.net/sync/meta" t)
                      ("https://sync.ankiweb.net/" "https://sync1.ankiweb.net/" t)
                      ("https://sync.ankiweb.net/" "https://SYNC2.AnkiWeb.NET/" t)
-                     ("https://sync.ankiweb.net/" "https://sync2.ankiweb.net./" t)
+                     ("https://sync.ankiweb.net/" "https://sync2.ankiweb.net./" nil)
                      ("https://sync.ankiweb.net/" "https://x.y.ankiweb.net:8443/" t)
                      ("https://sync.ankiweb.net/" "https://ankiweb.net/" nil)
                      ("https://sync.ankiweb.net/" "http://sync1.ankiweb.net/" nil)
@@ -481,6 +481,12 @@ what a review found judged on a host different from the one connected to:
                       "https://evil.test%40.ankiweb.net/" ".ankiweb.net" nil)
                      ("https://sync.ankiweb.net/"
                       "https://evil.test%00.ankiweb.net/" "evil.test\0.ankiweb.net" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://[sync2.ankiweb.net]/" "[sync2.ankiweb.net]" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://sync2.ankiweb.net./" "sync2.ankiweb.net." nil)
+                     ("http://127.0.0.1:8080/"
+                      "http://127.0.0.1.:9/" "127.0.0.1." nil)
                      ("https://sync.ankiweb.net/"
                       "https://sync2.ankiweb.net%2f@evil.test/" "evil.test" nil)
                      ("https://sync.ankiweb.net/"
