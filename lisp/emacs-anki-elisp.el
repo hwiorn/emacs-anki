@@ -1616,6 +1616,47 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
+(defun emacs-anki-elisp--search-deck (db value term)
+  "Compile `deck:VALUE' for TERM into a (SQL . PARAMS) cons, as Anki reads it.
+
+`*' alone is every card and `filtered' is every card held in a filtered deck.
+`current' is the current deck's name.  Any other VALUE is a glob on a deck's
+full name -- `*' a run, `_' one character, a backslash an escape as in a field
+search -- that selects a deck and every deck beneath it, case folded as deck
+names are.  A card is found under the deck it is in and under the deck it
+came from, which differ for a card held in a filtered deck; negation selects
+the rest.  A name no deck has is an empty result, not an error."
+  (cond
+   ((equal value "*") (cons "1" nil))
+   ((equal value "filtered") (cons "c.odid != 0" nil))
+   (t
+    (let* ((glob (if (equal value "current")
+                     (or (alist-get 'name (emacs-anki-elisp-db-deck
+                                           db (or (alist-get 'curDeck
+                                                             (emacs-anki-elisp-db-config db))
+                                                  1)))
+                         "")
+                   value))
+           (regexp (emacs-anki-elisp--search-glob
+                    (ucs-normalize-NFC-string glob) term
+                    (lambda (char) (regexp-quote (string char)))))
+           (case-fold-search t)
+           (ids nil))
+      (dolist (entry (emacs-anki-elisp-db-decks db))
+        (let ((parts (split-string (or (alist-get 'name (cdr entry)) "") "::"))
+              (prefix nil))
+          ;; Anki anchors the pattern at the start of the name and needs the
+          ;; end of the name or a separator after it: so the pattern must
+          ;; match the name, or the name cut short at a separator.
+          (when (cl-loop for part in parts
+                         do (setq prefix (if prefix (concat prefix "::" part) part))
+                         thereis (string-match-p regexp prefix))
+            (push (alist-get 'id (cdr entry)) ids))))
+      (if ids
+          (let ((list (mapconcat #'number-to-string ids ", ")))
+            (cons (format "(c.did in (%s) or c.odid in (%s))" list list) nil))
+        (cons "0" nil))))))
+
 (defconst emacs-anki-elisp--search-keys
   ;; Every prefix Anki's search parser gives a meaning of its own, found by
   ;; sending each one a value it cannot accept and seeing which answered with a
@@ -1631,8 +1672,10 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
       (format "[%c%c]" (downcase char) (upcase char))
     (regexp-quote (string char))))
 
-(defun emacs-anki-elisp--search-glob (text term)
+(defun emacs-anki-elisp--search-glob (text term &optional literal)
   "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
+LITERAL turns a character that stands for itself into its regexp, which is
+`--search-glob-char' (ASCII case folded) unless given.
 
 `*' is any run of characters, newlines included, and `_' is one.  A backslash
 makes the next character itself, for the eight Anki defines it for -- `\\',
@@ -1648,11 +1691,12 @@ so a Unicode fold here would find more than Anki does."
           (let ((next (and (< (1+ i) n) (aref text (1+ i)))))
             (unless (memq next '(?\\ ?\" ?* ?_ ?: ?\( ?\) ?-))
               (emacs-anki-elisp--search-refuse term))
-            (push (emacs-anki-elisp--search-glob-char next) parts)
+            (push (funcall (or literal #'emacs-anki-elisp--search-glob-char) next) parts)
             (setq i (1+ i))))
          ((eq ch ?*) (push "[^z-a]*" parts))
          ((eq ch ?_) (push "[^z-a]" parts))
-         (t (push (emacs-anki-elisp--search-glob-char ch) parts))))
+         (t (push (funcall (or literal #'emacs-anki-elisp--search-glob-char) ch)
+                  parts))))
       (setq i (1+ i)))
     (concat "\\`" (apply #'concat (nreverse parts)) "\\'")))
 
@@ -1756,13 +1800,7 @@ a deck whose real name has parens, `emacs-anki.el' and
    ((and (not quoted) (string-match-p "[()]" term))
     (emacs-anki-elisp--search-refuse term))
    ((string-prefix-p "deck:" term)
-    (let ((ids (emacs-anki-elisp--search-deck-ids db (substring term 5))))
-      ;; A name no deck has is an empty result rather than an error: asking
-      ;; whether a deck holds anything is a reasonable thing to ask.
-      (if ids
-          (cons (format "c.did in (%s)" (mapconcat #'number-to-string ids ", "))
-                nil)
-        (cons "0" nil))))
+    (emacs-anki-elisp--search-deck db (substring term 5) term))
    ;; CRITICAL-R9-1: `emacs-anki--org-sync-batch-fetch-import-hashes' asks
    ;; for exactly this term, combined with `OR' (see
    ;; `emacs-anki-elisp--compile-query'), to resolve a whole sync batch's
