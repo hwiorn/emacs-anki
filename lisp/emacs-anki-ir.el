@@ -757,20 +757,33 @@ Looks up the meta card by OrgID of the current heading."
 
 ;;; Actions -- extract, cloze, QA (Task 2: standard emacs-anki notes)
 
+(defun emacs-anki-ir--session-backend ()
+  "Return the backend serving the current buffer during a session, or nil.
+The session records the backend of the org buffer it presented.  The PDF or
+EPUB it then opens beside it is served by another, so the current buffer's
+backend comes first and the session's is the fallback for buffers with none."
+  (when emacs-anki-ir--session
+    (or (emacs-anki-ir-backend--current)
+        (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
+
 (defun emacs-anki-ir-extract ()
   "Extract selected region as child extract.
 Creates a child org heading with standard emacs-anki properties
 \(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
 No ANKI_IR_* properties are written.
-Works both during IR sessions and standalone in org buffers."
+Works both during IR sessions and standalone in org buffers.
+In a session the selection is the backend's to read: pdf-tools keeps its
+own, which is not an Emacs region."
   (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
+  (unless (or (emacs-anki-ir--session-backend) (use-region-p))
+    (user-error "No region selected"))
   (let* ((session emacs-anki-ir--session)
+         (backend (emacs-anki-ir--session-backend))
+         (bounds (when (use-region-p) (cons (region-beginning) (region-end))))
          (card (when session (emacs-anki-ir-session-current-card session)))
-         (backend (when session (emacs-anki-ir-session-current-backend session)))
          (text (if backend
                    (emacs-anki-ir-backend-get-region-text backend)
-                 (buffer-substring-no-properties (region-beginning) (region-end))))
+                 (buffer-substring-no-properties (car bounds) (cdr bounds))))
          (source-ref (when backend (emacs-anki-ir-backend-get-source-ref backend))))
     (unless text (user-error "No text in selection"))
     ;; Use notes buffer when current buffer is not org (e.g. PDF)
@@ -824,7 +837,7 @@ Works both during IR sessions and standalone in org buffers."
                              10)))
         ;; Highlight extracted region in source (session only)
         (when backend
-          (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
+          (emacs-anki-ir-backend-highlight-region backend (car bounds) (cdr bounds))
           (emacs-anki-ir-backend-set-read-point backend nil))
         ;; Save the notes buffer (may differ from current buffer when reading a PDF)
         (when notes-buf

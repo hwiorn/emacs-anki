@@ -160,6 +160,61 @@ no ANKI_IR_* properties are written to org."
           (should-not (org-entry-get nil "ANKI_IR_TYPE"))
           (should-not (org-entry-get nil "ANKI_IR_PARENT")))))))
 
+(ert-deftest emacs-anki-ir-test-extract-from-a-pdf-window-during-a-session ()
+  "Extracting from the PDF a session opened beside its org notes works.
+A session records the org backend when it presents a heading, and the PDF is
+opened afterwards in another window.  pdf-tools keeps its selection of its
+own, not as an Emacs region, so the PDF buffer has no active region.  The
+text must come from the PDF backend, the extract must land in the notes
+buffer under the presented heading, and the PDF is highlighted.
+
+pdf-tools is not installed where this runs, so the four pdf-tools functions
+the PDF backend calls are stood in for and the buffer is given the major
+mode symbol the backend registry resolves.  What this cannot show is that
+pdf-tools' own selection and annotation calls behave as the stand-ins do."
+  (let ((notes (generate-new-buffer " *notes*"))
+        (rpc-calls nil) (annotated nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer notes
+            (org-mode)
+            (insert "* Paper\n:PROPERTIES:\n:ID: art-1\n:END:\nBody.\n")
+            (goto-char (point-min)))
+          (cl-letf (((symbol-function 'org-id-find)
+                     (lambda (&rest _) (set-marker (make-marker) 1 notes)))
+                    ((symbol-function 'emacs-anki--rpc)
+                     (lambda (api args &optional _timeout)
+                       (push (cons api args) rpc-calls)
+                       (when (equal api "note_create")
+                         '((noteId . 9) (cardIds . (90))))))
+                    ((symbol-function 'pdf-view-active-region-text)
+                     (lambda () '("text selected in the pdf")))
+                    ((symbol-function 'pdf-view-active-region) (lambda (&rest _) 'region))
+                    ((symbol-function 'pdf-view-current-page) (lambda () 3))
+                    ((symbol-function 'pdf-annot-add-highlight-markup-annotation)
+                     (lambda (region) (setq annotated region))))
+            (let ((emacs-anki-ir--session
+                   (make-emacs-anki-ir-session
+                    :current-backend 'emacs-anki-ir-backend-org
+                    :current-card (emacs-anki-ir-test--queue-card))))
+              (setf (alist-get 'OrgID (alist-get 'fields
+                                                 (emacs-anki-ir-session-current-card
+                                                  emacs-anki-ir--session)))
+                    "art-1")
+              (with-temp-buffer
+                (setq major-mode 'pdf-view-mode
+                      buffer-file-name "/papers/paper.pdf")
+                (should-not (use-region-p))
+                (emacs-anki-ir-extract))))
+          (with-current-buffer notes
+            (should (string-match-p "BEGIN_QUOTE\ntext selected in the pdf\n#\\+END_QUOTE"
+                                    (buffer-string))))
+          (let ((fields (alist-get 'fields (cdr (assoc "note_create" rpc-calls)))))
+            (should (equal (alist-get 'Content fields) "text selected in the pdf"))
+            (should (equal (alist-get 'ParentOrgID fields) "art-1")))
+          (should (eq annotated 'region)))
+      (kill-buffer notes))))
+
 (ert-deftest emacs-anki-ir-test-cloze-action ()
   "Test cloze creates subtree with ANKI_NOTE_TYPE=Cloze (v2).
 No ANKI_IR_FROM property is written."
