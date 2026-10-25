@@ -742,7 +742,9 @@ no body of its own, only Front and Back headings."
 Creates a child org heading with standard emacs-anki properties
 \(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
 No ANKI_IR_* properties are written.
-Works both during IR sessions and standalone in org buffers."
+Works both during IR sessions and standalone in org buffers.
+Return non-nil when an extract was created, nil when there was no org notes
+buffer to write it to."
   (interactive)
   (unless (use-region-p) (user-error "No region selected"))
   (let* ((session emacs-anki-ir--session)
@@ -816,7 +818,8 @@ Works both during IR sessions and standalone in org buffers."
         (deactivate-mark)
         (when (require 'emacs-anki-ir-dashboard nil t)
           (emacs-anki-ir-dashboard-sidebar-refresh))
-        (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))))))
+        (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))
+        t))))
 
 (defun emacs-anki-ir-extract-scheduled ()
   "Extract with explicit priority and interval.
@@ -994,15 +997,24 @@ sitting on LIMIT do not produce extracts with no text."
       (setq points (cdr points)))
     (nreverse regions)))
 
+(defconst emacs-anki-ir--split-unsupported-backends
+  '(emacs-anki-ir-backend-pdf emacs-anki-ir-backend-epub)
+  "Backends whose split points are page numbers or chapter indices.
+`emacs-anki-ir-split' treats split points as buffer positions, which these are
+not, so it refuses them until extraction goes through the backend.")
+
 (defun emacs-anki-ir-split ()
   "Split the current source into one extract per split point.
 The active backend decides where the split points are; for an org buffer
-they are the child headings, and the PDF, EPUB and EWW backends report
-their own equivalents."
+they are the child headings, and for an EWW buffer the horizontal rules.
+PDF and EPUB sources are refused: their split points are pages and chapters,
+not buffer positions."
   (interactive)
   (let ((backend (emacs-anki-ir-backend--current)))
     (unless backend
       (user-error "No IR backend for this buffer; splitting needs a backend"))
+    (when (memq backend emacs-anki-ir--split-unsupported-backends)
+      (user-error "Splitting is not supported for page or chapter sources yet"))
     (let* ((points (condition-case nil
                        (emacs-anki-ir-backend-split-points backend)
                      (cl-no-applicable-method
@@ -1026,14 +1038,14 @@ their own equivalents."
           (when (and (derived-mode-p 'org-mode) (org-at-heading-p))
             (forward-line 1))
           ;; A heading with nothing under it leaves an empty segment.  Skip it,
-          ;; and count only what was really made: reporting the candidates
-          ;; would claim extracts that do not exist.
+          ;; and count only what `emacs-anki-ir-extract' says it made:
+          ;; reporting the candidates would claim extracts that do not exist.
           (when (< (point) (cdr region))
             (push-mark (cdr region) t t)
-            (emacs-anki-ir-extract)
-            (cl-incf made)))
+            (when (emacs-anki-ir-extract)
+              (cl-incf made))))
         (when (zerop made)
-          (user-error "Every split segment was empty; no extract created"))
+          (user-error "No extract was created from the split segments"))
         (message "Split created %d extract%s" made (if (= made 1) "" "s"))))))
 
 (defun emacs-anki-ir-read-point (force)

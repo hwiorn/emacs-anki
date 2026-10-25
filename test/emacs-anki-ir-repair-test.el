@@ -169,6 +169,90 @@ exist, and on a pure outline would report success having made nothing."
     (should (= calls 0))
     (should told)))
 
+;;; D4 -- split counts and refuses honestly
+
+(ert-deftest emacs-anki-ir-repair-test-split-counts-extracts-made ()
+  "Split reports the extracts `emacs-anki-ir-extract' reports it made.
+An extract that creates nothing (it has no notes buffer to write to) must not
+be counted, or the user is told \"Split created 2 extracts\" with none made."
+  (let ((answers (list t nil t)) (said nil))
+    (cl-letf (((symbol-function 'emacs-anki-ir-backend--current)
+               (lambda () 'emacs-anki-ir-test-backend))
+              ((symbol-function 'emacs-anki-ir-backend-split-points)
+               (lambda (_backend) (list 1 3 5)))
+              ((symbol-function 'emacs-anki-ir-extract) (lambda () (pop answers)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (with-temp-buffer
+        (insert "abcdefgh")
+        (emacs-anki-ir-split)))
+    (should (string-match-p "2 extracts" said))))
+
+(ert-deftest emacs-anki-ir-repair-test-split-without-notes-buffer-makes-nothing ()
+  "In a buffer with no org notes to write to, split creates nothing and says so.
+The real extract is a silent no-op there; split used to count it anyway."
+  (let ((created 0) (told nil) (said nil))
+    (cl-letf (((symbol-function 'emacs-anki-ir-backend--current)
+               (lambda () 'emacs-anki-ir-test-backend))
+              ((symbol-function 'emacs-anki-ir-backend-split-points)
+               (lambda (_backend) (list 1 5)))
+              ((symbol-function 'emacs-anki--rpc)
+               (lambda (api &rest _)
+                 (when (equal api "note_create") (cl-incf created))
+                 t))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (let ((emacs-anki-ir--session nil))
+        (with-temp-buffer
+          (insert "abcdefgh")
+          (condition-case err (emacs-anki-ir-split)
+            (user-error (setq told (error-message-string err)))))))
+    (should (= created 0))
+    (should told)
+    (should-not (and said (string-match-p "Split created" said)))))
+
+(ert-deftest emacs-anki-ir-repair-test-extract-reports-whether-it-created ()
+  "`emacs-anki-ir-extract' returns non-nil only when it created an extract."
+  (cl-letf (((symbol-function 'emacs-anki--rpc)
+             (lambda (&rest _) '((noteId . 1) (cardIds . (2)))))
+            ((symbol-function 'emacs-anki-ir--ensure-meta-model) (lambda () t))
+            ((symbol-function 'emacs-anki-ir-dashboard-sidebar-refresh) #'ignore))
+    (let ((emacs-anki-ir--session nil)
+          (transient-mark-mode t))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSome text here.\n")
+        (goto-char (point-min))
+        (search-forward "text here")
+        (set-mark (match-beginning 0))
+        (activate-mark)
+        (should (emacs-anki-ir-extract)))
+      (with-temp-buffer
+        (insert "plain text, no org notes")
+        (set-mark 1)
+        (goto-char 6)
+        (activate-mark)
+        (should-not (emacs-anki-ir-extract))))))
+
+(ert-deftest emacs-anki-ir-repair-test-split-refuses-page-and-chapter-backends ()
+  "PDF pages and EPUB chapter indices are not buffer positions.
+Splitting on them used to extract arbitrary slices of whatever buffer was
+current, so those backends are refused until extraction goes through them."
+  (dolist (backend '(emacs-anki-ir-backend-pdf emacs-anki-ir-backend-epub))
+    (let ((calls 0) (told nil))
+      (cl-letf (((symbol-function 'emacs-anki-ir-backend--current)
+                 (lambda () backend))
+                ((symbol-function 'emacs-anki-ir-backend-split-points)
+                 (lambda (_backend) (list 1 2 3)))
+                ((symbol-function 'emacs-anki-ir-extract) (lambda () (cl-incf calls))))
+        (with-temp-buffer
+          (insert "abcdefgh")
+          (condition-case err (emacs-anki-ir-split)
+            (user-error (setq told (error-message-string err))))))
+      (should (= calls 0))
+      (should told)
+      (should (string-match-p "page\\|chapter" told)))))
+
 ;;; D4 — A-factor
 
 (ert-deftest emacs-anki-ir-repair-test-a-factor-tracks-priority ()
