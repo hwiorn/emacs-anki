@@ -59,6 +59,10 @@ collection or holds one whose schema this backend does not own."
     ;; then fail again trying to close it, so the clear message never arrives.
     (unless (sqlitep handle)
       (user-error "Cannot open %s as a database" path))
+    ;; Wait out a lock held for a moment -- a bridge just stopped, Anki
+    ;; finishing a write.  Without it the first read fails at once and the
+    ;; handler below reports a locked collection as not being one.
+    (sqlite-pragma handle "busy_timeout = 2000")
     (condition-case err
         (setq ver (caar (sqlite-select handle "select ver from col")))
       (error

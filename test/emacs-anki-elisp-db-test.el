@@ -49,6 +49,38 @@
     (should-error (emacs-anki-elisp-db-open missing) :type 'user-error)
     (should-not (file-exists-p missing))))
 
+(ert-deftest emacs-anki-elisp-db-test-waits-for-a-lock-that-is-about-to-clear ()
+  "A collection another process holds locked for a moment still opens.
+
+A bridge that has just been stopped, or Anki itself finishing a write, holds
+the file locked for a few hundred milliseconds.  Without a busy timeout the
+first read fails at once and `db-open' reports the file as `not an Anki
+collection', which it is.  Here a second Emacs holds an exclusive lock for a
+second; opening must wait it out."
+  (emacs-anki-elisp-fixture-with 11 path
+    (let* ((marker (make-temp-file "emacs-anki-locked"))
+           (_ (delete-file marker))
+           (process (start-process
+                     "emacs-anki-locker" nil
+                     (expand-file-name invocation-name invocation-directory)
+                     "-Q" "--batch" "--eval"
+                     (format "(let ((db (sqlite-open %S)))
+                                (sqlite-execute db \"begin exclusive\")
+                                (write-region \"\" nil %S)
+                                (sleep-for 1)
+                                (sqlite-execute db \"commit\"))"
+                             path marker))))
+      (unwind-protect
+          (let ((deadline (+ (float-time) 10)))
+            (while (and (not (file-exists-p marker)) (< (float-time) deadline))
+              (accept-process-output process 0.05))
+            (should (file-exists-p marker))
+            (let ((db (emacs-anki-elisp-db-open path)))
+              (should db)
+              (emacs-anki-elisp-db-close db)))
+        (when (process-live-p process) (delete-process process))
+        (when (file-exists-p marker) (delete-file marker))))))
+
 ;;; The col row
 
 (ert-deftest emacs-anki-elisp-db-test-reads-col-json ()
