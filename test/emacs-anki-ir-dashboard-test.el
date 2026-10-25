@@ -224,5 +224,131 @@ used to be counted because `due' was compared with a calendar day count."
                  :org-id "ext" :ir-type "extract" :parent-org-id "art"
                  :is-due t)))))
 
+;;; ─── Expansion of an article's org children ────────────────────────────────
+
+(defconst emacs-anki-ir-dashboard-test--article-file
+  "* Article
+:PROPERTIES:
+:ID: art-1
+:END:
+** Tagged extract
+:PROPERTIES:
+:ID: ex-1
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir ir-extract
+:END:
+#+BEGIN_QUOTE
+quoted
+#+END_QUOTE
+** Legacy extract
+:PROPERTIES:
+:ID: ex-legacy
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir
+:END:
+#+BEGIN_QUOTE
+older quote
+#+END_QUOTE
+** QA: why
+:PROPERTIES:
+:ID: qa-1
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir
+:END:
+** Front
+why
+** Back
+because
+** Cloze: key
+:PROPERTIES:
+:ID: cl-1
+:ANKI_NOTE_TYPE: Cloze
+:ANKI_TAGS: ir
+:END:
+a {{c1::key}}
+** Other note
+:PROPERTIES:
+:ID: other-1
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir other
+:END:
+body
+"
+  "An article holding every kind of child heading the IR commands write.")
+
+(defmacro emacs-anki-ir-dashboard-test--with-article (&rest body)
+  "Run BODY with `art-1' resolvable by `org-id-find' to the article file."
+  (declare (indent 0))
+  `(let* ((file (make-temp-file "ir-article" nil ".org"))
+          (org-id-locations (make-hash-table :test 'equal))
+          (org-id-track-globally nil))
+     (unwind-protect
+         (progn
+           (with-temp-file file
+             (insert emacs-anki-ir-dashboard-test--article-file))
+           (puthash "art-1" file org-id-locations)
+           ,@body)
+       (when-let* ((buf (find-buffer-visiting file)))
+         (with-current-buffer buf (set-buffer-modified-p nil))
+         (kill-buffer buf))
+       (delete-file file))))
+
+(defun emacs-anki-ir-dashboard-test--child-ids (items)
+  "Return the org ids of ITEMS."
+  (mapcar #'emacs-anki-ir-dashboard-item-org-id items))
+
+(ert-deftest emacs-anki-ir-dashboard-test-org-children-skip-extracts ()
+  "Org children are the QA, cloze and other notes, never the extracts.
+An extract is a Basic note too, and was listed as a `qa' row beside the
+extract the IR Meta tree already shows."
+  (emacs-anki-ir-dashboard-test--with-article
+    (let ((children (emacs-anki-ir-dashboard--collect-org-children "art-1")))
+      (should (equal (emacs-anki-ir-dashboard-test--child-ids children)
+                     '("qa-1" "cl-1" "other-1")))
+      (should (equal (mapcar #'emacs-anki-ir-dashboard-item-ir-type children)
+                     '("qa" "cloze" "qa"))))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-org-children-skip-known-ids ()
+  "A child the IR Meta tree already shows is skipped, whatever its tags."
+  (emacs-anki-ir-dashboard-test--with-article
+    (let ((children (emacs-anki-ir-dashboard--collect-org-children
+                     "art-1" 0 '("other-1"))))
+      (should (equal (emacs-anki-ir-dashboard-test--child-ids children)
+                     '("qa-1" "cl-1"))))))
+
+(ert-deftest emacs-anki-ir-dashboard-test-expansion-does-not-duplicate-extracts ()
+  "Expanding an article adds its QA and cloze rows but no second extract row.
+The header's extract count must not move when a row is lazily added for a
+note the tree already holds."
+  (emacs-anki-ir-dashboard-test--with-article
+    (let* ((article (emacs-anki-ir-dashboard-test--make-card
+                     :org-id "art-1" :ir-type "article"))
+           (extract (emacs-anki-ir-dashboard-test--make-card
+                     :card-id 2 :note-id 102 :org-id "ex-1" :ir-type "extract"
+                     :parent-org-id "art-1"))
+           ;; Its tags do not mark it as an extract, so only the tree's own ids
+           ;; can tell the expansion that this one is already shown.
+           (untagged (emacs-anki-ir-dashboard-test--make-card
+                      :card-id 3 :note-id 103 :org-id "other-1" :ir-type "extract"
+                      :parent-org-id "art-1"))
+           (emacs-anki-ir-dashboard--roots
+            (emacs-anki-ir-dashboard--build-tree (list article extract untagged)))
+           (emacs-anki-ir-dashboard--view 'contents)
+           (item (car emacs-anki-ir-dashboard--roots)))
+      (setf (emacs-anki-ir-dashboard-item-expanded-p item) nil)
+      (should (string-match-p "(1 articles, 2 extracts)"
+                              (emacs-anki-ir-dashboard--header)))
+      (cl-letf (((symbol-function 'emacs-anki-ir-dashboard--item-at-point)
+                 (lambda () item))
+                ((symbol-function 'emacs-anki-ir-dashboard--refresh) #'ignore))
+        (emacs-anki-ir-dashboard--toggle-fold))
+      (let ((ids (emacs-anki-ir-dashboard-test--child-ids
+                  (emacs-anki-ir-dashboard-item-children item))))
+        (should (= (length ids) (length (delete-dups (copy-sequence ids)))))
+        (should (equal (sort (copy-sequence ids) #'string<)
+                       '("cl-1" "ex-1" "other-1" "qa-1"))))
+      (should (string-match-p "(1 articles, 2 extracts)"
+                              (emacs-anki-ir-dashboard--header))))))
+
 (provide 'emacs-anki-ir-dashboard-test)
 ;;; emacs-anki-ir-dashboard-test.el ends here

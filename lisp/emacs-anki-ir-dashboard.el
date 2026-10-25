@@ -356,8 +356,8 @@ Called by ewoc for each node."
                               all)))
          (n-extracts (length (seq-filter
                               (lambda (i)
-                                (not (equal (emacs-anki-ir-dashboard-item-ir-type i)
-                                            "article")))
+                                (equal (emacs-anki-ir-dashboard-item-ir-type i)
+                                       "extract"))
                               all)))
          (view-name (pcase emacs-anki-ir-dashboard--view
                       ('contents    "Contents")
@@ -379,7 +379,7 @@ Called by ewoc for each node."
                     all))
          (extracts (seq-filter
                     (lambda (i)
-                      (not (equal (emacs-anki-ir-dashboard-item-ir-type i) "article")))
+                      (equal (emacs-anki-ir-dashboard-item-ir-type i) "extract"))
                     all))
          (art-active    (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "active"))    articles)))
          (art-done      (length (seq-filter (lambda (i) (equal (emacs-anki-ir-dashboard-item-status i) "done"))      articles)))
@@ -516,7 +516,9 @@ On first expand, lazy-loads Cloze/QA children from org files."
           (condition-case nil
               (let ((org-children (emacs-anki-ir-dashboard--collect-org-children
                                    (emacs-anki-ir-dashboard-item-org-id item)
-                                   (emacs-anki-ir-dashboard-item-depth item))))
+                                   (emacs-anki-ir-dashboard-item-depth item)
+                                   (mapcar #'emacs-anki-ir-dashboard-item-org-id
+                                           (emacs-anki-ir-dashboard-item-children item)))))
                 (when org-children
                   (setf (emacs-anki-ir-dashboard-item-children item)
                         (append (emacs-anki-ir-dashboard-item-children item)
@@ -788,10 +790,12 @@ alongside the notes in a split window (preserving any side windows)."
                       'emacs-anki-ir-dashboard-title)))
     (insert indent icon " " (propertize title 'face face) "\n")))
 
-(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id &optional parent-depth)
+(defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id &optional parent-depth known-ids)
   "Return a list of `emacs-anki-ir-dashboard-item' for direct child headings of PARENT-ORG-ID.
 Uses org heading hierarchy (v2): direct child headings that have ANKI_NOTE_TYPE
-\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in the dashboard tree."
+\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in the dashboard tree.
+Extracts are skipped, since the IR Meta tree already shows them, and so is any
+heading whose ID is in KNOWN-IDS."
   (let ((marker (org-id-find parent-org-id 'marker))
         (child-depth (1+ (or parent-depth 0)))
         results)
@@ -807,11 +811,9 @@ Uses org heading hierarchy (v2): direct child headings that have ANKI_NOTE_TYPE
                  (let ((note-type (org-entry-get nil "ANKI_NOTE_TYPE"))
                        (heading-id (org-entry-get nil "ID"))
                        (title (org-get-heading t t t t)))
-                   ;; Only include headings with ANKI_NOTE_TYPE (Cloze/Basic)
-                   ;; that are NOT already in the IR Meta tree (no IR extract items)
-                   (when (and note-type
-                              (not (org-entry-get nil "ANKI_IR_TYPE"))
-                              (member note-type '("Cloze" "Basic")))
+                   (when (and (member note-type '("Cloze" "Basic"))
+                              (not (member heading-id known-ids))
+                              (not (emacs-anki-ir--extract-heading-p)))
                      (push (make-emacs-anki-ir-dashboard-item
                             :ir-type (if (equal note-type "Cloze") "cloze" "qa")
                             :title title
