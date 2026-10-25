@@ -319,15 +319,18 @@ nobody is asked to approve a send that was going to be refused."
                   host host))
     host))
 
-(defun emacs-anki-io-llm--request-headers (style key)
-  "Return the request headers for API STYLE carrying KEY.
-The key travels in a header only: not in the URL, not in the body."
-  (if (eq style 'openai)
-      `(("Authorization" . ,(concat "Bearer " key))
-        ("Content-Type" . "application/json"))
-    `(("x-api-key" . ,key)
-      ("anthropic-version" . "2023-06-01")
-      ("Content-Type" . "application/json"))))
+(defun emacs-anki-io-llm--request-headers (style host)
+  "Return the request headers for API STYLE, carrying HOST's `auth-source' key.
+The key travels in a header only: not in the URL, not in the body.  It is
+read here, as the headers are built, and held in no variable that outlives
+this call, so no caller passes it down where a backtrace would show it."
+  (let ((key (emacs-anki-io-llm--api-key (emacs-anki-io-llm--key-entry host) host)))
+    (if (eq style 'openai)
+        `(("Authorization" . ,(concat "Bearer " key))
+          ("Content-Type" . "application/json"))
+      `(("x-api-key" . ,key)
+        ("anthropic-version" . "2023-06-01")
+        ("Content-Type" . "application/json")))))
 
 (defun emacs-anki-io-llm--request-body (style model prompt media-type base64)
   "Return the JSON body (UTF-8 bytes) asking MODEL PROMPT about an image.
@@ -407,8 +410,11 @@ Only the symbol: the rest of the error names the host and may name more."
       (let ((head (if (eq (car error-data) 'error) (cadr error-data) (car error-data))))
         (and (symbolp head) (symbol-name head))))))
 
-(defun emacs-anki-io-llm--post (url headers body timeout)
-  "POST BODY to URL with HEADERS.  Return (STATUS . REPLY-BODY).
+(defun emacs-anki-io-llm--post (url style body timeout)
+  "POST BODY to URL as API STYLE asks, within TIMEOUT seconds.
+Return (STATUS . REPLY-BODY).  URL is checked as the endpoint is
+(`emacs-anki-io-llm--endpoint-host'), and the headers, key included, are
+built here for its host by `emacs-anki-io-llm--request-headers'.
 
 STATUS is 0 when nothing answered -- no network, a timeout, or a failure
 inside url.el -- and REPLY-BODY is then the error symbol's name, or nil on a
@@ -429,7 +435,8 @@ for url.el's own questions), no authentication scheme is registered so a 401
 can neither prompt nor look up credentials, cookies are neither sent nor
 kept, and `url-debug' is off so the request is not logged."
   (let ((url-request-method "POST")
-        (url-request-extra-headers headers)
+        (url-request-extra-headers
+         (emacs-anki-io-llm--request-headers style (emacs-anki-io-llm--endpoint-host url)))
         (url-request-data body)
         (url-request-noninteractive t)
         (url-registered-auth-schemes nil)
@@ -493,18 +500,16 @@ The response body is never repeated: a provider may echo a masked key in it."
   "Ask the model at `emacs-anki-io-llm-endpoint' about IMAGE-PATH; return its text.
 The built-in `emacs-anki-io-llm-function': IMAGE-PATH and PROMPT in, the
 model's reply text out.  Refuses what `emacs-anki-io-llm--preflight'
-refuses, then sends the image base64-encoded with the key from
-`auth-source'.  Every failure is a `user-error' naming what failed and
-never containing the key."
+refuses, then sends the image base64-encoded; the key from `auth-source' is
+read only inside `emacs-anki-io-llm--post'.  Every failure is a `user-error'
+naming what failed and never containing the key."
   (let* ((host (emacs-anki-io-llm--preflight image-path))
-         (key (emacs-anki-io-llm--api-key (emacs-anki-io-llm--key-entry host) host))
          (base64 (with-temp-buffer
                    (set-buffer-multibyte nil)
                    (insert-file-contents-literally image-path)
                    (base64-encode-string (buffer-string) t)))
          (result (emacs-anki-io-llm--post
-                  emacs-anki-io-llm-endpoint
-                  (emacs-anki-io-llm--request-headers emacs-anki-io-llm-api-style key)
+                  emacs-anki-io-llm-endpoint emacs-anki-io-llm-api-style
                   (emacs-anki-io-llm--request-body
                    emacs-anki-io-llm-api-style emacs-anki-io-llm-model prompt
                    (emacs-anki-io-llm--media-type image-path) base64)

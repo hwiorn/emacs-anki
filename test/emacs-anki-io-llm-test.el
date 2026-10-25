@@ -263,7 +263,7 @@
 (defmacro emacs-anki-io-llm-test--with-built-in (&rest body)
   "Run BODY with the built-in configured, the key store and the POST stubbed.
 Binds `image' (a small PNG-named file) and `posts' (every POST made, newest
-first, each (URL HEADERS BODY TIMEOUT)).  `emacs-anki-io-llm--post' is the
+first, each (URL STYLE BODY TIMEOUT)).  `emacs-anki-io-llm--post' is the
 only function that reaches url.el, so nothing here can touch a network."
   (declare (indent 0))
   `(let* ((dir (make-temp-file "emacs-anki-io-llm-test" t))
@@ -288,6 +288,13 @@ only function that reaches url.el, so nothing here can touch a network."
                         (apply emacs-anki-io-llm-test--reply args))))
              ,@body))
        (delete-directory dir t))))
+
+(defun emacs-anki-io-llm-test--headers-of (post)
+  "Return the headers a stubbed POST (URL STYLE BODY TIMEOUT) would have carried.
+The built-in builds them inside `emacs-anki-io-llm--post', so the stub never
+sees them; this asks the builder the same question."
+  (emacs-anki-io-llm--request-headers
+   (nth 1 post) (url-host (url-generic-parse-url (nth 0 post)))))
 
 (defun emacs-anki-io-llm-test--refusal (thunk)
   "Return the message of the `user-error' THUNK signals."
@@ -375,14 +382,20 @@ only function that reaches url.el, so nothing here can touch a network."
     (should-not posts)))
 
 (ert-deftest emacs-anki-io-llm-test-an-entry-without-a-usable-secret-is-refused ()
-  (emacs-anki-io-llm-test--with-built-in
-    (dolist (secret (list nil "" (lambda () nil)))
-      (cl-letf (((symbol-function 'auth-source-search)
-                 (lambda (&rest _) (list (list :secret secret)))))
-        (should (string-search "no usable secret"
-                               (emacs-anki-io-llm-test--refusal
-                                (lambda () (emacs-anki-io-llm-request image "p")))))))
-    (should-not posts)))
+  "The key is read as the headers are built, inside the POST, so this refusal
+comes from the real POST, before anything reaches url.el."
+  (let ((real-post (symbol-function 'emacs-anki-io-llm--post)) reached)
+    (emacs-anki-io-llm-test--with-built-in
+      (cl-letf (((symbol-function 'emacs-anki-io-llm--post) real-post)
+                ((symbol-function 'url-retrieve)
+                 (lambda (&rest _) (setq reached t) nil)))
+        (dolist (secret (list nil "" (lambda () nil)))
+          (cl-letf (((symbol-function 'auth-source-search)
+                     (lambda (&rest _) (list (list :secret secret)))))
+            (should (string-search "no usable secret"
+                                   (emacs-anki-io-llm-test--refusal
+                                    (lambda () (emacs-anki-io-llm-request image "p")))))))
+        (should-not reached)))))
 
 (ert-deftest emacs-anki-io-llm-test-preflight-returns-the-host-and-sends-nothing ()
   (emacs-anki-io-llm-test--with-built-in
@@ -403,8 +416,10 @@ only function that reaches url.el, so nothing here can touch a network."
           (lambda (&rest _)
             (cons 200 "{\"content\":[{\"type\":\"text\",\"text\":\"[\"},{\"type\":\"text\",\"text\":\"]\"}]}")))
     (should (equal (emacs-anki-io-llm-request image "find regions") "[]"))
-    (pcase-let ((`((,url ,headers ,body ,timeout)) posts))
+    (pcase-let ((`((,url ,style ,body ,timeout)) posts)
+                (headers (emacs-anki-io-llm-test--headers-of (car posts))))
       (should (equal url "https://api.example.test/v1/messages"))
+      (should (eq style 'anthropic))
       (should (equal (cdr (assoc "x-api-key" headers)) emacs-anki-io-llm-test--key))
       (should (assoc "anthropic-version" headers))
       (should (= timeout emacs-anki-io-llm-timeout))
@@ -437,8 +452,10 @@ only function that reaches url.el, so nothing here can touch a network."
             (lambda (&rest _)
               (cons 200 "{\"choices\":[{\"message\":{\"content\":\"[]\"}}]}")))
       (should (equal (emacs-anki-io-llm-request image "find regions") "[]"))
-      (pcase-let ((`((,url ,headers ,body ,_)) posts))
+      (pcase-let ((`((,url ,style ,body ,_)) posts)
+                  (headers (emacs-anki-io-llm-test--headers-of (car posts))))
         (should (equal url "http://localhost:11434/v1/chat/completions"))
+        (should (eq style 'openai))
         (should (equal (cdr (assoc "Authorization" headers))
                        (concat "Bearer " emacs-anki-io-llm-test--key)))
         (let* ((parsed (emacs-anki-io-llm-test--json body))
@@ -501,31 +518,91 @@ only function that reaches url.el, so nothing here can touch a network."
                  (lambda () (emacs-anki-io-llm-request image "p")))
                 shown))
         (emacs-anki-io-llm-request image "p")
-        (push (cdr (assoc "x-api-key" (nth 1 (car posts)))) shown)))
+        (push (cdr (assoc "x-api-key" (emacs-anki-io-llm-test--headers-of (car posts))))
+              shown)))
     ;; The last entry is the key as sent; every other string must be clean.
     (should (equal (car shown) emacs-anki-io-llm-test--key))
     (dolist (text (cdr shown))
       (should-not (string-search emacs-anki-io-llm-test--key text))
       (should-not (string-search "sk-ant" text)))))
 
+(ert-deftest emacs-anki-io-llm-test-the-key-is-read-when-the-headers-are-built-not-before ()
+  "The request hands the POST no key, and nothing reads the secret until the
+headers are built, inside the POST."
+  (emacs-anki-io-llm-test--with-built-in
+    (let ((reads 0))
+      (cl-letf (((symbol-function 'auth-source-search)
+                 (lambda (&rest _)
+                   (list (list :secret (lambda ()
+                                         (cl-incf reads)
+                                         emacs-anki-io-llm-test--key))))))
+        (emacs-anki-io-llm-request image "p")
+        (should (equal (length posts) 1))
+        (should (= reads 0))
+        (should-not (string-search emacs-anki-io-llm-test--key (format "%S" posts)))
+        (emacs-anki-io-llm-test--headers-of (car posts))
+        (should (= reads 1))))))
+
+(ert-deftest emacs-anki-io-llm-test-the-key-is-in-no-backtrace-frame-of-a-failing-request ()
+  "A key passed down as an argument shows in every backtrace taken beneath it.
+Only the frames from the innermost up to the POST's own are read: the test
+runner's frames above it hold whatever earlier tests left in their results."
+  (let (frames)
+    (cl-letf (((symbol-function 'auth-source-search)
+               (lambda (&rest _)
+                 (list (list :secret (lambda () emacs-anki-io-llm-test--key)))))
+              ((symbol-function 'url-retrieve)
+               (lambda (&rest _)
+                 (setq frames
+                       (format "%S" (cl-loop for frame in (backtrace-frames)
+                                             collect frame
+                                             until (eq (cadr frame) 'emacs-anki-io-llm--post))))
+                 (error "boom"))))
+      (should (equal (emacs-anki-io-llm--post "http://127.0.0.1:1/v1" 'anthropic "{}" 1)
+                     '(0 . "error"))))
+    (should (string-search "emacs-anki-io-llm--post" frames))
+    (should-not (string-search emacs-anki-io-llm-test--key frames))))
+
+(ert-deftest emacs-anki-io-llm-test-the-post-refuses-an-endpoint-the-command-would-have-refused ()
+  "The key is looked up for the host of the URL the POST is given, which is
+checked there too: a caller cannot send it over plain http to another host."
+  (cl-letf (((symbol-function 'auth-source-search)
+             (lambda (&rest _)
+               (list (list :secret (lambda () emacs-anki-io-llm-test--key)))))
+            ((symbol-function 'url-retrieve)
+             (lambda (&rest _) (error "reached the network"))))
+    (dolist (url '("http://example.com/v1" "http://u:p@127.0.0.1/v1" "file:///etc/passwd"))
+      (let ((message (emacs-anki-io-llm-test--refusal
+                      (lambda () (emacs-anki-io-llm--post url 'anthropic "{}" 1)))))
+        (should-not (string-search emacs-anki-io-llm-test--key message))))))
+
 ;;; Built-in request: the one function that reaches url.el
 ;;
 ;; What it does with a reply, a timeout, a redirect and a challenge is tested
 ;; against real sockets below; these cover what a socket cannot show.
 
+(defmacro emacs-anki-io-llm-test--with-key-store (&rest body)
+  "Run BODY with `auth-source' holding the test key for any host."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'auth-source-search)
+              (lambda (&rest _)
+                (list (list :secret (lambda () emacs-anki-io-llm-test--key))))))
+     ,@body))
+
 (ert-deftest emacs-anki-io-llm-test-post-binds-verification-and-the-request-for-https ()
   (let (seen)
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (url _callback &rest args)
-                 (setq seen (list url args gnutls-verify-error url-max-redirections
-                                  url-request-method url-request-data
-                                  url-request-extra-headers url-request-noninteractive
-                                  url-debug))
-                 nil)))
-      (let ((gnutls-verify-error nil) (url-debug t))
-        (should (equal (emacs-anki-io-llm--post "https://api.example.test/x"
-                                                '(("x-api-key" . "k")) "payload" 17)
-                       '(0)))))
+    (emacs-anki-io-llm-test--with-key-store
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (url _callback &rest args)
+                   (setq seen (list url args gnutls-verify-error url-max-redirections
+                                    url-request-method url-request-data
+                                    url-request-extra-headers url-request-noninteractive
+                                    url-debug))
+                   nil)))
+        (let ((gnutls-verify-error nil) (url-debug t))
+          (should (equal (emacs-anki-io-llm--post "https://api.example.test/x"
+                                                  'anthropic "payload" 17)
+                         '(0))))))
     (pcase-let ((`(,url ,args ,verify ,redirects ,method ,data ,headers ,noninteractive ,debug)
                  seen))
       (should (equal url "https://api.example.test/x"))
@@ -534,17 +611,18 @@ only function that reaches url.el, so nothing here can touch a network."
       (should (eql redirects 0))
       (should (equal method "POST"))
       (should (equal data "payload"))
-      (should (equal headers '(("x-api-key" . "k"))))
+      (should (equal (cdr (assoc "x-api-key" headers)) emacs-anki-io-llm-test--key))
       (should (eq noninteractive t))
       (should-not debug))))
 
 (ert-deftest emacs-anki-io-llm-test-post-turns-failure-into-status-zero-with-the-symbol ()
-  (cl-letf (((symbol-function 'url-retrieve)
-             (lambda (&rest _) (signal 'file-error '("Opening connection" "sk-ant-LEAK")))))
-    (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5)
-                   '(0 . "file-error"))))
-  (cl-letf (((symbol-function 'url-retrieve) (lambda (&rest _) nil)))
-    (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5) '(0)))))
+  (emacs-anki-io-llm-test--with-key-store
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (&rest _) (signal 'file-error '("Opening connection" "sk-ant-LEAK")))))
+      (should (equal (emacs-anki-io-llm--post "https://a.test/" 'anthropic "" 5)
+                     '(0 . "file-error"))))
+    (cl-letf (((symbol-function 'url-retrieve) (lambda (&rest _) nil)))
+      (should (equal (emacs-anki-io-llm--post "https://a.test/" 'anthropic "" 5) '(0))))))
 
 (ert-deftest emacs-anki-io-llm-test-post-reports-a-refused-connection-by-symbol-only ()
   (let ((port (let ((probe (make-network-process
@@ -667,11 +745,23 @@ The stub servers' own processes are not stray."
     (lambda (buffer) (string-prefix-p " *http" (buffer-name buffer)))
     (cl-set-difference (buffer-list) buffers))))
 
+(defvar emacs-anki-io-llm-test--foreign-lookups nil
+  "What url.el itself asked `auth-source' for during a wire POST, newest first.")
+
+(defvar emacs-anki-io-llm-test--foreign-entry nil
+  "What `auth-source' answers url.el's own lookups, which name a port.")
+
 (defun emacs-anki-io-llm-test--wire-post (url timeout)
-  "Run `emacs-anki-io-llm--post' against URL with the test key in a header."
-  (emacs-anki-io-llm--post
-   url `(("x-api-key" . ,emacs-anki-io-llm-test--key) ("Content-Type" . "application/json"))
-   "{\"p\":1}" timeout))
+  "Run `emacs-anki-io-llm--post' against URL, `auth-source' holding the test key.
+The built-in's own lookup names a host only; one that names a port is
+url.el's, and is answered with `emacs-anki-io-llm-test--foreign-entry'."
+  (cl-letf (((symbol-function 'auth-source-search)
+             (lambda (&rest args)
+               (if (plist-member args :port)
+                   (progn (push args emacs-anki-io-llm-test--foreign-lookups)
+                          emacs-anki-io-llm-test--foreign-entry)
+                 (list (list :secret (lambda () emacs-anki-io-llm-test--key)))))))
+    (emacs-anki-io-llm--post url 'anthropic "{\"p\":1}" timeout)))
 
 (defun emacs-anki-io-llm-test--key-seen-p (name)
   "Return non-nil when a request server NAME logged carries the test key."
@@ -715,7 +805,7 @@ url.el answers a Basic challenge by asking for a user name and password,
 or by searching `auth-source' for ones and sending them."
   (dolist (challenge '("Basic realm=\"x\"" "Digest realm=\"x\", nonce=\"n\"" "Bearer"
                        "NTLM" "Negotiate"))
-    (let (asked)
+    (let (asked (emacs-anki-io-llm-test--foreign-lookups nil))
       (emacs-anki-io-llm-test--with-wire
           ((url a (lambda (client _request)
                     (emacs-anki-io-llm-test--reply
@@ -726,14 +816,14 @@ or by searching `auth-source' for ones and sending them."
                    (lambda (&rest _) (push 'read-passwd asked) "password"))
                   ((symbol-function 'read-from-minibuffer)
                    (lambda (&rest _) (push 'read-from-minibuffer asked) "answer"))
-                  ((symbol-function 'auth-source-search)
-                   (lambda (&rest _) (push 'auth-source-search asked)
-                     (list (list :user "user" :secret "password")))))
+                  (emacs-anki-io-llm-test--foreign-entry
+                   (list (list :user "user" :secret "password"))))
           (let ((started (float-time)))
             (should (equal (car (emacs-anki-io-llm-test--wire-post url 5)) 401))
             (should (< (- (float-time) started) 2))))
         (emacs-anki-io-llm-test--idle 0.3)
         (should-not asked)
+        (should-not emacs-anki-io-llm-test--foreign-lookups)
         (should (equal (length (emacs-anki-io-llm-test--seen 'a :request)) 1))
         (should-not (string-match-p "Authorization"
                                     (car (emacs-anki-io-llm-test--seen 'a :request))))))))
@@ -769,6 +859,34 @@ when the next request takes it; abandoning it must not trigger the resend."
       (should-not url-cookie-storage)
       (should-not (string-match-p "^Cookie:" (cadr (emacs-anki-io-llm-test--seen 'a :request)))))))
 
+(ert-deftest emacs-anki-io-llm-test-wire-the-built-in-sends-the-key-in-one-header-only ()
+  "End to end over a socket: the key is on the wire in the style's one header."
+  (let ((real-post (symbol-function 'emacs-anki-io-llm--post))
+        (key emacs-anki-io-llm-test--key))
+    (dolist (style '(anthropic openai))
+      (emacs-anki-io-llm-test--with-built-in
+        (emacs-anki-io-llm-test--with-wire
+            ((url a (lambda (client _request)
+                      (emacs-anki-io-llm-test--reply
+                       client "200 OK" nil
+                       (if (eq style 'openai)
+                           "{\"choices\":[{\"message\":{\"content\":\"[]\"}}]}"
+                         "{\"content\":[{\"type\":\"text\",\"text\":\"[]\"}]}")))))
+          (let ((emacs-anki-io-llm-api-style style)
+                (emacs-anki-io-llm-endpoint url))
+            (setq emacs-anki-io-llm-test--reply (lambda (&rest args) (apply real-post args)))
+            (should (equal (emacs-anki-io-llm-request image "find regions") "[]"))
+            (let* ((request (car (emacs-anki-io-llm-test--seen 'a :request)))
+                   (head-end (string-search "\r\n\r\n" request))
+                   (lines (split-string (substring request 0 head-end) "\r\n"))
+                   (body (emacs-anki-io-llm-test--json (substring request (+ head-end 4)))))
+              (should (equal (cl-remove-if-not (lambda (line) (string-search key line)) lines)
+                             (list (if (eq style 'openai)
+                                       (concat "Authorization: Bearer " key)
+                                     (concat "x-api-key: " key)))))
+              (should-not (string-search key (substring request (+ head-end 4))))
+              (should (equal (alist-get 'model body) "model-x")))))))))
+
 (ert-deftest emacs-anki-io-llm-test-wire-url-is-set-up-for-an-unattended-request-while-waiting ()
   "What url.el sees when the reply arrives, which is what governs the reply."
   (let (seen)
@@ -782,32 +900,34 @@ when the next request takes it; abandoning it must not trigger the resend."
       (emacs-anki-io-llm-test--wire-post url 5)
       (should (equal seen '(nil 0 nil nil))))))
 
-(defun emacs-anki-io-llm-test--key-in-a-buffer-p ()
-  "Return non-nil when any live buffer holds the test key."
-  (cl-some (lambda (buffer)
-             (with-current-buffer buffer
-               (save-excursion
-                 (goto-char (point-min))
-                 (search-forward emacs-anki-io-llm-test--key nil t))))
-           (buffer-list)))
+(defun emacs-anki-io-llm-test--key-buffers ()
+  "Return the live buffers that hold the test key."
+  (cl-remove-if-not (lambda (buffer)
+                      (with-current-buffer buffer
+                        (save-excursion
+                          (goto-char (point-min))
+                          (search-forward emacs-anki-io-llm-test--key nil t))))
+                    (buffer-list)))
 
 (ert-deftest emacs-anki-io-llm-test-wire-the-key-is-in-no-buffer-even-with-url-debug-on ()
-  (emacs-anki-io-llm-test--with-wire
-      ((url a (lambda (client _request)
-                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
-    ;; The control: with `url-debug' on, url.el itself logs the whole request.
-    (let ((url-debug t)
-          (url-request-method "POST")
-          (url-request-extra-headers `(("x-api-key" . ,emacs-anki-io-llm-test--key)))
-          (url-request-data "{}"))
-      (emacs-anki-io-llm--abandon (url-retrieve-synchronously url t t 5)))
-    (should (emacs-anki-io-llm-test--key-in-a-buffer-p))
-    (kill-buffer "*URL-DEBUG*")
-    (should-not (emacs-anki-io-llm-test--key-in-a-buffer-p))
-    (let ((url-debug t))
-      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}"))))
-    (should (emacs-anki-io-llm-test--key-seen-p 'a))
-    (should-not (emacs-anki-io-llm-test--key-in-a-buffer-p))))
+  "Buffers already holding the key (a failed test's report, say) are not this test's."
+  (let ((before (emacs-anki-io-llm-test--key-buffers)))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+      ;; The control: with `url-debug' on, url.el itself logs the whole request.
+      (let ((url-debug t)
+            (url-request-method "POST")
+            (url-request-extra-headers `(("x-api-key" . ,emacs-anki-io-llm-test--key)))
+            (url-request-data "{}"))
+        (emacs-anki-io-llm--abandon (url-retrieve-synchronously url t t 5)))
+      (should (cl-set-difference (emacs-anki-io-llm-test--key-buffers) before))
+      (kill-buffer "*URL-DEBUG*")
+      (should-not (cl-set-difference (emacs-anki-io-llm-test--key-buffers) before))
+      (let ((url-debug t))
+        (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}"))))
+      (should (emacs-anki-io-llm-test--key-seen-p 'a))
+      (should-not (cl-set-difference (emacs-anki-io-llm-test--key-buffers) before)))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-an-immediate-redirect-is-refused-not-followed ()
   (emacs-anki-io-llm-test--with-wire
@@ -1192,7 +1312,7 @@ The image's size is stubbed as 200 x 100; `image' is the file's path."
                 (error (push (error-message-string err) texts))))
             (should (equal (length posts) 4))
             (dolist (post posts)
-              (should (equal (cdr (assoc "x-api-key" (nth 1 post)))
+              (should (equal (cdr (assoc "x-api-key" (emacs-anki-io-llm-test--headers-of post)))
                              emacs-anki-io-llm-test--key)))))))
     (should (>= (length texts) 4))
     (dolist (text texts)
