@@ -235,6 +235,103 @@ pdf-tools' own selection and annotation calls behave as the stand-ins do."
           (should (eq annotated 'region)))
       (kill-buffer notes))))
 
+;; The commands below act on the PDF a session opens beside its org notes.
+;; pdf-tools is not installed where this runs, so its selection and
+;; annotation functions are stood in for and the buffer is given the major
+;; mode symbol the backend registry resolves, as in the extract test above.
+;; What this cannot show is that pdf-tools' own calls behave as the stand-ins.
+(defmacro emacs-anki-ir-test--in-pdf-window (&rest body)
+  "Run BODY in a PDF buffer during a session whose notes are an org buffer.
+Binds `notes' (the org buffer), `rpc-calls', `annotated' (the region a
+highlight was made over) and `struck' (the same for an ignore)."
+  `(let ((notes (generate-new-buffer " *notes*"))
+         (rpc-calls nil) (annotated nil) (struck nil))
+     (unwind-protect
+         (progn
+           (with-current-buffer notes
+             (org-mode)
+             (insert "* Paper\n:PROPERTIES:\n:ID: art-1\n:END:\nBody.\n")
+             (goto-char (point-min)))
+           (cl-letf (((symbol-function 'org-id-find)
+                      (lambda (&rest _) (set-marker (make-marker) 1 notes)))
+                     ((symbol-function 'emacs-anki--rpc)
+                      (lambda (api args &optional _timeout)
+                        (push (cons api args) rpc-calls)
+                        (when (equal api "note_create")
+                          '((noteId . 9) (cardIds . (90))))))
+                     ((symbol-function 'emacs-anki-ir--ensure-meta-model) (lambda () t))
+                     ((symbol-function 'pdf-view-active-region-text)
+                      (lambda () '("text selected in the pdf")))
+                     ((symbol-function 'pdf-view-active-region) (lambda (&rest _) 'region))
+                     ((symbol-function 'pdf-view-current-page) (lambda () 3))
+                     ((symbol-function 'pdf-annot-add-highlight-markup-annotation)
+                      (lambda (region) (setq annotated region)))
+                     ((symbol-function 'pdf-annot-add-strikeout-markup-annotation)
+                      (lambda (region) (setq struck region))))
+             (let ((emacs-anki-ir--session
+                    (make-emacs-anki-ir-session
+                     :current-backend 'emacs-anki-ir-backend-org
+                     :current-card (emacs-anki-ir-test--queue-card))))
+               (setf (alist-get 'OrgID (alist-get 'fields
+                                                  (emacs-anki-ir-session-current-card
+                                                   emacs-anki-ir--session)))
+                     "art-1")
+               (with-temp-buffer
+                 (setq major-mode 'pdf-view-mode
+                       buffer-file-name "/papers/paper.pdf")
+                 (should-not (use-region-p))
+                 ,@body))))
+       (kill-buffer notes))))
+
+(ert-deftest emacs-anki-ir-test-extract-scheduled-from-a-pdf-window ()
+  "A scheduled extract reads the PDF's selection and lands in the notes buffer."
+  (emacs-anki-ir-test--in-pdf-window
+   (cl-letf (((symbol-function 'emacs-anki-ir--read-priority) (lambda () 40))
+             ((symbol-function 'read-number) (lambda (&rest _) 2)))
+     (emacs-anki-ir-extract-scheduled))
+   (with-current-buffer notes
+     (should (string-match-p "BEGIN_QUOTE\ntext selected in the pdf\n#\\+END_QUOTE"
+                             (buffer-string))))
+   (let ((fields (alist-get 'fields (cdr (assoc "note_create" rpc-calls)))))
+     (should (equal (alist-get 'Content fields) "text selected in the pdf"))
+     (should (equal (alist-get 'ParentOrgID fields) "art-1"))
+     (should (equal (alist-get 'IRPriority fields) "40"))
+     (should (equal (alist-get 'IRInterval fields) "2")))
+   (should (eq annotated 'region))))
+
+(ert-deftest emacs-anki-ir-test-cloze-from-a-pdf-window ()
+  "A cloze reads the PDF's selection and lands in the notes buffer."
+  (emacs-anki-ir-test--in-pdf-window
+   (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "selected")))
+     (emacs-anki-ir-cloze))
+   (with-current-buffer notes
+     (should (string-match-p "text {{c1::selected}} in the pdf" (buffer-string)))
+     (should (string-match-p "^\\*\\* Cloze: selected" (buffer-string))))))
+
+(ert-deftest emacs-anki-ir-test-qa-from-a-pdf-window ()
+  "A Q/A card takes its answer from the PDF's selection and lands in the notes."
+  (emacs-anki-ir-test--in-pdf-window
+   (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "What was selected?")))
+     (emacs-anki-ir-qa))
+   (with-current-buffer notes
+     (should (string-match-p "\\*\\* Front\nWhat was selected\\?\n\\*\\* Back\ntext selected in the pdf\n"
+                             (buffer-string))))))
+
+(ert-deftest emacs-anki-ir-test-highlight-and-ignore-in-a-pdf-window ()
+  "Highlight and ignore annotate the PDF's own selection, with no org overlays."
+  (emacs-anki-ir-test--in-pdf-window
+   (emacs-anki-ir-highlight)
+   (should (eq annotated 'region))
+   (emacs-anki-ir-ignore)
+   (should (eq struck 'region))))
+
+(ert-deftest emacs-anki-ir-test-read-point-in-a-pdf-window ()
+  "Setting the read-point in a PDF window records the page, not an org property."
+  (emacs-anki-ir-test--in-pdf-window
+   (emacs-anki-ir-read-point t)
+   (let ((update (cdr (assoc "note_update" rpc-calls))))
+     (should (equal (alist-get 'IRReadPoint (alist-get 'fields update)) "3|0.0")))))
+
 (ert-deftest emacs-anki-ir-test-cloze-action ()
   "Test cloze creates subtree with ANKI_NOTE_TYPE=Cloze (v2).
 No ANKI_IR_FROM property is written."

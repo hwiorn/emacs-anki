@@ -807,38 +807,53 @@ backend comes first and the session's is the fallback for buffers with none."
     (or (emacs-anki-ir-backend--current)
         (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
 
-(defun emacs-anki-ir-extract ()
-  "Extract selected region as child extract.
-Creates a child org heading with standard emacs-anki properties
-\(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
-No ANKI_IR_* properties are written.
-Works both during IR sessions and standalone in org buffers.
-In a session the selection is the backend's to read: pdf-tools keeps its
-own, which is not an Emacs region.
-Return non-nil when an extract was created, nil when there was no org notes
-buffer to write it to."
-  (interactive)
-  (unless (or (emacs-anki-ir--session-backend) (use-region-p))
-    (user-error "No region selected"))
+(defun emacs-anki-ir--notes-target ()
+  "Return the org buffer a new child heading is written to, or nil.
+That is the current buffer when it is an org buffer, and otherwise (a PDF
+during a session) the notes buffer of the session's current card."
+  (if (derived-mode-p 'org-mode)
+      (current-buffer)
+    (when emacs-anki-ir--session (emacs-anki-ir--notes-buffer))))
+
+(defun emacs-anki-ir--region-bounds (backend)
+  "Return the active region as (BEG . END), or nil when BACKEND reads it.
+In a session the selection of a buffer that is not an org buffer is the
+backend's to read: pdf-tools keeps its own, which is not an Emacs region.
+Everywhere else an active region is required."
+  (cond ((use-region-p) (cons (region-beginning) (region-end)))
+        ((and backend (not (derived-mode-p 'org-mode))) nil)
+        (t (user-error "No region selected"))))
+
+(defun emacs-anki-ir--selected-text (backend bounds)
+  "Return the selected text, as BACKEND reads it or else from BOUNDS."
+  (or (if backend
+          (emacs-anki-ir-backend-get-region-text backend)
+        (buffer-substring-no-properties (car bounds) (cdr bounds)))
+      (user-error "No text in selection")))
+
+(defun emacs-anki-ir--create-extract (&optional priority interval)
+  "Create a child extract of the selection and return its text.
+The child heading carries the standard emacs-anki properties \(ID, ANKI_DECK,
+ANKI_NOTE_TYPE, ANKI_TAGS) and has an IR Meta card.  PRIORITY and INTERVAL,
+when given, are that card's; otherwise its priority is the parent's less
+`emacs-anki-ir-extract-priority-boost' and its interval is
+`emacs-anki-ir-extract-initial-interval'.
+Return nil when there was no org notes buffer to write the extract to."
   (let* ((session emacs-anki-ir--session)
          (backend (emacs-anki-ir--session-backend))
-         (bounds (when (use-region-p) (cons (region-beginning) (region-end))))
+         (bounds (emacs-anki-ir--region-bounds backend))
          (card (when session (emacs-anki-ir-session-current-card session)))
-         (text (if backend
-                   (emacs-anki-ir-backend-get-region-text backend)
-                 (buffer-substring-no-properties (car bounds) (cdr bounds))))
-         (source-ref (when backend (emacs-anki-ir-backend-get-source-ref backend))))
-    (unless text (user-error "No text in selection"))
+         (text (emacs-anki-ir--selected-text backend bounds)))
     ;; Use notes buffer when current buffer is not org (e.g. PDF)
-    (let* ((notes-buf (if (derived-mode-p 'org-mode)
-                          (current-buffer)
-                        (when session (emacs-anki-ir--notes-buffer))))
+    (let* ((notes-buf (emacs-anki-ir--notes-target))
            (parent-org-id (when notes-buf
                             (with-current-buffer notes-buf
                               (org-entry-get nil "ID"))))
            (parent-priority (or (and card (alist-get 'irPriority card))
                                 emacs-anki-ir-default-priority))
-           (child-priority (max 0 (- parent-priority emacs-anki-ir-extract-priority-boost)))
+           (child-priority (or priority
+                               (max 0 (- parent-priority emacs-anki-ir-extract-priority-boost))))
+           (child-interval (or interval emacs-anki-ir-extract-initial-interval))
            (title (truncate-string-to-width
                    (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
            child-id)
@@ -868,7 +883,7 @@ buffer to write it to."
                               `((ParentOrgID . ,(or parent-org-id ""))
                                 (Content . ,text)
                                 (IRPriority . ,(number-to-string child-priority))
-                                (IRInterval . ,(number-to-string emacs-anki-ir-extract-initial-interval))
+                                (IRInterval . ,(number-to-string child-interval))
                                 (RefTitle . ,ref-title)
                                 (RefAuthor . ,ref-author)
                                 (RefSource . ,ref-source)))))
@@ -876,7 +891,7 @@ buffer to write it to."
             ;; Set initial due date for the meta card
             (emacs-anki-ir--rpc "cards_set_due_date"
                              `((cardIds . (,meta-card-id))
-                               (days . ,(number-to-string (ceiling emacs-anki-ir-extract-initial-interval))))
+                               (days . ,(number-to-string (ceiling child-interval))))
                              10)))
         ;; Highlight extracted region in source (session only)
         (when backend
@@ -892,81 +907,51 @@ buffer to write it to."
         (deactivate-mark)
         (when (require 'emacs-anki-ir-dashboard nil t)
           (emacs-anki-ir-dashboard-sidebar-refresh))
-        (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))
-        t))))
+        text))))
+
+(defun emacs-anki-ir-extract ()
+  "Extract selected region as child extract.
+Creates a child org heading with standard emacs-anki properties
+\(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
+No ANKI_IR_* properties are written.
+Works both during IR sessions and standalone in org buffers.
+In a session the selection is the backend's to read: pdf-tools keeps its
+own, which is not an Emacs region.
+Return non-nil when an extract was created, nil when there was no org notes
+buffer to write it to."
+  (interactive)
+  (when-let* ((text (emacs-anki-ir--create-extract)))
+    (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))
+    t))
 
 (defun emacs-anki-ir-extract-scheduled ()
   "Extract with explicit priority and interval.
-Works both during IR sessions and standalone in org buffers."
+Works both during IR sessions and standalone in org buffers, and from the
+PDF a session opened beside its notes."
   (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
-  (let ((priority (emacs-anki-ir--read-priority))
-        (interval (read-number "Interval (days): " emacs-anki-ir-extract-initial-interval)))
-    (let* ((session emacs-anki-ir--session)
-           (card (when session (emacs-anki-ir-session-current-card session)))
-           (backend (when session (emacs-anki-ir-session-current-backend session)))
-           (text (if backend
-                     (emacs-anki-ir-backend-get-region-text backend)
-                   (buffer-substring-no-properties (region-beginning) (region-end))))
-           (source-ref (when backend (emacs-anki-ir-backend-get-source-ref backend))))
-      (unless text (user-error "No text in selection"))
-      (let* ((parent-org-id (org-entry-get nil "ID"))
-             (title (truncate-string-to-width
-                     (replace-regexp-in-string "\n" " " text) 60 nil nil "..."))
-             child-id)
-        ;; Create child heading with standard emacs-anki properties
-        (save-excursion
-          (let ((level (1+ (org-outline-level))))
-            (org-end-of-subtree t t)
-            (unless (bolp) (insert "\n"))
-            (insert (make-string level ?*) " " title "\n")
-            (forward-line -1)
-            (setq child-id (emacs-anki-ir-state--ensure-id))
-            (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
-            (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
-            (org-entry-put nil "ANKI_TAGS" emacs-anki-ir--extract-tags)
-            (org-end-of-meta-data t)
-            (insert "#+BEGIN_QUOTE\n" text "\n#+END_QUOTE\n")))
-        (when child-id
-          ;; Create IR Meta card with explicit priority/interval
-          (let* ((ref-title (or (and card (emacs-anki-ir--card-field card "RefTitle")) ""))
-                 (ref-author (or (and card (emacs-anki-ir--card-field card "RefAuthor")) ""))
-                 (ref-source (or (and card (emacs-anki-ir--card-field card "RefSource")) ""))
-                 (meta-card-id (emacs-anki-ir--create-meta-card
-                                child-id "extract" title
-                                `((ParentOrgID . ,(or parent-org-id ""))
-                                  (Content . ,text)
-                                  (IRPriority . ,(number-to-string priority))
-                                  (IRInterval . ,(number-to-string interval))
-                                  (RefTitle . ,ref-title)
-                                  (RefAuthor . ,ref-author)
-                                  (RefSource . ,ref-source)))))
-            (when meta-card-id
-              (emacs-anki-ir--rpc "cards_set_due_date"
-                               `((cardIds . (,meta-card-id))
-                                 (days . ,(number-to-string (ceiling interval))))
-                               10)))
-          (when backend
-            (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
-            (emacs-anki-ir-backend-set-read-point backend nil))
-          (when (buffer-file-name) (save-buffer))
-          (deactivate-mark)
-          (message "Scheduled extract created (P:%d I:%.1f): %s"
-                   priority interval
-                   (truncate-string-to-width text 40 nil nil "...")))))))
+  (emacs-anki-ir--region-bounds (emacs-anki-ir--session-backend))
+  (let* ((priority (emacs-anki-ir--read-priority))
+         (interval (read-number "Interval (days): " emacs-anki-ir-extract-initial-interval)))
+    (when-let* ((text (emacs-anki-ir--create-extract priority interval)))
+      (message "Scheduled extract created (P:%d I:%.1f): %s"
+               priority interval
+               (truncate-string-to-width text 40 nil nil "...")))))
+
+(defun emacs-anki-ir--require-notes-target ()
+  "Return the org buffer a new child heading is written to, or refuse."
+  (or (emacs-anki-ir--notes-target)
+      (user-error "No org notes buffer to write to for this source")))
 
 (defun emacs-anki-ir-cloze ()
   "Create cloze card from selected region.
 Creates child heading with ANKI_NOTE_TYPE=Cloze.  NO IR Meta card.
-Works both during IR sessions and standalone in org buffers."
+Works both during IR sessions and standalone in org buffers, and from the
+PDF a session opened beside its notes."
   (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
-  (let* ((session emacs-anki-ir--session)
-         (backend (when session (emacs-anki-ir-session-current-backend session)))
-         (text (if backend
-                   (emacs-anki-ir-backend-get-region-text backend)
-                 (buffer-substring-no-properties (region-beginning) (region-end)))))
-    (unless text (user-error "No text in selection"))
+  (let* ((backend (emacs-anki-ir--session-backend))
+         (bounds (emacs-anki-ir--region-bounds backend))
+         (text (emacs-anki-ir--selected-text backend bounds))
+         (notes-buf (emacs-anki-ir--require-notes-target)))
     ;; Prompt for cloze keyword(s) within the text
     (let* ((keyword (read-string "Cloze keyword (within text): "))
            (cloze-text (replace-regexp-in-string
@@ -974,21 +959,22 @@ Works both during IR sessions and standalone in org buffers."
                         (format "{{c1::%s}}" keyword)
                         text t t)))
       ;; Create cloze subtree under current heading
-      (save-excursion
-        (let ((level (1+ (org-outline-level))))
-          (org-end-of-subtree t t)
-          (unless (bolp) (insert "\n"))
-          (insert (make-string level ?*) " Cloze: "
-                  (truncate-string-to-width keyword 50 nil nil "...") "\n")
-          (forward-line -1)
-          (emacs-anki-ir-state--ensure-id)
-          (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
-          (org-entry-put nil "ANKI_NOTE_TYPE" "Cloze")
-          (org-entry-put nil "ANKI_TAGS" "ir")
-          (org-end-of-meta-data t)
-          (insert cloze-text "\n")))
+      (with-current-buffer notes-buf
+        (save-excursion
+          (let ((level (1+ (org-outline-level))))
+            (org-end-of-subtree t t)
+            (unless (bolp) (insert "\n"))
+            (insert (make-string level ?*) " Cloze: "
+                    (truncate-string-to-width keyword 50 nil nil "...") "\n")
+            (forward-line -1)
+            (emacs-anki-ir-state--ensure-id)
+            (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+            (org-entry-put nil "ANKI_NOTE_TYPE" "Cloze")
+            (org-entry-put nil "ANKI_TAGS" "ir")
+            (org-end-of-meta-data t)
+            (insert cloze-text "\n")))
+        (when (buffer-file-name) (save-buffer)))
       (when backend (emacs-anki-ir-backend-set-read-point backend nil))
-      (when (buffer-file-name) (save-buffer))
       ;; Increment session stats
       (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
         (plist-put stats :clozes-made (1+ (or (plist-get stats :clozes-made) 0))))
@@ -1000,30 +986,29 @@ Works both during IR sessions and standalone in org buffers."
 (defun emacs-anki-ir-qa ()
   "Create Q/A card from selected region.
 Creates child heading with ANKI_NOTE_TYPE=Basic, Front/Back subheadings.
-NO IR Meta card.  Works both during IR sessions and standalone in org buffers."
+NO IR Meta card.  Works both during IR sessions and standalone in org
+buffers, and from the PDF a session opened beside its notes."
   (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
-  (let* ((session emacs-anki-ir--session)
-         (backend (when session (emacs-anki-ir-session-current-backend session)))
-         (answer-text (if backend
-                          (emacs-anki-ir-backend-get-region-text backend)
-                        (buffer-substring-no-properties (region-beginning) (region-end)))))
-    (unless answer-text (user-error "No text in selection"))
+  (let* ((backend (emacs-anki-ir--session-backend))
+         (bounds (emacs-anki-ir--region-bounds backend))
+         (answer-text (emacs-anki-ir--selected-text backend bounds))
+         (notes-buf (emacs-anki-ir--require-notes-target)))
     (let* ((question (read-string "Question: ")))
-      (save-excursion
-        (let ((level (1+ (org-outline-level))))
-          (org-end-of-subtree t t)
-          (unless (bolp) (insert "\n"))
-          (insert (make-string level ?*) " QA: "
-                  (truncate-string-to-width question 50 nil nil "...") "\n")
-          (forward-line -1)
-          (emacs-anki-ir-state--ensure-id)
-          (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
-          (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
-          (org-entry-put nil "ANKI_TAGS" "ir")
-          (org-end-of-meta-data t)
-          (insert "** Front\n" question "\n** Back\n" answer-text "\n")))
-      (when (buffer-file-name) (save-buffer))
+      (with-current-buffer notes-buf
+        (save-excursion
+          (let ((level (1+ (org-outline-level))))
+            (org-end-of-subtree t t)
+            (unless (bolp) (insert "\n"))
+            (insert (make-string level ?*) " QA: "
+                    (truncate-string-to-width question 50 nil nil "...") "\n")
+            (forward-line -1)
+            (emacs-anki-ir-state--ensure-id)
+            (org-entry-put nil "ANKI_DECK" emacs-anki-ir-deck)
+            (org-entry-put nil "ANKI_NOTE_TYPE" "Basic")
+            (org-entry-put nil "ANKI_TAGS" "ir")
+            (org-end-of-meta-data t)
+            (insert "** Front\n" question "\n** Back\n" answer-text "\n")))
+        (when (buffer-file-name) (save-buffer)))
       ;; Increment session stats
       (when-let* ((stats (and emacs-anki-ir--session (emacs-anki-ir-session-stats emacs-anki-ir--session))))
         (plist-put stats :qas-made (1+ (or (plist-get stats :qas-made) 0))))
@@ -1032,30 +1017,36 @@ NO IR Meta card.  Works both during IR sessions and standalone in org buffers."
         (emacs-anki-ir-dashboard-sidebar-refresh))
       (message "QA created: %s" (truncate-string-to-width question 40 nil nil "...")))))
 
-(defun emacs-anki-ir-highlight ()
-  "Highlight selected region."
-  (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
-  (when-let* ((backend (and emacs-anki-ir--session
-                            (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
-    (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
-    (emacs-anki-ir-backend-set-read-point backend nil)
+(defun emacs-anki-ir--save-org-overlays ()
+  "Save the overlays of the org buffer at point, and the buffer itself.
+A PDF's highlights are annotations pdf-tools keeps, and saving the PDF
+buffer would rewrite the user's file, so nothing is saved there."
+  (when (derived-mode-p 'org-mode)
     (emacs-anki-ir-backend-org-save-overlays)
-    (when (buffer-file-name) (save-buffer))
-    (deactivate-mark)
-    (message "Highlighted")))
+    (when (buffer-file-name) (save-buffer))))
+
+(defun emacs-anki-ir-highlight ()
+  "Highlight selected region, in the PDF too when a session opened one."
+  (interactive)
+  (let* ((backend (emacs-anki-ir--session-backend))
+         (bounds (emacs-anki-ir--region-bounds backend)))
+    (when backend
+      (emacs-anki-ir-backend-highlight-region backend (car bounds) (cdr bounds))
+      (emacs-anki-ir-backend-set-read-point backend nil)
+      (emacs-anki-ir--save-org-overlays)
+      (deactivate-mark)
+      (message "Highlighted"))))
 
 (defun emacs-anki-ir-ignore ()
-  "Mark selected region as ignored."
+  "Mark selected region as ignored, in the PDF too when a session opened one."
   (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
-  (when-let* ((backend (and emacs-anki-ir--session
-                            (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
-    (emacs-anki-ir-backend-ignore-region backend (region-beginning) (region-end))
-    (emacs-anki-ir-backend-org-save-overlays)
-    (when (buffer-file-name) (save-buffer))
-    (deactivate-mark)
-    (message "Ignored")))
+  (let* ((backend (emacs-anki-ir--session-backend))
+         (bounds (emacs-anki-ir--region-bounds backend)))
+    (when backend
+      (emacs-anki-ir-backend-ignore-region backend (car bounds) (cdr bounds))
+      (emacs-anki-ir--save-org-overlays)
+      (deactivate-mark)
+      (message "Ignored"))))
 
 (defun emacs-anki-ir--split-regions (points limit)
   "Turn split POINTS into consecutive regions ending at LIMIT.
@@ -1126,8 +1117,7 @@ not buffer positions."
   "Set read-point at cursor, or jump to existing read-point.
 With prefix arg FORCE, always set (update) the read-point."
   (interactive "P")
-  (when-let* ((backend (and emacs-anki-ir--session
-                            (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
+  (when-let* ((backend (emacs-anki-ir--session-backend)))
     (if (and (not force)
              (emacs-anki-ir-backend-get-read-point backend))
         ;; Jump to existing read-point
@@ -1135,7 +1125,7 @@ With prefix arg FORCE, always set (update) the read-point."
                                     (emacs-anki-ir-backend-get-read-point backend))
       ;; Set new/update read-point
       (emacs-anki-ir-backend-set-read-point backend nil)
-      (when (buffer-file-name) (save-buffer))
+      (when (and (derived-mode-p 'org-mode) (buffer-file-name)) (save-buffer))
       (message "Read-point %s" (if force "updated" "set")))))
 
 (defun emacs-anki-ir-read-point-clear ()
