@@ -154,7 +154,9 @@ no ANKI_IR_* properties are written to org."
           ;; v2: standard emacs-anki properties
           (should (equal (org-entry-get nil "ANKI_NOTE_TYPE") "Basic"))
           (should (equal (org-entry-get nil "ANKI_DECK") "IR"))
-          (should (equal (org-entry-get nil "ANKI_TAGS") "ir"))
+          ;; The tag that tells an extract from a QA heading, which is also
+          ;; Basic and tagged `ir'.
+          (should (equal (org-entry-get nil "ANKI_TAGS") "ir ir-extract"))
           ;; v2: NO ANKI_IR_* org properties
           (should-not (org-entry-get nil "ANKI_IR_TYPE"))
           (should-not (org-entry-get nil "ANKI_IR_PARENT")))))))
@@ -401,6 +403,197 @@ The message names the real status, not nil."
                       queue)))
       (should (= (length filtered) 1))
       (should (equal (alist-get 'irType (car filtered)) "article")))))
+
+;;; Integrity check and repair
+
+(defconst emacs-anki-ir-test--ir-file
+  "#+TITLE: Article
+* Article
+:PROPERTIES:
+:ID: art-1
+:END:
+** Tagged extract
+:PROPERTIES:
+:ID: ex-1
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir ir-extract
+:END:
+#+BEGIN_QUOTE
+quoted
+#+END_QUOTE
+** Legacy extract
+:PROPERTIES:
+:ID: ex-legacy
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir
+:END:
+#+BEGIN_QUOTE
+older quote
+#+END_QUOTE
+** QA: why
+:PROPERTIES:
+:ID: qa-1
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Basic
+:ANKI_TAGS: ir
+:END:
+** Front
+why
+** Back
+because
+** Cloze: key
+:PROPERTIES:
+:ID: cl-1
+:ANKI_DECK: IR
+:ANKI_NOTE_TYPE: Cloze
+:ANKI_TAGS: ir
+:END:
+a {{c1::key}}
+"
+  "An IR article file holding every kind of heading the IR commands write.
+The QA, cloze and legacy-extract headings have no meta card by design, except
+the legacy extract, which is an extract written before extracts were tagged.")
+
+(defmacro emacs-anki-ir-test--with-ir-dir (&rest body)
+  "Run BODY with `emacs-anki-ir-directory' holding `--ir-file'."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "ir-dir" t))
+          (emacs-anki-ir-directory dir)
+          (emacs-anki-ir--meta-model-ensured t))
+     (unwind-protect
+         (progn
+           (with-temp-file (expand-file-name "article.org" dir)
+             (insert emacs-anki-ir-test--ir-file))
+           ,@body)
+       (dolist (buf (buffer-list))
+         (when (and (buffer-file-name buf)
+                    (string-prefix-p dir (buffer-file-name buf)))
+           (with-current-buffer buf (set-buffer-modified-p nil))
+           (kill-buffer buf)))
+       (delete-directory dir t))))
+
+(defun emacs-anki-ir-test--meta-row (org-id)
+  "Return an `ir_all_cards' row for the IR Meta card of ORG-ID."
+  `((cardId . 1) (noteId . 2) (modelName . "IR Meta")
+    (fields . ((IRType . "extract") (OrgID . ,org-id) (IRStatus . "active")))
+    (due . 3) (queue . 2) (type . 2) (tags . ("ir"))))
+
+(ert-deftest emacs-anki-ir-test-repair-recreates-only-extracts ()
+  "Repair recreates meta cards for extracts and nothing else.
+A QA heading is Basic and tagged `ir' exactly as a legacy extract is, and
+used to be turned into an extract.  The legacy extract, tagged only `ir' and
+whose body is a quote block, is still repaired."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (created)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond
+                    ((equal api "browser_search") '((total . 0) (rows . nil)))
+                    ((equal api "note_create")
+                     (push (alist-get 'OrgID (alist-get 'fields args)) created)
+                     '((noteId . 5) (cardIds . (77))))
+                    (t t)))))
+        (emacs-anki-ir-repair)
+        (should (equal (sort (copy-sequence created) #'string<)
+                       '("ex-1" "ex-legacy")))))))
+
+(ert-deftest emacs-anki-ir-test-repair-schedules-created-card ()
+  "A recreated meta card is given a due date, like every import path does.
+Without one the card sits new and never comes up in a session."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (due-calls)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond
+                    ((equal api "browser_search") '((total . 0) (rows . nil)))
+                    ((equal api "note_create") '((noteId . 5) (cardIds . (77))))
+                    ((equal api "cards_set_due_date")
+                     (push args due-calls) t)
+                    (t t)))))
+        (emacs-anki-ir-repair)
+        (should (= (length due-calls) 2))
+        (dolist (args due-calls)
+          (should (equal (alist-get 'cardIds args) '(77)))
+          (should (= (string-to-number (alist-get 'days args))
+                     (ceiling emacs-anki-ir-extract-initial-interval))))))))
+
+(ert-deftest emacs-anki-ir-test-repair-skips-extract-with-card ()
+  "An extract that already has a meta card is left alone."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (created)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (cond
+                    ((equal api "browser_search")
+                     (if (string-match-p "OrgID:ex-1" (alist-get 'query args))
+                         `((total . 1) (rows . (,(emacs-anki-ir-test--search-row 1 2))))
+                       '((total . 0) (rows . nil))))
+                    ((equal api "note_create")
+                     (push (alist-get 'OrgID (alist-get 'fields args)) created)
+                     '((noteId . 5) (cardIds . (77))))
+                    (t t)))))
+        (emacs-anki-ir-repair)
+        (should (equal created '("ex-legacy")))))))
+
+(ert-deftest emacs-anki-ir-test-repair-backend-failure-creates-nothing ()
+  "A backend failure aborts repair; it must not read as `no card' and
+recreate a duplicate meta card for every extract."
+  (emacs-anki-ir-test--with-ir-dir
+    (let (created)
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api _args &optional _timeout)
+                   (if (equal api "browser_search")
+                       (error "Bridge is down")
+                     (when (equal api "note_create") (push t created))
+                     t))))
+        (should-error (emacs-anki-ir-repair))
+        (should-not created)))))
+
+(ert-deftest emacs-anki-ir-test-extract-heading-recognition ()
+  "Extract recognition: tag, legacy shape, and what is not an extract."
+  (cl-flet ((extract-p (props &optional body)
+              (with-temp-buffer
+                (org-mode)
+                (insert "* H\n:PROPERTIES:\n")
+                (dolist (p props) (insert (format ":%s: %s\n" (car p) (cdr p))))
+                (insert ":END:\n" (or body ""))
+                (goto-char (point-min))
+                (emacs-anki-ir--extract-heading-p))))
+    (should (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir ir-extract"))))
+    (should (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir"))
+                       "#+BEGIN_QUOTE\ntext\n#+END_QUOTE\n"))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir"))
+                           "** Front\nq\n** Back\na\n"))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "ir"))))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Cloze") ("ANKI_TAGS" . "ir"))))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Cloze") ("ANKI_TAGS" . "ir ir-extract"))))
+    (should-not (extract-p '(("ANKI_NOTE_TYPE" . "Basic") ("ANKI_TAGS" . "other"))))
+    (should-not (extract-p nil))))
+
+(ert-deftest emacs-anki-ir-test-extract-scheduled-tags-extract ()
+  "A scheduled extract carries the same extract tag as a plain one."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\nSome text to extract here.\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (&rest _) '((noteId . 999) (cardIds . (888)))))
+              ((symbol-function 'emacs-anki-ir--read-priority) (lambda () 40))
+              ((symbol-function 'read-number) (lambda (&rest _) 2))
+              ((symbol-function 'emacs-anki-ir--ensure-meta-model) (lambda () t)))
+      (let ((emacs-anki-ir--session nil)
+            (transient-mark-mode t))
+        (search-forward "text to extract")
+        (set-mark (match-beginning 0))
+        (goto-char (match-end 0))
+        (activate-mark)
+        (emacs-anki-ir-extract-scheduled)
+        (goto-char (point-min))
+        (search-forward "ANKI_NOTE_TYPE")
+        (org-back-to-heading t)
+        (should (equal (org-entry-get nil "ANKI_TAGS") "ir ir-extract"))))))
 
 (provide 'emacs-anki-ir-test)
 ;;; emacs-anki-ir-test.el ends here
