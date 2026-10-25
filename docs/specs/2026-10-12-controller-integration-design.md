@@ -13,7 +13,7 @@ input layer and feeds events into Emacs over a subprocess filter.
 reads `/dev/input/jsN` (Linux, v1) and writes a line-delimited event stream to
 stdout. An Emacs Lisp module `lisp/emacs-anki-controller.el` spawns the helper
 via `make-process`, parses each line, looks the event up in a per-context
-binding table (reviewer / deck-browser / global) modeled on Contanki's
+binding table (reviewer / deck-browser / browser / global) modeled on Contanki's
 per-context binding with global fallback, and dispatches to the existing
 `emacs-anki.el` action vocabulary (no new review backend, no new RPC).
 
@@ -21,8 +21,9 @@ per-context binding with global fallback, and dispatches to the existing
 no `SDL`). On Linux v1 reads `/dev/input/jsN` directly via the
 `struct`-from-fd trick, no third-party dep. Elisp side uses `make-process`,
 process filter, sentinel, `read-event`, and the existing action vocabulary
-already exposed by `emacs-anki.el` (e.g. `emacs-anki-review-grade-again`,
-`emacs-anki-review-show-answer`, `emacs-anki-browser-next-row`).
+already exposed by `emacs-anki.el` (e.g. `emacs-anki-study-answer-again`,
+`emacs-anki-study-show-answer`, `emacs-anki-decks-start-study`; the list moves
+with `previous-line` and `next-line`).
 
 **Spec:** this file.
 **Allium:** `docs/requirements/2026-10-12-controller-integration.allium`
@@ -97,15 +98,18 @@ one-shot `message` and goes inert (no retry storm).
 The adapter maintains a binding table shaped like Contanki's:
 
 ```
-(reviewer    (("A"   . emacs-anki-review-show-answer)
-              ("LB"  . emacs-anki-review-grade-again)
-              ("X"   . emacs-anki-review-grade-hard)
-              ("Y"   . emacs-anki-review-grade-good)
-              ("B"   . emacs-anki-review-grade-easy)
-              ("UP"  . emacs-anki-review-undo)))
- (deck-browser (("A"   . emacs-anki-browser-select)
-                ("UP"  . emacs-anki-browser-prev-row)
-                ("DOWN" . emacs-anki-browser-next-row)))
+(reviewer    (("A"   . emacs-anki-study-show-answer)
+              ("LB"  . emacs-anki-study-answer-again)
+              ("X"   . emacs-anki-study-answer-hard)
+              ("Y"   . emacs-anki-study-answer-good)
+              ("B"   . emacs-anki-study-answer-easy)
+              ("UP"  . emacs-anki-study-undo)))
+ (deck-browser (("A"   . emacs-anki-decks-start-study)
+                ("UP"  . previous-line)
+                ("DOWN" . next-line)))
+ (browser    (("A"   . emacs-anki-browser-open-card)
+              ("UP"  . previous-line)
+              ("DOWN" . next-line)))
  (global     (("START" . emacs-anki-controller-toggle-mode)
               ("SELECT" . emacs-anki-controller-show-bindings-help))))
 ```
@@ -167,13 +171,13 @@ shows the same "unavailable" message it shows for missing hardware.
 | `test-line-parser-button-down` | `"BUTTON_DOWN A\n"` → `(button A down)`. |
 | `test-line-parser-axis` | `"AXIS LX 0.42\n"` → `(axis LX 0.42)`. |
 | `test-line-parser-malformed` | `"hello world\n"` → `:error` (no crash, no dispatched action). |
-| `test-binding-resolve-reviewer` | A pressed in reviewer context → `emacs-anki-review-show-answer` is the resolved symbol. |
+| `test-binding-resolve-reviewer` | A pressed in reviewer context → `emacs-anki-study-show-answer` is the resolved symbol. |
 | `test-binding-resolve-falls-back-to-global` | START in deck-browser context → global START binding. |
 | `test-binding-resolve-unbound-drops` | an event with no per-context and no global entry → nil, no dispatched symbol. |
 | `test-binding-resolve-rejects-unknown-symbol` | binding alist references a symbol that is not `fboundp` → load-time `byte-compile-warning`, not a runtime crash. |
 | `test-mode-off-without-helper-program` | `emacs-anki-controller-helper-program` = nil → calling `emacs-anki-controller-mode` interactively signals a user-error and does not spawn a process. |
 | `test-helper-stdin-smoke` (smoke, gated on hardware) | With a real `/dev/input/js0` present, `python3 scripts/emacs-anki-controller-helper.py` reads one byte, then SIGTERM; the test parses the resulting lines and asserts at least one `BUTTON_DOWN` or `AXIS` was emitted. Skipped when `/dev/input/js*` is not present. |
-| `test-dispatch-invokes-resolved-symbol` (spy) | `cl-letf` over `emacs-anki-review-show-answer` records the call; pushing a synthetic `BUTTON_DOWN A` through the filter invokes the function with no args. |
+| `test-dispatch-invokes-resolved-symbol` (spy) | `cl-letf` over `emacs-anki-study-show-answer` records the call; pushing a synthetic `BUTTON_DOWN A` through the filter invokes the function with no args. |
 
 The helper has no Elisp-side unit tests because pure stdlib Python is
 outside the Elisp test runner. The smoke test is the only place we depend
@@ -219,8 +223,8 @@ layer.
 - Manual: on a Linux box with a wired Xbox controller in `/dev/input/js0`
   and `emacs-anki-controller-helper-program` set, `M-x
   emacs-anki-controller-mode` shows the lighter; pressing A in a
-  reviewer buffer invokes `emacs-anki-review-show-answer`; pressing X
-  invokes `emacs-anki-review-grade-hard`; releasing A does not invoke
+  reviewer buffer invokes `emacs-anki-study-show-answer`; pressing X
+  invokes `emacs-anki-study-answer-hard`; releasing A does not invoke
   anything.
 - Manual: on a Linux box with no gamepad present, the same `M-x` shows
   the "no gamepad detected" message once and the mode remains

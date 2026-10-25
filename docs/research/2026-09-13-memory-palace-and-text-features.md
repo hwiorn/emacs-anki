@@ -27,7 +27,7 @@
 
 - **ovcloze**: `emacs-anki--org-ovcloze-window-range` (`lisp/emacs-anki-ovcloze.el:669`)로 `+1` 슬라이딩 윈도우(최대 20행)를 계산합니다. `[Beginning]` / `[End]` 마커가 원문 경계에서 나타납니다(`README.md:70` 이하).
 - **overlapper**: `emacs-anki--org-overlap-settings-overlapper-config` (`lisp/emacs-anki-cloze-overlapper.el:195` 부근)에서 `leading|following|onlyContext|revealAll|inactiveHints|noHintBrackets` 6-필드 문자열을 만듭니다. 현재 `leading = context`, `following = 0` 고정입니다.
-- **lpcg**: `emacs-anki--org-ovcloze-lpcg-fields` (`lisp/emacs-anki-lpcg.el:94`)가 앞 N줄을 `Context`로, 전체를 `Line`으로 넣고 `Prompt`는 `"<context>\n[...]"` 형태로 만듭니다. `Sequence`는 현재 `"001"` 하드코딩입니다.
+- **lpcg**: `emacs-anki--org-ovcloze-lpcg-fields` (`lisp/emacs-anki-lpcg.el:93`)가 줄마다 노트 하나를 만듭니다(`242e8c1` 이후). `Line`은 그 줄 하나, `Context`는 앞 N개 세그먼트, `Prompt`는 `"<context>\n[...]"` 형태입니다. `Sequence`는 1부터 센 위치를 세 자리로 0 채움한 값(`%03d`)입니다. 줄 단위 노트의 id는 `ANKI_LPCG_NOTE_IDS`에 한 줄씩 저장됩니다. (이 문서의 초기 기술은 `Line`을 전체 시 본문, `Sequence`를 `"001"` 고정으로 적었으나 현재 코드와 맞지 않아 정정했습니다.)
 
 렌더링 스크립트의 출처도 명시되어 있습니다 — overlapper는 `michalrus/anki-simple-cloze-overlapper` (Apache-2.0) 기반입니다(`lisp/emacs-anki-cloze-overlapper.el:5-7`).
 

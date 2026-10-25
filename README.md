@@ -8,9 +8,10 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
 - Preserve terminal usability first, while supporting GUI enhancements.
 - Reuse official Anki Python APIs through a persistent bridge.
 - Work where Anki cannot be installed: a second backend, written entirely in
-  Emacs Lisp, that needs no Python and no Anki. It reads a collection and
-  fetches one from a sync server; studying and editing still need the bridge.
-  See Backends.
+  Emacs Lisp, that needs no Python and no Anki. It reads a collection, fetches
+  one from a sync server, studies, edits and syncs it. Deck creation, filtered
+  decks, burying and rescheduling, and `.apkg` import and export still need
+  the bridge. See Backends.
 
 ## Feature Flow
 
@@ -40,7 +41,8 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
   - **Constraint**: No physical deletion from the collection's media storage to ensure data safety in this phase.
 - Card scheduler actions in study/browser/card views: `S` suspend, `U` unsuspend, `B` bury card, `M` bury note, `N` unbury, `F` forget, `f` set flag, `D` set due, `K` interval-range reschedule
 - Browser/card quick tag actions: `t` add tags, `T` remove tags
-- Stats: `M-x emacs-anki-stats` (`shr` default, optional xwidget)
+- Stats: `M-x emacs-anki-stats` (`shr` default, optional xwidget). History rows and heatmap rows are labelled with the ISO date each collection day began on, counted from the collection's creation time.
+- Mindmap: `M-x emacs-anki-mindmap-open` shows the notes as a tree of deck, then note type, then one title per note. With `dot` installed it renders an SVG through `shr`; otherwise it fills one Org-mode buffer, `*mindmap*`. It reads at most `emacs-anki-mindmap-card-limit` cards (default 5000) and says so when more match; `emacs-anki-mindmap-deck-filter` and `emacs-anki-mindmap-title-max` (default 60) shape it.
 - Sync: `M-x emacs-anki-sync`
 - Import: `M-x emacs-anki-import-file` (`.apkg/.colpkg` package import and CSV/text import)
 - Org -> Anki create:
@@ -89,6 +91,8 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
       - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and overlap context
     - `lpcg`: dedicated LPCG export/import model (`Line`, `Context`, `Title`, `Author`, `Sequence`, `Prompt`)
       - Uses the same segmentation/options keys (`ANKI_OVERLAP_*`) for source splitting and context window
+      - One note per line: each segment of the heading body becomes its own note, with `Line` set to that segment, `Context` to the preceding N segments and `Sequence` to its one-based position, zero-padded
+      - The note ids are stored in `ANKI_LPCG_NOTE_IDS`, one per line. Sync tracks one note id per heading, so it refuses a multi-line LPCG heading by name (`emacs-anki-lpcg-sync-unsupported`); push it with `emacs-anki-org-push-subtree` instead
     - Note-type provisioning: ovcloze / overlapper / lpcg model templates are auto-provisioned from Emacs when creating notes.
     - HTML conversion: enabled by default (`emacs-anki-org-export-note-fields-on-push`); set `ANKI_FORMAT: nil` on a subtree to send raw text
     - BEGIN_SRC fontifying in HTML export: when `emacs-anki-org-fontify-src-blocks` is non-nil and `htmlize` is available, source blocks are colorized using `emacs-anki-org-src-htmlize-output-type` (default `inline-css`)
@@ -193,6 +197,21 @@ emacs -Q --batch -L lisp -f batch-byte-compile lisp/emacs-anki.el test/emacs-ank
 emacs -Q --batch -L lisp -L test -l test/emacs-anki-test.el -f ert-run-tests-batch-and-exit
 ```
 
+The full gate runs every `test/*-test.el` file. Three environment variables
+decide whether the tests that need outside software run or skip:
+
+- `EMACS_ANKI_REQUIRE_INTEROP=1` runs the interop tests against a bundled Anki
+  instead of skipping them.
+- `EMACS_ANKI_REQUIRE_LIVE_SYNC=1` makes the live sync tests fail when no server
+  answers, instead of skipping. They talk to Anki's own sync server on a local
+  port, started with the throwaway `probe:probe` account and pointed to by
+  `EMACS_ANKI_TEST_SYNC_ENDPOINT`. The start command is in the header of
+  `test/emacs-anki-elisp-sync-live-test.el`. AnkiWeb is never contacted.
+- `EMACS_ANKI_REQUIRE_TESSERACT=1` makes the OCR tests fail when `tesseract` is
+  missing, instead of skipping.
+
+A skipped test is not evidence that the behaviour works.
+
 Vanilla server/client validation (for MCP/emacsclient workflows):
 
 ```bash
@@ -234,6 +253,22 @@ into cards, with everything scheduled by Anki.
   `L` in the session menu). Matching notes open in another window so the
   reading position is kept; a term no note holds is reported as such. Works on
   both backends.
+- Extracts carry the `ir-extract` tag. Extracts written before the tag existed
+  are recognised by their `#+BEGIN_QUOTE` body.
+- `M-x emacs-anki-ir-check-integrity` reports every article and extract that has
+  no Anki meta card. It changes nothing.
+- `M-x emacs-anki-ir-repair` recreates and schedules the meta card of each extract
+  that has none. QA and cloze headings are left alone: they have no meta card by design.
+- `M-x emacs-anki-ir-reactivate` unsuspends the meta card of a done or dismissed
+  article or extract and sets its status back to active.
+- Split (`C-c i s`) refuses PDF and EPUB sources. Their split points are page
+  numbers and chapter indices, not buffer positions.
+- The pure backend serves the card calls IR uses, implemented in
+  `lisp/emacs-anki-elisp-cards.el`. `scripts/measure-ir-card-columns.py` records
+  what Anki itself writes for a due date and for suspension, which that module
+  follows. Its `ir_due_cards` and
+  `ir_all_cards` rows omit `isDue`, which only the bridge sends, so the dashboard's
+  due-today count stays at zero there. Use the bridge for that count.
 
 **Splitting** (`C-c i s`) asks the active backend where the source divides — for
 Org that is the child headings — and makes one extract per segment. Sources
@@ -252,10 +287,11 @@ both arrived at, not a published SuperMemo formula.
 Look up an unknown word while reading, mark a learning status (1 = learning ...
 5 = well-known), and push the term to the Anki collection as a `LWT-Term` note.
 Sister to the Incremental Reading family: IR **prioritizes** documents and LWT
-**processes** them — the two halves round-trip via
-`emacs-anki-ir-register-term`, which is a no-op stub in v1 (the IR-side
-priority-queue insert is a follow-up task; the signature is fixed here so LWT
-does not have to change when the IR side lands).
+**processes** them. A push also calls `emacs-anki-ir-register-term`, which
+keeps the new note id in the IR register queue: newest first, no duplicates,
+capped at `emacs-anki-ir-register-max-queue` (default 100; the oldest is dropped
+first). Nothing reads that queue yet. The IR dashboard line that would show it
+is deferred (LEARN-TEXTS-1C).
 
 - Enable the minor mode in any buffer: `M-x emacs-anki-lwt-mode` (buffer-local
   by default; enabling it in one buffer does NOT enable it in another)
@@ -265,29 +301,29 @@ does not have to change when the IR side lands).
   `user-error` when there is no region, or when the region is empty /
   whitespace-only)
 - Look up a surface from the minibuffer: `M-x emacs-anki-lwt-lookup-minibuffer`
-- The `*LWT-Lookup*` buffer is read-only: `n` / `p` (or `TAB` / `S-TAB`) move
-  between entries, `l` returns to the source buffer, `q` quits
-- Push the entry under point as a `LWT-Term` note: `p` (no status yet) or
-  `1` ... `5` (mark the status AND push in one keypress; the field + tag
-  converge in a single call to `emacs-anki-lwt-status-update`)
+- The `*LWT-Lookup*` buffer is read-only: `n` / `TAB` move to the next entry,
+  `p` / `S-TAB` to the previous one, `l` returns to the source buffer, `q` quits
+- Push the entry under point as a `LWT-Term` note: `P` pushes it with status 1,
+  and `1` ... `5` push it with that status
 
-The push path uses the existing `emacs-anki-note-create` (no new RPC, no
-separate code path) and registers the `LWT-Term` note type on first use via
-the existing `emacs-anki-elisp-notetype-ensure`. Every `LWT-Term` note
-syncs to AnkiWeb exactly like every other Anki card; there is no sidecar
-SQLite, no sidecar session file, no extra `defcustom` blob.
+The push path first issues `note_type_ensure` for `LWT-Term` (once per session;
+if that call fails, the next push retries it). It then calls `note_create` in
+deck `LWT`, sets the `Status` field and `LWT::status::N` tag through
+`emacs-anki-lwt-status-update`, and registers the note id with the IR register.
+Notes are ordinary Anki notes. There is no sidecar store.
 
-**Note type** (`LWT-Term`, fields all overridable via the
-`emacs-anki-lwt-notetype-fields` defcustom):
+**Note type** (`LWT-Term`, fields in this order: `Word`, `Reading`,
+`Translation`, `Context`, `Status`, `Session`). Two templates: `Recognition`
+(Word on the front, Translation on the back) and `Recall` (the reverse).
 
 | Field | Source |
 |---|---|
 | `Word` | the looked-up surface |
-| `Reading` | the entry's reading (EDICT / TSV `reading` column; blank when the backend does not supply one) |
-| `Translation` | the entry's translation (the first gloss for EDICT; the `translation` column for TSV) |
-| `Context` | the optional `Context hint: REGION` line shown in `*LWT-Lookup*` when the lookup came from a region (preserved when a follow-up `p` creates the card) |
-| `Status` | `1` ... `5` when the push used a status key, empty when it used `p` (the field is the source of truth; the `LWT::status::N` tag is auto-derived) |
-| `Session` | the buffer's `*LWT-Lookup*` session id (`<source>@<timestamp>`, computed from the source buffer's `buffer-file-name` basename or `buffer-name` as a fallback) — **plumbed but not yet written in v1**: a follow-up task wires the value into the push path; today the field is empty |
+| `Reading` | the dictionary entry's reading: the bracketed reading in EDICT, the `reading` column in TSV; blank when the entry has none |
+| `Translation` | EDICT: every gloss, joined with ` \| `; TSV: the `translation` column |
+| `Context` | the dictionary entry's context column (the 4th TSV column; always blank for EDICT). The `Context hint: REGION` line that a region lookup shows in `*LWT-Lookup*` is display only and is not written |
+| `Status` | `1` ... `5`, the key the note was pushed with (`P` gives 1). The `LWT::status::N` tag follows it |
+| `Session` | `<source>@<YYYYmmddHHMMSS>`: the source buffer's file basename, or its buffer name when it has no file, then the push time |
 
 **Dictionary backends** are pluggable: v1 ships `edict` (JMDict line format)
 and `tsv` (`word<TAB>reading<TAB>translation<TAB>context`); a user with a
@@ -300,15 +336,17 @@ different format adds a `cl-defmethod` for
 | `emacs-anki-lwt-dict-source` | `nil` | path to the user-supplied dictionary file (no dict is bundled; set this to your own EDICT or TSV file) |
 | `emacs-anki-lwt-dict-backend` | `'edict` | selects the parser (`edict` or `tsv`, plus any `cl-defmethod` the user adds) |
 | `emacs-anki-lwt-lookup-buffer-name` | `"*LWT-Lookup*"` | name of the lookup buffer |
-| `emacs-anki-lwt-notetype` | `"LWT-Term"` | name of the note type the push path ensures and uses |
-| `emacs-anki-lwt-notetype-fields` | `["Word" "Reading" "Translation" "Context" "Status" "Session"]` | field set in note-type registration order |
+
+The dictionary is read on the first lookup. `M-x emacs-anki-lwt-dict-reload`
+re-reads it after the file changes.
 
 **No network calls** in v1 — audio, online definitions, and "fetch a word we
 did not find" are deliberately out of scope until an explicit opt-in path is
 added. A surface not in the dictionary shows "no entry for X" and the push
-keypresses are inert (no note created, no error). A missing or invalid
-`emacs-anki-lwt-dict-source` signals `emacs-anki-unsupported` naming the
-variable to set, never a silent empty lookup.
+keypresses are inert (no note created, no error). With
+`emacs-anki-lwt-dict-source` unset, a lookup stops with a `user-error` naming
+that variable. A source that is set but unreadable signals
+`emacs-anki-unsupported`. Neither case gives an empty lookup silently.
 
 **Reference implementation.** `refs/emacs-lwot/` is the same author's complete
 LWT (32 modules, 38 ERT tests, all phases verified in Doom Emacs) with a
@@ -332,14 +370,11 @@ defers the features that depend on the LWOT architecture:
   v1 ships `C-c . l` in source buffers and `p` / `1`-`5` / `n` / `TAB` /
   `l` in `*LWT-Lookup*`
 
-**Verification.** `scripts/verify-lwt-task-{1..9}.sh` covers the shipped
-tasks; the latest `scripts/verify-lwt-task-9.sh` byte-compiles 6 files
-(warnings as errors) and runs 11 dict + 20 lwt = 31/31 GREEN. A separate
-end-to-end smoke test (`test/emacs-anki-lwt-e2e-test.el`, opt-in via
-`EMACS_ANKI_REQUIRE_INTEROP=1`) is skipped by default so the regular
-`emacs -batch` run stays fast and hermetic — it runs the full lookup →
-push → status-update flow against a real Anki collection when the env var
-is set.
+**Verification.** `scripts/verify-lwt-task-{3..10}.sh` cover the shipped tasks.
+The end-to-end test (`test/emacs-anki-lwt-e2e-test.el`) runs the full lookup →
+push → status-update flow against a real Anki collection. It is skipped unless
+`EMACS_ANKI_REQUIRE_INTEROP=1` is set, so a plain batch run stays fast and
+hermetic.
 
 ## Gamepad input (Linux)
 
@@ -368,13 +403,20 @@ Enable with:
 M-x emacs-anki-controller-mode
 ```
 
-The default binding table routes A / B / X / Y / LB / UP in the
-reviewer to the existing `emacs-anki-review-*` actions, A / UP / DOWN
-in the deck browser to the existing `emacs-anki-browser-*` actions,
-and START / SELECT to mode-toggle / bindings-help globally. Override
-the table by setting `emacs-anki-controller-bindings` from your init
-file — it is a defcustom alist of `(CONTEXT . ((EVENT . SYMBOL) ...))`
-with per-context lookup and global fallback.
+The default bindings run the real commands, in three contexts:
+
+| Context | Buffer | Bindings |
+|---|---|---|
+| `reviewer` | study | A `emacs-anki-study-show-answer`; LB, X, Y, B `emacs-anki-study-answer-again`, `-hard`, `-good`, `-easy`; UP `emacs-anki-study-undo` |
+| `deck-browser` | deck list and deck detail | A `emacs-anki-decks-start-study`; UP and DOWN `previous-line` and `next-line` |
+| `browser` | card browser | A `emacs-anki-browser-open-card` (opens the card at point); UP and DOWN `previous-line` and `next-line` |
+| `global` | any | START `emacs-anki-controller-toggle-mode`; SELECT `emacs-anki-controller-show-bindings-help` |
+
+A press runs its binding. A release does nothing. The D-pad comes from the
+joystick's hat axes, so it sends UP, DOWN, LEFT and RIGHT as button events.
+Override the table by setting `emacs-anki-controller-bindings` from your init
+file. It is a defcustom alist of `(CONTEXT . ((EVENT . SYMBOL) ...))`, looked up
+per context and then in `global`.
 
 macOS / Windows are out of scope for v1: the helper emits
 `STATUS unsupported` and the adapter shows a one-shot "controller not
@@ -387,8 +429,9 @@ Verify locally with:
 bash scripts/verify-controller-helper.sh
 ```
 
-20 ERT tests + helper smoke (the smoke runs the helper for 1 s and
-expects `STATUS unavailable` on a host without a gamepad).
+`test/emacs-anki-controller-test.el` has 39 ERT tests, and
+`test/test_controller_helper.py` has 9 helper tests. The helper smoke runs the
+helper for 1 s and expects `STATUS unavailable` on a host without a gamepad.
 
 ## Memory Palace
 
@@ -435,9 +478,10 @@ written. Inside a palace, every child is a locus: one that sets its own
 `ANKI_STYLE` is refused too. Outside palaces, headings that cannot become
 notes are still passed over as before.
 
-Limits, stated plainly: it needs the Python bridge backend (`anki-native`) —
-the pure Emacs backend cannot yet create notes, run the note-type query or
-fetch the card it uses. Deleting a locus heading does not delete its note:
+Limits, stated plainly: both backends work. A palace is read with one search
+of at most `emacs-anki-palace-locus-limit` loci (500). A palace with more is
+refused, with the count, rather than opened part way. A palace name containing
+a `"` is refused, since no query can carry it. Deleting a locus heading does not delete its note:
 delete it in Anki too, or opening reports two loci on one position. Bodies and
 titles are sent as written in org, so comment lines and link markup arrive as
 text. A palace name containing `*` or `_` opens together with any palace those
@@ -473,7 +517,9 @@ and `multi` — enough for Yomitan's popup to add a card with its duplicate
 badge and its media, which is what the last eleven of those were added for
 (see `docs/research/2026-09-15-yomitan-ankiconnect-actions.md` and
 `docs/specs/2026-09-15-connect-yomitan-design.md`). Every action but
-`version` needs the Python bridge. Anything else — `guiBrowse`,
+Each of these runs on either backend: the endpoint asks the active backend
+for every API an action calls, and refuses the action by name if that backend
+does not serve one. Anything else — `guiBrowse`,
 `guiEditNote`, `sync`, `apiReflect`, and the rest of AnkiConnect's surface —
 is refused by name.
 
@@ -655,11 +701,41 @@ in it, which also drops a genuinely symbol-only label if one exists; the
 underlying `call-process` is synchronous, so a large image blocks Emacs for
 a couple of seconds rather than running in the background.
 
-Proposing masks with an LLM's judgment on top of OCR's boxes, so a mask can
-cover something OCR alone would miss, is designed
-(`docs/research/2026-09-13-image-occlusion-llm-design.md`) but not built: it
-sends images to an external model, and its first step is a measurement you
-run with your own key.
+**Auto-masking with an LLM.** `M-x emacs-anki-io-llm-fill-masks` at an Image
+Occlusion heading shows a vision model the heading's image and asks for regions
+worth hiding. Regions it finds are written to the block. If the block already
+holds masks, you are asked before they are replaced. It is off by default:
+set `emacs-anki-io-llm-function` (for example to `#'emacs-anki-io-llm-request`).
+
+**Privacy.** This sends your image to whatever endpoint you configure. Every
+send asks first, naming the host, unless `emacs-anki-io-llm-confirm-send` is nil.
+
+- The key comes only from `auth-source`, as `machine <host> password <key>`.
+- `emacs-anki-io-llm-endpoint` must be https. Plain http is allowed only for
+  localhost, 127.0.0.1 or ::1. The URL must not carry credentials, and redirects
+  are not followed.
+- An image over `emacs-anki-io-llm-max-image-bytes` (5 MiB), not PNG, JPEG, GIF
+  or WebP, or of unreadable size is refused before anything is sent.
+- Boxes outside the image are clamped or dropped, and the counts are reported.
+  At most `emacs-anki-io-llm-max-masks` (100) are kept.
+- The request is synchronous and bounded by `emacs-anki-io-llm-timeout` (60 s).
+  If nothing is found or the request fails, existing masks are kept.
+- The model's words go in `:ocr-text`, never `:label`, because `:label` is drawn
+  on the mask.
+
+| Option | Default | Values |
+|---|---|---|
+| `emacs-anki-io-llm-function` | `nil` (off) | a function such as `#'emacs-anki-io-llm-request` |
+| `emacs-anki-io-llm-endpoint` | `nil` | an https URL (see above) |
+| `emacs-anki-io-llm-model` | `nil` | the model name the endpoint expects |
+| `emacs-anki-io-llm-api-style` | `'anthropic` | `'anthropic` or `'openai` |
+| `emacs-anki-io-llm-coordinates` | `'normalized` | `'normalized` (fractions of width and height) or `'pixel` |
+| `emacs-anki-io-llm-confirm-send` | `t` | `nil` skips the per-send question |
+
+**Limits.** The image can steer its own boxes, so review the block before you
+export. Box quality depends on the model you choose. The IoU measurement in
+`docs/research/2026-09-13-image-occlusion-llm-design.md` has not been run. A
+security review should read `lisp/emacs-anki-io-llm.el` before release.
 
 ## Backends
 
@@ -730,12 +806,30 @@ field derived the wrong way, a checksum that matches nothing, or a card that
 should exist and does not; a collection edited here gives it nothing to
 repair.
 
-It currently serves 16 of the 47 API names the bridge dispatches:
-`bridge_ping`, `config_get`, `deck_tree_flat`, `stats_report`,
-`browser_search`, `study_next`, `study_answer`, `note_create`, `note_update`,
-`notes_create_batch`, `notes_update_batch`, `notes_delete`,
-`note_type_ensure`, `sync_login`, `sync_start` and `sync_run`. Every other
-operation is refused by name rather than answered with something empty.
+It currently serves 30 of the 52 API names the bridge dispatches
+(`Bridge.dispatch` in `scripts/emacs_anki_bridge.py`):
+
+- Served: `bridge_ping`, `browser_card`, `browser_search`, `cards_set_due_date`,
+  `cards_suspend`, `cards_unsuspend`, `config_get`, `deck_tree_flat`,
+  `ir_all_cards`, `ir_due_cards`, `media_write_batch`, `media_write_file`,
+  `note_create`, `note_tags_add`, `note_tags_remove`, `note_type_ensure`,
+  `note_type_fields`, `note_types_list`, `note_update`, `notes_can_add`,
+  `notes_create_batch`, `notes_delete`, `notes_info`, `notes_update_batch`,
+  `stats_report`, `study_answer`, `study_next`, `sync_login`, `sync_run`,
+  `sync_start`.
+- Never expected, because they need what Emacs does not have: `export_file`,
+  `export_poll`, `export_start`, `import_csv_metadata`, `import_file` (zip
+  containers, and Emacs cannot compress), and `study_undo` (the bridge's undo
+  stack comes from the Anki library).
+- Not yet served: `cards_bury`, `cards_unbury`, `cards_forget`,
+  `cards_reschedule`, `cards_set_flag`, `deck_create`, `deck_set_current`,
+  `filtered_deck_create`, `filtered_deck_empty`, `filtered_deck_order_labels`,
+  `filtered_deck_rebuild`, `media_export`, `media_import`, `note_type_set_kind`,
+  `plugins_list`, `sync_poll`.
+
+Every other operation is refused by name rather than answered with something
+empty. The served list is `emacs-anki-elisp--implemented` in
+`lisp/emacs-anki-elisp.el`.
 
 Making a note writes what Anki writes: a card for every ordinal its content
 earns, sharing one new-card position, and card 0 for a note that earns none.
@@ -747,9 +841,13 @@ template text and css updated; a change that would need a full sync --
 adding or removing a field, template or cloze kind -- is refused, so Memory
 Palace creation and org push work without the bridge.
 
-Search compiles the subset it can answer honestly -- `deck:`, `tag:`, `is:`,
-`-` negation, quoted phrases and bare text -- and refuses the rest, `prop:`
-among them, by naming the term. A term it cannot compile is never dropped: a
+Search compiles the subset it can answer honestly: `deck:`, `nid:`, `tag:`,
+`is:` (`new`, `learn`, `review`, `suspended`, `buried`, `due`), `note:`
+(a note type name), `Field:value`, `-` negation, quoted phrases, bare text and
+`OR` (in any case, unless quoted). It refuses the rest by naming the term:
+`prop:` and the other prefixes Anki gives a meaning to, parentheses outside
+quotes, and a bare `AND`. A term it cannot compile is never dropped, because a
+dropped term answers a different question and reports it as success. A term it cannot compile is never dropped: a
 dropped term answers a different question and reports it as success.
 
 **It syncs in both directions.** Cards, notes, reviews, deletions, and the
