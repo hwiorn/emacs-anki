@@ -2313,8 +2313,11 @@ Range: `git log --oneline 7058ff9..main`.
     io-llm had no deadline timer at all: a 1 s timeout against a server that
     never reads a 16 MB body was still blocked after 40 s, now 1.03 s.
   - Tests only (`97b0ba8`): percent-escaped, NUL, bracketed, user-name,
-    backslash, fragment and query hosts in a Location. No defect: the policy
-    judges the host `url-generic-parse-url` reads, which url.el connects to.
+    backslash, fragment and query hosts in a Location. The note written then,
+    "No defect: the policy judges the host `url-generic-parse-url` reads, which
+    url.el connects to", was wrong: it is not the host url.el connects to when
+    the host holds `%23`, `%40` or `%00`, and the table tested the NUL only in
+    the safe direction. See ROUND-7.
   - Gate, run in this round on the final tree: 1809 tests, 0 unexpected,
     0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
     `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
@@ -2332,6 +2335,48 @@ Range: `git log --oneline 7058ff9..main`.
     fresh connection per request, so its in-call write is covered by a test
     that stands the write in with advice on `url-retrieve`, not by a real
     blocked write.
+- 🏗 **REVIEW-2026-10-25-ROUND-7** A seventh round, for the scoped re-review of
+  `fc4ca33` (which returned REQUEST CHANGES: two MAJOR, three MINOR); the
+  review verdict stays pending. Each fix was shown on the wire or by a fresh
+  process, and each new test was mutation-checked:
+  - Connection per request (`bdc7e48`): on a connection url.el kept, the body
+    was written inside `url-retrieve` with the request's bindings in force while
+    timers ran; a timer's request to 127.0.0.3 received a POST with the
+    credential and its 302 was not followed, and a closed kept connection was
+    retried from an unguarded sentinel (batch Emacs: backtrace with the
+    credential, exit 255). The ROUND-6 timer fix (`fc4ca33`) cut a stalled write
+    off at the deadline but did not stop that leak, and its docstring and the
+    Allium rule claimed it did. Each request now has `url-http-open-connections`
+    bound to an empty table, as io-llm's has, and its connection is deleted with
+    its buffer. 22 MiB media sync (22 files of 1 MiB, Anki's server on
+    loopback), before and after: 5.04 and 5.53 s versus 5.46 and 5.53 s down,
+    5.21 and 5.52 s versus 5.46 and 5.48 s up: no visible cost. `url-http` is
+    required, because compiled without it the binding is lexical and does
+    nothing.
+  - Quit or error inside `url-retrieve` (`bdc7e48`): the request stayed alive
+    and url.el resent it in the background. The unwind now ends every buffer
+    holding the body, in sync and io-llm.
+  - Redirect host (`0e52bc0`): the verdict was judged on a host different from
+    the one connected to (`evil.test%23.ankiweb.net`, `%40`, `%00`). The policy
+    parses the URL as `url-retrieve` encodes it and refuses a host that is not
+    plainly one. The reviewer's `(url-encode-url (url-expand-file-name ...))`
+    target was not adopted: `url-retrieve` encodes it again and
+    `url-encode-url` is not idempotent, so the encoded form of the requested
+    string is what is judged. The mutant that parses the target without
+    encoding survives because the host syntax check already refuses every
+    divergent row; it is kept as the statement of the invariant.
+  - TLS fixture (`8f48c28`): `nsm` and `gnutls` are required; a fresh-process
+    run of its positive control failed without them.
+  - Gate, run in this round on the final tree: 1818 tests, 0 unexpected,
+    0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
+    `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
+    run.
+  - Noted, not fixed: a docstring in `test/emacs-anki-elisp-cards-test.el` and
+    two warnings in `test/emacs-anki-io-llm-test.el` remain. The
+    `url-max-redirections` binding around the call is a precaution for a
+    connection that opens while the call waits; no test makes one. A server
+    that closes a connection mid-write kills a batch Emacs with SIGPIPE
+    (batch mode keeps the default); not reproduced interactively.
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.

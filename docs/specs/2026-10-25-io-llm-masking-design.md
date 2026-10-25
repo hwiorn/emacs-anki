@@ -218,38 +218,58 @@ defect as the first of the rules above -- its method, headers and body (an
 AnkiWeb credential) were bound across a 60 s `url-retrieve-synchronously`
 that runs timers -- and, because that function gives up at its timeout
 without ending the request, the same late-redirect hole.  It was fixed the
-same way, with one difference that a measurement forced: the bindings stay
-around the `url-retrieve` call only, and the connection is opened without
-waiting for it (`url-asynchronous` stays t).  A blocking open makes url.el
-write the whole body inside `url-retrieve`; a body the socket cannot hold (a
-media upload) keeps Emacs in that write, running timers, with the bindings in
-force, and a 16 MB body to a reader that started after three seconds let a
-timer's request to another host carry the body (69 of its requests, against
-none when url.el writes the body from its own sentinel, as `emacs-anki-io-llm`
-does).  A timer, armed before `url-retrieve` is called, ends the request at
-the deadline even while the body is being written (on a connection url.el kept
-the write is inside the call, and the request buffer is found by the body it
-holds), url.el's sentinel is wrapped so the error that write then signals
-(`Output file descriptor ... is closed`, which in a batch Emacs printed the
-request, credential included, and exited 255) is dropped once the request has
-ended, the wait also reads the clock so it ends at the deadline without the
-timer, the certificate is checked for any spelling of the scheme (`HTTPS://`
-is https to url.el, and a redirect to it ran unverified when the check was
-decided from the URL's spelling), and a TLS handshake that gnutls refuses -- which leaves the process
-`failed` and never calls url.el's sentinel -- ends the wait at once.  url.el
-does not follow redirects for sync (`url-max-redirections` 0 in the request's
-own buffer, set as `url-retrieve` returns and bound around the call for a reply
-read inside it; bound for the whole wait it stopped every other request from
-following redirects): a 307 or 308
-resends the body, credential included, to the host it names, so the transport
-follows one itself, at most five times and within the one deadline, only to
-https (http for a loopback endpoint) on the endpoint's host, a sibling shard
-(`sync1.ankiweb.net` to `sync2.ankiweb.net`: the endpoint's host without its
-first label, unless that is a public suffix), a host under `ankiweb.net`, or a
-host in `emacs-anki-elisp-sync-redirect-hosts`.  Any other target is refused
-with an error naming it and is never connected to.  It is tested in
-`test/emacs-anki-elisp-sync-wire-test.el`; its contract is NativeSync in
-`docs/requirements/2026-09-13-native-backend.allium`.
+same way, with differences that measurements forced:
+
+- The bindings stay around the `url-retrieve` call only, and every request has
+  a connection of its own: opened without waiting for it (`url-asynchronous`
+  stays t), never one url.el kept in its pool (`url-http-open-connections` is
+  an empty table around the call), and deleted with the reply buffer.  On a
+  kept connection url.el writes the body inside `url-retrieve`, where a body
+  the socket cannot hold keeps Emacs in the write, running timers, with the
+  bindings in force: a timer's request to another host then went out as a POST
+  with the credential, and its redirect was not followed.  When the server
+  closes a kept connection url.el also sends the request again from a sentinel
+  nothing guards.  On a new connection url.el writes the body from its own
+  sentinel after the bindings are gone and does not send it again.  Measured on
+  a 22 MiB media sync (22 files of 1 MiB) against Anki's own server on loopback,
+  a fresh connection per request costs nothing visible: 5.0 to 5.5 s in each
+  direction before and after.
+- `url-max-redirections` is 0 in the request's own buffer, set as
+  `url-retrieve` returns, and also bound around the call as a precaution for a
+  connection that opens while the call waits (no test makes one); bound for the
+  whole wait it stopped every other request from following redirects.
+- A timer, armed before `url-retrieve` is called, ends the request at the
+  deadline even while the body is being written.  It finds the request buffer,
+  which the caller may not hold yet, by the body string it holds in
+  `url-http-data` (`eq`, so another request with the same text is left alone).
+  A quit or an error inside `url-retrieve` ends the request too, by the same
+  lookup.  url.el's sentinel is wrapped so the error a write signals when the
+  deadline ends the request under it (`Output file descriptor ... is closed`,
+  which in a batch Emacs printed the request, credential included, and exited
+  255) is dropped once the request has ended.  The wait also reads the clock,
+  so it ends at the deadline without the timer.
+- The certificate is checked for any spelling of the scheme (`HTTPS://` is
+  https to url.el, and a redirect to it ran unverified when the check was
+  decided from the URL's spelling), and a TLS handshake that gnutls refuses --
+  which leaves the process `failed` and never calls url.el's sentinel -- ends
+  the wait at once.
+- url.el does not follow redirects for sync: a 307 or 308 resends the body,
+  credential included, to the host it names, so the transport follows one
+  itself, at most five times and within the one deadline, only to https (http
+  for a loopback endpoint) on the endpoint's host, a sibling shard
+  (`sync1.ankiweb.net` to `sync2.ankiweb.net`: the endpoint's host without its
+  first label, unless that is a public suffix), a host under `ankiweb.net`, or a
+  host in `emacs-anki-elisp-sync-redirect-hosts`.  The host judged is the one
+  url.el connects to: `url-retrieve` encodes the URL and the parser decodes
+  percent-escapes in the host, so `https://evil.test%23.ankiweb.net/` is
+  `evil.test` and `https://evil.test%40.ankiweb.net/` is `.ankiweb.net`, not
+  hosts under `ankiweb.net`.  The policy therefore parses the URL as encoded,
+  and refuses a host that is not dot-separated, non-empty labels of letters,
+  digits and hyphens, or a bracketed IPv6 literal.  Any other target is
+  refused with an error naming it and is never connected to.
+
+It is tested in `test/emacs-anki-elisp-sync-wire-test.el`; its contract is
+NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
 
 ## Testing
 
