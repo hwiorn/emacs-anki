@@ -254,6 +254,29 @@ one-day interval grows to 2.91 and the card comes back in 3 days."
         (should (< (abs (- interval 2.91)) 1e-9))
         (should (equal due "3"))))))
 
+(ert-deftest emacs-anki-ir-test-presenting-again-does-not-duplicate-highlights ()
+  "Presenting the same heading three times leaves one highlight overlay, and
+saving then serialises it once."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:ANKI_IR_HIGHLIGHTS: highlighted words|17\n:END:\nSome highlighted words here.\n")
+    (let ((buffer (current-buffer))
+          (emacs-anki-ir--session (make-emacs-anki-ir-session))
+          (card (emacs-anki-ir-test--queue-card)))
+      (setf (alist-get 'OrgID (alist-get 'fields card)) "art-1")
+      (cl-letf (((symbol-function 'org-id-find)
+                 (lambda (&rest _) (set-marker (make-marker) 1 buffer)))
+                ((symbol-function 'switch-to-buffer) #'ignore)
+                ((symbol-function 'recenter) #'ignore))
+        (dotimes (_ 3)
+          (emacs-anki-ir--present-card card)))
+      (should (= 1 (cl-count-if
+                    (lambda (ov) (eq (overlay-get ov 'emacs-anki-ir) 'highlight))
+                    (overlays-in (point-min) (point-max)))))
+      (emacs-anki-ir-backend-org-save-overlays)
+      (should (equal (org-entry-get nil "ANKI_IR_HIGHLIGHTS")
+                     "highlighted words|17")))))
+
 (ert-deftest emacs-anki-ir-test-collect-ir-files ()
   "Test IR file collection from ir-directory only (v2; no inbox-file)."
   (let* ((dir (make-temp-file "ir-dir" t))

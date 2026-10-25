@@ -170,7 +170,13 @@ Format: anchor1|len,anchor2|len,..."
       (org-entry-delete nil "ANKI_IR_IGNORES"))))
 
 (defun emacs-anki-ir-backend-org-restore-overlays ()
-  "Restore highlight and ignore overlays from org properties."
+  "Restore highlight and ignore overlays from org properties.
+Overlays already in the buffer are removed first: this runs on every
+presentation, and a second restore on top of the first would double each
+overlay and then be saved back as a double."
+  (dolist (ov (overlays-in (point-min) (point-max)))
+    (when (overlay-get ov 'emacs-anki-ir)
+      (delete-overlay ov)))
   (let ((highlights (org-entry-get nil "ANKI_IR_HIGHLIGHTS"))
         (ignores (org-entry-get nil "ANKI_IR_IGNORES")))
     (emacs-anki-ir-backend-org--restore-overlays
