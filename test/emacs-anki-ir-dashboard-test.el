@@ -428,5 +428,12 @@ drew as an empty tree."
           (should (string-match-p "ir_all_cards" (error-message-string err))))
         (should-not fetched)))))
 
+(ert-deftest emacs-anki-ir-dashboard-test-item-carries-no-unread-due-slot ()
+  "An item holds what the dashboard reads: whether it is due, not the day number."
+  (should-not (memq 'due (mapcar #'car (cdr (cl-struct-slot-info
+                                             'emacs-anki-ir-dashboard-item)))))
+  (should (memq 'due-p (mapcar #'car (cdr (cl-struct-slot-info
+                                           'emacs-anki-ir-dashboard-item))))))
+
 (provide 'emacs-anki-ir-dashboard-test)
 ;;; emacs-anki-ir-dashboard-test.el ends here

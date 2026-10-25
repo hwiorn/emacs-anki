@@ -21,7 +21,6 @@
   priority status interval a-factor
   review-count created
   ref-title ref-author ref-source
-  due              ;; Anki day number, relative to the collection's creation
   due-p            ;; non-nil when the bridge reports the card due now
   queue tags
   children         ;; list of child items
@@ -86,7 +85,6 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
          (ref-title   (alist-get 'RefTitle      fields))
          (ref-author  (alist-get 'RefAuthor     fields))
          (ref-source  (alist-get 'RefSource     fields))
-         (due         (alist-get 'due  card))
          (due-p       (alist-get 'isDue card))
          (queue       (alist-get 'queue card))
          (tags        (alist-get 'tags  card)))
@@ -106,7 +104,6 @@ caches the result for `emacs-anki-ir-dashboard--cache-ttl' seconds."
      :ref-title    ref-title
      :ref-author   ref-author
      :ref-source   ref-source
-     :due          due
      :due-p        due-p
      :queue        queue
      :tags         (if (listp tags) tags (list tags))
