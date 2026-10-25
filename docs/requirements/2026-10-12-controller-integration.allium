@@ -37,7 +37,7 @@ default binding-resolve: a gamepad event arrives
   while `emacs-anki-controller-mode` is on →
   the adapter looks the event up first in the
   per-context binding table for the current
-  emacs-anki context (reviewer / deck-browser), then
+  emacs-anki context (reviewer / deck-browser / browser), then
   in the global binding table, then drops the event
   silently if neither has an entry; the dispatch is
   the symbol's `funcall` with no arguments, and
