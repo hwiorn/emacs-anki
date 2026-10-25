@@ -1,0 +1,52 @@
+# LLM-proposed Image Occlusion masks
+# Design: docs/specs/2026-10-25-io-llm-masking-design.md
+
+rule llm-is-off-by-default: emacs-anki-io-llm-function is nil by default and emacs-anki-io-llm-fill-masks then refuses by name before reading the key store, the network or the image; loading the module opens no connection
+rule provider-seam: emacs-anki-io-llm-function is called with (IMAGE-PATH PROMPT) and returns the model's reply text; the built-in emacs-anki-io-llm-request is one such function, not a special case
+
+entity LlmReply accepts-fenced-json: the reply wraps its JSON in a markdown code fence (with or without a language tag) → the fence is stripped and the JSON is read
+entity LlmReply tolerates-surrounding-prose: the reply has prose before or after the JSON → the first bracket-balanced, string-aware candidate that parses as an array of objects (or an object holding one under masks, regions or boxes) is used; a bracketed number in the prose is not mistaken for it
+entity LlmReply accepts-an-empty-array: the reply is an empty array → it is a valid answer meaning the model found nothing, not an error
+entity LlmReply refuses-non-json: no candidate in the reply parses as boxes → the command refuses, naming that the reply was not usable JSON, and writes nothing
+entity LlmReply never-evaluates: nothing in the reply is passed to read or eval; it is parsed by json-parse-string only
+entity LlmReply reads-text-from-text-or-label: a box carries its words as text or label → they become :ocr-text
+
+entity LlmMasking converts-normalized-boxes: coordinates are normalized (the default) → x, y, width, height are fractions of the image width and height, origin top-left, rounded to whole pixels
+entity LlmMasking converts-pixel-boxes: emacs-anki-io-llm-coordinates is pixel → x, y, width, height are taken as image pixels, rounded, and the prompt states the image's size
+entity LlmMasking emits-pixel-rects: a surviving box becomes a :type rect mask plist with absolute image-pixel :x :y :width :height, ids from 1 in reply order, the same shape and coordinates the OCR masks have, so every existing exporter reads it unchanged
+entity LlmMasking text-never-labels: the model's words go in :ocr-text, never :label, because :label is drawn as visible text on top of a mask in the IOE SVG and would print the answer onto the occlusion
+entity LlmMasking clamps-partly-outside-boxes: a box extends past the image on any side but still has area inside it → it is clamped to the image and counted as clamped
+entity LlmMasking drops-unusable-boxes: a box is missing a coordinate, has a non-numeric one, has no area after clamping, or lies wholly outside the image → it is dropped and counted as dropped, never written
+entity LlmMasking reports-dropped-and-clamped: boxes were dropped or clamped → the command's message states how many of each
+entity LlmMasking caps-the-count: the reply holds more boxes than emacs-anki-io-llm-max-masks → the first that many are kept and the rest are counted as dropped
+entity LlmMasking text-cannot-escape-the-block: a box's text contains newlines, control characters or the text of an org block terminator → it is collapsed to single-spaced printable text and truncated, so the written #+begin_io_masks block still ends where the command ended it and reads back as exactly the masks written
+entity LlmMasking refuses-unknown-image-size: the image's size cannot be read → the command refuses, naming it, before any prompt or request, because a normalized box cannot be made pixels and a guessed size would place every mask wrongly
+
+entity LlmRequest refuses-non-https-endpoint: the endpoint is not https, and its host is not loopback (localhost, 127.0.0.1, ::1) → it is refused by name before any prompt and nothing is sent
+entity LlmRequest allows-loopback-http: the endpoint is http on a loopback host → it is allowed, for a local model
+entity LlmRequest refuses-credentials-in-the-endpoint: the endpoint URL carries a user or password → it is refused before any prompt, because the host shown to the user would not be the host the credential suits
+entity LlmRequest refuses-unconfigured: emacs-anki-io-llm-endpoint or emacs-anki-io-llm-model is nil → the built-in refuses, naming which, before any prompt
+entity LlmRequest refuses-oversize-image: the image file is larger than emacs-anki-io-llm-max-image-bytes → it is refused, naming its size and the limit, and no bytes leave the machine
+entity LlmRequest refuses-unsupported-image-type: the image is not PNG, JPEG, GIF or WebP → the built-in refuses by name before any prompt, because providers do not accept it
+entity LlmRequest refuses-without-a-key: auth-source has no secret for the endpoint's host → the built-in refuses, naming the host and auth-source, before any prompt; the key is never taken from a defcustom
+entity LlmRequest key-is-header-only: the key is read from auth-source at send time and appears only in a request header; it is never in the URL, a defcustom, a message or an error
+entity LlmRequest refuses-redirects: the endpoint answers with a redirect → it is not followed, and the user is told the endpoint redirected, because following it would send the key to a host nobody confirmed
+entity LlmRequest verifies-certificates: the endpoint is https → a certificate problem is a refusal, not a prompt
+entity LlmRequest times-out: no reply arrives within emacs-anki-io-llm-timeout seconds → the request ends and the user is told there was no response (no network or timed out), distinct from an HTTP refusal
+entity LlmRequest reports-http-failure: the server answers with a non-2xx status → the error names the status and a fixed hint for 401, 403, 404, 413 and 429, and never repeats the response body
+entity LlmRequest reports-transport-error-by-symbol: the request fails inside url.el → the error names the error symbol only, never the request or its headers
+entity LlmRequest speaks-two-shapes: emacs-anki-io-llm-api-style is anthropic or openai → the request body, auth header and reply extraction follow that provider's documented messages / chat-completions shape, with the image as base64
+entity LlmRequest refuses-an-unreadable-reply: the HTTP body is not JSON, or has no text content in the style's place → the error says so
+
+entity LlmFillCommand confirms-each-send: emacs-anki-io-llm-confirm-send is non-nil (the default) → a y-or-n-p naming the endpoint host (or, for a custom function, the function) and saying the image leaves this machine is asked before every send, and answering no sends nothing and writes nothing
+entity LlmFillCommand confirm-can-be-turned-off: emacs-anki-io-llm-confirm-send is nil → no per-call prompt is asked
+entity LlmFillCommand refuses-locally-before-asking: any refusal the command can determine without the network (above) → it happens before the send confirmation, never after
+entity LlmFillCommand obtains-before-asking-to-overwrite: the command is invoked → the reply is obtained and parsed before any question about replacing existing masks
+entity LlmFillCommand keeps-existing-on-nothing: the model proposes zero usable masks → the existing #+begin_io_masks block is left exactly as it was, nothing is written, and no overwrite question is asked
+entity LlmFillCommand keeps-existing-on-error: the request, the reply or the parse fails → the existing block is left exactly as it was and the failure is a named user-error
+entity LlmFillCommand asks-before-overwrite: masks were proposed and the block already holds one or more → the user is asked, naming how many were proposed and how many exist, and answering no leaves the block exactly as it was
+entity LlmFillCommand writes-into-org: masks were proposed and the block was empty or replacement was confirmed → the block is rewritten with them in the format emacs-anki-io--parse-org-masks-block reads, via emacs-anki-io--replace-masks-block
+entity LlmFillCommand shares-ocrs-preconditions: the heading has no ANKI_IO_IMAGE, the file is missing or not an image extension, the buffer is not org, there is no masks block, or the existing block cannot be read → it refuses by name, as emacs-anki-io-ocr-fill-masks does
+entity LlmFillCommand exports-valid-cloze: masks it wrote are passed to emacs-anki-io--generate-builtin-cloze → the result is one valid image-occlusion cloze per mask
+
+entity LlmModule needs-a-security-review: before this module is released a security review reads it (endpoint validation, redirect and certificate settings, the key's path to the header, the content of every error and message, the reply-to-org path)
