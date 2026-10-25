@@ -651,6 +651,19 @@ Status field, no tags), which the impl interprets as a
 fresh note with an empty Status field and no
 LWT::status::* tags.")
 
+(defun emacs-anki-lwt-test--note-fields (status)
+  "Return the `fields' of a real `notes_info' row for an LWT-Term note.
+Both backends answer every field as `(NAME . ((value . V) (order . N)))'
+-- not as a bare string -- with the six LWT-Term fields in note-type
+order.  STATUS is the string stored in the Status field."
+  (let ((order -1))
+    (mapcar (lambda (name)
+              (cl-incf order)
+              (cons name
+                    `((value . ,(if (eq name 'Status) status ""))
+                      (order . ,order))))
+            '(Word Reading Translation Context Status Session))))
+
 (defun emacs-anki-lwt-test--capture-rpc-status-update (api &optional args _timeout)
   "Capture API/ARGS, then return a canned response for the
 status-update tests.  The four APIs the impl uses (notes_info,
@@ -670,7 +683,7 @@ if the impl issues an unexpected RPC."
                               ;; remove).
                               (list (list (cons 'noteId 0)
                                           (cons 'fields
-                                                (list (cons 'Status "")))
+                                                (emacs-anki-lwt-test--note-fields ""))
                                           (cons 'tags '())))))
     ("note_update"      t)
     ("note_tags_add"    t)
@@ -704,7 +717,7 @@ for `LWT::status::2'.  No `note_tags_remove' fires because
 no stale `LWT::status::*' tag is present."
   (let ((emacs-anki-lwt-test--note-info-response
          (list (list (cons 'noteId 1234)
-                     (cons 'fields (list (cons 'Status "")))
+                     (cons 'fields (emacs-anki-lwt-test--note-fields ""))
                      (cons 'tags '())))))
     (emacs-anki-lwt-test--with-status-update-capture
       (emacs-anki-lwt-status-update 1234 2))
@@ -738,7 +751,7 @@ for `LWT::status::3'.  No `note_update' fires because the
 field is already correct — the convergence is tag-only."
   (let ((emacs-anki-lwt-test--note-info-response
          (list (list (cons 'noteId 1234)
-                     (cons 'fields (list (cons 'Status "3")))
+                     (cons 'fields (emacs-anki-lwt-test--note-fields "3"))
                      (cons 'tags (list "LWT::status::1"
                                        "LWT::status::2"))))))
     (emacs-anki-lwt-test--with-status-update-capture
@@ -783,7 +796,7 @@ The convergence guarantee is: after this call, field and
 tag agree — no half-state is observable to the user."
   (let ((emacs-anki-lwt-test--note-info-response
          (list (list (cons 'noteId 1234)
-                     (cons 'fields (list (cons 'Status "4")))
+                     (cons 'fields (emacs-anki-lwt-test--note-fields "4"))
                      (cons 'tags '())))))
     (emacs-anki-lwt-test--with-status-update-capture
       (emacs-anki-lwt-status-update 1234 4))

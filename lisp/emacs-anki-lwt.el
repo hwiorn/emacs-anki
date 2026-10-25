@@ -380,7 +380,9 @@ layer, not at the collection level."
          (info (emacs-anki--rpc "notes_info"
                                 (list (cons 'notes (list note-id)))))
          (row (and (consp info) (car info)))
-         (current-field (alist-get 'Status (alist-get 'fields row)))
+         ;; `notes_info' answers each field as `((value . V) (order . N))'.
+         (current-field (alist-get 'value
+                                   (alist-get 'Status (alist-get 'fields row))))
          (current-tags (alist-get 'tags row))
          (stale-tags (cl-remove-if-not
                       (lambda (tag) (and (stringp tag)
