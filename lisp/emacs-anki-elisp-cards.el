@@ -38,6 +38,19 @@ and one learning by the minute can share a type.")
 (defconst emacs-anki-elisp-cards--queue-suspended -1
   "The queue of a suspended card.")
 
+(defconst emacs-anki-elisp-cards--days-limit 4294967295
+  "The most days a due date can name: Anki reads each number as 32 bits unsigned.")
+
+(defconst emacs-anki-elisp-cards--i32-max 2147483647
+  "The largest signed 32-bit number.
+A card's due is stored as one and a review log's interval cannot exceed it.")
+
+(defun emacs-anki-elisp-cards--wrap-i32 (number)
+  "Return NUMBER wrapped to a signed 32-bit number, as Anki's own sum is."
+  (let ((span (* 2 (1+ emacs-anki-elisp-cards--i32-max))))
+    (- (mod (+ number (1+ emacs-anki-elisp-cards--i32-max)) span)
+       (1+ emacs-anki-elisp-cards--i32-max))))
+
 (defun emacs-anki-elisp-cards-parse-days (days)
   "Return DAYS, a due-date request, as (LOW HIGH RESET).
 
@@ -46,10 +59,13 @@ takes it, in a string or a number.  LOW and HIGH are the earliest and latest
 day from today, in either order as written; RESET is non-nil for `!', which
 resets a review card's interval to the days chosen as well.
 
-Refused by name when it is none of those: `user-error', carrying the text as
-given.  Anki's own parser is strict about this, and a due date read loosely
-would put a card somewhere the user did not ask for."
-  (let ((text (string-trim (format "%s" (or days "")))))
+Anki's grammar is exact, measured: no white space anywhere, no sign, only the
+digits 0-9, and each number at most 2^32-1.  Refused by name when it is
+anything else: `user-error', carrying the text as given.  A due date read
+loosely would put a card somewhere the user did not ask for.  (The bridge
+strips the text before Anki sees it, and so does the `cards_set_due_date'
+handler; this function takes the text as it is.)"
+  (let ((text (format "%s" (or days ""))))
     (when (string-empty-p text)
       (user-error "days is required"))
     (unless (string-match "\\`\\([0-9]+\\)\\(?:-\\([0-9]+\\)\\)?\\(!\\)?\\'" text)
@@ -58,6 +74,9 @@ would put a card somewhere the user did not ask for."
            (second (if (match-string 2 text)
                        (string-to-number (match-string 2 text))
                      first)))
+      (when (> (max first second) emacs-anki-elisp-cards--days-limit)
+        (user-error "Not a due date: %S; a number may not pass %d"
+                    text emacs-anki-elisp-cards--days-limit))
       (list (min first second) (max first second) (and (match-string 3 text) t)))))
 
 (defun emacs-anki-elisp-cards--initial-ease (db deck-id)
@@ -120,7 +139,7 @@ from cards where id = ?"
        handle
        "update cards set did = ?, type = 2, queue = 2, due = ?, ivl = ?, \
 factor = ?, odue = ?, odid = 0, mod = ?, usn = ?, data = ? where id = ?"
-       (list home (+ today days) new-ivl new-factor
+       (list home (emacs-anki-elisp-cards--wrap-i32 (+ today days)) new-ivl new-factor
              (if (/= odid 0) 0 odue)
              now emacs-anki-elisp-cards--unsent
              ;; A card held in a filtered deck stood at its original due.
@@ -130,13 +149,16 @@ factor = ?, odue = ?, odid = 0, mod = ?, usn = ?, data = ? where id = ?"
                data)
              card-id))
       ;; Anki logs a manual reschedule as a review with no answer: ease 0, no
-      ;; time taken, and the interval before and after.
+      ;; time taken, and the interval before and after, each at most 2^31-1.
       (sqlite-execute
        handle
        "insert into revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type) \
 values (?, ?, ?, 0, ?, ?, ?, 0, 4)"
        (list (emacs-anki-elisp-db-free-id db "revlog" (* 1000 now))
-             card-id emacs-anki-elisp-cards--unsent new-ivl ivl new-factor)))))
+             card-id emacs-anki-elisp-cards--unsent
+             (min new-ivl emacs-anki-elisp-cards--i32-max)
+             (min ivl emacs-anki-elisp-cards--i32-max)
+             new-factor)))))
 
 (defun emacs-anki-elisp-cards-set-due-date (db card-ids days &optional now)
   "Give each of CARD-IDS in DB a due date of DAYS, a request Anki's way.

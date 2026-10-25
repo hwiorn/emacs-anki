@@ -493,6 +493,46 @@ Anything else is refused naming it, and nothing is written."
       (should (equal (emacs-anki-elisp-cards-test--cols card 'type 'queue) '(0 0)))
       (should-not (emacs-anki-elisp-cards-test--revlog)))))
 
+;; Measured against Anki 26.8.1 with `col.sched.set_due_date': every string below
+;; raised InvalidInput, and every one under `accepted' was taken.
+(defconst emacs-anki-elisp-cards-test--refused-due-dates
+  (list " 2 " "2 " " 2" "\t2" "2\n" "2 !" " 2!" "2! " "2 -3" "2- 3" "2 - 3" "2-3 "
+        "2-3 !" "+2" "2+" "-2" "2-3-4" "2--3" "--" "-" "2!!" "!2" "!" " " "2.0" "2,3"
+        "\u0662" "\uff12" "\u0662-\u0663" "2\u00a0" "2\u3000" "1e3" "0x10"
+        "4294967296" "4294967297" "99999999999" "18446744073709551616"
+        "1-4294967296" "4294967296-1" "4294967296!" "4294967296-4294967296")
+  "Strings Anki refuses as a due date.")
+
+(ert-deftest emacs-anki-elisp-cards-test-due-date-grammar-is-ankis-own ()
+  "A due date is N, N-M, or either with a trailing `!', each number at most 2^32-1.
+Anki reads it with no leniency: white space anywhere, a sign, a fraction, a
+digit of another script and a number past 32 bits are all refused, so a card is
+never given a date the user did not write.  Leading zeros are fine, and the
+numbers of a range may come in either order."
+  (dolist (days emacs-anki-elisp-cards-test--refused-due-dates)
+    (let ((err (should-error (emacs-anki-elisp-cards-parse-days days)
+                             :type 'user-error)))
+      (should (string-match-p (regexp-quote days) (cadr err)))))
+  (pcase-dolist (`(,days . ,expected)
+                 '(("2" . (2 2 nil)) ("00" . (0 0 nil)) ("007" . (7 7 nil))
+                   ("0-0" . (0 0 nil)) ("3-2" . (2 3 nil)) ("2-3!" . (2 3 t))
+                   ("0!" . (0 0 t)) ("4294967295" . (4294967295 4294967295 nil))
+                   ("1-4294967295!" . (1 4294967295 t))))
+    (should (equal (emacs-anki-elisp-cards-parse-days days) expected)))
+  (dolist (days '("" nil))
+    (should-error (emacs-anki-elisp-cards-parse-days days) :type 'user-error)))
+
+(ert-deftest emacs-anki-elisp-cards-test-a-due-date-past-32-bits-writes-nothing ()
+  "Through the backend, a number Anki refuses as out of range moves no card."
+  (emacs-anki-elisp-cards-test--with
+    (let ((card (car (emacs-anki-elisp-cards-test--make-cards 1))))
+      (dolist (days '("4294967296" "1-4294967296"))
+        (should-error (emacs-anki-elisp-cards-test--rpc
+                       "cards_set_due_date" :cardIds (list card) :days days)
+                      :type 'user-error))
+      (should (equal (emacs-anki-elisp-cards-test--cols card 'type 'queue) '(0 0)))
+      (should-not (emacs-anki-elisp-cards-test--revlog)))))
+
 (ert-deftest emacs-anki-elisp-cards-test-card-ids-are-read-as-the-bridge-reads-them ()
   "Ids may arrive as a list, an array or a single `cardId', as decoded JSON gives.
 An id no card has is skipped silently, as in Anki, and the count is of the ids
@@ -916,6 +956,77 @@ col.fix_integrity()
 print('SAME', before == state())
 " here-copy)))))
               (should (string-match-p "^SAME True$" output))))
+        (delete-directory dir t)))))
+
+(defconst emacs-anki-elisp-cards-test--huge-due-dates
+  '("0" "2147483647" "2147483648" "2147483649" "4294967295" "4294967295!"
+    "2147483648!" "3000000000")
+  "Due dates at and past 2^31, which Anki accepts up to 2^32-1.")
+
+(ert-deftest emacs-anki-elisp-cards-test-a-huge-due-date-is-written-as-anki-writes-it ()
+  "A due date past 2^31 gives the card what Anki gives it.
+Anki takes each number as 32 bits unsigned, keeps the interval as given, wraps
+the day it lands on to a signed 32-bit number (the collection is 30 days old
+here, so 4294967295 lands on day 29) and logs the interval, before and after,
+clamped to 2^31-1.  Two more cards get 4294967295 and then a due date of 2, with
+and without `!', so a card's old interval is clamped too.  The same collection is changed by Anki
+and by this backend, and the card and review-log rows compared."
+  (emacs-anki-elisp-cards-test--with-anki
+    (let* ((dir (make-temp-file "emacs-anki-cards" t))
+           (anki-copy (expand-file-name "anki.anki2" dir))
+           (here-copy (expand-file-name "here.anki2" dir))
+           (count (+ 2 (length emacs-anki-elisp-cards-test--huge-due-dates))))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-cards-test--anki
+             (format "from anki.collection import Collection
+col = Collection(%S)
+basic = col.models.by_name('Basic')
+for i in range(%d):
+    n = col.new_note(basic); n['Front'] = f'f{i}'; col.add_note(n, col.decks.id('IR'))
+col.db.execute('update col set crt = crt - ?', 30 * 86400)
+col.close(downgrade=True)
+" anki-copy count))
+            (copy-file anki-copy here-copy)
+            (emacs-anki-elisp-cards-test--anki
+             (concat emacs-anki-elisp-cards-test--interop-cards
+                     (format "
+col, ids = open_cards(%S)
+for card, days in zip(ids, %s):
+    col.sched.set_due_date([card], days)
+for card, days in zip(ids[%d:], ['2', '2!']):
+    col.sched.set_due_date([card], '4294967295')
+    col.sched.set_due_date([card], days)
+col.close(downgrade=True)
+" anki-copy
+(format "[%s]" (mapconcat (lambda (days) (format "%S" days))
+                          emacs-anki-elisp-cards-test--huge-due-dates ", "))
+(length emacs-anki-elisp-cards-test--huge-due-dates))))
+            (let* ((emacs-anki-backend 'emacs-anki)
+                   (emacs-anki-collection-path here-copy)
+                   (emacs-anki-elisp--db nil)
+                   (ids (mapcar #'car (sqlite-select
+                                       (emacs-anki-elisp-cards-test--handle)
+                                       "select id from cards order by id"))))
+              (cl-mapc (lambda (card days)
+                         (emacs-anki-elisp-cards-test--rpc
+                          "cards_set_due_date" :cardIds (list card) :days days))
+                       ids emacs-anki-elisp-cards-test--huge-due-dates)
+              (cl-mapc (lambda (card days)
+                         (dolist (request (list "4294967295" days))
+                           (emacs-anki-elisp-cards-test--rpc
+                            "cards_set_due_date" :cardIds (list card) :days request)))
+                       (nthcdr (length emacs-anki-elisp-cards-test--huge-due-dates) ids)
+                       '("2" "2!"))
+              (emacs-anki-elisp-close))
+            (let ((anki-rows (emacs-anki-elisp-cards-test--interop-rows anki-copy))
+                  (here-rows (emacs-anki-elisp-cards-test--interop-rows here-copy)))
+              (should (equal (car here-rows) (car anki-rows)))
+              (should (equal (cadr here-rows) (cadr anki-rows)))
+              ;; Not vacuous: a due date really wrapped, and an interval clamped.
+              (should (cl-some (lambda (row) (< (nth 4 row) 0)) (car anki-rows)))
+              (should (cl-some (lambda (row) (= (nth 3 row) 2147483647)) (cadr anki-rows)))
+              (should (cl-some (lambda (row) (= (nth 4 row) 2147483647)) (cadr anki-rows)))))
         (delete-directory dir t)))))
 
 ;;; Decks, filtered decks and the search that names them
