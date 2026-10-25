@@ -2256,6 +2256,41 @@ Range: `git log --oneline 7058ff9..main`.
     LIKE-limit wording is corrected, and a field glob near it is answered or
     refused as Anki does; Emacs could not compile a glob over about 5,000
     characters, which is now matched without a regexp (`418d92c`).
+- 🏗 **REVIEW-2026-10-25-ROUND-5** A fifth fix round for the independent
+  re-review of round four (`359125a..HEAD`); the review verdict stays pending.
+  Each fix is judged against Anki 26.8.1, a stub server on loopback or a real
+  `openssl s_server`, and each new test was mutation-checked:
+  - Sync transport (`1b8f157`): the connection is opened without waiting, so a
+    large body is written from url.el's sentinel and no timer's request sees
+    the sync request's bindings (a 16 MB body leaked its credential to a timer's
+    host before). A timer ends the request at the deadline even while the body
+    is being written, and a TLS handshake gnutls refuses ends the wait at once.
+    Connect time to an unroutable address with a 2 s deadline: 133.6 s before,
+    2.03 s now.
+  - Redirects (`f105ebf`, `bd20bc8`): url.el no longer follows; the transport
+    follows a 307 or 308 at most five times, to https on the endpoint's host,
+    a sibling shard, `*.ankiweb.net` or `emacs-anki-elisp-sync-redirect-hosts`
+    only, and refuses any other host by name without connecting to it. The
+    abandon of a request no longer deletes a connection another request took.
+    Policy text is in the NativeSync contract.
+  - io-llm (`d4aaa3b`, `4379dc5`): a loopback endpoint is also sent direct
+    whatever `url-proxy-locator` and `url-gateway-method` say; the
+    `Content-Encoding` check was already case-insensitive and is now tested.
+  - Search and config (`d8daf44`, `07df02a`, `1fd297d`): white space inside a
+    `deck:` pattern is one space, as Anki reads it; a deleted current deck is
+    deck 1, in `deck:current` and `config_get`; a due date is stripped as
+    Python strips it.
+  - Media (`c7c3660`): the download asks again for the files an archive left
+    out, until it has them all (Anki's server caps an archive near 3 MiB).
+  - Tests only (`490df2a`, `82583e2`, `e48dd25`): the due date whose day sum is
+    exactly 2^31, the LPCG message over a recorded 0, and a 5 MiB media upload.
+  - Gate, run in this round on the final tree: 1792 tests, 0 unexpected,
+    0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
+    `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
+    run.
+  - Noted, not fixed: `config_get` still answers an empty `currentModel` for a
+    dangling `curModel` where Anki answers a notetype; card ids are not read
+    with all of Python's `int()` (underscores, other scripts' digits).
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
