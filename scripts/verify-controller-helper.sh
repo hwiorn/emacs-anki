@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # scripts/verify-controller-helper.sh
-# Verifies CONTROLLER-INTEGRATION-1: byte-compile + 20 ERT tests + helper smoke.
+# Verifies CONTROLLER-INTEGRATION-1: byte-compile + 39 ERT tests + 9 helper
+# unit tests + helper smoke.
 #
 # Gate:
 #   1. byte-compile clean for lisp/emacs-anki.el (warnings as errors)
 #   2. byte-compile clean for lisp/emacs-anki-controller.el
 #   3. byte-compile clean for test/emacs-anki-controller-test.el
-#   4. ERT test suite: 20 tests (9 parser + 5 resolver + 6 mode)
-#   5. Helper smoke test: run scripts/emacs-anki-controller-helper.py
+#   4. ERT test suite: 39 tests (parser, resolver, mode, shipped defaults,
+#      filter buffering, sentinel lifecycle, status messages, context
+#      tracking and dispatch environment)
+#   5. Helper unit tests: 9 tests (D-pad hat decoding, run loop output)
+#   6. Helper smoke test: run scripts/emacs-anki-controller-helper.py
 #      for 0.5 s and expect `STATUS unavailable` (no /dev/input/js*
 #      on a build host) or `STATUS unsupported` (non-Linux).  The
 #      smoke is skipped in environments where neither STATUS line
@@ -15,7 +19,7 @@
 #      tests are the durable gate; the smoke is the platform-shape
 #      check.
 #
-# Expected: 20/20 ERT + 1/1 helper smoke (or skipped).
+# Expected: 39/39 ERT + 9/9 helper unit tests + 1/1 helper smoke (or skipped).
 #
 # Run from the repo root:
 #   bash scripts/verify-controller-helper.sh
@@ -42,10 +46,17 @@ rm -f lisp/emacs-anki.elc lisp/emacs-anki-controller.elc
   -f batch-byte-compile test/emacs-anki-controller-test.el
 rm -f test/emacs-anki-controller-test.elc
 
-echo "--- ERT test suite (20 expected) ---"
+echo "--- ERT test suite (39 expected) ---"
 "$EMACS_BIN" -Q --batch -L lisp -L test -L lisp/vendor -l ert \
   -l test/emacs-anki-controller-test.el \
   -f ert-run-tests-batch-and-exit
+
+echo "--- helper unit tests (9 expected) ---"
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m unittest test.test_controller_helper
+else
+  echo "SKIP: python3 not on PATH"
+fi
 
 echo "--- helper smoke ---"
 if ! command -v python3 >/dev/null 2>&1; then

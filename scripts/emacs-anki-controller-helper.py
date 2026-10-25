@@ -90,6 +90,14 @@ BUTTON_MAP: dict[int, str] = {
 # Axis mapping: 0=LX, 1=LY, 3=RX, 4=RY.  We expose four axes.
 AXIS_MAP: dict[int, str] = {0: "LX", 1: "LY", 3: "RX", 4: "RY"}
 
+# The D-pad is a hat, reported as two axes (6 = X, 7 = Y) that rest at 0
+# and swing to -32767 / +32767.  Each maps to the (negative, positive)
+# direction buttons.
+HAT_AXES: dict[int, tuple[str, str]] = {
+    6: ("LEFT", "RIGHT"),
+    7: ("UP", "DOWN"),
+}
+
 
 def find_joystick() -> tuple[int, str] | None:
     """Return ``(fd, path)`` for the first readable ``/dev/input/jsN``,
@@ -106,15 +114,45 @@ def find_joystick() -> tuple[int, str] | None:
     return None
 
 
-def decode_event(buf: bytes, deadzone: float) -> list[tuple[str, object, object]]:
+def decode_hat(
+    number: int, raw_value: int, hats: dict[int, str]
+) -> list[tuple[str, object, object]]:
+    """Turn a hat-axis reading into direction button transitions.
+
+    ``hats`` maps each hat axis to the direction currently held and is
+    updated in place, so a return to centre releases the right button
+    and a swing straight from one side to the other releases the old
+    direction before pressing the new one.
+    """
+    negative, positive = HAT_AXES[number]
+    held = negative if raw_value < 0 else positive if raw_value > 0 else None
+    previous = hats.get(number)
+    if held == previous:
+        return []
+    events: list[tuple[str, object, object]] = []
+    if previous is not None:
+        events.append(("button", previous, "up"))
+    if held is None:
+        del hats[number]
+    else:
+        events.append(("button", held, "down"))
+        hats[number] = held
+    return events
+
+
+def decode_event(
+    buf: bytes, deadzone: float, hats: dict[int, str]
+) -> list[tuple[str, object, object]]:
     """Parse one ``js_event`` from ``buf``; return zero or more
     (kind, payload, value) triples.
 
     ``kind`` is ``"button"`` or ``"axis"``; the payload is the Xbox
     token; the value is ``"down"``/``"up"`` for buttons and a
-    ``float`` in ``[-1.0, 1.0]`` for axes.  Events with the
-    ``JS_EVENT_INIT`` flag set (high bit of ``type``) are dropped —
-    they are device-arrival noise, not user input.
+    ``float`` in ``[-1.0, 1.0]`` for axes.  D-pad hat axes decode to
+    ``UP``/``DOWN``/``LEFT``/``RIGHT`` button transitions, tracked in
+    ``hats`` (see ``decode_hat``).  Events with the ``JS_EVENT_INIT``
+    flag set (high bit of ``type``) are dropped — they are
+    device-arrival noise, not user input.
     """
     _, raw_value, etype, number = struct.unpack(JS_EVENT_FMT, buf)
     if etype & 0x80:
@@ -124,6 +162,8 @@ def decode_event(buf: bytes, deadzone: float) -> list[tuple[str, object, object]
             return [("button", BUTTON_MAP[number],
                      "down" if raw_value else "up")]
     elif etype == 0x02:  # JS_EVENT_AXIS
+        if number in HAT_AXES:
+            return decode_hat(number, raw_value, hats)
         if number in AXIS_MAP:
             normalized = raw_value / 32767.0
             if abs(normalized) < deadzone:
@@ -159,6 +199,7 @@ def run() -> int:
     signal.signal(signal.SIGTERM, on_sigterm)
 
     last_axis: dict[str, float] = {}
+    hats: dict[int, str] = {}
     try:
         while not stopped["flag"]:
             r, _, _ = select.select([fd], [], [], 0.2)
@@ -172,7 +213,7 @@ def run() -> int:
                 break
             if len(buf) < JS_EVENT_SIZE:
                 continue
-            for ev in decode_event(buf, deadzone):
+            for ev in decode_event(buf, deadzone, hats):
                 if ev[0] == "button":
                     emit_button(str(ev[1]), str(ev[2]))
                 else:  # ev[0] == "axis"
