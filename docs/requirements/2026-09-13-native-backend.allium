@@ -99,6 +99,20 @@ entity NativeSync keeps-credentials-out-of-diagnostics: a sync step fails while 
 
 entity NativeSync failure-is-not-a-result: a sync fails → the failure is raised, not returned as a value a caller could mistake for a successful outcome
 
+# Redirect policy, 2026-10-25 (a design decision of the maintainer's reviewer;
+# url.el followed up to thirty redirects, and a 307 or 308 resends the body --
+# the AnkiWeb credential -- to whatever host it names).
+
+entity NativeSync follows-a-redirect-only-to-its-own-hosts: server answers a sync request with 307 or 308 → the request, body and credential included, is sent again only to a target that is https (http only when the configured endpoint is itself http on loopback, and the target is too) AND whose host is the endpoint's host, a sibling under the endpoint's parent domain (its host without the first label, when what is left has two labels and is not a public suffix, and the endpoint is a name, not an address), a host under ankiweb.net, or one of `emacs-anki-elisp-sync-redirect-hosts' (default none, exact names); the host is the one after any user name
+
+entity NativeSync refuses-any-other-redirect-by-name: a redirect names a host the rule above does not allow, or a fifth redirect is followed by a sixth → the sync fails with an error naming the host (or the limit), and the body and credential are not sent to that host, which is not connected to
+
+entity NativeSync leaves-other-3xx-to-the-caller: server answers with 301, 302 or 303, which turn a POST into a GET → the status is returned as it is, and nothing is resent
+
+entity NativeSync keeps-one-deadline-for-a-chain: a request is redirected → the redirected requests share the deadline of the first, so a server cannot extend a sync by redirecting it
+
+entity NativeSync keeps-its-request-to-itself: a sync request is waited for, however large its body → any other url.el request Emacs makes meanwhile goes out as it would have without it (no method, header or body of the sync request), and the sync request, its process and its buffer end at the deadline even while the body is still being written, and at once when a TLS handshake is refused, so a certificate that is not trusted never receives the body
+
 # --- incremental sync -------------------------------------------------------
 #
 # This is the first path in the backend that writes to a collection, and it
@@ -233,6 +247,31 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 #   drives Anki's own client to add a note to the same server, syncs, and finds
 #   the note through `browser_search'.  It is what caught the first
 #   implementation replacing the deck list instead of merging into it.
+#
+# Transport and redirect policy, validated 2026-10-25 against stub servers on
+# 127.0.0.1/127.0.0.2 inside the test process and a real `openssl s_server':
+#
+# ✓ follows-a-redirect-only-to-its-own-hosts
+#     emacs-anki-elisp-sync-test-redirect-targets (a table of endpoint, target,
+#     verdict), -redirect-hosts-add-exact-hosts, -redirect-hosts-default-is-empty;
+#     emacs-anki-elisp-sync-wire-test-a-redirect-is-still-followed (same host,
+#     another port), -a-redirect-to-a-host-the-user-listed-is-followed,
+#     -a-relative-location-stays-on-the-server,
+#     -a-redirect-to-the-same-host-on-a-kept-alive-connection-is-answered
+# ✓ refuses-any-other-redirect-by-name
+#     emacs-anki-elisp-sync-wire-test-a-redirect-to-a-foreign-host-is-refused-and-sends-nothing
+#     (the second host sees no connection and no request, and the body is
+#     cleared), -a-redirect-loop-ends-after-five-hops
+# ✓ leaves-other-3xx-to-the-caller
+#     emacs-anki-elisp-sync-wire-test-only-a-redirect-that-keeps-the-method-is-followed
+# ✓ keeps-one-deadline-for-a-chain
+#     emacs-anki-elisp-sync-wire-test-the-whole-chain-of-redirects-shares-one-deadline
+# ✓ keeps-its-request-to-itself
+#     emacs-anki-elisp-sync-wire-test-a-body-too-big-for-the-socket-is-not-written-under-the-request-bindings
+#     (16 MB body, reader starting a second late, a timer polling another
+#     host), -a-server-that-stops-reading-ends-the-request-at-the-deadline,
+#     -https-sends-nothing-to-a-server-whose-certificate-is-not-trusted
+#     (`network-security-level' low, so nsm is not what refuses)
 #
 # Unvalidated, and why:
 #   - records-deletions has no test because nothing deletes yet.

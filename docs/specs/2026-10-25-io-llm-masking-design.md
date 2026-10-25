@@ -216,9 +216,17 @@ timer's request to another host carry the body (69 of its requests, against
 none when url.el writes the body from its own sentinel, as `emacs-anki-io-llm`
 does).  A timer ends the request at the deadline even while the body is being
 written, and a TLS handshake that gnutls refuses -- which leaves the process
-`failed` and never calls url.el's sentinel -- ends the wait at once.  It is
-tested in `test/emacs-anki-elisp-sync-wire-test.el`; its contract is
-NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
+`failed` and never calls url.el's sentinel -- ends the wait at once.  url.el
+does not follow redirects for sync (`url-max-redirections` 0): a 307 or 308
+resends the body, credential included, to the host it names, so the transport
+follows one itself, at most five times and within the one deadline, only to
+https (http for a loopback endpoint) on the endpoint's host, a sibling shard
+(`sync1.ankiweb.net` to `sync2.ankiweb.net`: the endpoint's host without its
+first label, unless that is a public suffix), a host under `ankiweb.net`, or a
+host in `emacs-anki-elisp-sync-redirect-hosts`.  Any other target is refused
+with an error naming it and is never connected to.  It is tested in
+`test/emacs-anki-elisp-sync-wire-test.el`; its contract is NativeSync in
+`docs/requirements/2026-09-13-native-backend.allium`.
 
 ## Testing
 

@@ -408,6 +408,77 @@ the first request must end only a connection that is still its own or nobody's."
     (mapc #'delete-process processes)
     (mapc #'kill-buffer buffers)))
 
+(ert-deftest emacs-anki-elisp-sync-test-redirect-targets ()
+  "Which hosts a redirected sync request may be sent to.
+Each row is (ENDPOINT TARGET ALLOWED).  The request carries the AnkiWeb
+credential, so the target must be the endpoint's own host, a sibling shard
+\(the same suffix after the first label, unless that suffix is a public one),
+or anything under ankiweb.net, over https -- or over http only when the
+endpoint is itself http on loopback and so is the target."
+  (let ((emacs-anki-elisp-sync-redirect-hosts nil))
+    (pcase-dolist (`(,endpoint ,target ,allowed)
+                   '(;; AnkiWeb
+                     ("https://sync.ankiweb.net/" "https://sync.ankiweb.net/sync/meta" t)
+                     ("https://sync.ankiweb.net/" "https://sync1.ankiweb.net/" t)
+                     ("https://sync.ankiweb.net/" "https://SYNC2.AnkiWeb.NET/" t)
+                     ("https://sync.ankiweb.net/" "https://sync2.ankiweb.net./" t)
+                     ("https://sync.ankiweb.net/" "https://x.y.ankiweb.net:8443/" t)
+                     ("https://sync.ankiweb.net/" "https://ankiweb.net/" nil)
+                     ("https://sync.ankiweb.net/" "http://sync1.ankiweb.net/" nil)
+                     ("https://sync.ankiweb.net/" "https://evilankiweb.net/" nil)
+                     ("https://sync.ankiweb.net/" "https://sync.ankiweb.net.evil.com/" nil)
+                     ("https://sync.ankiweb.net/" "https://evil.com/" nil)
+                     ("https://sync.ankiweb.net/" "https://sync.ankiweb.net@evil.com/" nil)
+                     ("https://sync.ankiweb.net/" "https://evil.com/sync.ankiweb.net" nil)
+                     ("https://sync.ankiweb.net/" "ftp://sync1.ankiweb.net/" nil)
+                     ("https://sync.ankiweb.net/" "https:///sync/meta" nil)
+                     ("https://sync.ankiweb.net/" "" nil)
+                     ;; a self-hosted server on a name
+                     ("https://sync.example.org/" "https://sync.example.org:9000/" t)
+                     ("https://sync.example.org/" "https://shard2.example.org/" t)
+                     ("https://sync.example.org/" "https://example.org/" nil)
+                     ("https://sync.example.org/" "https://evil.org/" nil)
+                     ("https://sync.example.org/" "https://sync1.ankiweb.net/" t)
+                     ;; a name with no registrable parent to share
+                     ("https://example.com/" "https://example.com/x" t)
+                     ("https://example.com/" "https://www.example.com/" nil)
+                     ("https://example.com/" "https://other.com/" nil)
+                     ("https://a.example.co.uk/" "https://b.example.co.uk/" t)
+                     ("https://a.example.co.uk/" "https://other.co.uk/" nil)
+                     ("https://example.co.uk/" "https://evil.co.uk/" nil)
+                     ;; loopback, as the tests and Anki's own server run
+                     ("http://127.0.0.1:8080/" "http://127.0.0.1:9/sync/meta" t)
+                     ("http://127.0.0.1:8080/" "https://127.0.0.1:9/" t)
+                     ("http://127.0.0.1:8080/" "http://127.0.0.2/" nil)
+                     ("http://127.0.0.1:8080/" "http://localhost/" nil)
+                     ("http://127.0.0.1:8080/" "http://sync1.ankiweb.net/" nil)
+                     ("http://localhost:8080/" "http://localhost:9/" t)
+                     ("http://[::1]:8080/" "http://[::1]:9/" t)
+                     ;; an address has no siblings
+                     ("https://10.1.2.3/" "https://99.1.2.3/" nil)
+                     ("https://10.1.2.3/" "https://10.1.2.3:8443/" t)
+                     ;; http is for loopback only
+                     ("http://sync.example.org/" "http://sync.example.org/x" nil)
+                     ("http://sync.example.org/" "https://sync.example.org/x" t)))
+      (should (eq (and (emacs-anki-elisp-sync--redirect-allowed-p target endpoint) t)
+                  allowed)))))
+
+(ert-deftest emacs-anki-elisp-sync-test-redirect-hosts-add-exact-hosts ()
+  (let ((emacs-anki-elisp-sync-redirect-hosts '("Shard.Example.NET" "127.0.0.2")))
+    (should (emacs-anki-elisp-sync--redirect-allowed-p
+             "https://shard.example.net/" "https://sync.ankiweb.net/"))
+    (should-not (emacs-anki-elisp-sync--redirect-allowed-p
+                 "http://shard.example.net/" "https://sync.ankiweb.net/"))
+    (should-not (emacs-anki-elisp-sync--redirect-allowed-p
+                 "https://other.example.net/" "https://sync.ankiweb.net/"))
+    (should-not (emacs-anki-elisp-sync--redirect-allowed-p
+                 "https://x.shard.example.net/" "https://sync.ankiweb.net/"))
+    (should (emacs-anki-elisp-sync--redirect-allowed-p
+             "http://127.0.0.2/" "http://127.0.0.1:8080/"))))
+
+(ert-deftest emacs-anki-elisp-sync-test-redirect-hosts-default-is-empty ()
+  (should (null (default-value 'emacs-anki-elisp-sync-redirect-hosts))))
+
 (ert-deftest emacs-anki-elisp-sync-test-plain-http-is-left-alone ()
   "A plain-HTTP endpoint is not given a TLS setting it cannot use.
 

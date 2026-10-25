@@ -45,12 +45,12 @@
           (process-put client :request (substring buffered end))
           (substring buffered 0 end))))))
 
-(defun emacs-anki-elisp-sync-wire-test--serve (name handler &optional on-connect)
-  "Listen on a free localhost port as NAME and return the base URL.
+(defun emacs-anki-elisp-sync-wire-test--serve (name handler &optional on-connect host)
+  "Listen on a free port of loopback address HOST (127.0.0.1) as NAME; return the URL.
 HANDLER is called with (CLIENT REQUEST) for every whole request; ON-CONNECT,
 when given, with (CLIENT) as each connection is accepted."
   (let ((server (make-network-process
-                 :name (symbol-name name) :server t :host "127.0.0.1" :service t
+                 :name (symbol-name name) :server t :host (or host "127.0.0.1") :service t
                  :family 'ipv4 :noquery t :coding 'binary
                  :log (lambda (_server client _message)
                         (push client emacs-anki-elisp-sync-wire-test--processes)
@@ -65,12 +65,12 @@ when given, with (CLIENT) as each connection is accepted."
                                (push (cons name request) emacs-anki-elisp-sync-wire-test--log)
                                (funcall handler client request)))))))
     (push server emacs-anki-elisp-sync-wire-test--processes)
-    (format "http://127.0.0.1:%d/sync/meta" (process-contact server :service))))
+    (format "http://%s:%d/sync/meta" (or host "127.0.0.1") (process-contact server :service))))
 
 (defmacro emacs-anki-elisp-sync-wire-test--with-wire (bindings &rest body)
   "Run BODY with stub servers started from BINDINGS, then stop them all.
-BINDINGS is a list of (URL-VAR NAME HANDLER [ON-CONNECT]); URL-VAR is bound in
-order, so a later HANDLER can name an earlier server's URL."
+BINDINGS is a list of (URL-VAR NAME HANDLER [ON-CONNECT [HOST]]); URL-VAR is
+bound in order, so a later HANDLER can name an earlier server's URL."
   (declare (indent 1))
   `(let ((emacs-anki-elisp-sync-wire-test--log nil)
          (emacs-anki-elisp-sync-wire-test--processes nil))
@@ -78,7 +78,8 @@ order, so a later HANDLER can name an earlier server's URL."
          (let* ,(mapcar (lambda (binding)
                           `(,(nth 0 binding)
                             (emacs-anki-elisp-sync-wire-test--serve
-                             ',(nth 1 binding) ,(nth 2 binding) ,(nth 3 binding))))
+                             ',(nth 1 binding) ,(nth 2 binding) ,(nth 3 binding)
+                             ,(nth 4 binding))))
                         bindings)
            ,@body)
        (mapc #'delete-process emacs-anki-elisp-sync-wire-test--processes))))
@@ -122,11 +123,14 @@ order, so a later HANDLER can name an earlier server's URL."
    (lambda (buffer) (string-prefix-p " *http" (buffer-name buffer)))
    (cl-set-difference (buffer-list) buffers)))
 
-(defun emacs-anki-elisp-sync-wire-test--post (url &optional timeout)
-  "Run the transport against URL with the test body, waiting TIMEOUT seconds."
-  (let ((emacs-anki-elisp-sync--timeout (or timeout 5)))
+(defun emacs-anki-elisp-sync-wire-test--post (url &optional timeout body)
+  "Run the transport against URL with BODY, waiting TIMEOUT seconds.
+BODY is the test body unless given.  URL is the configured sync endpoint, as
+it is when sync makes the request."
+  (let ((emacs-anki-elisp-sync--timeout (or timeout 5))
+        (emacs-anki-sync-endpoint (replace-regexp-in-string "/sync/meta\\'" "/" url)))
     (emacs-anki-elisp-sync--url-transport
-     url (copy-sequence emacs-anki-elisp-sync-wire-test--body))))
+     url (or body (copy-sequence emacs-anki-elisp-sync-wire-test--body)))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-reply-is-read-and-no-buffer-is-left ()
   (let ((buffers (buffer-list)))
@@ -206,6 +210,111 @@ second made this wait out its timeout."
         (should (< (- (float-time) started) 2)))
       (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 2))
       (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
+
+(defun emacs-anki-elisp-sync-wire-test--location (request path)
+  "Return an absolute URL for PATH on the host REQUEST was addressed to."
+  (string-match "^Host: \\(.*\\)\r\n" request)
+  (concat "http://" (match-string 1 request) path))
+
+(defun emacs-anki-elisp-sync-wire-test--redirect (client status location &optional header)
+  "Answer CLIENT with a STATUS redirect to LOCATION, on a connection kept open.
+HEADER names the header, Location unless given: header names are not case
+sensitive."
+  (emacs-anki-elisp-sync-wire-test--reply
+   client status `((,(or header "Location") . ,location))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-to-a-foreign-host-is-refused-and-sends-nothing ()
+  "A 307 resends the body, credential included, to the host it names; a host
+that is neither the endpoint's nor an AnkiWeb one is refused with its name, and
+is never connected to.  url.el's own redirect handling, which follows up to
+thirty, is off: with it on this reached the second host."
+  (let ((buffers (buffer-list)) (connections 0)
+        (body (copy-sequence emacs-anki-elisp-sync-wire-test--body)))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b"))
+                (lambda (_client) (cl-incf connections))
+                "127.0.0.2")
+         (url a (lambda (client _request)
+                  (emacs-anki-elisp-sync-wire-test--redirect client "307 Temporary Redirect" b-url))))
+      (let ((failure (should-error (emacs-anki-elisp-sync-wire-test--post url nil body)
+                                   :type 'emacs-anki-sync-failed)))
+        (should (string-search "127.0.0.2" (error-message-string failure)))
+        (should-not (string-search emacs-anki-elisp-sync-wire-test--body
+                                   (format "%S" failure)))
+        (should (string-match-p "\\`\0+\\'" body)))
+      (emacs-anki-elisp-sync-wire-test--idle 0.3)
+      (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 1))
+      (should-not (emacs-anki-elisp-sync-wire-test--seen 'b))
+      (should (= connections 0))
+      (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-to-a-host-the-user-listed-is-followed ()
+  (let ((emacs-anki-elisp-sync-redirect-hosts '("127.0.0.2")))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b"))
+                nil "127.0.0.2")
+         (url a (lambda (client _request)
+                  (emacs-anki-elisp-sync-wire-test--redirect client "308 Permanent Redirect" b-url))))
+      (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "from-b")))
+      (should (string-suffix-p emacs-anki-elisp-sync-wire-test--body
+                               (car (emacs-anki-elisp-sync-wire-test--seen 'b)))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-relative-location-stays-on-the-server ()
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((url a (lambda (client request)
+                (if (string-prefix-p "POST /sync/meta " request)
+                    (emacs-anki-elisp-sync-wire-test--redirect
+                     client "308 Permanent Redirect" "/sync/second" "location")
+                  (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "final")))))
+    (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "final")))
+    (let ((second (cadr (emacs-anki-elisp-sync-wire-test--seen 'a))))
+      (should (string-prefix-p "POST /sync/second " second))
+      (should (string-suffix-p emacs-anki-elisp-sync-wire-test--body second)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-loop-ends-after-five-hops ()
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((url a (lambda (client request)
+                (emacs-anki-elisp-sync-wire-test--redirect
+                 client "307 Temporary Redirect"
+                 (emacs-anki-elisp-sync-wire-test--location request "/sync/meta")))))
+    (let ((failure (should-error (emacs-anki-elisp-sync-wire-test--post url)
+                                 :type 'emacs-anki-sync-failed)))
+      (should (string-match-p "more than 5" (error-message-string failure))))
+    (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 6))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-only-a-redirect-that-keeps-the-method-is-followed ()
+  "A 301, 302 or 303 turns a POST into a GET for a browser; resending the body
+is not what the server asked for, so the status is handed back as it is."
+  (dolist (status '("301 Moved Permanently" "302 Found" "303 See Other"))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b")))
+         (url a (lambda (client _request)
+                  (emacs-anki-elisp-sync-wire-test--redirect client status b-url))))
+      (should (equal (emacs-anki-elisp-sync-wire-test--post url)
+                     (cons (string-to-number status) "")))
+      (emacs-anki-elisp-sync-wire-test--idle 0.2)
+      (should-not (emacs-anki-elisp-sync-wire-test--seen 'b)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-the-whole-chain-of-redirects-shares-one-deadline ()
+  "Each server takes 0.4 s; the deadline is 0.6 s.  A deadline per hop would
+let a chain run for as long as the server cares to keep redirecting."
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((b-url b (lambda (client _request)
+                  (run-at-time 0.4 nil
+                               (lambda ()
+                                 (when (process-live-p client)
+                                   (emacs-anki-elisp-sync-wire-test--reply
+                                    client "200 OK" nil "from-b"))))))
+       (url a (lambda (client _request)
+                (run-at-time 0.4 nil
+                             (lambda ()
+                               (when (process-live-p client)
+                                 (emacs-anki-elisp-sync-wire-test--redirect
+                                  client "307 Temporary Redirect" b-url)))))))
+    (should (equal (emacs-anki-elisp-sync-wire-test--post url 0.6) '(0)))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-timeout-after-a-redirect-ends-the-redirected-request ()
   (let ((processes (process-list)) (buffers (buffer-list)))

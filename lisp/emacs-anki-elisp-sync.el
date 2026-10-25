@@ -37,6 +37,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'url)
+(require 'url-domsuf)
 (require 'gnutls)
 (require 'emacs-anki-elisp-db)
 
@@ -72,6 +73,22 @@ An endpoint that is not AnkiWeb is not subject to
 `emacs-anki-sync-ankiweb-verified': it is the server the user chose, and its
 behaviour is theirs to know."
   :type 'string
+  :group 'emacs-anki-sync)
+
+(defcustom emacs-anki-elisp-sync-redirect-hosts nil
+  "Host names a sync request may be redirected to, besides the usual ones.
+
+A 307 or 308 reply makes the request go again, body and credential included,
+to the host it names, so few hosts are followed: the endpoint's own, a sibling
+under the same parent domain (sync1.ankiweb.net to sync2.ankiweb.net -- the
+endpoint's host without its first label, unless that is a public suffix such
+as co.uk) and anything under ankiweb.net.  A redirect to any other host is
+refused with an error naming it, and nothing is sent there.  List here, by
+exact name, a host a server you trust redirects to.
+
+Whatever the host, the redirect must be to https, or to http when the
+endpoint is itself http on a loopback address and so is the host."
+  :type '(repeat string)
   :group 'emacs-anki-sync)
 
 (defun emacs-anki-elisp-sync--multipart (vars payload)
@@ -132,24 +149,67 @@ else would end the wait before its deadline."
   (let ((process (get-buffer-process buffer)))
     (and process (eq (process-status process) 'failed))))
 
-(defun emacs-anki-elisp-sync--followed (buffer)
-  "Return the live buffer the request that began in BUFFER is now filling, or nil.
-url.el moves a redirected request to a new buffer and records it in
-BUFFER's `url-redirect-buffer'; BUFFER, which has done its part, is abandoned."
-  (when (buffer-live-p buffer)
-    (let ((followed (buffer-local-value 'url-redirect-buffer buffer)))
-      (if (and (buffer-live-p followed) (not (eq followed buffer)))
-          (progn (emacs-anki-elisp-sync--abandon buffer)
-                 (emacs-anki-elisp-sync--followed followed))
-        buffer))))
+(defconst emacs-anki-elisp-sync--max-redirects 5
+  "Redirects one sync request follows before it is given up.")
 
-(defun emacs-anki-elisp-sync--url-transport (url body)
-  "POST BODY to URL as multipart.  Return (STATUS . REPLY-BODY).
+(defun emacs-anki-elisp-sync--host-name (host)
+  "Return HOST in lower case, without a trailing dot or IPv6 brackets."
+  (let ((name (string-remove-suffix "." (downcase (or host "")))))
+    (if (string-match "\\`\\[\\(.*\\)\\]\\'" name) (match-string 1 name) name)))
 
-STATUS is 0 when the request could not be made at all, which is a different
-answer from a server saying no.  BODY may carry a credential: it is cleared
-before returning, the reply buffer is killed on every path, and no error is
-allowed to escape carrying the request in its frames.
+(defun emacs-anki-elisp-sync--loopback-host-p (host)
+  "Return non-nil when the normalized HOST is a loopback name or address."
+  (or (member host '("localhost" "::1"))
+      (string-match-p "\\`127\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)))
+
+(defun emacs-anki-elisp-sync--parent-domain (host)
+  "Return the domain HOST shares with its siblings, or nil.
+That is HOST without its first label, when HOST is a name and what remains has
+two labels at least and is not a public suffix: a sibling of example.co.uk
+may not be any host under co.uk."
+  (when (and (not (string-search ":" host))
+             (not (string-match-p "\\`[0-9.]+\\'" host))
+             (string-match "\\`[^.]+\\.\\(.+\\)\\'" host))
+    (let ((parent (match-string 1 host)))
+      (and (string-search "." parent)
+           (condition-case nil (url-domsuf-cookie-allowed-p parent) (error nil))
+           parent))))
+
+(defun emacs-anki-elisp-sync--redirect-allowed-p (target endpoint)
+  "Return non-nil when a request to ENDPOINT may be redirected to TARGET.
+Both are URLs.  TARGET must be https, or http when ENDPOINT is http on loopback
+and TARGET is on loopback too -- the credential is not sent in the clear to
+anywhere else -- and its host must be ENDPOINT's, a sibling of it, one under
+ankiweb.net, or one of `emacs-anki-elisp-sync-redirect-hosts'.  The host is
+what `url-generic-parse-url' reads after any user name, so
+https://sync.ankiweb.net@evil.com/ is evil.com."
+  (let* ((to (url-generic-parse-url target))
+         (from (url-generic-parse-url endpoint))
+         (host (emacs-anki-elisp-sync--host-name (url-host to)))
+         (home (emacs-anki-elisp-sync--host-name (url-host from))))
+    (and (not (string-empty-p host))
+         (pcase (url-type to)
+           ("https" t)
+           ("http" (and (equal (url-type from) "http")
+                        (emacs-anki-elisp-sync--loopback-host-p home)
+                        (emacs-anki-elisp-sync--loopback-host-p host))))
+         (or (equal host home)
+             (member host (mapcar #'emacs-anki-elisp-sync--host-name
+                                  emacs-anki-elisp-sync-redirect-hosts))
+             (string-suffix-p ".ankiweb.net" host)
+             (let ((parent (emacs-anki-elisp-sync--parent-domain home)))
+               (and parent (string-suffix-p (concat "." parent) host)))))))
+
+(defun emacs-anki-elisp-sync--url-request (url body deadline)
+  "POST BODY to URL as multipart, once.  Return (STATUS REPLY-BODY LOCATION).
+
+STATUS is 0 when the request could not be made or was not answered by the
+float-time DEADLINE, which is a different answer from a server saying no.
+LOCATION is the reply's Location header, or nil.  A redirect is not followed
+here (`url-max-redirections' is 0, which leaves the 3xx reply in the buffer):
+what a redirect may be sent to is for `emacs-anki-elisp-sync--url-transport'
+to decide.  BODY may carry a credential and is left as it is.  The reply
+buffer is killed on every path, and no error escapes carrying the request.
 
 The request is made with `url-retrieve' and waited for here, not with
 `url-retrieve-synchronously', for three reasons.  The method, headers and body
@@ -169,6 +229,7 @@ its buffer; a timer ends it at the deadline even while the body is still being
 written, and a connection that failed to open ends the wait at once.  An
 answered request leaves url.el's connection in its pool, as before."
   (let ((url-show-status nil)
+        (url-max-redirections 0)
         ;; A certificate problem is a refusal here, not a warning or a
         ;; prompt.  `gnutls-verify-error' is nil by default, and what travels
         ;; on this connection is an AnkiWeb password.  Left alone for plain
@@ -182,7 +243,8 @@ answered request leaves url.el's connection in its pool, as before."
         (answered nil)
         (expiry nil)
         (status 0)
-        (reply nil))
+        (reply nil)
+        (location nil))
     (unwind-protect
         (progn
           (setq buf (let ((url-request-method "POST")
@@ -194,10 +256,10 @@ answered request leaves url.el's connection in its pool, as before."
                           (url-retrieve url (lambda (_events) (setq answered t))
                                         nil t t)
                         (error nil))))
-          (setq expiry (run-at-time emacs-anki-elisp-sync--timeout nil
+          (setq expiry (run-at-time (max 0 (- deadline (float-time))) nil
                                     (lambda () (emacs-anki-elisp-sync--abandon buf))))
           (condition-case nil
-              (while (and (setq buf (emacs-anki-elisp-sync--followed buf))
+              (while (and (buffer-live-p buf)
                           (not answered)
                           (not (emacs-anki-elisp-sync--failed-p buf)))
                 (accept-process-output nil 0.05))
@@ -211,14 +273,62 @@ answered request leaves url.el's connection in its pool, as before."
                              0))
               (goto-char (point-min))
               (when (re-search-forward "\r?\n\r?\n" nil t)
-                (setq reply (buffer-substring-no-properties (point) (point-max)))))))
+                (let ((head-end (match-beginning 0))
+                      (case-fold-search t))
+                  (setq reply (buffer-substring-no-properties (point) (point-max)))
+                  (goto-char (point-min))
+                  (when (re-search-forward "^Location:[ \t]*\\(.*[^ \t\r\n]\\)" head-end t)
+                    (setq location (match-string 1))))))))
       (when expiry (cancel-timer expiry))
       (cond ((not (buffer-live-p buf)))
             (answered (let ((kill-buffer-query-functions nil))
                         (kill-buffer buf)))
-            (t (emacs-anki-elisp-sync--abandon buf)))
+            (t (emacs-anki-elisp-sync--abandon buf))))
+    (list status reply location)))
+
+(defun emacs-anki-elisp-sync--url-transport (url body)
+  "POST BODY to URL as multipart.  Return (STATUS . REPLY-BODY).
+
+STATUS is 0 when the request could not be made at all, which is a different
+answer from a server saying no.  BODY may carry a credential: it is cleared
+before returning, and no error is allowed to escape carrying it in its frames.
+
+A 307 or 308 reply is followed here, not by url.el, because it makes the
+request go again with its body, and the credential in it, to the host named:
+only to one `emacs-anki-elisp-sync--redirect-allowed-p' allows, at most
+`emacs-anki-elisp-sync--max-redirects' times, and the whole chain within one
+`emacs-anki-elisp-sync--timeout'.  Any other target, or one hop too many,
+signals `emacs-anki-sync-failed' naming it, after the body has been cleared.
+Other 3xx statuses are returned as they are: a 301, 302 or 303 turns a POST
+into a GET, and resending the body is not what the server asked for."
+  (let ((deadline (+ (float-time) emacs-anki-elisp-sync--timeout))
+        (hops 0)
+        (result nil)
+        (refusal nil))
+    (unwind-protect
+        (progn
+          (setq result (emacs-anki-elisp-sync--url-request url body deadline))
+          (while (and (not refusal) (memq (car result) '(307 308)) (nth 2 result))
+            (let* ((target (url-expand-file-name (nth 2 result) url))
+                   (host (url-host (url-generic-parse-url target))))
+              (cond
+               ((>= hops emacs-anki-elisp-sync--max-redirects)
+                (setq refusal (format "The sync server redirected the request more than %d times"
+                                      emacs-anki-elisp-sync--max-redirects)))
+               ((not (emacs-anki-elisp-sync--redirect-allowed-p
+                      target emacs-anki-sync-endpoint))
+                (setq refusal
+                      (format "The sync server redirected the request to %s, which is not the configured server, a sibling of it or an AnkiWeb host, or is not https; nothing was sent there.  Add the host to `emacs-anki-elisp-sync-redirect-hosts' to allow it"
+                              (if (and host (not (string-empty-p host)))
+                                  (format "%s://%s" (url-type (url-generic-parse-url target)) host)
+                                "an address with no host"))))
+               (t (cl-incf hops)
+                  (setq url target
+                        result (emacs-anki-elisp-sync--url-request url body deadline)))))))
       (ignore-errors (clear-string body)))
-    (cons status reply)))
+    (when refusal
+      (signal 'emacs-anki-sync-failed (list refusal)))
+    (cons (car result) (cadr result))))
 
 (defvar emacs-anki-elisp-sync--transport #'emacs-anki-elisp-sync--url-transport
   "Function performing one POST.
