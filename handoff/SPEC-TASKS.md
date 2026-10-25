@@ -2224,6 +2224,20 @@ Range: `git log --oneline 7058ff9..main`.
   `EMACS_ANKI_REQUIRE_INTEROP` forced. This figure is taken from the review
   brief and was not re-run for this entry. Re-run and record the evidence
   before marking it done.
+- 🏗 **REVIEW-2026-10-25-RE-REVIEW** An independent re-review verified every
+  original finding above as FIXED. It returned REQUEST CHANGES with four new
+  MAJOR defects:
+  - io-llm sends the API key after a late redirect.
+  - LPCG re-push deletes review history.
+  - `deck:` ignores filtered decks (odid).
+  - Pure card APIs diverge from Anki in filtered, position and buried states.
+- 🏗 **REVIEW-2026-10-25-RE-REVIEW-FIX** A third fix round for those four
+  defects is in progress. Its gate is reported as 1677 tests, 0 unexpected,
+  0 skipped. These figures are from the brief and were not re-run for this
+  entry.
+- 🏗 **REVIEW-2026-10-25-PURE-ISDUE** The pure backend's IR rows now carry
+  `isDue` (`831f3fb`), so the due-today count matches the bridge. This closes
+  the earlier open item of that name. The review verdict stays pending.
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
@@ -2237,6 +2251,3 @@ Range: `git log --oneline 7058ff9..main`.
   against a local Anki sync server only.
 - ⏳ **LWT-DASHBOARD** The LWT dashboard line that would read the IR register
   queue (LEARN-TEXTS-1C) is deferred.
-- ⏳ **PURE-ISDUE** The pure backend's IR rows omit `isDue`, so the IR
-  dashboard's due-today count reads zero on that backend. Found while
-  checking the docs for this entry.
