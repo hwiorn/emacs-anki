@@ -24,6 +24,7 @@
 (require 'subr-x)
 (require 'url)
 (require 'url-parse)
+(require 'url-auth)
 (require 'gnutls)
 
 ;;; Customization
@@ -368,31 +369,92 @@ STYLE picks the provider's shape; the image is BASE64 of MEDIA-TYPE."
                         (and parts (apply #'concat parts)))))))
     (or text (user-error "The endpoint's reply held no text content"))))
 
+(defun emacs-anki-io-llm--abandon (buffer)
+  "Stop the request filling BUFFER and kill BUFFER, whatever state it is in.
+The process's sentinel and filter are silenced before it is deleted:
+`url-http-end-of-document-sentinel' answers a closed connection by sending
+the request again.  Once a reply is complete url.el detaches the connection
+from BUFFER and keeps it alive for reuse; `url-http-process', local to
+BUFFER, still names it, so it goes too and nothing of the request outlives
+the call."
+  (when (buffer-live-p buffer)
+    (let ((process (or (get-buffer-process buffer)
+                       (and (local-variable-p 'url-http-process buffer)
+                            (buffer-local-value 'url-http-process buffer))))
+          (kill-buffer-query-functions nil))
+      (when (processp process)
+        (set-process-sentinel process #'ignore)
+        (set-process-filter process #'ignore)
+        (delete-process process))
+      (kill-buffer buffer))))
+
+(defun emacs-anki-io-llm--challenged-p (buffer)
+  "Return non-nil when BUFFER holds a whole 401 or 407 reply.
+url.el consumes an authentication challenge it has no scheme for without
+calling back, so waiting for the callback would run out the timeout."
+  (and (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (save-excursion
+           (goto-char (point-min))
+           (and (looking-at "HTTP/[0-9.]+ 40[17]")
+                (re-search-forward "\r?\n\r?\n" nil t))))))
+
+(defun emacs-anki-io-llm--error-symbol (events)
+  "Return the name of the error symbol in url.el's callback EVENTS, or nil.
+Only the symbol: the rest of the error names the host and may name more."
+  (let ((error-data (plist-get events :error)))
+    (when (consp error-data)
+      (let ((head (if (eq (car error-data) 'error) (cadr error-data) (car error-data))))
+        (and (symbolp head) (symbol-name head))))))
+
 (defun emacs-anki-io-llm--post (url headers body timeout)
   "POST BODY to URL with HEADERS.  Return (STATUS . REPLY-BODY).
 
 STATUS is 0 when nothing answered -- no network, a timeout, or a failure
 inside url.el -- and REPLY-BODY is then the error symbol's name, or nil on a
-timeout: never the request, whose headers carry the key.  A redirect is not
-followed (`url-max-redirections' 0, which leaves the 3xx response in the
-buffer): following it would send the key to a host nobody confirmed.  An
-https certificate problem is a refusal, not a prompt.  This is the only
-function in the module that reaches url.el."
+timeout: never the request, whose headers carry the key.  This is the only
+function in the module that reaches url.el.
+
+The request is made with `url-retrieve' and waited for here, because
+`url-retrieve-synchronously' gives up at its timeout without ending the
+request: a reply arriving later was handled with url.el's global defaults,
+which follow redirects and resend the headers.  Here the request, its
+process and its buffer end on every way out -- reply, timeout, error, quit --
+so nothing answers after this function has returned.
+
+While it is waited for: a redirect is not followed (`url-max-redirections'
+0 leaves the 3xx reply in the buffer), a certificate problem is a refusal
+and not a prompt (`gnutls-verify-error', and `url-request-noninteractive'
+for url.el's own questions), no authentication scheme is registered so a 401
+can neither prompt nor look up credentials, cookies are neither sent nor
+kept, and `url-debug' is off so the request is not logged."
   (let ((url-request-method "POST")
         (url-request-extra-headers headers)
         (url-request-data body)
+        (url-request-noninteractive t)
+        (url-registered-auth-schemes nil)
+        (url-debug nil)
         (url-show-status nil)
         (url-max-redirections 0)
         (gnutls-verify-error (if (string-prefix-p "https://" url t)
                                  t
                                gnutls-verify-error))
-        (buffer nil) (status 0) (reply nil))
+        (buffer nil) (done nil) (status 0) (reply nil))
     (unwind-protect
         (progn
           (setq buffer (condition-case err
-                           (url-retrieve-synchronously url t t timeout)
+                           (url-retrieve url
+                                         (lambda (events)
+                                           (setq done t
+                                                 reply (emacs-anki-io-llm--error-symbol events)))
+                                         nil t t)
                          (error (setq reply (symbol-name (car err))) nil)))
-          (when (buffer-live-p buffer)
+          (let ((deadline (+ (float-time) timeout)))
+            (while (and buffer (not done) (< (float-time) deadline)
+                        (not (emacs-anki-io-llm--challenged-p buffer)))
+              (accept-process-output nil 0.05)))
+          (when (and (buffer-live-p buffer)
+                     (or done (emacs-anki-io-llm--challenged-p buffer)))
             (with-current-buffer buffer
               (set-buffer-multibyte nil)
               (goto-char (point-min))
@@ -404,7 +466,7 @@ function in the module that reaches url.el."
                 (setq reply (decode-coding-string
                              (buffer-substring-no-properties (point) (point-max))
                              'utf-8))))))
-      (when (buffer-live-p buffer) (kill-buffer buffer)))
+      (emacs-anki-io-llm--abandon buffer))
     (cons status reply)))
 
 (defun emacs-anki-io-llm--check-status (status host note)

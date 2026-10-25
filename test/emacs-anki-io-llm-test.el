@@ -5,10 +5,11 @@
 ;; Contract: docs/requirements/2026-10-25-io-llm-masking.allium
 ;; Spec:     docs/specs/2026-10-25-io-llm-masking-design.md
 ;;
-;; No test here touches a network.  The provider seam
+;; No test here reaches a network beyond this machine.  The provider seam
 ;; `emacs-anki-io-llm-function' is a stub, and the one function that reaches
 ;; url.el, `emacs-anki-io-llm--post', is replaced with `cl-letf' wherever the
-;; built-in implementation is exercised.
+;; built-in implementation is exercised -- except under "Real sockets", which
+;; run it against servers on 127.0.0.1 inside the test process.
 
 ;;; Code:
 
@@ -508,51 +509,368 @@ only function that reaches url.el, so nothing here can touch a network."
       (should-not (string-search "sk-ant" text)))))
 
 ;;; Built-in request: the one function that reaches url.el
+;;
+;; What it does with a reply, a timeout, a redirect and a challenge is tested
+;; against real sockets below; these cover what a socket cannot show.
 
-(defun emacs-anki-io-llm-test--response-buffer (text)
-  (let ((buffer (generate-new-buffer " *llm-test-response*")))
-    (with-current-buffer buffer
-      (set-buffer-multibyte nil)
-      (insert (encode-coding-string text 'utf-8)))
-    buffer))
-
-(ert-deftest emacs-anki-io-llm-test-post-reads-status-and-body-and-kills-the-buffer ()
-  (let (buffer seen)
-    (cl-letf (((symbol-function 'url-retrieve-synchronously)
-               (lambda (url &rest args)
-                 (setq seen (list url args
-                                  url-request-method url-request-extra-headers
-                                  url-request-data url-max-redirections
-                                  gnutls-verify-error))
-                 (setq buffer (emacs-anki-io-llm-test--response-buffer
-                               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"t\":\"café\"}")))))
-      (let ((result (emacs-anki-io-llm--post "https://api.example.test/x"
-                                             '(("x-api-key" . "k")) "payload" 17)))
-        (should (equal result '(200 . "{\"t\":\"café\"}")))))
-    (should-not (buffer-live-p buffer))
-    (pcase-let ((`(,url ,args ,method ,headers ,data ,redirects ,verify) seen))
+(ert-deftest emacs-anki-io-llm-test-post-binds-verification-and-the-request-for-https ()
+  (let (seen)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (url _callback &rest args)
+                 (setq seen (list url args gnutls-verify-error url-max-redirections
+                                  url-request-method url-request-data
+                                  url-request-extra-headers url-request-noninteractive
+                                  url-debug))
+                 nil)))
+      (let ((gnutls-verify-error nil) (url-debug t))
+        (should (equal (emacs-anki-io-llm--post "https://api.example.test/x"
+                                                '(("x-api-key" . "k")) "payload" 17)
+                       '(0)))))
+    (pcase-let ((`(,url ,args ,verify ,redirects ,method ,data ,headers ,noninteractive ,debug)
+                 seen))
       (should (equal url "https://api.example.test/x"))
-      (should (equal (nth 2 args) 17))
-      (should (equal method "POST"))
-      (should (equal headers '(("x-api-key" . "k"))))
-      (should (equal data "payload"))
+      (should (equal args '(nil t t)))
+      (should (eq verify t))
       (should (eql redirects 0))
-      (should (eq verify t)))))
-
-(ert-deftest emacs-anki-io-llm-test-post-reports-a-redirect-status-without-following ()
-  (cl-letf (((symbol-function 'url-retrieve-synchronously)
-             (lambda (&rest _)
-               (emacs-anki-io-llm-test--response-buffer
-                "HTTP/1.1 302 Found\r\nLocation: https://elsewhere.test/\r\n\r\n"))))
-    (should (equal (car (emacs-anki-io-llm--post "https://a.test/" nil "" 5)) 302))))
+      (should (equal method "POST"))
+      (should (equal data "payload"))
+      (should (equal headers '(("x-api-key" . "k"))))
+      (should (eq noninteractive t))
+      (should-not debug))))
 
 (ert-deftest emacs-anki-io-llm-test-post-turns-failure-into-status-zero-with-the-symbol ()
-  (cl-letf (((symbol-function 'url-retrieve-synchronously)
+  (cl-letf (((symbol-function 'url-retrieve)
              (lambda (&rest _) (signal 'file-error '("Opening connection" "sk-ant-LEAK")))))
     (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5)
                    '(0 . "file-error"))))
-  (cl-letf (((symbol-function 'url-retrieve-synchronously) (lambda (&rest _) nil)))
-    (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5) '(0 . nil)))))
+  (cl-letf (((symbol-function 'url-retrieve) (lambda (&rest _) nil)))
+    (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5) '(0)))))
+
+(ert-deftest emacs-anki-io-llm-test-post-reports-a-refused-connection-by-symbol-only ()
+  (let ((port (let ((probe (make-network-process
+                            :name "probe" :server t :host "127.0.0.1" :service t
+                            :family 'ipv4 :noquery t)))
+                (prog1 (process-contact probe :service) (delete-process probe)))))
+    (pcase-let ((`(,status . ,reply)
+                 (emacs-anki-io-llm-test--wire-post
+                  (format "http://127.0.0.1:%d/v1" port) 5)))
+      (should (= status 0))
+      (should (stringp reply))
+      (should-not (string-search "127.0.0.1" reply))
+      (should-not (string-search emacs-anki-io-llm-test--key reply)))))
+
+;;; Real sockets
+;;
+;; The tests above stub `emacs-anki-io-llm--post'.  These do not: they run it
+;; against servers listening on 127.0.0.1 inside the test process, which
+;; answer while `emacs-anki-io-llm--post' waits.  What a stubbed
+;; `url-retrieve-synchronously' cannot show -- what happens to a request that
+;; outlives its timeout, whether a redirect is followed, what url.el logs or
+;; asks -- is only visible on the wire.
+
+(defvar emacs-anki-io-llm-test--wire nil
+  "Newest-first log of what the stub servers saw.
+Each entry is (NAME :accept) or (NAME :request RAW-HEAD-AND-BODY).")
+
+(defvar emacs-anki-io-llm-test--wire-processes nil
+  "Every server and accepted connection the stub servers own.")
+
+(defun emacs-anki-io-llm-test--take-request (client)
+  "Return the first whole request CLIENT has received and drop it, or nil.
+A request is whole once its head and as many body bytes as its
+Content-Length names have arrived."
+  (let* ((buffered (process-get client :request))
+         (head-end (string-search "\r\n\r\n" buffered)))
+    (when head-end
+      (let* ((length (if (string-match "^Content-Length: *\\([0-9]+\\)" buffered)
+                         (string-to-number (match-string 1 buffered))
+                       0))
+             (end (+ head-end 4 length)))
+        (when (>= (length buffered) end)
+          (process-put client :request (substring buffered end))
+          (substring buffered 0 end))))))
+
+(defun emacs-anki-io-llm-test--serve (name handler)
+  "Listen on a free localhost port as NAME and return the base URL.
+HANDLER is called with (CLIENT REQUEST) for every whole request a
+connection carries.  What a server saw is added to
+`emacs-anki-io-llm-test--wire'."
+  (let ((server (make-network-process
+                 :name (symbol-name name) :server t :host "127.0.0.1" :service t
+                 :family 'ipv4 :noquery t :coding 'binary
+                 :log (lambda (_server client _message)
+                        (push client emacs-anki-io-llm-test--wire-processes)
+                        (push (list name :accept) emacs-anki-io-llm-test--wire)
+                        (process-put client :request ""))
+                 :filter (lambda (client chunk)
+                           (process-put client :request
+                                        (concat (process-get client :request) chunk))
+                           (let (request)
+                             (while (setq request (emacs-anki-io-llm-test--take-request client))
+                               (push (list name :request request) emacs-anki-io-llm-test--wire)
+                               (funcall handler client request)))))))
+    (push server emacs-anki-io-llm-test--wire-processes)
+    (format "http://127.0.0.1:%d/v1" (process-contact server :service))))
+
+(defmacro emacs-anki-io-llm-test--with-wire (bindings &rest body)
+  "Run BODY with stub servers started from BINDINGS, then stop them all.
+BINDINGS is a list of (URL-VAR NAME HANDLER); URL-VAR is bound, in order, so
+a later HANDLER can name an earlier server's URL."
+  (declare (indent 1))
+  `(let ((emacs-anki-io-llm-test--wire nil)
+         (emacs-anki-io-llm-test--wire-processes nil))
+     (unwind-protect
+         (let* ,(mapcar (lambda (binding)
+                          `(,(nth 0 binding)
+                            (emacs-anki-io-llm-test--serve ',(nth 1 binding) ,(nth 2 binding))))
+                        bindings)
+           ,@body)
+       (mapc #'delete-process emacs-anki-io-llm-test--wire-processes))))
+
+(defun emacs-anki-io-llm-test--reply (client status &optional headers body)
+  "Send CLIENT an HTTP/1.1 reply: STATUS line text, HEADERS alist, BODY."
+  (let ((bytes (encode-coding-string (or body "") 'utf-8)))
+    (process-send-string
+     client
+     (concat "HTTP/1.1 " status "\r\n"
+             (mapconcat (lambda (header) (format "%s: %s\r\n" (car header) (cdr header)))
+                        headers "")
+             (format "Content-Length: %d\r\n\r\n" (length bytes))
+             bytes))))
+
+(defun emacs-anki-io-llm-test--clients ()
+  "Return the connections the stub servers accepted, not the servers."
+  (cl-remove-if (lambda (process) (process-contact process :server))
+                emacs-anki-io-llm-test--wire-processes))
+
+(defun emacs-anki-io-llm-test--idle (seconds)
+  "Let timers and sockets run for SECONDS, as an idle Emacs does."
+  (let ((until (+ (float-time) seconds)))
+    (while (< (float-time) until)
+      (accept-process-output nil 0.05))))
+
+(defun emacs-anki-io-llm-test--seen (name kind)
+  "Return what server NAME logged of KIND (:accept or :request), oldest first."
+  (nreverse (cl-loop for entry in emacs-anki-io-llm-test--wire
+                     when (and (eq (car entry) name) (eq (cadr entry) kind))
+                     collect (or (nth 2 entry) t))))
+
+(defun emacs-anki-io-llm-test--stray (processes buffers)
+  "Return live processes and buffers created since PROCESSES and BUFFERS.
+The stub servers' own processes are not stray."
+  (append
+   (cl-remove-if-not
+    #'process-live-p
+    (cl-set-difference (cl-set-difference (process-list) processes)
+                       emacs-anki-io-llm-test--wire-processes))
+   (cl-remove-if-not
+    (lambda (buffer) (string-prefix-p " *http" (buffer-name buffer)))
+    (cl-set-difference (buffer-list) buffers))))
+
+(defun emacs-anki-io-llm-test--wire-post (url timeout)
+  "Run `emacs-anki-io-llm--post' against URL with the test key in a header."
+  (emacs-anki-io-llm--post
+   url `(("x-api-key" . ,emacs-anki-io-llm-test--key) ("Content-Type" . "application/json"))
+   "{\"p\":1}" timeout))
+
+(defun emacs-anki-io-llm-test--key-seen-p (name)
+  "Return non-nil when a request server NAME logged carries the test key."
+  (cl-some (lambda (request) (string-search emacs-anki-io-llm-test--key request))
+           (emacs-anki-io-llm-test--seen name :request)))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reply-is-read-and-everything-is-cleaned-up ()
+  (let ((processes (process-list)) (buffers (buffer-list)))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply
+                   client "200 OK" '(("Content-Type" . "application/json"))
+                   "{\"t\":\"café\"}"))))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5)
+                     '(200 . "{\"t\":\"café\"}")))
+      (should (emacs-anki-io-llm-test--key-seen-p 'a))
+      (should (string-prefix-p "POST /v1 HTTP/1.1"
+                               (car (emacs-anki-io-llm-test--seen 'a :request))))
+      (emacs-anki-io-llm-test--idle 0.2)
+      (should-not (emacs-anki-io-llm-test--stray processes buffers)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-requests-to-one-host-in-a-row-each-succeed ()
+  "The connection url.el would keep for reuse is gone, and the next request opens its own."
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+    (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 2))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reply-cut-short-by-the-timeout-is-no-reply ()
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (process-send-string
+                 client "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"half\":"))))
+    (should (equal (emacs-anki-io-llm-test--wire-post url 0.4) '(0)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-an-authentication-challenge-never-prompts-or-resends ()
+  "A 401 is reported as a 401, at once, with no question asked and no second request.
+url.el answers a Basic challenge by asking for a user name and password,
+or by searching `auth-source' for ones and sending them."
+  (dolist (challenge '("Basic realm=\"x\"" "Digest realm=\"x\", nonce=\"n\"" "Bearer"
+                       "NTLM" "Negotiate"))
+    (let (asked)
+      (emacs-anki-io-llm-test--with-wire
+          ((url a (lambda (client _request)
+                    (emacs-anki-io-llm-test--reply
+                     client "401 Unauthorized" `(("WWW-Authenticate" . ,challenge)) "no"))))
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (&rest _) (push 'read-string asked) "user"))
+                  ((symbol-function 'read-passwd)
+                   (lambda (&rest _) (push 'read-passwd asked) "password"))
+                  ((symbol-function 'read-from-minibuffer)
+                   (lambda (&rest _) (push 'read-from-minibuffer asked) "answer"))
+                  ((symbol-function 'auth-source-search)
+                   (lambda (&rest _) (push 'auth-source-search asked)
+                     (list (list :user "user" :secret "password")))))
+          (let ((started (float-time)))
+            (should (equal (car (emacs-anki-io-llm-test--wire-post url 5)) 401))
+            (should (< (- (float-time) started) 2))))
+        (emacs-anki-io-llm-test--idle 0.3)
+        (should-not asked)
+        (should (equal (length (emacs-anki-io-llm-test--seen 'a :request)) 1))
+        (should-not (string-match-p "Authorization"
+                                    (car (emacs-anki-io-llm-test--seen 'a :request))))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-reused-connection-that-times-out-is-not-resent ()
+  "url.el sends a request again when its connection closes before any reply.
+That happens to a connection kept alive for reuse, which is open already
+when the next request takes it; abandoning it must not trigger the resend."
+  (let ((answered 0))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (when (= (cl-incf answered) 1)
+                    (emacs-anki-io-llm-test--reply
+                     client "200 OK" '(("Connection" . "keep-alive")) "{}")))))
+      (let ((url-request-method "POST") (url-request-data "{}"))
+        (kill-buffer (url-retrieve-synchronously url t t 5)))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 0.4) '(0)))
+      (emacs-anki-io-llm-test--idle 0.5)
+      (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
+      (should (equal (length (emacs-anki-io-llm-test--seen 'a :request)) 2))
+      (should (emacs-anki-io-llm-test--key-seen-p 'a))
+      (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-cookies-are-neither-kept-nor-sent ()
+  (let ((url-cookie-storage nil) (url-cookie-secure-storage nil)
+        (url-cookies-changed-since-last-save nil))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply
+                   client "200 OK" '(("Set-Cookie" . "session=1; Path=/")) "{}"))))
+      (emacs-anki-io-llm-test--wire-post url 5)
+      (emacs-anki-io-llm-test--wire-post url 5)
+      (should-not url-cookie-storage)
+      (should-not (string-match-p "^Cookie:" (cadr (emacs-anki-io-llm-test--seen 'a :request)))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-url-is-set-up-for-an-unattended-request-while-waiting ()
+  "What url.el sees when the reply arrives, which is what governs the reply."
+  (let (seen)
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (setq seen (list (url-interactive-p) url-max-redirections url-debug
+                                   url-registered-auth-schemes))
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+      (should (url-interactive-p))
+      (should (> url-max-redirections 0))
+      (emacs-anki-io-llm-test--wire-post url 5)
+      (should (equal seen '(nil 0 nil nil))))))
+
+(defun emacs-anki-io-llm-test--key-in-a-buffer-p ()
+  "Return non-nil when any live buffer holds the test key."
+  (cl-some (lambda (buffer)
+             (with-current-buffer buffer
+               (save-excursion
+                 (goto-char (point-min))
+                 (search-forward emacs-anki-io-llm-test--key nil t))))
+           (buffer-list)))
+
+(ert-deftest emacs-anki-io-llm-test-wire-the-key-is-in-no-buffer-even-with-url-debug-on ()
+  (emacs-anki-io-llm-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
+    ;; The control: with `url-debug' on, url.el itself logs the whole request.
+    (let ((url-debug t)
+          (url-request-method "POST")
+          (url-request-extra-headers `(("x-api-key" . ,emacs-anki-io-llm-test--key)))
+          (url-request-data "{}"))
+      (emacs-anki-io-llm--abandon (url-retrieve-synchronously url t t 5)))
+    (should (emacs-anki-io-llm-test--key-in-a-buffer-p))
+    (kill-buffer "*URL-DEBUG*")
+    (should-not (emacs-anki-io-llm-test--key-in-a-buffer-p))
+    (let ((url-debug t))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}"))))
+    (should (emacs-anki-io-llm-test--key-seen-p 'a))
+    (should-not (emacs-anki-io-llm-test--key-in-a-buffer-p))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-an-immediate-redirect-is-refused-not-followed ()
+  (emacs-anki-io-llm-test--with-wire
+      ((b-url b (lambda (client _request)
+                  (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))
+       (url a (lambda (client _request)
+                (emacs-anki-io-llm-test--reply
+                 client "302 Found" `(("Location" . ,(concat b-url "/elsewhere")))))))
+    (should (equal (car (emacs-anki-io-llm-test--wire-post url 5)) 302))
+    (emacs-anki-io-llm-test--idle 0.3)
+    (should (emacs-anki-io-llm-test--key-seen-p 'a))
+    (should-not (emacs-anki-io-llm-test--seen 'b :accept))
+    (should-not (emacs-anki-io-llm-test--seen 'b :request))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-late-redirect-after-the-timeout-never-reaches-the-second-host ()
+  "The reproduction of the key following a redirect that arrived after the timeout.
+`url-max-redirections' and `gnutls-verify-error' held only while the request
+was being waited for; a 302 arriving afterwards was followed under url.el's
+defaults, headers and all."
+  (let ((processes (process-list)) (buffers (buffer-list)) late-reply-sent)
+    (emacs-anki-io-llm-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))
+         (url a (lambda (client _request)
+                  (run-at-time
+                   0.9 nil
+                   (lambda ()
+                     (when (process-live-p client)
+                       (setq late-reply-sent t)
+                       (emacs-anki-io-llm-test--reply
+                        client "302 Found"
+                        `(("Location" . ,(concat b-url "/elsewhere"))))))))))
+      (let ((started (float-time)))
+        (should (equal (emacs-anki-io-llm-test--wire-post url 0.2) '(0)))
+        (should (< (- (float-time) started) 0.7)))
+      (emacs-anki-io-llm-test--idle 1.5)
+      (should (emacs-anki-io-llm-test--key-seen-p 'a))
+      (should-not late-reply-sent)
+      (should-not (emacs-anki-io-llm-test--seen 'b :accept))
+      (should-not (emacs-anki-io-llm-test--seen 'b :request))
+      (should-not (emacs-anki-io-llm-test--stray processes buffers)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-timeout-leaves-no-process-or-buffer-behind ()
+  (let ((processes (process-list)) (buffers (buffer-list)))
+    (emacs-anki-io-llm-test--with-wire ((url a (lambda (&rest _) nil)))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 0.3) '(0)))
+      (should-not (emacs-anki-io-llm-test--stray processes buffers))
+      (emacs-anki-io-llm-test--idle 0.5)
+      (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
+      (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-quit-while-waiting-cleans-up ()
+  (let ((processes (process-list)) (buffers (buffer-list)))
+    (emacs-anki-io-llm-test--with-wire ((url a (lambda (&rest _) nil)))
+      (run-at-time 0.2 nil (lambda () (signal 'quit nil)))
+      (should (eq (condition-case nil
+                      (emacs-anki-io-llm-test--wire-post url 5)
+                    (quit 'quit))
+                  'quit))
+      (should-not (emacs-anki-io-llm-test--stray processes buffers))
+      (emacs-anki-io-llm-test--idle 0.5)
+      (should (equal (length (emacs-anki-io-llm-test--seen 'a :accept)) 1))
+      (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients))))))
 
 ;;; The prompt
 
