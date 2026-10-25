@@ -1862,6 +1862,18 @@ time, which is the two-writer case the backend layer exists to prevent."
     (unless (emacs-anki--process-live-p)
       (emacs-anki-start))))
 
+(defun emacs-anki--backend-live-p ()
+  "Return non-nil when the active backend can serve a request right now.
+
+The bridge serves once its process is running.  The pure Emacs backend has no
+process at all -- it serves in this one -- so it is live as soon as there is a
+collection for it to open.  Auto-sync asked `emacs-anki--process-live-p'
+instead, which is never true for the second, so it never ran there."
+  (if (eq emacs-anki-backend 'emacs-anki)
+      (and (stringp emacs-anki-collection-path)
+           (not (string-empty-p emacs-anki-collection-path)))
+    (emacs-anki--process-live-p)))
+
 (defun emacs-anki--request (api &optional args timeout)
   (emacs-anki--maybe-restart-stale-bridge)
   (unless (emacs-anki--process-live-p)
@@ -2250,10 +2262,23 @@ time, which is the two-writer case the backend layer exists to prevent."
                        emacs-anki-auto-sync-interval
                        #'emacs-anki--maybe-auto-sync))))
 
+(defun emacs-anki--auto-sync-start ()
+  "Start an automatic sync, logging a refusal instead of raising it.
+
+Called from timers.  A backend that refuses -- the pure one before AnkiWeb's
+sync path is verified, say -- would otherwise signal out of the timer function
+on every interval; the sync buffer is where a refusal is read."
+  (condition-case err
+      (emacs-anki-sync-start t)
+    (error
+     (emacs-anki--sync-log "[%s] auto-sync failed: %s"
+                           (format-time-string "%T") (error-message-string err))
+     nil)))
+
 (defun emacs-anki--startup-auto-sync-run ()
   (setq emacs-anki--startup-sync-timer nil)
   (cond
-   ((not (emacs-anki--process-live-p))
+   ((not (emacs-anki--backend-live-p))
     (setq emacs-anki--startup-sync-done nil))
    ((or emacs-anki--sync-running
         (not (emacs-anki--safe-for-auto-sync-p)))
@@ -2261,7 +2286,7 @@ time, which is the two-writer case the backend layer exists to prevent."
           (run-at-time 5 nil #'emacs-anki--startup-auto-sync-run)))
    (t
     (setq emacs-anki--startup-sync-done t)
-    (emacs-anki-sync-start t))))
+    (emacs-anki--auto-sync-start))))
 
 (defun emacs-anki--schedule-startup-auto-sync ()
   (when (and emacs-anki-auto-sync-on-startup
@@ -2288,15 +2313,15 @@ time, which is the two-writer case the backend layer exists to prevent."
     (when (and emacs-anki--sync-dirty
                quiet-ready
                (not emacs-anki--sync-running)
-               (emacs-anki--process-live-p)
+               (emacs-anki--backend-live-p)
                (emacs-anki--safe-for-auto-sync-p))
-      (emacs-anki-sync-start t))))
+      (emacs-anki--auto-sync-start))))
 
 (defun emacs-anki--sync-on-exit ()
   (when (and emacs-anki-auto-sync-on-exit
              emacs-anki--sync-dirty
              (not emacs-anki--sync-running)
-             (emacs-anki--process-live-p))
+             (emacs-anki--backend-live-p))
     (condition-case err
         (let* ((creds (emacs-anki--sync-credentials t))
                (email (nth 0 creds))

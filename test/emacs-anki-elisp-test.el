@@ -679,6 +679,108 @@ and a `notes' that is no list is refused."
     (should-error (emacs-anki-elisp-dispatch "notes_can_add" '((notes . "ab")))
                   :type 'user-error)))
 
+;;; Auto-sync on the pure Emacs backend
+
+(defmacro emacs-anki-elisp-test--auto-sync-with (bodies &rest body)
+  "Run BODY on the pure backend with one unsent card and a stub server.
+BODIES is a cons cell collecting the (METHOD . BODY) requests made; the
+credentials are configured so no prompt can be reached, and the session looks
+idle.  No bridge process exists, which is the point."
+  (declare (indent 1))
+  `(let* ((dir (make-temp-file "emacs-anki-auto" t))
+          (path (expand-file-name "collection.anki2" dir)))
+     (unwind-protect
+         (progn
+           (emacs-anki-elisp-test--write-collection path :cards 1 :notes 1)
+           (let ((db (sqlite-open path)))
+             (sqlite-execute db "update cards set usn = -1")
+             (sqlite-close db))
+           (let ((emacs-anki-backend 'emacs-anki)
+                 (emacs-anki-sync-endpoint "http://127.0.0.1:1/")
+                 (emacs-anki-collection-path path)
+                 (emacs-anki-elisp--db nil)
+                 (emacs-anki-auth-email "a@b.c")
+                 (emacs-anki-sync-password "pw")
+                 (emacs-anki--proc nil)
+                 (emacs-anki--sync-running nil)
+                 (emacs-anki--sync-dirty t)
+                 (emacs-anki--sync-last-dirty-at nil)
+                 (emacs-anki--sync-last-dirty-reason nil)
+                 (emacs-anki--startup-sync-done nil)
+                 (emacs-anki--startup-sync-timer nil)
+                 (emacs-anki-auto-sync-on-exit t)
+                 (emacs-anki-elisp-sync--transport
+                  (emacs-anki-elisp-test--recording-incremental ,bodies)))
+             (cl-letf (((symbol-function 'current-idle-time) (lambda () 60))
+                       ((symbol-function 'window-buffer)
+                        (lambda (&rest _) (current-buffer))))
+               (unwind-protect (progn ,@body)
+                 (emacs-anki-elisp-close)))))
+       (delete-directory dir t))))
+
+(defun emacs-anki-elisp-test--pushed-p (bodies)
+  "Return non-nil when BODIES records the rows having gone up to the server."
+  (and (assoc "applyChunk" (car bodies))
+       (string-match-p "\"cards\":\\[\\[500," (cdr (assoc "applyChunk" (car bodies))))))
+
+(ert-deftest emacs-anki-elisp-test-periodic-auto-sync-fires-without-a-bridge-process ()
+  "The periodic auto-sync used to need `emacs-anki--process-live-p', and the
+pure backend has no process, so it never ran there.  It now asks whether the
+active backend can serve, and the sync goes through the synchronous path."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (should-not (emacs-anki--process-live-p))
+      (emacs-anki--maybe-auto-sync)
+      (should (emacs-anki-elisp-test--pushed-p bodies))
+      (should-not emacs-anki--sync-dirty))))
+
+(ert-deftest emacs-anki-elisp-test-startup-auto-sync-fires-without-a-bridge-process ()
+  "The startup auto-sync gives up and retries later when the backend is not
+ready.  Without a process the pure backend never was, so it never synced."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (emacs-anki--startup-auto-sync-run)
+      (should (emacs-anki-elisp-test--pushed-p bodies))
+      (should emacs-anki--startup-sync-done))))
+
+(ert-deftest emacs-anki-elisp-test-exit-auto-sync-fires-without-a-bridge-process ()
+  "Leaving Emacs with unsent changes syncs them on the pure backend too."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (emacs-anki--sync-on-exit)
+      (should (emacs-anki-elisp-test--pushed-p bodies))
+      (should-not emacs-anki--sync-dirty))))
+
+(ert-deftest emacs-anki-elisp-test-auto-sync-refusals-are-logged-not-raised-from-a-timer ()
+  "A sync the pure backend refuses -- AnkiWeb before its sync path is verified --
+is logged by an automatic run and left for the next one, not signalled out of a
+timer function every interval.  Nothing reaches the server."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (let ((emacs-anki-sync-endpoint "https://sync.ankiweb.net/")
+            (emacs-anki-sync-ankiweb-verified nil))
+        (emacs-anki--maybe-auto-sync)
+        (emacs-anki--startup-auto-sync-run))
+      (should-not (car bodies))
+      (should emacs-anki--sync-dirty)
+      (with-current-buffer (emacs-anki--sync-buffer)
+        (goto-char (point-min))
+        (should (search-forward "auto-sync failed" nil t))
+        (should (search-forward "AnkiWeb has not been shown" nil t))))))
+
+(ert-deftest emacs-anki-elisp-test-auto-sync-waits-for-a-collection-to-open ()
+  "The pure backend is ready when it has a collection to open, and not before:
+with no path set, nothing is started, because opening would only fail."
+  (let ((bodies (cons nil nil)))
+    (emacs-anki-elisp-test--auto-sync-with bodies
+      (let ((emacs-anki-collection-path ""))
+        (emacs-anki--maybe-auto-sync)
+        (emacs-anki--sync-on-exit)
+        (emacs-anki--startup-auto-sync-run))
+      (should-not (car bodies))
+      (should emacs-anki--sync-dirty)
+      (should-not emacs-anki--startup-sync-done))))
+
 ;;; An incremental sync's own bookkeeping
 
 (defconst emacs-anki-elisp-test--quiet-server-replies
