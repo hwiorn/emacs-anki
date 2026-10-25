@@ -440,7 +440,7 @@ Verify locally with:
 bash scripts/verify-controller-helper.sh
 ```
 
-`test/emacs-anki-controller-test.el` has 43 ERT tests, and
+`test/emacs-anki-controller-test.el` has 46 ERT tests, and
 `test/test_controller_helper.py` has 19 helper tests. The helper smoke runs the
 helper for 1 s and expects `STATUS unavailable` on a host without a gamepad.
 
