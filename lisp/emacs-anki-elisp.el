@@ -1329,15 +1329,26 @@ transaction, as each is its own call in the bridge."
 
 ;;; Schedules and incremental reading
 
+(defun emacs-anki-elisp--card-id (id)
+  "Return ID as an integer when it is a string of digits, as `int()' reads it.
+Anything else, including a string that is no integer, is returned as it is,
+for the caller's integer check to refuse."
+  (if (and (stringp id)
+           (string-match-p "\\`[ \t\n\r\f\v]*[+-]?[0-9]+[ \t\n\r\f\v]*\\'" id))
+      (string-to-number (string-trim id))
+    id))
+
 (defun emacs-anki-elisp--card-ids (args)
   "Return the card ids ARGS names under `cardIds', or under `cardId' alone.
 
 Read as the bridge's `_card_ids' reads them: a list or an array, all of them
-positive integers, and refused by name otherwise -- before anything is
-written, so a request with one bad id changes no card."
+positive integers -- a string of digits counts, as the bridge's `int()' lets
+it -- and refused by name otherwise, before anything is written, so a
+request with one bad id changes no card."
   (let* ((raw (or (alist-get 'cardIds args)
                   (and (assq 'cardId args) (list (alist-get 'cardId args)))))
-         (ids (and (or (listp raw) (vectorp raw)) (append raw nil))))
+         (ids (and (or (listp raw) (vectorp raw))
+                   (mapcar #'emacs-anki-elisp--card-id (append raw nil)))))
     (unless ids
       (user-error "cardIds or cardId is required"))
     (unless (cl-every #'integerp ids)

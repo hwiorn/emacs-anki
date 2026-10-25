@@ -349,13 +349,43 @@ asked for.  Missing, empty and non-positive ids are refused."
         (should (= (car (emacs-anki-elisp-cards-test--cols card 'type)) 2)))
       (should (= (car (emacs-anki-elisp-cards-test--cols (nth 2 cards) 'type)) 0))
       (should (= (length (emacs-anki-elisp-cards-test--revlog)) 2))
-      (dolist (ids (list nil '() (vector) (list 0) (list -4) (list (nth 2 cards) 0) (list "12") (list 1.5)))
+      (dolist (ids (list nil '() (vector) (list 0) (list -4) (list (nth 2 cards) 0) (list "twelve") (list "") (list "-3") (list 1.5)))
         (should-error (emacs-anki-elisp-cards-test--rpc
                        "cards_set_due_date" :cardIds ids :days "1")
                       :type 'user-error))
       (should-error (emacs-anki-elisp-cards-test--rpc "cards_set_due_date" :days "1")
                     :type 'user-error)
       (should (= (car (emacs-anki-elisp-cards-test--cols (nth 2 cards) 'type)) 0)))))
+
+(ert-deftest emacs-anki-elisp-cards-test-numeric-string-ids-act-like-integers ()
+  "The bridge reads each id with `int()', so \"123\" and \" 123 \" are card ids.
+Every pure `cards_*' API reads them the same way, and still refuses a string
+that is no integer, or a non-positive one, before writing anything."
+  (emacs-anki-elisp-cards-test--with
+    (let ((cards (emacs-anki-elisp-cards-test--make-cards 3)))
+      (let ((as-strings (list (format "%d" (nth 0 cards)) (format " %d " (nth 1 cards)))))
+        (should (equal (emacs-anki-elisp-cards-test--rpc "cards_suspend" :cardIds as-strings)
+                       '((count . 2))))
+        (dolist (card (list (nth 0 cards) (nth 1 cards)))
+          (should (equal (emacs-anki-elisp-cards-test--cols card 'queue) '(-1))))
+        (should (equal (emacs-anki-elisp-cards-test--rpc "cards_unsuspend" :cardIds as-strings)
+                       '((count . 2))))
+        (dolist (card (list (nth 0 cards) (nth 1 cards)))
+          (should (equal (emacs-anki-elisp-cards-test--cols card 'queue) '(0))))
+        (should (equal (emacs-anki-elisp-cards-test--rpc
+                        "cards_set_due_date" :cardIds (vconcat as-strings) :days "2")
+                       '((count . 2) (days . "2"))))
+        (dolist (card (list (nth 0 cards) (nth 1 cards)))
+          (should (= (car (emacs-anki-elisp-cards-test--cols card 'type)) 2))))
+      (should (equal (emacs-anki-elisp-cards-test--rpc
+                      "cards_suspend" :cardId (format "%d" (nth 2 cards)))
+                     '((count . 1))))
+      (should (equal (emacs-anki-elisp-cards-test--cols (nth 2 cards) 'queue) '(-1)))
+      (dolist (ids (list (list "1.5") (list "0x10") (list "0") (list "-7")
+                         (list (format "%d" (nth 2 cards)) "nope")))
+        (should-error (emacs-anki-elisp-cards-test--rpc "cards_unsuspend" :cardIds ids)
+                      :type 'user-error))
+      (should (equal (emacs-anki-elisp-cards-test--cols (nth 2 cards) 'queue) '(-1))))))
 
 (ert-deftest emacs-anki-elisp-cards-test-several-cards-get-distinct-review-log-rows ()
   "Cards moved in one call each get their own row, with ids that differ.
