@@ -22,8 +22,33 @@
 (require 'emacs-anki-ir-backend)
 (require 'emacs-anki-ir-backend-org)
 (require 'emacs-anki-ir-register)
+(require 'emacs-anki-backend)
 
 ;;; RPC wrapper
+
+(defconst emacs-anki-ir--session-apis
+  '("ir_due_cards" "note_update" "cards_set_due_date" "cards_suspend")
+  "What starting a reading session and grading its cards ask of the backend.")
+
+(defconst emacs-anki-ir--import-apis
+  '("note_type_ensure" "note_create" "cards_set_due_date")
+  "What importing an article asks of the backend.")
+
+(defun emacs-anki-ir--require-frontend (apis)
+  "Load `emacs-anki', then refuse unless the backend serves all of APIS.
+
+Called at run time by each autoloaded command rather than required at the
+top of this file: `emacs-anki' requires this module, and an autoload of this
+module alone would otherwise reach the bridge through functions that are
+not loaded.
+
+The refusal names the backend and what it lacks.  Without it the first sign
+is a request failing part way through, which this module reports as the
+bridge being down -- wrong on a backend that has no bridge."
+  (require 'emacs-anki)
+  (when-let* ((missing (seq-remove #'emacs-anki-backend-supports-p apis)))
+    (user-error "[IR] The `%s' backend does not serve %s, which this command needs"
+                emacs-anki-backend (string-join missing ", "))))
 
 (defun emacs-anki-ir--rpc (api args &optional timeout)
   "Call bridge API with error handling.
@@ -68,21 +93,25 @@ Each imported article creates a separate .org file here."
 
 (defun emacs-anki-ir--meta-model-spec ()
   "Return IR Meta model specification for provisioning.
-Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'."
+Follows existing pattern from `emacs-anki-ovcloze-note-type-spec'.
+`fields' and `templates' are vectors, the shape a JSON array has once decoded:
+the pure Emacs backend receives the spec as it is, without a JSON round trip,
+and reads a list of templates as one template."
   `((name . ,emacs-anki-ir-meta-note-type)
     (type . "basic")
-    (fields . ("IRType" "Title" "OrgID" "SourcePath" "SourceHash"
-               "ParentOrgID" "RefTitle" "RefAuthor" "RefSource"
-               "Content" "IRPriority" "IRInterval" "IRAFactor"
-               "IRReviewCount" "IRStatus" "IRReadPoint" "IRCreated"))
-    (templates . (((name . "Card 1")
-                   (qfmt . "<div class='ir-meta'>
+    (fields . ,(vconcat '("IRType" "Title" "OrgID" "SourcePath" "SourceHash"
+                          "ParentOrgID" "RefTitle" "RefAuthor" "RefSource"
+                          "Content" "IRPriority" "IRInterval" "IRAFactor"
+                          "IRReviewCount" "IRStatus" "IRReadPoint" "IRCreated")))
+    (templates . ,(vector
+                   '((name . "Card 1")
+                     (qfmt . "<div class='ir-meta'>
 <span class='ir-type'>{{IRType}}</span>
 <h2>{{Title}}</h2>
 <p class='ir-ref'>{{RefTitle}} &mdash; {{RefAuthor}}</p>
 <a href='org-protocol://ir-open?id={{OrgID}}'>Open in Emacs</a>
 </div>")
-                   (afmt . "<div class='ir-meta-back'>
+                     (afmt . "<div class='ir-meta-back'>
 <p>OrgID: {{OrgID}}</p>
 <p>Source: {{SourcePath}}</p>
 </div>"))))
@@ -119,7 +148,11 @@ Downcases, replaces non-alphanumeric runs with hyphens, trims, truncates to 60."
   "Create an IR meta card in Anki and return the card ID.
 Stores all scheduling state in Anki fields.
 ORG-ID is the org-id UUID.  IR-TYPE is \"article\" or \"extract\".
-TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fields."
+TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fields.
+Signals a `user-error' when ORG-ID is nil or empty: a meta card without it
+is skipped by every queue build, so it would only look like a created item."
+  (when (or (null org-id) (string-empty-p org-id))
+    (user-error "[IR] Cannot create a meta card for \"%s\": no org-id" title))
   (emacs-anki-ir--ensure-meta-model)
   (let* ((fields `((IRType . ,ir-type)
                    (Title . ,title)
@@ -130,7 +163,9 @@ TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fie
                    (IRReviewCount . "0")
                    (IRStatus . "active")
                    (IRCreated . ,(format-time-string "%Y-%m-%d"))))
-         (fields (append fields (or fields-extra nil)))
+         (fields (append (cl-remove-if (lambda (field) (assq (car field) fields-extra))
+                                       fields)
+                         fields-extra))
          (result (emacs-anki-ir--rpc "note_create"
                                   `((deck . ,emacs-anki-ir-deck)
                                     (notetype . ,emacs-anki-ir-meta-note-type)
@@ -223,6 +258,10 @@ range is clamped rather than extrapolated."
 
 ;;; Queue
 
+(defun emacs-anki-ir--fetch-due-cards ()
+  "Fetch all due cards from the IR deck via bridge."
+  (emacs-anki--rpc "ir_due_cards" `((deck . ,emacs-anki-ir-deck)) 30))
+
 (defun emacs-anki-ir--classify-card (card)
   "Return `meta' if CARD's modelName is \"IR Meta\", else `content'."
   (if (equal (alist-get 'modelName card) emacs-anki-ir-meta-note-type)
@@ -278,6 +317,7 @@ needed.  Org headings are opened later in `--present-card'."
   "Start an incremental reading session.
 Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--session-apis)
   (when emacs-anki-ir--session
     (user-error "IR session already active. Use Q to quit first"))
   (setq emacs-anki-ir--meta-model-ensured nil)
@@ -285,8 +325,12 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (let ((queue (condition-case err
                    (emacs-anki-ir--build-queue)
                  (error
-                  (user-error "[IR] Cannot reach Anki: %s. Start bridge with M-x emacs-anki-start"
-                              (error-message-string err))))))
+                  (user-error "[IR] Cannot reach Anki: %s%s"
+                              (error-message-string err)
+                              ;; Only the Python bridge is started by hand.
+                              (if (eq emacs-anki-backend 'anki-native)
+                                  ". Start bridge with M-x emacs-anki-start"
+                                ""))))))
     ;; Apply type filter if requested
     (when type-filter
       (setq queue (cl-remove-if-not
@@ -315,7 +359,14 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
       (message "[IR] Session started: %d cards" (length queue))
       (when (require 'emacs-anki-ir-dashboard nil t)
         (emacs-anki-ir-dashboard-sidebar-open))
-      (emacs-anki-ir--advance))))
+      ;; A start that signals must not leave the session set: it would make
+      ;; every later `emacs-anki-ir-read' refuse to start.
+      (let (started)
+        (unwind-protect
+            (progn (emacs-anki-ir--advance)
+                   (setq started t))
+          (unless started
+            (setq emacs-anki-ir--session nil)))))))
 
 ;;;###autoload
 (defun emacs-anki-ir-read-articles ()
@@ -330,32 +381,36 @@ Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (emacs-anki-ir-read "extract"))
 
 (defun emacs-anki-ir--advance ()
-  "Advance to next card in queue.  Skips content cards."
-  (when-let* ((session emacs-anki-ir--session))
-    (let* ((idx (1+ (emacs-anki-ir-session-current-index session)))
-           (queue (emacs-anki-ir-session-queue session)))
-      ;; Skip content cards iteratively
-      (while (and (< idx (length queue))
-                  (eq (emacs-anki-ir--classify-card (nth idx queue)) 'content))
-        (message "[IR] Skipping content card %d/%d -- review via M-x emacs-anki-study"
-                 (1+ idx) (length queue))
-        (cl-incf idx))
-      (if (< idx (length queue))
-          (progn
-            (setf (emacs-anki-ir-session-current-index session) idx)
-            (emacs-anki-ir--present-card (nth idx queue))
-            (when (require 'emacs-anki-ir-dashboard nil t)
-              (emacs-anki-ir-dashboard-sidebar-refresh)))
-        ;; Queue exhausted -- check later-queue
-        (let ((later (emacs-anki-ir-session-later-queue session)))
-          (if later
-              (progn
-                (setf (emacs-anki-ir-session-queue session) (nreverse later)
-                      (emacs-anki-ir-session-later-queue session) nil
-                      (emacs-anki-ir-session-current-index session) -1)
-                (message "[IR] Processing %d deferred cards" (length (emacs-anki-ir-session-queue session)))
-                (emacs-anki-ir--advance))
-            (emacs-anki-ir--end-session)))))))
+  "Advance to the next card in the queue that can be presented.
+Content cards, and cards whose heading is gone, are passed over.  This loops
+rather than recurses: a queue of many such cards would otherwise overflow the
+Lisp stack and leave the session half started."
+  (let (presented)
+    (while (and emacs-anki-ir--session (not presented))
+      (let* ((session emacs-anki-ir--session)
+             (idx (1+ (emacs-anki-ir-session-current-index session)))
+             (queue (emacs-anki-ir-session-queue session)))
+        ;; Skip content cards iteratively
+        (while (and (< idx (length queue))
+                    (eq (emacs-anki-ir--classify-card (nth idx queue)) 'content))
+          (message "[IR] Skipping content card %d/%d -- review via M-x emacs-anki-study"
+                   (1+ idx) (length queue))
+          (cl-incf idx))
+        (cond
+         ((< idx (length queue))
+          (setf (emacs-anki-ir-session-current-index session) idx)
+          (setq presented (emacs-anki-ir--present-card (nth idx queue))))
+         ;; Queue exhausted -- check later-queue
+         ((emacs-anki-ir-session-later-queue session)
+          (setf (emacs-anki-ir-session-queue session)
+                (nreverse (emacs-anki-ir-session-later-queue session))
+                (emacs-anki-ir-session-later-queue session) nil
+                (emacs-anki-ir-session-current-index session) -1)
+          (message "[IR] Processing %d deferred cards"
+                   (length (emacs-anki-ir-session-queue session))))
+         (t (emacs-anki-ir--end-session)))))
+    (when (and presented (require 'emacs-anki-ir-dashboard nil t))
+      (emacs-anki-ir-dashboard-sidebar-refresh))))
 
 ;;; PDF source helpers
 
@@ -419,7 +474,9 @@ Alias for `emacs-anki-ir--open-source-side-by-side' for backward compatibility."
 
 (defun emacs-anki-ir--present-card (card)
   "Present CARD: find org heading via OrgID and open it.
-All scheduling state is read from the card alist, not org properties."
+All scheduling state is read from the card alist, not org properties.
+Return non-nil when the card was presented, nil when its heading is gone;
+moving on to another card is left to `emacs-anki-ir--advance'."
   (let ((session emacs-anki-ir--session))
     (setf (emacs-anki-ir-session-current-card session) card)
     ;; Disable reading-mode in previous buffer before switching
@@ -454,9 +511,10 @@ All scheduling state is read from the card alist, not org properties."
                 (emacs-anki-ir--open-source-side-by-side source card)))
             (emacs-anki-ir-reading-mode 1)
             (setq header-line-format
-                  '(:eval (emacs-anki-ir--header-line))))
+                  '(:eval (emacs-anki-ir--header-line)))
+            t)
         (message "[IR] Org heading not found for OrgID %s, skipping" (or org-id "nil"))
-        (emacs-anki-ir--advance)))))
+        nil))))
 
 (defun emacs-anki-ir--end-session ()
   "Display statistics buffer, restore window config, clear session."
@@ -697,6 +755,8 @@ Unsuspends the Anki meta card and sets status back to active.
 Looks up the meta card by OrgID of the current heading.  A backend failure
 signals instead of reading as a missing card."
   (interactive)
+  (emacs-anki-ir--require-frontend
+   '("browser_search" "cards_unsuspend" "cards_set_due_date" "note_update"))
   (let* ((org-id (org-entry-get nil "ID"))
          (card (car (when org-id (emacs-anki-ir--meta-cards-for-org-id org-id)))))
     (unless card
@@ -738,22 +798,35 @@ no body of its own, only Front and Back headings."
 
 ;;; Actions -- extract, cloze, QA (Task 2: standard emacs-anki notes)
 
+(defun emacs-anki-ir--session-backend ()
+  "Return the backend serving the current buffer during a session, or nil.
+The session records the backend of the org buffer it presented.  The PDF or
+EPUB it then opens beside it is served by another, so the current buffer's
+backend comes first and the session's is the fallback for buffers with none."
+  (when emacs-anki-ir--session
+    (or (emacs-anki-ir-backend--current)
+        (emacs-anki-ir-session-current-backend emacs-anki-ir--session))))
+
 (defun emacs-anki-ir-extract ()
   "Extract selected region as child extract.
 Creates a child org heading with standard emacs-anki properties
 \(ID, ANKI_DECK, ANKI_NOTE_TYPE, ANKI_TAGS\) and an IR Meta card.
 No ANKI_IR_* properties are written.
 Works both during IR sessions and standalone in org buffers.
+In a session the selection is the backend's to read: pdf-tools keeps its
+own, which is not an Emacs region.
 Return non-nil when an extract was created, nil when there was no org notes
 buffer to write it to."
   (interactive)
-  (unless (use-region-p) (user-error "No region selected"))
+  (unless (or (emacs-anki-ir--session-backend) (use-region-p))
+    (user-error "No region selected"))
   (let* ((session emacs-anki-ir--session)
+         (backend (emacs-anki-ir--session-backend))
+         (bounds (when (use-region-p) (cons (region-beginning) (region-end))))
          (card (when session (emacs-anki-ir-session-current-card session)))
-         (backend (when session (emacs-anki-ir-session-current-backend session)))
          (text (if backend
                    (emacs-anki-ir-backend-get-region-text backend)
-                 (buffer-substring-no-properties (region-beginning) (region-end))))
+                 (buffer-substring-no-properties (car bounds) (cdr bounds))))
          (source-ref (when backend (emacs-anki-ir-backend-get-source-ref backend))))
     (unless text (user-error "No text in selection"))
     ;; Use notes buffer when current buffer is not org (e.g. PDF)
@@ -807,7 +880,7 @@ buffer to write it to."
                              10)))
         ;; Highlight extracted region in source (session only)
         (when backend
-          (emacs-anki-ir-backend-highlight-region backend (region-beginning) (region-end))
+          (emacs-anki-ir-backend-highlight-region backend (car bounds) (cdr bounds))
           (emacs-anki-ir-backend-set-read-point backend nil))
         ;; Save the notes buffer (may differ from current buffer when reading a PDF)
         (when notes-buf
@@ -1243,6 +1316,7 @@ absence is the answer a reader came for.
 
 Returns the matching rows, or nil when the collection holds none."
   (interactive)
+  (emacs-anki-ir--require-frontend '("browser_search"))
   (let* ((backend (or (emacs-anki-ir-backend--current)
                       (user-error "No IR backend for %s" major-mode)))
          (term (or term (emacs-anki-ir-backend-term-at-point backend))))
@@ -1370,6 +1444,18 @@ Uses org heading hierarchy (parent = enclosing heading)."
 
 ;;; Priority (Task 3: RPC only)
 
+(defun emacs-anki-ir--set-card-priority (card priority)
+  "Record PRIORITY on the in-memory CARD, in `irPriority' and in its fields.
+`emacs-anki-ir--card-priority' reads the fields first, so leaving the
+`IRPriority' entry at its old value would make the next grade ignore the
+change.  The fields alist is replaced rather than edited, because it may be
+shared with the card the queue was built from."
+  (setf (alist-get 'irPriority card) priority)
+  (when-let* ((fields (alist-get 'fields card)))
+    (setf (alist-get 'fields card)
+          (cons (cons 'IRPriority (number-to-string priority))
+                (assq-delete-all 'IRPriority (copy-sequence fields))))))
+
 (defun emacs-anki-ir-priority-up ()
   "Increase priority (lower number).
 Updates Anki IR Meta card via RPC only."
@@ -1382,7 +1468,7 @@ Updates Anki IR Meta card via RPC only."
       (emacs-anki-ir--update-meta-card-fields
        card `((IRPriority . ,(number-to-string new-val))))
       ;; Update in-memory card alist
-      (setf (alist-get 'irPriority card) new-val)
+      (emacs-anki-ir--set-card-priority card new-val)
       (force-mode-line-update)
       (message "Priority: %d -> %d" current new-val))))
 
@@ -1398,7 +1484,7 @@ Updates Anki IR Meta card via RPC only."
       (emacs-anki-ir--update-meta-card-fields
        card `((IRPriority . ,(number-to-string new-val))))
       ;; Update in-memory card alist
-      (setf (alist-get 'irPriority card) new-val)
+      (emacs-anki-ir--set-card-priority card new-val)
       (force-mode-line-update)
       (message "Priority: %d -> %d" current new-val))))
 
@@ -1490,6 +1576,7 @@ REFS is optional plist (:ref-title :ref-author :ref-source)."
   "Import selected region as a new IR article.
 Creates a per-article file in `emacs-anki-ir-directory'."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (unless (use-region-p) (user-error "No region selected"))
   (let* ((text (buffer-substring-no-properties (region-beginning) (region-end)))
          (source-file (buffer-file-name))
@@ -1510,6 +1597,7 @@ Creates a per-article file in `emacs-anki-ir-directory'."
 For org files: adds #+IR_ARTICLE_ID in-place, creates IR Meta card.
 For other files: creates per-article org file."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (let* ((source-file (buffer-file-name))
          (ext (when source-file (file-name-extension source-file)))
          (title (read-string "Article title: " (buffer-name)))
@@ -1556,6 +1644,7 @@ For other files: creates per-article org file."
   "Import FILE as an IR article.
 Creates a per-article org file in `emacs-anki-ir-directory'."
   (interactive "fImport file: ")
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (let* ((ext (file-name-extension file))
          (title (read-string "Article title: "
                              (file-name-sans-extension (file-name-nondirectory file))))
@@ -1592,19 +1681,19 @@ Creates a per-article org file in `emacs-anki-ir-directory'."
      ((member ext '("pdf" "epub"))
       (let* ((expanded-file (expand-file-name file))
              (hash (emacs-anki-ir--file-hash expanded-file))
-             (file-path (emacs-anki-ir--create-article-file title expanded-file)))
-        ;; Add NOTER_DOCUMENT to the heading for pdf-tools/nov.el
+             (file-path (emacs-anki-ir--create-article-file title expanded-file))
+             org-id)
+        ;; The article file holds keywords only, so the heading that carries
+        ;; the id and NOTER_DOCUMENT (for pdf-tools/nov.el) is written here.
         (with-current-buffer (find-file-noselect file-path)
-          (goto-char (point-min))
-          (when (outline-next-heading)
-            (org-entry-put nil "NOTER_DOCUMENT" expanded-file))
+          (goto-char (point-max))
+          (insert "* " title "\n")
+          (forward-line -1)
+          (setq org-id (emacs-anki-ir-state--ensure-id))
+          (org-entry-put nil "NOTER_DOCUMENT" expanded-file)
           (save-buffer))
         ;; Create IR Meta card
-        (let* ((org-id (with-current-buffer (find-file-noselect file-path)
-                         (goto-char (point-min))
-                         (outline-next-heading)
-                         (org-entry-get nil "ID")))
-               (extra-fields
+        (let* ((extra-fields
                 `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
                   (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
                   (SourcePath . ,expanded-file)
@@ -1631,6 +1720,7 @@ Creates a per-article org file in `emacs-anki-ir-directory'."
   "Import URL as an IR article.
 Creates a per-article org file with the fetched and rendered content."
   (interactive "sURL: ")
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (require 'url)
   (message "[IR] Fetching %s..." url)
   (let* ((response-buf (url-retrieve-synchronously url t))
@@ -1663,6 +1753,7 @@ Creates a per-article org file with the fetched and rendered content."
   "Register current org-noter heading as IR article.
 Creates an IR Meta card for the heading in-place."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (unless (org-entry-get nil "NOTER_DOCUMENT")
     (user-error "Not an org-noter heading"))
   (let* ((title (org-get-heading t t t t))

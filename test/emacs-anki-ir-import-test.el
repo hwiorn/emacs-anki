@@ -74,5 +74,83 @@
         ;; RPC should have been called (note_create + cards_set_due_date)
         (should (member "note_create" rpc-calls))))))
 
+(defun emacs-anki-ir-import-test--recording-rpc (log)
+  "Return an `emacs-anki--rpc' stand-in that records each call in LOG.
+LOG is a cons cell whose car accumulates (API . ARGS), newest first."
+  (lambda (api args &optional _timeout)
+    (setcar log (cons (cons api args) (car log)))
+    (if (equal api "note_create")
+        '((noteId . 999) (cardIds . (888)))
+      t)))
+
+(ert-deftest emacs-anki-ir-import-test-pdf-creates-heading-and-meta-card ()
+  "PDF import writes a heading carrying the id and NOTER_DOCUMENT, and the
+meta card created for it carries that same non-empty OrgID."
+  (let* ((dir (make-temp-file "ir-dir" t))
+         (pdf (expand-file-name "paper.pdf" dir))
+         (emacs-anki-ir-directory (expand-file-name "ir" dir))
+         (org-id-track-globally nil)
+         (emacs-anki-ir--meta-model-ensured t)
+         (log (list nil)))
+    (unwind-protect
+        (progn
+          (with-temp-file pdf (insert "%PDF-1.4 fake"))
+          (cl-letf (((symbol-function 'emacs-anki--rpc)
+                     (emacs-anki-ir-import-test--recording-rpc log))
+                    ((symbol-function 'read-string)
+                     (lambda (&rest _) "Paper Title"))
+                    ((symbol-function 'read-number)
+                     (lambda (_prompt &optional default &rest _) (or default 50)))
+                    ((symbol-function 'find-file) (lambda (_f) nil)))
+            (emacs-anki-ir-import-file pdf))
+          (let* ((calls (car log))
+                 (create (cdr (assoc "note_create" calls)))
+                 (fields (alist-get 'fields create))
+                 (org-id (alist-get 'OrgID fields))
+                 (org-file (car (directory-files emacs-anki-ir-directory t "\\.org\\'"))))
+            (should org-file)
+            (with-current-buffer (find-file-noselect org-file)
+              (goto-char (point-min))
+              (should (re-search-forward "^\\* Paper Title$" nil t))
+              (should (equal (org-entry-get nil "NOTER_DOCUMENT") pdf))
+              (should (stringp org-id))
+              (should-not (string-empty-p org-id))
+              (should (equal (org-entry-get nil "ID") org-id)))
+            (should (equal (alist-get 'SourcePath fields) pdf))
+            (should (equal (alist-get 'IRType fields) "article"))
+            (should (assoc "cards_set_due_date" calls))))
+      (delete-directory dir t))))
+
+(ert-deftest emacs-anki-ir-import-test-meta-card-refused-without-org-id ()
+  "A meta card with no org-id would never reach a queue, so none is created."
+  (let ((log (list nil))
+        (emacs-anki-ir--meta-model-ensured t))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (emacs-anki-ir-import-test--recording-rpc log)))
+      (should-error (emacs-anki-ir--create-meta-card nil "article" "T")
+                    :type 'user-error)
+      (should-error (emacs-anki-ir--create-meta-card "" "article" "T")
+                    :type 'user-error)
+      (should-not (assoc "note_create" (car log))))))
+
+(ert-deftest emacs-anki-ir-import-test-meta-card-fields-have-no-duplicate-keys ()
+  "A field the caller supplies replaces the default instead of repeating it.
+The request is JSON, where a repeated key is undefined: which of the two
+values wins is up to whatever reads it."
+  (let ((log (list nil))
+        (emacs-anki-ir--meta-model-ensured t))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (emacs-anki-ir-import-test--recording-rpc log)))
+      (emacs-anki-ir--create-meta-card
+       "o-1" "extract" "T"
+       '((IRPriority . "30") (IRInterval . "2.0") (Content . "body")))
+      (let* ((fields (alist-get 'fields (cdr (assoc "note_create" (car log)))))
+             (keys (mapcar #'car fields)))
+        (should (equal keys (delete-dups (copy-sequence keys))))
+        (should (equal (alist-get 'IRPriority fields) "30"))
+        (should (equal (alist-get 'IRInterval fields) "2.0"))
+        (should (equal (alist-get 'Content fields) "body"))
+        (should (equal (alist-get 'IRStatus fields) "active"))))))
+
 (provide 'emacs-anki-ir-import-test)
 ;;; emacs-anki-ir-import-test.el ends here

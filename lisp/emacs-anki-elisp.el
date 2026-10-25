@@ -26,6 +26,7 @@
 (require 'emacs-anki-elisp-zip)
 (require 'emacs-anki-elisp-render)
 (require 'emacs-anki-elisp-sched)
+(require 'emacs-anki-elisp-cards)
 (require 'emacs-anki-elisp-study)
 (require 'emacs-anki-stats-native)
 (require 'emacs-anki-heatmap)
@@ -1016,13 +1017,104 @@ transaction, as each is its own call in the bridge."
           (emacs-anki-elisp--note-update note)
           `((noteId . ,(alist-get 'noteId note)) (updated . t)))))
 
+;;; Schedules and incremental reading
+
+(defun emacs-anki-elisp--card-ids (args)
+  "Return the card ids ARGS names under `cardIds', or under `cardId' alone.
+
+Read as the bridge's `_card_ids' reads them: a list or an array, all of them
+positive integers, and refused by name otherwise -- before anything is
+written, so a request with one bad id changes no card."
+  (let* ((raw (or (alist-get 'cardIds args)
+                  (and (assq 'cardId args) (list (alist-get 'cardId args)))))
+         (ids (and (or (listp raw) (vectorp raw)) (append raw nil))))
+    (unless ids
+      (user-error "cardIds or cardId is required"))
+    (unless (cl-every #'integerp ids)
+      (user-error "cardIds must be integers"))
+    (unless (cl-every #'cl-plusp ids)
+      (user-error "cardIds must be positive"))
+    ids))
+
+(defun emacs-anki-elisp--cards-set-due-date (args)
+  "Answer `cards_set_due_date' for ARGS: `cardIds' and `days'.
+Answers `count', the ids asked for, and `days' as read, the way the bridge does.
+See `emacs-anki-elisp-cards-set-due-date' for what is written."
+  (let ((ids (emacs-anki-elisp--card-ids args))
+        (days (alist-get 'days args)))
+    (emacs-anki-elisp-cards-set-due-date (emacs-anki-elisp--db) ids days)
+    `((count . ,(length ids))
+      (days . ,(string-trim (format "%s" days))))))
+
+(defun emacs-anki-elisp--cards-suspend (args)
+  "Answer `cards_suspend' for ARGS: `count' is the cards that were suspended."
+  `((count . ,(emacs-anki-elisp-cards-suspend
+               (emacs-anki-elisp--db) (emacs-anki-elisp--card-ids args)))))
+
+(defun emacs-anki-elisp--cards-unsuspend (args)
+  "Answer `cards_unsuspend' for ARGS: `count' is the ids asked for."
+  (let ((ids (emacs-anki-elisp--card-ids args)))
+    (emacs-anki-elisp-cards-unsuspend (emacs-anki-elisp--db) ids)
+    `((count . ,(length ids)))))
+
+(defun emacs-anki-elisp--ir-card (db row)
+  "Return the incremental-reading entry for ROW, a card of DB, as the bridge does.
+ROW is (CARD-ID NOTE-ID TYPE QUEUE DUE).  `fields' maps each field's name to
+its plain text, which is not the {value, order} object `notes_info' answers
+with: the IR module reads `(alist-get \\='OrgID fields)' and expects a string."
+  (pcase-let* ((`(,card-id ,note-id ,type ,queue ,due) row)
+               (note (emacs-anki-elisp--study-note db note-id))
+               (model (emacs-anki-elisp-db-model db (plist-get note :model-id))))
+    `((cardId . ,card-id)
+      (noteId . ,note-id)
+      (modelName . ,(or (alist-get 'name model) ""))
+      (fields . ,(mapcar (lambda (pair) (cons (intern (car pair)) (cdr pair)))
+                         (emacs-anki-elisp--study-field-alist
+                          model (plist-get note :fields))))
+      (due . ,due)
+      (queue . ,queue)
+      (type . ,type)
+      (tags . ,(plist-get note :tags)))))
+
+(defun emacs-anki-elisp--ir-cards (args include-suspended)
+  "Answer the cards of ARGS' `deck' (default `IR'), as the bridge's IR calls do.
+The deck's subdecks are included.  Only the due cards when INCLUDE-SUSPENDED is
+nil -- and a suspended card is never due -- and every card of the deck when it
+is non-nil, which is how the dashboard sees what is suspended or still waiting.
+A deck no card is in answers nil rather than refusing."
+  (let* ((db (emacs-anki-elisp--db))
+         (deck (or (alist-get 'deck args) "IR"))
+         (compiled (emacs-anki-elisp--compile-query
+                    db (format (if include-suspended "\"deck:%s\"" "\"deck:%s\" is:due")
+                               deck))))
+    (mapcar (lambda (row) (emacs-anki-elisp--ir-card db row))
+            (sqlite-select (emacs-anki-elisp-db-handle db)
+                           (format "select c.id, c.nid, c.type, c.queue, c.due \
+from cards c join notes n on n.id = c.nid where %s order by c.id"
+                                   (car compiled))
+                           (cdr compiled)))))
+
+(defun emacs-anki-elisp--ir-due-cards (args)
+  "Answer `ir_due_cards' for ARGS, which may ask for `include_suspended'."
+  (emacs-anki-elisp--ir-cards
+   args (emacs-anki-elisp--json-bool args 'include_suspended nil)))
+
+(defun emacs-anki-elisp--ir-all-cards (args)
+  "Answer `ir_all_cards' for ARGS: every card of the deck, suspended or not."
+  (emacs-anki-elisp--ir-cards args t))
+
 ;;; Dispatch
 
 (defconst emacs-anki-elisp--implemented
   '(("bridge_ping" . emacs-anki-elisp--ping)
     ("browser_search" . emacs-anki-elisp--browser-search)
+    ("cards_set_due_date" . emacs-anki-elisp--cards-set-due-date)
+    ("cards_suspend" . emacs-anki-elisp--cards-suspend)
+    ("cards_unsuspend" . emacs-anki-elisp--cards-unsuspend)
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
+    ("ir_all_cards" . emacs-anki-elisp--ir-all-cards)
+    ("ir_due_cards" . emacs-anki-elisp--ir-due-cards)
     ("note_create" . emacs-anki-elisp--note-create)
     ("note_tags_add" . emacs-anki-elisp--note-tags-add)
     ("note_tags_remove" . emacs-anki-elisp--note-tags-remove)

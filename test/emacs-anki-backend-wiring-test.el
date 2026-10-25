@@ -264,8 +264,14 @@ unconditionally."
     ;; Served: tagging, which `note_tags_add\=' and `note_tags_remove\=' answer.
     (dolist (label '("tags" "mark/leech"))
       (should (string-match-p (regexp-quote label) browser)))
-    ;; Not served: everything that writes to a card.
-    (dolist (label '("sched" "resched" "due" "flag"))
+    ;; Served: setting a due date, suspending and unsuspending, which
+    ;; incremental reading needs.  An entry is offered when any one of its
+    ;; commands is served, so `sched' is here for suspending although burying
+    ;; and forgetting are not.
+    (dolist (label '("sched" "due"))
+      (should (string-match-p (regexp-quote label) browser)))
+    ;; Not served: everything else that writes to a card.
+    (dolist (label '("resched" "flag"))
       (should-not (string-match-p (regexp-quote label) browser))))
   (let* ((emacs-anki-backend 'anki-native)
          (browser (emacs-anki--menu-hint-for-mode 'emacs-anki-browser-mode)))
