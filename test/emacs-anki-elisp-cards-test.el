@@ -995,8 +995,11 @@ print('SAME', before == state())
 
 (defconst emacs-anki-elisp-cards-test--huge-due-dates
   '("0" "2147483647" "2147483648" "2147483649" "4294967295" "4294967295!"
-    "2147483648!" "3000000000")
-  "Due dates at and past 2^31, which Anki accepts up to 2^32-1.")
+    "2147483648!" "3000000000" "2147483618" "2147483617" "2147483619")
+  "Due dates at and past 2^31, which Anki accepts up to 2^32-1.
+The collection is 30 days old, so 2147483618 is the one whose day sum is
+exactly 2^31, and the ones either side of it are the last below and the first
+above where the sum wraps.")
 
 (ert-deftest emacs-anki-elisp-cards-test-a-huge-due-date-is-written-as-anki-writes-it ()
   "A due date past 2^31 gives the card what Anki gives it.
