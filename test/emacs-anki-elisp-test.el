@@ -344,42 +344,168 @@ tag, one call at a time, against an existing note."
            path 2 '(("seed" ("seed-tag") 0)))
           (emacs-anki-elisp-test--searching path
             ;; Add a tag the note does not yet carry.
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_add"
-                         '((noteIds . (9001)) (tags . ("fresh-tag"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((noteIds . (9001)) (tags . ("fresh-tag"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("fresh-tag")))))
             (let* ((after-add (emacs-anki-elisp-dispatch
                                "notes_info" '((notes . (9001)))))
                    (tags-after-add (alist-get 'tags (car after-add))))
               (should (member "seed-tag" tags-after-add))
               (should (member "fresh-tag" tags-after-add)))
             ;; Adding a tag it already has is a no-op (no duplicate).
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_add"
-                         '((noteIds . (9001)) (tags . ("seed-tag"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((noteIds . (9001)) (tags . ("seed-tag"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("seed-tag")))))
             (let* ((after-dup (emacs-anki-elisp-dispatch
                                "notes_info" '((notes . (9001)))))
                    (tags-after-dup (alist-get 'tags (car after-dup))))
               (should (= (length tags-after-dup) 2)))
             ;; Remove one tag, keep the other.
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_remove"
-                         '((noteIds . (9001)) (tags . ("fresh-tag"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("fresh-tag"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("fresh-tag")))))
             (let* ((after-remove (emacs-anki-elisp-dispatch
                                   "notes_info" '((notes . (9001)))))
                    (tags-after-remove (alist-get 'tags (car after-remove))))
               (should (equal tags-after-remove '("seed-tag"))))
             ;; Removing a tag the note never had is a no-op (idempotent).
-            (should (eq (emacs-anki-elisp-dispatch
-                         "note_tags_remove"
-                         '((noteIds . (9001)) (tags . ("never-set"))))
-                        t))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("never-set"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("never-set")))))
             (let* ((after-idemp (emacs-anki-elisp-dispatch
                                  "notes_info" '((notes . (9001)))))
                    (tags-after-idemp (alist-get 'tags (car after-idemp))))
               (should (equal tags-after-idemp '("seed-tag"))))))
+      (delete-file path))))
+
+(defun emacs-anki-elisp-test--add-card (path card-id note-id)
+  "Insert a second card CARD-ID for NOTE-ID into PATH.
+`--add-notes' gives every card the id of its note, which cannot tell a card id
+from a note id; a card with its own id can."
+  (let ((db (sqlite-open path)))
+    (sqlite-execute
+     db "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
+reps,lapses,left,odue,odid,flags,data) values (?,?,1,1,0,-1,0,0,0,0,2500,0,0,0,0,0,0,'')"
+     (list card-id note-id))
+    (sqlite-close db)))
+
+(defun emacs-anki-elisp-test--note-row (path note-id)
+  "Return (TAGS MOD USN) of NOTE-ID in PATH, read straight from the table."
+  (let* ((db (sqlite-open path))
+         (row (car (sqlite-select db "select tags, mod, usn from notes where id = ?"
+                                  (list note-id)))))
+    (sqlite-close db)
+    row))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-accept-card-ids ()
+  "The study screen, card view and browser send `cardIds', never `noteIds'.
+Each card maps to its note, two cards of one note count once, and the reply
+names the notes, as the bridge's `{count, noteIds, tags}' does."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" nil 0) ("two" nil 0)))
+          (emacs-anki-elisp-test--add-card path 7777 9001)
+          (emacs-anki-elisp-test--searching path
+            ;; 9001 and 7777 are cards; 7777 and the first card both belong to
+            ;; note 9001, and 9002 is the id of both a card and a note.
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((cardIds . (7777 9001 9002)) (tags . ("viacard"))))
+                           '((count . 2) (noteIds . (9001 9002)) (tags . ("viacard")))))
+            (dolist (id '(9001 9002))
+              (should (equal (alist-get 'tags
+                                        (car (emacs-anki-elisp-dispatch
+                                              "notes_info" `((notes . (,id))))))
+                             '("viacard"))))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((cardIds . (7777)) (tags . ("viacard"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("viacard")))))
+            (should (equal (alist-get 'tags
+                                      (car (emacs-anki-elisp-dispatch
+                                            "notes_info" '((notes . (9001))))))
+                           nil))
+            ;; `noteIds' wins over `cardIds', the way the bridge reads them.
+            (should (equal (alist-get 'noteIds
+                                      (emacs-anki-elisp-dispatch
+                                       "note_tags_add"
+                                       '((noteIds . (9002)) (cardIds . (7777))
+                                         (tags . ("x")))))
+                           '(9002)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-refuse-unknown-or-missing-ids ()
+  "A card id no card has is refused, not skipped, and nothing is written."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" nil 0)))
+          (emacs-anki-elisp-test--searching path
+            (should-error (emacs-anki-elisp-dispatch
+                           "note_tags_add"
+                           '((cardIds . (9001 424242)) (tags . ("t"))))
+                          :type 'user-error)
+            (should-error (emacs-anki-elisp-dispatch
+                           "note_tags_remove"
+                           '((cardIds . (424242)) (tags . ("t"))))
+                          :type 'user-error)
+            (should-error (emacs-anki-elisp-dispatch
+                           "note_tags_add" '((tags . ("t"))))
+                          :type 'user-error)
+            (should (equal (nth 0 (emacs-anki-elisp-test--note-row path 9001)) ""))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-case-insensitive-add-writes-nothing ()
+  "Anki compares tags ignoring case.  Adding `EMTAG' to a note holding
+`emtag' changes nothing, so it must not bump `mod' or `usn' either: that
+would queue a note for upload that differs from the server's copy in nothing."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" ("emtag") 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update notes set mod = 55, usn = 3 where id = 9001")
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_add"
+                            '((noteIds . (9001)) (tags . ("EMTAG"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("EMTAG")))))
+            (should (equal (emacs-anki-elisp-test--note-row path 9001)
+                           '(" emtag " 55 3)))))
+      (delete-file path))))
+
+(ert-deftest emacs-anki-elisp-test-note-tags-case-insensitive-remove ()
+  "Removing `EMTAG' removes `emtag', and a removal that matches nothing
+writes nothing."
+  (let ((path (emacs-anki-elisp-fixture-make 11)))
+    (unwind-protect
+        (progn
+          (emacs-anki-elisp-test--add-notes path 2 '(("one" ("emtag" "keep") 0)))
+          (let ((db (sqlite-open path)))
+            (sqlite-execute db "update notes set mod = 55, usn = 3 where id = 9001")
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("absent"))))
+                           '((count . 0) (noteIds . (9001)) (tags . ("absent")))))
+            (should (equal (emacs-anki-elisp-test--note-row path 9001)
+                           '(" emtag keep " 55 3)))
+            (should (equal (emacs-anki-elisp-dispatch
+                            "note_tags_remove"
+                            '((noteIds . (9001)) (tags . ("EMTAG"))))
+                           '((count . 1) (noteIds . (9001)) (tags . ("EMTAG")))))
+            (should (equal (alist-get 'tags
+                                      (car (emacs-anki-elisp-dispatch
+                                            "notes_info" '((notes . (9001))))))
+                           '("keep")))
+            (should (= -1 (nth 2 (emacs-anki-elisp-test--note-row path 9001))))))
       (delete-file path))))
 
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
