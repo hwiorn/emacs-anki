@@ -118,8 +118,14 @@ Sending the user's image to a third party must be an act, not a side effect.
   starts meanwhile, which would send the key and the image to its own host.
   The bindings that must hold while the reply is handled (below) are the ones
   that stay around the wait.  Those restrict rather than expose: an unrelated
-  request started during the wait is also not redirected or authenticated, a
-  cost of at most `emacs-anki-io-llm-timeout` seconds that is not a disclosure.
+  request started during the wait is also not authenticated, a cost of at most
+  `emacs-anki-io-llm-timeout` seconds that is not a disclosure.  Redirects are
+  not among them: `url-max-redirections` is 0 in the request's own buffer (and
+  bound around the `url-retrieve` call), so another request's redirects are
+  followed as usual.  The deadline is a timer as well as the loop's clock, since
+  url.el writes the body from its sentinel, where the loop does not run, and
+  the sentinel is wrapped to drop the error that ending the request mid-write
+  makes it signal.
 - **No proxy for a loopback endpoint.** A `url-proxy-services` entry would send
   the whole request, key and image in cleartext, to the proxy even for
   `http://localhost`.  `url-proxy-services` is bound to nil around the
@@ -219,9 +225,18 @@ force, and a 16 MB body to a reader that started after three seconds let a
 timer's request to another host carry the body (69 of its requests, against
 none when url.el writes the body from its own sentinel, as `emacs-anki-io-llm`
 does).  A timer ends the request at the deadline even while the body is being
-written, and a TLS handshake that gnutls refuses -- which leaves the process
+written, url.el's sentinel is wrapped so the error that write then signals
+(`Output file descriptor ... is closed`, which in a batch Emacs printed the
+request, credential included, and exited 255) is dropped once the request has
+ended, the wait also reads the clock so it ends at the deadline without the
+timer, the certificate is checked for any spelling of the scheme (`HTTPS://`
+is https to url.el, and a redirect to it ran unverified when the check was
+decided from the URL's spelling), and a TLS handshake that gnutls refuses -- which leaves the process
 `failed` and never calls url.el's sentinel -- ends the wait at once.  url.el
-does not follow redirects for sync (`url-max-redirections` 0): a 307 or 308
+does not follow redirects for sync (`url-max-redirections` 0 in the request's
+own buffer, set as `url-retrieve` returns and bound around the call for a reply
+read inside it; bound for the whole wait it stopped every other request from
+following redirects): a 307 or 308
 resends the body, credential included, to the host it names, so the transport
 follows one itself, at most five times and within the one deadline, only to
 https (http for a loopback endpoint) on the endpoint's host, a sibling shard

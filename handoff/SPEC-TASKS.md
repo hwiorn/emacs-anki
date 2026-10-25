@@ -2291,6 +2291,41 @@ Range: `git log --oneline 7058ff9..main`.
   - Noted, not fixed: `config_get` still answers an empty `currentModel` for a
     dangling `curModel` where Anki answers a notetype; card ids are not read
     with all of Python's `int()` (underscores, other scripts' digits).
+- 🏗 **REVIEW-2026-10-25-ROUND-6** A sixth fix round for the independent
+  re-review of the sync transport (`700242b..HEAD`); the review verdict stays
+  pending. Each fix was shown on the wire and each new test mutation-checked:
+  - Certificate check (`39046a9`): `gnutls-verify-error` was decided by a
+    case-sensitive test of the URL's spelling, so `HTTPS://` on a redirect hop
+    or as the configured endpoint ran unverified (an untrusted `openssl
+    s_server` received the body). It is now decided from `url-type`; wire tests
+    use a positive control that the server prints what it is sent. io-llm's
+    check was already case-insensitive and is now tested.
+  - Redirects (`ecd3e3e`): `url-max-redirections` 0 is set in the request's own
+    buffer, not bound for the whole wait, so other url.el requests follow
+    redirects during a sync. It is also bound around `url-retrieve`: on a kept
+    connection a 307 answered mid-body was read inside the call and followed
+    (the new wire test fails when only the buffer-local value is set). io-llm
+    had the same global binding.
+  - Deadline (`9e16f44`): ending a request while url.el's sentinel writes the
+    body made the write signal inside the sentinel (batch Emacs: backtrace
+    with the credential, exit 255). The sentinel is wrapped and drops only an
+    error raised after the request ended; the wait also reads the clock.
+    io-llm had no deadline timer at all: a 1 s timeout against a server that
+    never reads a 16 MB body was still blocked after 40 s, now 1.03 s.
+  - Tests only (`97b0ba8`): percent-escaped, NUL, bracketed, user-name,
+    backslash, fragment and query hosts in a Location. No defect: the policy
+    judges the host `url-generic-parse-url` reads, which url.el connects to.
+  - Gate, run in this round on the final tree: 1809 tests, 0 unexpected,
+    0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
+    `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
+    run.
+  - Noted, not fixed: on a connection url.el kept from the last request the
+    body is written inside `url-retrieve`, before the deadline timer exists, so
+    a server that stops reading there is not cut off at the deadline; io-llm
+    waits out its whole timeout, not the handshake, after an untrusted
+    certificate (sync ends the wait at once); a docstring in
+    `test/emacs-anki-elisp-cards-test.el` and two warnings in
+    `test/emacs-anki-io-llm-test.el` remain.
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
