@@ -142,7 +142,9 @@ is skipped by every queue build, so it would only look like a created item."
                    (IRReviewCount . "0")
                    (IRStatus . "active")
                    (IRCreated . ,(format-time-string "%Y-%m-%d"))))
-         (fields (append fields (or fields-extra nil)))
+         (fields (append (cl-remove-if (lambda (field) (assq (car field) fields-extra))
+                                       fields)
+                         fields-extra))
          (result (emacs-anki-ir--rpc "note_create"
                                   `((deck . ,emacs-anki-ir-deck)
                                     (notetype . ,emacs-anki-ir-meta-note-type)

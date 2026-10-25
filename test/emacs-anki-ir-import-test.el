@@ -133,5 +133,24 @@ meta card created for it carries that same non-empty OrgID."
                     :type 'user-error)
       (should-not (assoc "note_create" (car log))))))
 
+(ert-deftest emacs-anki-ir-import-test-meta-card-fields-have-no-duplicate-keys ()
+  "A field the caller supplies replaces the default instead of repeating it.
+The request is JSON, where a repeated key is undefined: which of the two
+values wins is up to whatever reads it."
+  (let ((log (list nil))
+        (emacs-anki-ir--meta-model-ensured t))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (emacs-anki-ir-import-test--recording-rpc log)))
+      (emacs-anki-ir--create-meta-card
+       "o-1" "extract" "T"
+       '((IRPriority . "30") (IRInterval . "2.0") (Content . "body")))
+      (let* ((fields (alist-get 'fields (cdr (assoc "note_create" (car log)))))
+             (keys (mapcar #'car fields)))
+        (should (equal keys (delete-dups (copy-sequence keys))))
+        (should (equal (alist-get 'IRPriority fields) "30"))
+        (should (equal (alist-get 'IRInterval fields) "2.0"))
+        (should (equal (alist-get 'Content fields) "body"))
+        (should (equal (alist-get 'IRStatus fields) "active"))))))
+
 (provide 'emacs-anki-ir-import-test)
 ;;; emacs-anki-ir-import-test.el ends here
