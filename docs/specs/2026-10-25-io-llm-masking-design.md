@@ -201,6 +201,14 @@ synchronous (it blocks Emacs up to the timeout, like OCR's `call-process`), and
 the model reads text inside the image, so an image can try to steer its own
 boxes -- the output is only boxes, and the block is the review surface.
 
+The sync transport (`emacs-anki-elisp-sync--url-transport`) had the same
+defect as the first of the rules above -- its method, headers and body (an
+AnkiWeb credential) were bound across a 60 s `url-retrieve-synchronously`
+that runs timers -- and, because that function gives up at its timeout
+without ending the request, the same late-redirect hole.  It was fixed the
+same way and is tested in `test/emacs-anki-elisp-sync-wire-test.el`; its
+contract is NativeSync in `docs/requirements/2026-09-13-native-backend.allium`.
+
 ## Testing
 
 Most tests run against a stub `emacs-anki-io-llm-function` or a stub of
