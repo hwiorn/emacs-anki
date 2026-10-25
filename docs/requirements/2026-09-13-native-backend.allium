@@ -111,7 +111,7 @@ entity NativeSync leaves-other-3xx-to-the-caller: server answers with 301, 302 o
 
 entity NativeSync keeps-one-deadline-for-a-chain: a request is redirected → the redirected requests share the deadline of the first, so a server cannot extend a sync by redirecting it
 
-entity NativeSync keeps-its-request-to-itself: a sync request is waited for, however large its body → any other url.el request Emacs makes meanwhile goes out as it would have without it (no method, header or body of the sync request, and its redirects followed as usual: the sync request's own refusal to follow them is set in its own buffer), and the sync request, its process and its buffer end at the deadline even while the body is still being written, with no error escaping from url.el's sentinel when they do (a batch Emacs prints no backtrace and exits 0) and with the wait bounded by the clock as well as by its timer, and at once when a TLS handshake is refused, so a certificate that is not trusted never receives the body however the URL's scheme is spelled, on the first request or on a redirect
+entity NativeSync keeps-its-request-to-itself: a sync request is waited for, however large its body → any other url.el request Emacs makes meanwhile goes out as it would have without it (no method, header or body of the sync request, and its redirects followed as usual: the sync request's own refusal to follow them is set in its own buffer), and the sync request, its process and its buffer end at the deadline even while the body is still being written (including on a connection kept from the last request, where the write is inside `url-retrieve'), with no error escaping from url.el's sentinel when they do (a batch Emacs prints no backtrace and exits 0) and with the wait bounded by the clock as well as by its timer, and at once when a TLS handshake is refused, so a certificate that is not trusted never receives the body however the URL's scheme is spelled, on the first request or on a redirect
 
 # --- incremental sync -------------------------------------------------------
 #
@@ -280,7 +280,9 @@ default no-silent-divergence: native backend cannot do what the bridge would hav
 #     (a connection kept from the last request, a 307 before the body is read),
 #     -a-deadline-in-the-middle-of-the-body-is-no-error-in-a-batch-emacs (a
 #     child `emacs -Q --batch': exit 0, no backtrace, no credential on either
-#     stream), -the-wait-ends-at-the-deadline-without-its-timer;
+#     stream), -the-wait-ends-at-the-deadline-without-its-timer,
+#     -a-server-that-stops-reading-on-a-kept-connection-is-cut-off-at-the-deadline
+#     (child batch Emacs: first request pooled, 16 MB second body, 1 s);
 #     emacs-anki-elisp-sync-test-the-sentinel-guard-drops-only-what-follows-the-end-of-the-request,
 #     -redirect-targets-with-unusual-hosts, wire-test -a-redirect-goes-to-the-host-the-policy-judged
 #

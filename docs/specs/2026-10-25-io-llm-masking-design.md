@@ -122,7 +122,9 @@ Sending the user's image to a third party must be an act, not a side effect.
   `emacs-anki-io-llm-timeout` seconds that is not a disclosure.  Redirects are
   not among them: `url-max-redirections` is 0 in the request's own buffer (and
   bound around the `url-retrieve` call), so another request's redirects are
-  followed as usual.  The deadline is a timer as well as the loop's clock, since
+  followed as usual.  A refused TLS handshake ends the wait at once.  The
+  deadline is a timer, armed before `url-retrieve` is called and finding the
+  request buffer by the body it holds, as well as the loop's clock, since
   url.el writes the body from its sentinel, where the loop does not run, and
   the sentinel is wrapped to drop the error that ending the request mid-write
   makes it signal.
@@ -224,8 +226,10 @@ media upload) keeps Emacs in that write, running timers, with the bindings in
 force, and a 16 MB body to a reader that started after three seconds let a
 timer's request to another host carry the body (69 of its requests, against
 none when url.el writes the body from its own sentinel, as `emacs-anki-io-llm`
-does).  A timer ends the request at the deadline even while the body is being
-written, url.el's sentinel is wrapped so the error that write then signals
+does).  A timer, armed before `url-retrieve` is called, ends the request at
+the deadline even while the body is being written (on a connection url.el kept
+the write is inside the call, and the request buffer is found by the body it
+holds), url.el's sentinel is wrapped so the error that write then signals
 (`Output file descriptor ... is closed`, which in a batch Emacs printed the
 request, credential included, and exited 255) is dropped once the request has
 ended, the wait also reads the clock so it ends at the deadline without the

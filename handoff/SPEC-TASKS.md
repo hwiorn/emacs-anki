@@ -2319,13 +2319,19 @@ Range: `git log --oneline 7058ff9..main`.
     0 skipped, in one Emacs process with `EMACS_ANKI_REQUIRE_LIVE_SYNC` and
     `EMACS_ANKI_REQUIRE_INTEROP` set, against a sync server started for the
     run.
-  - Noted, not fixed: on a connection url.el kept from the last request the
-    body is written inside `url-retrieve`, before the deadline timer exists, so
-    a server that stops reading there is not cut off at the deadline; io-llm
-    waits out its whole timeout, not the handshake, after an untrusted
-    certificate (sync ends the wait at once); a docstring in
-    `test/emacs-anki-elisp-cards-test.el` and two warnings in
-    `test/emacs-anki-io-llm-test.el` remain.
+  - Kept connection (follow-up commit): on a connection url.el kept from the
+    last request the body is written inside `url-retrieve`, before the
+    deadline timer existed, so a 1 s deadline against a server that stopped
+    reading was still blocked after 12 s. The timer is now armed before the
+    call and finds the request buffer, not yet returned, by the body string it
+    holds in `url-http-data`; sync and io-llm. io-llm also ends the wait at
+    once after a refused handshake, as sync does. Gate on the final tree: 1811
+    tests, 0 unexpected, 0 skipped.
+  - Noted, not fixed: a docstring in `test/emacs-anki-elisp-cards-test.el`
+    and two warnings in `test/emacs-anki-io-llm-test.el` remain. io-llm opens a
+    fresh connection per request, so its in-call write is covered by a test
+    that stands the write in with advice on `url-retrieve`, not by a real
+    blocked write.
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
