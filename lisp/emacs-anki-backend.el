@@ -41,8 +41,9 @@
 
 (defun emacs-anki-backend--release-native ()
   "Release the collection the Emacs backend holds, if it holds one.
-Safe to do unasked: that backend serves reads only, so nothing is interrupted
-by closing its handle."
+Safe to do unasked: that backend commits every write as the request that made
+it finishes and keeps nothing pending between requests, so closing its handle
+loses nothing and the next request opens it again."
   (when (fboundp 'emacs-anki-elisp-close)
     (emacs-anki-elisp-close)))
 

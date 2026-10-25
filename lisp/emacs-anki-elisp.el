@@ -234,9 +234,9 @@ A sync replaces it with the number the server assigns.")
 Nil when there are none, not zero: zero is true in Lisp, and a predicate
 answering it would have every caller believe there was something waiting.
 
-This backend cannot upload.  A sync that finished anyway would record these
-rows as sent when nothing sent them, putting them beyond the reach of every
-later sync -- so finding them is what makes refusing possible.
+An incremental sync sends these rows.  A full download does not: it replaces
+the file they are in, and they would be lost -- so finding them is what makes
+refusing that download possible.
 
 Studying is what creates them: a card answered here and the review written
 for it are both marked as changed here and not yet sent.  Counting rather

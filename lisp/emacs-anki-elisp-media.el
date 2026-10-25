@@ -11,10 +11,11 @@
 ;; already reads the second.
 ;;
 ;; The schema is Anki's, from `media/database/client/schema.sql'.  `dirty'
-;; marks a file changed here and not yet sent; everything written here sets it
-;; to 0, because nothing in this backend changes media.  It is kept because
-;; the upload half reads it, and a column invented later would not be one
-;; Anki recognises.
+;; marks a file changed here and not yet sent; everything a sync writes sets it
+;; to 0.  A file a client writes (`emacs-anki-elisp-media-write') is not
+;; recorded at all: the upload scan finds a file the record does not know.  The
+;; column is kept because a column invented later would not be one Anki
+;; recognises.
 
 ;;; Code:
 
