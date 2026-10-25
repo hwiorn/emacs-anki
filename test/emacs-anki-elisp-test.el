@@ -1281,6 +1281,72 @@ the characters the narrowing reads in a way of its own."
                                      #'<))
                          (list query (sort (delete-dups expected) #'<)))))))))
 
+(defun emacs-anki-elisp-test--long-glob-search (query)
+  "Return the lengths of the first fields QUERY finds, sorted, or `refused'."
+  (condition-case nil
+      (sort (mapcar #'length (mapcar (lambda (row) (alist-get 'front row))
+                                     (alist-get 'rows (emacs-anki-elisp-dispatch
+                                                       "browser_search"
+                                                       `((query . ,query) (limit . 1000))))))
+            #'<)
+    (emacs-anki-unsupported 'refused)))
+
+(ert-deftest emacs-anki-elisp-test-search-field-globs-near-sqlite-like-limit-agree-with-anki ()
+  "A field glob of tens of thousands of bytes is answered or refused as Anki does.
+Measured against Anki 26.8.1 on notes of 49,990, 49,999 and 50,000 `a's: a
+value glob is answered up to the SQLite LIKE limit, 50,000 bytes counting the
+two Anki adds, with `\\_' as two bytes and a letter with an accent as two; past
+it Anki's own search fails with `LIKE or GLOB pattern too complex', which is
+a refusal here.  The glob is far longer than Emacs compiles into a regexp, so
+it is also matched without one."
+  (emacs-anki-elisp-test--with-collection path
+    (dolist (length '(20000 49990 49999 50000))
+      (emacs-anki-elisp-dispatch
+       "note_create" `((deck . "Default") (noteType . "Basic")
+                       (fields . (("Front" . ,(make-string length ?a)) ("Back" . "x"))))))
+    (cl-flet ((a (n) (make-string n ?a)))
+      (pcase-dolist (`(,query . ,expected)
+                     `((,(concat "front:" (a 20000)) . (20000))
+                       (,(concat "front:" (a 49990)) . (49990))
+                       (,(concat "front:*" (a 49996) "*") . (49999 50000))
+                       (,(concat "front:" (make-string 20000 ?\u00e9)) . nil)
+                       (,(concat "front:" (a 49999)) . refused)
+                       (,(concat "front:*" (a 49997) "*") . refused)
+                       (,(concat "front:" (string-join (make-list 16667 "a\\_") "")) . refused)
+                       (,(concat "front:" (make-string 25000 ?\u00e9)) . refused)))
+        (should (equal (emacs-anki-elisp-test--long-glob-search query) expected))))))
+
+(ert-deftest emacs-anki-elisp-test-search-like-narrowing-stays-under-sqlite-limit ()
+  "No LIKE pattern is made for a glob whose pattern SQLite would silently drop.
+SQLite takes 50,000 bytes of LIKE pattern and past that `sqlite-select' answers
+nil without an error, as if nothing matched.  A narrowing pattern that long
+would lose every note, so a glob of 60,000 characters is not narrowed, and an
+ordinary one still is."
+  (let ((db (sqlite-open))
+        (text (make-string 60000 ?a)))
+    (should (sqlite-select db "select 1 where ? like ? escape (char(92))"
+                           (list text (concat "%" (make-string 49998 ?a) "%"))))
+    (should-not (sqlite-select db "select 1 where ? like ? escape (char(92))"
+                               (list text (concat "%" (make-string 49999 ?a) "%"))))
+    (sqlite-close db))
+  (should-not (emacs-anki-elisp--search-glob-like (make-string 60000 ?a) "t"))
+  (should (equal (emacs-anki-elisp--search-glob-like "needle*" "t") "%needle%%")))
+
+(ert-deftest emacs-anki-elisp-test-search-glob-matcher-agrees-with-the-regexp ()
+  "A glob too big for a regexp is matched by a function that agrees with the regexp.
+Both fold ASCII letters only, read `_' as one character of any kind, a newline
+included, and `*' as any run, and must reach the end of the text."
+  (dolist (glob '("a*b" "a_b" "*" "_" "" "A*" "*b*" "a**b" "*_*" "x*y*z" "\\*a" "\\_" "é*"
+                  "É" "a_" "_a" "__" "a*a*a"))
+    (let ((regexp (emacs-anki-elisp--search-glob glob glob))
+          (matcher (emacs-anki-elisp--search-glob-matcher
+                    (emacs-anki-elisp--search-glob-parts glob glob))))
+      (dolist (text '("" "a" "ab" "aXb" "AB" "a\nb" "ba" "xyz" "xaybz" "xyzz" "aaa" "aa" "*a"
+                      "_" "é" "É" "éa" "abab" "b"))
+        (should (equal (list glob text (and (funcall matcher text) t))
+                       (list glob text
+                             (and (emacs-anki-elisp--search-glob-match-p regexp text) t))))))))
+
 (ert-deftest emacs-anki-elisp-test-search-field-matches-only-the-notes-that-hold-the-literal ()
   "A field search does not match every note of the type against its glob.
 `front:needle*' can only find a note whose fields hold `needle', so the other

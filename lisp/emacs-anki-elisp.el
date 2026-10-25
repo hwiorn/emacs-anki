@@ -1759,23 +1759,71 @@ LITERAL gives the regexp of a character that stands for itself."
                  (_ (funcall literal part))))
              parts ""))
 
+(defun emacs-anki-elisp--search-glob-parts-match-p (parts text)
+  "Return non-nil when PARTS, a vector of a glob's parts, match all of TEXT.
+The same reading as the regexp `--search-glob' makes: ASCII letters fold, `one'
+is any one character, `run' any run, and the end of TEXT must be reached.  A
+`run' that cannot end where it first tried is stretched by one character and
+the rest tried again, so the work is at most the product of the two lengths and
+nothing is compiled."
+  (let ((pattern 0) (at 0) (star nil) (resume 0)
+        (size (length parts)) (end (length text)))
+    (cl-flet ((fold (char) (if (<= ?A char ?Z) (+ char 32) char)))
+      (catch 'done
+        (while (< at end)
+          (let ((part (and (< pattern size) (aref parts pattern))))
+            (cond
+             ((eq part 'run)
+              (setq star pattern resume at pattern (1+ pattern)))
+             ((and part (or (eq part 'one) (eq (fold part) (fold (aref text at)))))
+              (setq pattern (1+ pattern) at (1+ at)))
+             (star
+              (setq resume (1+ resume) at resume pattern (1+ star)))
+             (t (throw 'done nil)))))
+        (while (and (< pattern size) (eq (aref parts pattern) 'run))
+          (setq pattern (1+ pattern)))
+        (= pattern size)))))
+
+(defun emacs-anki-elisp--search-glob-matcher (parts)
+  "Return a function of a text that is non-nil when PARTS match all of it."
+  (let ((vector (vconcat parts)))
+    (lambda (text) (emacs-anki-elisp--search-glob-parts-match-p vector text))))
+
 (defun emacs-anki-elisp--search-glob (text term)
-  "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
+  "Return what matches exactly what TEXT, an Anki glob, matches.
+That is an Emacs regexp, for use with `--search-glob-match-p'.  Emacs refuses
+to compile one past a few thousand characters (`Regular expression too big'),
+and Anki answers a glob of tens of thousands, so a glob too big for a regexp is
+answered by a function of the text instead, which `--search-glob-match-p' takes
+as well.
+
 A character that stands for itself is `--search-glob-char' (ASCII case
 folded).  See `--search-glob-parts' for the glob's syntax.
 
 Case is folded for ASCII letters only: measured, `front:école' does not find
 `ÉCOLE' in Anki, so a Unicode fold here would find more than Anki does."
-  (concat "\\`"
-          (emacs-anki-elisp--search-glob-parts-regexp
-           (emacs-anki-elisp--search-glob-parts text term)
-           #'emacs-anki-elisp--search-glob-char)
-          "\\'"))
+  (let* ((parts (emacs-anki-elisp--search-glob-parts text term))
+         (regexp (concat "\\`"
+                         (emacs-anki-elisp--search-glob-parts-regexp
+                          parts #'emacs-anki-elisp--search-glob-char)
+                         "\\'")))
+    (condition-case nil
+        (progn (string-match-p regexp "") regexp)
+      (invalid-regexp (emacs-anki-elisp--search-glob-matcher parts)))))
 
 (defconst emacs-anki-elisp--search-like-limit 1000
   "The longest SQL LIKE pattern a search narrows by.
-SQLite refuses a longer one outright, and a search must not fail for being
-narrowed.")
+SQLite takes a LIKE pattern of 50,000 bytes at most, and past that
+`sqlite-select' does not signal: it answers nil, as if no row matched.  A
+narrowing pattern that long would lose every note without a word, so none is
+made past this much shorter limit, and the notes are matched against the glob
+itself instead.  (Anki refuses a field glob that long, and `--search-field'
+refuses it first; the limit keeps the narrowing safe without relying on that.)")
+
+(defconst emacs-anki-elisp--search-anki-like-limit 50000
+  "The longest LIKE pattern, in bytes, SQLite takes.
+Anki's field search passes SQLite a pattern two bytes longer than the glob's
+own LIKE form, and fails past this limit.")
 
 (defun emacs-anki-elisp--search-glob-like (text term)
   "Return a SQL LIKE pattern that every field matching TEXT, an Anki glob, fits.
@@ -1800,10 +1848,25 @@ holds no literal character to narrow by, or would make a pattern past
         (when (<= (length like) emacs-anki-elisp--search-like-limit)
           like)))))
 
+(defun emacs-anki-elisp--search-glob-too-long-p (parts)
+  "Return non-nil when Anki cannot search a field for PARTS, a glob's parts.
+The LIKE form of the glob, in bytes, is one for `*' and `_', and a character's
+UTF-8 length, doubled when LIKE reads it as its own: Anki's search fails with
+`LIKE or GLOB pattern too complex' past `--search-anki-like-limit'."
+  (> (+ 2 (cl-loop for part in parts
+                   sum (pcase part
+                         ((or 'run 'one) 1)
+                         (_ (+ (string-bytes (string part))
+                               (if (memq part '(?\\ ?% ?_)) 1 0))))))
+     emacs-anki-elisp--search-anki-like-limit))
+
 (defun emacs-anki-elisp--search-glob-match-p (regexp text)
-  "Return non-nil when REGEXP, from `--search-glob', matches all of TEXT."
-  (let ((case-fold-search nil))
-    (string-match-p regexp text)))
+  "Return non-nil when REGEXP, from `--search-glob', matches all of TEXT.
+REGEXP is a function of the text instead when the glob was too big to compile."
+  (if (functionp regexp)
+      (funcall regexp text)
+    (let ((case-fold-search nil))
+      (string-match-p regexp text))))
 
 (defun emacs-anki-elisp--search-ids-clause (ids)
   "Return the (SQL . PARAMS) selecting the notes with IDS, or `0' for none.
@@ -1841,6 +1904,10 @@ text (`--search-glob-like'); the glob alone decides which of them match.
 `re:' and `nc:' at the start of the value mean a regex and a no-combining
 match in Anki, and are refused rather than read as text."
   (when (string-match-p "\\`\\(?:re\\|nc\\):" (downcase value-glob))
+    (emacs-anki-elisp--search-refuse term))
+  (when (emacs-anki-elisp--search-glob-too-long-p
+         (emacs-anki-elisp--search-glob-parts
+          (ucs-normalize-NFC-string value-glob) term))
     (emacs-anki-elisp--search-refuse term))
   (let* ((name-regexp (emacs-anki-elisp--search-glob
                        (ucs-normalize-NFC-string name-glob) term))
