@@ -501,6 +501,42 @@ exercises both directions without a separate Cloze variant."
        (should (equal recall-qfmt "{{Translation}}"))
        (should (equal recall-afmt "{{Word}}"))))))
 
+(ert-deftest test-push-term-retries-failed-notetype-ensure ()
+  "A `note_type_ensure' that fails leaves the first-use flag unset.
+The first push signals the ensure error and creates no note; a
+second push issues `note_type_ensure' again and then
+`note_create', instead of skipping the ensure because an earlier
+attempt had already flipped the flag."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (emacs-anki-lwt-test--reset-rpc-capture)
+   (let ((ensure-attempts 0))
+     (cl-letf (((symbol-function 'emacs-anki--rpc)
+                (lambda (api &optional args _timeout)
+                  (push (list api args) emacs-anki-lwt-test--rpc-calls)
+                  (pcase api
+                    ("note_type_ensure"
+                     (setq ensure-attempts (1+ ensure-attempts))
+                     (when (= ensure-attempts 1)
+                       (user-error "collection locked"))
+                     t)
+                    ("note_create" `((noteId . 4242))))))
+               ((symbol-function 'emacs-anki-lwt-status-update)
+                #'emacs-anki-lwt-test--capture-status-update)
+               ((symbol-function 'emacs-anki-ir-register-term)
+                (lambda (_note-id) nil)))
+       (with-temp-buffer
+         (insert "the cat sat")
+         (goto-char 5)
+         (let ((transient-mark-mode nil))
+           (emacs-anki-lwt-lookup-at-point))
+         (with-current-buffer (get-buffer emacs-anki-lwt-lookup-buffer-name)
+           (should-error (emacs-anki-lwt-push-term) :type 'user-error)
+           (should-not (assoc "note_create" emacs-anki-lwt-test--rpc-calls))
+           (emacs-anki-lwt-push-term))))
+     (should (= 2 ensure-attempts))
+     (should (assoc "note_create" emacs-anki-lwt-test--rpc-calls)))))
+
 (ert-deftest test-push-term-calls-ir-hook ()
   "After a successful `note_create', the push path calls
 `emacs-anki-ir-register-term' with the new note id (the

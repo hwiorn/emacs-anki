@@ -418,7 +418,6 @@ at point cannot be located."
          (entry (and entries (nth idx entries))))
     (when entry
       (unless emacs-anki-lwt--notetype-registered
-        (setq emacs-anki-lwt--notetype-registered t)
         ;; The spec shape matches the elisp backend's
         ;; `emacs-anki-elisp--note-type-spec-from-args' / `parse-spec'
         ;; contract (alist, name + fields + templates).  The default
@@ -441,7 +440,8 @@ at point cannot be located."
                                    (afmt . "{{Translation}}"))
                                   ((name . "Recall")
                                    (qfmt . "{{Translation}}")
-                                   (afmt . "{{Word}}"))]))))))
+                                   (afmt . "{{Word}}"))])))))
+        (setq emacs-anki-lwt--notetype-registered t))
       (let* ((fields
               (list (cons 'Word        (or (alist-get :word entry) ""))
                     (cons 'Reading     (or (alist-get :reading entry) ""))
