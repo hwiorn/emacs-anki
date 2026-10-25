@@ -931,17 +931,19 @@ would inherit them.  It opens its own."
               (should (equal (alist-get 'model body) "model-x")))))))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-url-is-set-up-for-an-unattended-request-while-waiting ()
-  "What url.el sees when the reply arrives, which is what governs the reply."
+  "What url.el sees when the reply arrives, which is what governs the reply.
+Redirects are not among the settings: the request's own buffer holds that one,
+and another request's redirects stay as they are."
   (let (seen)
     (emacs-anki-io-llm-test--with-wire
         ((url a (lambda (client _request)
-                  (setq seen (list (url-interactive-p) url-max-redirections url-debug
+                  (setq seen (list (url-interactive-p) (> url-max-redirections 0) url-debug
                                    url-registered-auth-schemes))
                   (emacs-anki-io-llm-test--reply client "200 OK" nil "{}"))))
       (should (url-interactive-p))
       (should (> url-max-redirections 0))
       (emacs-anki-io-llm-test--wire-post url 5)
-      (should (equal seen '(nil 0 nil nil))))))
+      (should (equal seen '(nil t nil nil))))))
 
 (defun emacs-anki-io-llm-test--key-buffers ()
   "Return the live buffers that hold the test key."
@@ -1089,6 +1091,38 @@ the image to its own host."
       (should-not (string-search emacs-anki-io-llm-test--key (car polls)))
       (should-not (string-match-p "^x-api-key:\\|^Authorization:\\|^Content-Length:" (car polls)))
       (should-not (string-search "{\"p\":1}" (car polls))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-another-request-started-while-waiting-follows-its-own-redirects ()
+  "A timer's own request, made in the middle of the wait, is redirected as it
+would be without the built-in: not following redirects is for the built-in's
+request, not for every url.el request Emacs makes meanwhile.
+`url-max-redirections' used to be bound to 0 for the whole wait, so that
+request stopped at a 302 with `http-redirect-limit'."
+  (let (events)
+    (emacs-anki-io-llm-test--with-wire
+        ((final-url final (lambda (client _request)
+                            (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))
+         (hop-url hop (lambda (client _request)
+                        (emacs-anki-io-llm-test--reply
+                         client "302 Found" `(("Location" . ,(concat final-url "/elsewhere"))))))
+         (url a (lambda (client _request)
+                  (run-at-time 0.5 nil
+                               (lambda ()
+                                 (when (process-live-p client)
+                                   (emacs-anki-io-llm-test--reply client "200 OK" nil "{}")))))))
+      (run-at-time 0.2 nil
+                   (lambda ()
+                     (url-retrieve (concat hop-url "/poll")
+                                   (lambda (reply-events)
+                                     (setq events reply-events)
+                                     (kill-buffer (current-buffer)))
+                                   nil t t)))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}")))
+      (emacs-anki-io-llm-test--idle 0.5)
+      (should events)
+      (should-not (plist-get events :error))
+      (should (plist-get events :redirect))
+      (should (= (length (emacs-anki-io-llm-test--seen 'final :request)) 1)))))
 
 ;; url.el sends credentials it already holds for a host without being asked,
 ;; through the authentication schemes registered while a request is waited for.

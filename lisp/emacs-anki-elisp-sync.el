@@ -206,9 +206,9 @@ https://sync.ankiweb.net@evil.com/ is evil.com."
 STATUS is 0 when the request could not be made or was not answered by the
 float-time DEADLINE, which is a different answer from a server saying no.
 LOCATION is the reply's Location header, or nil.  A redirect is not followed
-here (`url-max-redirections' is 0, which leaves the 3xx reply in the buffer):
-what a redirect may be sent to is for `emacs-anki-elisp-sync--url-transport'
-to decide.  BODY may carry a credential and is left as it is.  The reply
+here (`url-max-redirections' is 0 in the request's own buffer, which leaves
+the 3xx reply there): what a redirect may be sent to is for
+`emacs-anki-elisp-sync--url-transport' to decide.  BODY may carry a credential and is left as it is.  The reply
 buffer is killed on every path, and no error escapes carrying the request.
 
 The request is made with `url-retrieve' and waited for here, not with
@@ -221,7 +221,13 @@ it (`url-asynchronous' stays t) for the same reason: a blocking open writes
 the whole body inside `url-retrieve', and a body the socket cannot hold keeps
 Emacs in that write, running timers, with those bindings still in force.
 Opened asynchronously, url.el writes the body from its own sentinel after they
-are gone, and resolving and connecting are bounded by the deadline.  And
+are gone, and resolving and connecting are bounded by the deadline.
+`url-max-redirections' is not bound for the wait, because every other url.el
+request would then stop following redirects too: url.el reads it in the
+request's own buffer, so it is set there as soon as `url-retrieve' returns.
+It is also bound around the call, for a reply read inside it: on a connection
+url.el kept from the last request the body is written there, and a server that
+answers before it has read the body is heard there.  And
 `url-retrieve-synchronously' gives up at its timeout without ending the
 request, so a reply arriving later, a redirect say, was followed and the body
 sent on.  Here a timeout, an error or a quit ends the request, its process and
@@ -229,7 +235,6 @@ its buffer; a timer ends it at the deadline even while the body is still being
 written, and a connection that failed to open ends the wait at once.  An
 answered request leaves url.el's connection in its pool, as before."
   (let ((url-show-status nil)
-        (url-max-redirections 0)
         ;; A certificate problem is a refusal here, not a warning or a
         ;; prompt.  `gnutls-verify-error' is nil by default, and what travels
         ;; on this connection is an AnkiWeb password.  Left alone for plain
@@ -252,11 +257,14 @@ answered request leaves url.el's connection in its pool, as before."
                           (url-request-extra-headers
                            `(("Content-Type" . ,(concat "multipart/form-data; boundary="
                                                         emacs-anki-elisp-sync--boundary))))
-                          (url-request-data body))
+                          (url-request-data body)
+                          (url-max-redirections 0))
                       (condition-case nil
                           (url-retrieve url (lambda (_events) (setq answered t))
                                         nil t t)
                         (error nil))))
+          (when (buffer-live-p buf)
+            (with-current-buffer buf (setq-local url-max-redirections 0)))
           (setq expiry (run-at-time (max 0 (- deadline (float-time))) nil
                                     (lambda () (emacs-anki-elisp-sync--abandon buf))))
           (condition-case nil

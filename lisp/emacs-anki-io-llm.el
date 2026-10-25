@@ -457,11 +457,15 @@ process and its buffer end on every way out -- reply, timeout, error, quit --
 so nothing answers after this function has returned.
 
 While it is waited for: a redirect is not followed (`url-max-redirections'
-0 leaves the 3xx reply in the buffer), a certificate problem is a refusal
-and not a prompt (`gnutls-verify-error', and `url-request-noninteractive'
-for url.el's own questions), no authentication scheme is registered so a 401
-can neither prompt nor look up credentials, cookies are neither sent nor
-kept, and `url-debug' is off so the request is not logged.
+is 0 in the request's own buffer, which leaves the 3xx reply there; bound for
+the whole wait it would stop every other url.el request from following
+redirects too, so it is bound around the `url-retrieve' call, for a reply read
+inside it, and set in the buffer from then on), a certificate problem is a
+refusal and not a prompt (`gnutls-verify-error', and
+`url-request-noninteractive' for url.el's own questions), no authentication
+scheme is registered so a 401 can neither prompt nor look up credentials,
+cookies are neither sent nor kept, and `url-debug' is off so the request is not
+logged.
 
 The method, headers and body are bound around the `url-retrieve' call alone:
 url.el copies them into the request buffer there, and waiting runs timers
@@ -493,7 +497,6 @@ itself set up."
         (url-registered-auth-schemes nil)
         (url-debug nil)
         (url-show-status nil)
-        (url-max-redirections 0)
         (gnutls-verify-error (if (string-prefix-p "https://" url t)
                                  t
                                gnutls-verify-error))
@@ -512,7 +515,8 @@ itself set up."
                                (if loopback (lambda (&rest _) "DIRECT") url-proxy-locator))
                               (url-gateway-method
                                (if loopback 'native url-gateway-method))
-                              (url-http-open-connections (make-hash-table :test 'equal)))
+                              (url-http-open-connections (make-hash-table :test 'equal))
+                              (url-max-redirections 0))
                          (condition-case err
                              (url-retrieve url
                                            (lambda (events)
@@ -520,6 +524,8 @@ itself set up."
                                                    reply (emacs-anki-io-llm--error-symbol events)))
                                            nil t t)
                            (error (setq reply (symbol-name (car err))) nil))))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer (setq-local url-max-redirections 0)))
           (cl-letf (((symbol-function 'url-handle-content-transfer-encoding)
                      (let ((decode (symbol-function 'url-handle-content-transfer-encoding)))
                        (lambda () (unless (eq (current-buffer) buffer) (funcall decode))))))

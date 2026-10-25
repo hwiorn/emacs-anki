@@ -371,6 +371,80 @@ other request carried the credential to its own host."
       (should-not (string-search emacs-anki-elisp-sync-wire-test--body (car polls)))
       (should-not (string-match-p "^Content-Type:\\|^Content-Length:" (car polls))))))
 
+(ert-deftest emacs-anki-elisp-sync-wire-test-another-request-started-while-waiting-follows-its-own-redirects ()
+  "A timer's own request, made in the middle of the wait, is redirected as it
+would be without a sync: the sync's refusal to follow redirects is for the
+sync's request, not for every url.el request Emacs makes meanwhile.
+`url-max-redirections' used to be bound to 0 for the whole wait, so that
+request stopped at a 302 with `http-redirect-limit'."
+  (let (events)
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((final-url final (lambda (client _request)
+                            (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "final")))
+         (hop-url hop (lambda (client _request)
+                        (emacs-anki-elisp-sync-wire-test--redirect
+                         client "302 Found" (concat final-url "/elsewhere"))))
+         (url a (lambda (client _request)
+                  (run-at-time 0.5 nil
+                               (lambda ()
+                                 (when (process-live-p client)
+                                   (emacs-anki-elisp-sync-wire-test--reply
+                                    client "200 OK" nil "the-reply")))))))
+      (run-at-time 0.2 nil
+                   (lambda ()
+                     (url-retrieve (concat hop-url "/poll")
+                                   (lambda (reply-events)
+                                     (setq events reply-events)
+                                     (kill-buffer (current-buffer)))
+                                   nil t t)))
+      (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "the-reply")))
+      (emacs-anki-elisp-sync-wire-test--idle 0.5)
+      (should events)
+      (should-not (plist-get events :error))
+      (should (plist-get events :redirect))
+      (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'final)) 1)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-answered-while-the-body-is-still-being-written-is-not-followed ()
+  "On a connection url.el kept from the last request, the body is written
+inside `url-retrieve', and a server that answers with a 307 before it has read
+the body has the answer read there too, before the request buffer could be
+told not to follow it.  That answer was followed under url.el's defaults, to a
+host the sync never approved, with the body and the credential in it."
+  (let ((connections 0)
+        (body (concat emacs-anki-elisp-sync-wire-test--body
+                      (make-string (* 16 1024 1024) ?x))))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (client _request)
+                    (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b"))
+                (lambda (_client) (cl-incf connections))
+                "127.0.0.2")
+         (url a (lambda (&rest _) nil)
+              (lambda (client)
+                (set-process-filter
+                 client
+                 (lambda (client chunk)
+                   (process-put client :request
+                                (concat (process-get client :request) chunk))
+                   (cond
+                    ((not (process-get client :answered-first))
+                     (when (emacs-anki-elisp-sync-wire-test--take-request client)
+                       (process-put client :answered-first t)
+                       (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "first")))
+                    ((not (process-get client :redirected))
+                     (process-put client :redirected t)
+                     (emacs-anki-elisp-sync-wire-test--redirect
+                      client "307 Temporary Redirect" b-url))
+                    (t (process-put client :request ""))))))))
+      (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "first")))
+      (let ((emacs-anki-elisp-sync--timeout 30)
+            (emacs-anki-sync-endpoint (replace-regexp-in-string "/sync/meta\\'" "/" url)))
+        (should-error (emacs-anki-elisp-sync--url-transport url body)
+                      :type 'emacs-anki-sync-failed))
+      (emacs-anki-elisp-sync-wire-test--idle 0.3)
+      (should (= (length (emacs-anki-elisp-sync-wire-test--clients)) 1))
+      (should (= connections 0))
+      (should-not (emacs-anki-elisp-sync-wire-test--seen 'b)))))
+
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-body-too-big-for-the-socket-is-not-written-under-the-request-bindings ()
   "A body larger than the socket can hold goes out while Emacs waits, and a
 timer firing then makes its own request to another host.  The reader starts
