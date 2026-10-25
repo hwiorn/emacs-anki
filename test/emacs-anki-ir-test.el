@@ -571,8 +571,22 @@ without it."
 Each request is answered with nothing, except `note_create', which gets the
 note and card ids a real answer carries.")
 
+(defconst emacs-anki-ir-test--with-region
+  '(lambda (command)
+     (with-temp-buffer
+       (org-mode)
+       (insert "* Art\n:PROPERTIES:\n:ID: art1\n:END:\nsome body text\n")
+       (goto-char (point-min))
+       (search-forward "some body")
+       (let ((transient-mark-mode t))
+         (set-mark (match-beginning 0))
+         (activate-mark)
+         (funcall command))))
+  "Function form that calls its argument with part of an org heading selected.
+A form, not a function: it is evaluated in the fresh Emacs.")
+
 (defconst emacs-anki-ir-test--autoload-probes
-  '((read "ir_due_cards" (emacs-anki-ir-read))
+  `((read "ir_due_cards" (emacs-anki-ir-read))
     (lookup "browser_search"
             (with-temp-buffer (org-mode) (emacs-anki-ir-lookup "term")))
     (reactivate "browser_search"
@@ -621,10 +635,73 @@ note and card ids a real answer carries.")
              (insert "* Art\n:PROPERTIES:\n:ID: art1\n:END:\n"
                      "** One\nbody one\n** Two\nbody two\n")
              (goto-char (point-min))
-             (emacs-anki-ir-split))))
+             (emacs-anki-ir-split)))
+    (read-articles "ir_due_cards" (emacs-anki-ir-read-articles))
+    (read-extracts "ir_due_cards" (emacs-anki-ir-read-extracts))
+    (extract "note_create"
+             (funcall ,emacs-anki-ir-test--with-region #'emacs-anki-ir-extract))
+    (extract-scheduled
+     "note_create"
+     (funcall ,emacs-anki-ir-test--with-region #'emacs-anki-ir-extract-scheduled))
+    (dashboard "ir_all_cards"
+               (progn (require 'emacs-anki-ir-dashboard) (emacs-anki-ir-dashboard)))
+    (dashboard--refresh-data
+     "ir_all_cards"
+     (progn (require 'emacs-anki-ir-dashboard)
+            (with-temp-buffer (emacs-anki-ir-dashboard--refresh-data))))
+    (dashboard--start-session
+     "ir_due_cards"
+     (progn (require 'emacs-anki-ir-dashboard)
+            (emacs-anki-ir-dashboard--start-session))))
   "Each IR command that reaches the backend as (NAME API FORM).
-FORM runs in a fresh Emacs that has required only `emacs-anki-ir'; API is the
-backend request the command is expected to have made by the time it returns.")
+NAME is the command without its `emacs-anki-ir-' prefix.  FORM runs in a fresh
+Emacs that has required only `emacs-anki-ir'; API is the backend request the
+command is expected to have made by the time it returns.")
+
+(defconst emacs-anki-ir-test--backend-free-commands
+  '(;; Grading and navigation act on `emacs-anki-ir--session', which only
+    ;; `emacs-anki-ir-read' starts, and that loads the frontend.
+    good again later-today done dismiss postpone priority-up priority-down
+    next previous quit
+    ;; Reading-buffer commands: they edit the org buffer or its overlays.  The
+    ;; one request they can make, an IR Meta card's read point, needs a session.
+    highlight ignore cloze qa read-point read-point-clear open-source
+    locate-children info goto-parent menu help
+    ;; Keys of the dashboard buffer, which `emacs-anki-ir-dashboard' opens
+    ;; after loading the frontend; with no item at point they do nothing.
+    dashboard--view-contents dashboard--view-outstanding
+    dashboard--view-pending dashboard--view-dismissed dashboard--toggle-stats
+    dashboard--next dashboard--prev dashboard--toggle-fold
+    dashboard--toggle-fold-all dashboard--goto-org dashboard--action
+    dashboard--priority-up dashboard--priority-down dashboard--mark-done
+    dashboard--dismiss dashboard--reactivate dashboard--help)
+  "The IR commands that never reach the backend in a process with no session.
+Each leaves the frontend unloaded: loading it is the job of
+`emacs-anki-ir--require-frontend', and a command that cannot reach the backend
+has no use for it.")
+
+(defun emacs-anki-ir-test--source-commands ()
+  "Return the interactive IR commands the source defines, as probe names.
+A name is the command without its `emacs-anki-ir-' prefix.  Only `defun' forms
+are read: the modes define no request of their own."
+  (let ((lisp-dir (file-name-directory (locate-library "emacs-anki-ir")))
+        names)
+    (dolist (file '("emacs-anki-ir.el" "emacs-anki-ir-dashboard.el"))
+      (with-temp-buffer
+        (insert-file-contents (expand-file-name file lisp-dir))
+        (goto-char (point-min))
+        (condition-case nil
+            (while t
+              (let ((form (read (current-buffer))))
+                (when (and (memq (car-safe form) '(defun cl-defun))
+                           (string-prefix-p "emacs-anki-ir-" (symbol-name (cadr form)))
+                           (assq 'interactive
+                                 (seq-filter #'consp (nthcdr 3 form))))
+                  (push (intern (string-remove-prefix "emacs-anki-ir-"
+                                                      (symbol-name (cadr form))))
+                        names))))
+          (end-of-file nil))))
+    names))
 
 (ert-deftest emacs-anki-ir-test-fetch-due-cards-needs-only-the-ir-module ()
   "`emacs-anki-ir--fetch-due-cards' is defined by the IR module itself."
@@ -633,10 +710,34 @@ backend request the command is expected to have made by the time it returns.")
                          (princ (fboundp 'emacs-anki-ir--fetch-due-cards))))))
     (should (equal result '(0 . "t")))))
 
+(defconst emacs-anki-ir-test--harness-stubs
+  '((emacs-anki-ir--read-priority (lambda () 50))
+    (read-string (lambda (_prompt &optional initial &rest _) (or initial "Title")))
+    (read-number (lambda (_prompt &optional default &rest _) default))
+    (y-or-n-p (lambda (&rest _) t))
+    (read-char-choice (lambda (&rest _) ?i))
+    (find-file #'ignore)
+    (message #'ignore))
+  "The prompts and display a command meets in a fresh batch Emacs, and its answers.")
+
+(defun emacs-anki-ir-test--stub-bindings ()
+  "Return the `cl-letf' bindings that install the harness stubs."
+  (mapcar (lambda (stub) `((symbol-function ',(car stub)) ,(cadr stub)))
+          emacs-anki-ir-test--harness-stubs))
+
 (ert-deftest emacs-anki-ir-test-commands-work-with-only-the-ir-module-loaded ()
-  "Each IR command that reaches the backend does so in a process that required
-nothing but `emacs-anki-ir'.  The bridge entry points belong to `emacs-anki',
-which loading the IR module alone does not load."
+  "Each IR command meets a process that required nothing but `emacs-anki-ir'.
+The bridge entry points belong to `emacs-anki', which loading the IR module
+alone does not load.  A command that reaches the backend must load it and then
+make its request; one that cannot reach the backend must not signal
+`void-function' and must leave the frontend unloaded.  The two lists together
+are every interactive command the source defines, so a new one must be placed
+in one of them."
+  (let ((declared (append (mapcar #'car emacs-anki-ir-test--autoload-probes)
+                          emacs-anki-ir-test--backend-free-commands)))
+    (should (equal (sort (mapcar #'symbol-name declared) #'string<)
+                   (sort (mapcar #'symbol-name (emacs-anki-ir-test--source-commands))
+                         #'string<))))
   (dolist (probe emacs-anki-ir-test--autoload-probes)
     (pcase-let ((`(,name ,api ,form) probe))
       (let ((result
@@ -645,18 +746,31 @@ which loading the IR module alone does not load."
                  (require 'emacs-anki-ir)
                  ,emacs-anki-ir-test--stub-bridge
                  (let ((emacs-anki-ir-directory (make-temp-file "ir-dir" t)))
-                   (cl-letf (((symbol-function 'emacs-anki-ir--read-priority)
-                              (lambda () 50))
-                             ((symbol-function 'read-string)
-                              (lambda (_prompt &optional initial &rest _)
-                                (or initial "Title")))
-                             ((symbol-function 'find-file) #'ignore)
-                             ((symbol-function 'message) #'ignore))
+                   (cl-letf ,(emacs-anki-ir-test--stub-bindings)
                      ,form))
                  (princ ir-test-calls)))))
         (ert-info ((format "%s: %s" name (cdr result)))
           (should (equal 0 (car result)))
-          (should (string-match-p (regexp-quote api) (cdr result))))))))
+          (should (string-match-p (regexp-quote api) (cdr result)))))))
+  (let ((result
+         (emacs-anki-ir-test--fresh-emacs
+          `(progn
+             (require 'emacs-anki-ir)
+             (require 'emacs-anki-ir-dashboard)
+             (let (void)
+               (cl-letf ,(emacs-anki-ir-test--stub-bindings)
+                 (dolist (name ',emacs-anki-ir-test--backend-free-commands)
+                   (with-temp-buffer
+                     (org-mode)
+                     (condition-case err
+                         (call-interactively
+                          (intern (concat "emacs-anki-ir-" (symbol-name name))))
+                       (void-function (push (cons name (cdr err)) void))
+                       (error nil)))))
+               (prin1 (list void (featurep 'emacs-anki))))))))
+    (ert-info ((cdr result))
+      (should (equal 0 (car result)))
+      (should (equal "(nil nil)" (cdr result))))))
 
 (defmacro emacs-anki-ir-test--without-api (api &rest body)
   "Run BODY with the pure Elisp backend chosen and not serving API."
@@ -682,6 +796,18 @@ autoloaded commands do, instead of failing part way through."
         (let ((err (should-error (funcall (cadr probe)) :type 'user-error)))
           (should (string-match-p "[`‘]emacs-anki['’] backend" (cadr err)))
           (should (string-match-p (car probe) (cadr err))))))))
+
+(ert-deftest emacs-anki-ir-test-extract-names-the-api-a-backend-lacks ()
+  "Extracting refuses a backend that cannot create notes, before it asks anything.
+The refusal comes ahead of the region check and the prompts, so a reader is
+not walked through them only to be told the extract cannot be made."
+  (dolist (command '(emacs-anki-ir-extract emacs-anki-ir-extract-scheduled))
+    (emacs-anki-ir-test--without-api "note_create"
+      (with-temp-buffer
+        (org-mode)
+        (let ((err (should-error (funcall command) :type 'user-error)))
+          (should (string-match-p "[`‘]emacs-anki['’] backend" (cadr err)))
+          (should (string-match-p "note_create" (cadr err))))))))
 
 (ert-deftest emacs-anki-ir-test-reactivate-asks-for-notes-info ()
   "Reactivating reads the card's status through `notes_info', so it asks for it."

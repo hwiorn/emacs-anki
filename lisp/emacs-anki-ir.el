@@ -925,6 +925,7 @@ own, which is not an Emacs region.
 Return non-nil when an extract was created, nil when there was no org notes
 buffer to write it to."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (when-let* ((text (emacs-anki-ir--create-extract)))
     (message "Extract created: %s" (truncate-string-to-width text 40 nil nil "..."))
     t))
@@ -934,6 +935,7 @@ buffer to write it to."
 Works both during IR sessions and standalone in org buffers, and from the
 PDF a session opened beside its notes."
   (interactive)
+  (emacs-anki-ir--require-frontend emacs-anki-ir--import-apis)
   (emacs-anki-ir--region-bounds (emacs-anki-ir--session-backend))
   (let* ((priority (emacs-anki-ir--read-priority))
          (interval (read-number "Interval (days): " emacs-anki-ir-extract-initial-interval)))
