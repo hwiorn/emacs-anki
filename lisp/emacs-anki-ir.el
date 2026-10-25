@@ -118,7 +118,11 @@ Downcases, replaces non-alphanumeric runs with hyphens, trims, truncates to 60."
   "Create an IR meta card in Anki and return the card ID.
 Stores all scheduling state in Anki fields.
 ORG-ID is the org-id UUID.  IR-TYPE is \"article\" or \"extract\".
-TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fields."
+TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fields.
+Signals a `user-error' when ORG-ID is nil or empty: a meta card without it
+is skipped by every queue build, so it would only look like a created item."
+  (when (or (null org-id) (string-empty-p org-id))
+    (user-error "[IR] Cannot create a meta card for \"%s\": no org-id" title))
   (emacs-anki-ir--ensure-meta-model)
   (let* ((fields `((IRType . ,ir-type)
                    (Title . ,title)
@@ -1539,19 +1543,19 @@ Creates a per-article org file in `emacs-anki-ir-directory'."
      ((member ext '("pdf" "epub"))
       (let* ((expanded-file (expand-file-name file))
              (hash (emacs-anki-ir--file-hash expanded-file))
-             (file-path (emacs-anki-ir--create-article-file title expanded-file)))
-        ;; Add NOTER_DOCUMENT to the heading for pdf-tools/nov.el
+             (file-path (emacs-anki-ir--create-article-file title expanded-file))
+             org-id)
+        ;; The article file holds keywords only, so the heading that carries
+        ;; the id and NOTER_DOCUMENT (for pdf-tools/nov.el) is written here.
         (with-current-buffer (find-file-noselect file-path)
-          (goto-char (point-min))
-          (when (outline-next-heading)
-            (org-entry-put nil "NOTER_DOCUMENT" expanded-file))
+          (goto-char (point-max))
+          (insert "* " title "\n")
+          (forward-line -1)
+          (setq org-id (emacs-anki-ir-state--ensure-id))
+          (org-entry-put nil "NOTER_DOCUMENT" expanded-file)
           (save-buffer))
         ;; Create IR Meta card
-        (let* ((org-id (with-current-buffer (find-file-noselect file-path)
-                         (goto-char (point-min))
-                         (outline-next-heading)
-                         (org-entry-get nil "ID")))
-               (extra-fields
+        (let* ((extra-fields
                 `((IRPriority . ,(number-to-string (or priority emacs-anki-ir-default-priority)))
                   (IRInterval . ,(number-to-string emacs-anki-ir-initial-interval))
                   (SourcePath . ,expanded-file)
