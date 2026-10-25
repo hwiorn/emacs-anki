@@ -2238,6 +2238,24 @@ Range: `git log --oneline 7058ff9..main`.
 - 🏗 **REVIEW-2026-10-25-PURE-ISDUE** The pure backend's IR rows now carry
   `isDue` (`831f3fb`), so the due-today count matches the bridge. This closes
   the earlier open item of that name. The review verdict stays pending.
+- 🏗 **REVIEW-2026-10-25-ROUND-4** A fourth fix round, each measured against
+  Anki 26.8.1 (`6ea027d..418d92c`); the review verdict stays pending:
+  - `deck:` compares names in Anki's native form (`::` as one character, so
+    `_` and `*` can match it; components trimmed, control characters dropped,
+    empty ones `blank`), and `deck:current` is taken literally (`6ea027d`).
+  - Due dates use Anki's exact grammar and 32-bit range: no white space, each
+    number at most 4294967295, due wrapped and review-log intervals clamped as
+    Anki writes them (`e4ac6de`). The `cards_set_due_date` handler still strips
+    the ends first, as the bridge does.
+  - Review-log ids come from one cursor per call, not a probe from the start
+    for each card: 4,000 cards take 0.19 s, not 15.5 s (`283e56f`).
+  - An LPCG re-push makes again the note of a line deleted in Anki and says
+    which ids were gone (`caa5231`).
+  - Nits: `emacs-anki-ir-repair` docstring wrapped, controller test counts
+    corrected to 46 ERT and 19 helper tests (`5f685fc`, `b27ff53`). The
+    LIKE-limit wording is corrected, and a field glob near it is answered or
+    refused as Anki does; Emacs could not compile a glob over about 5,000
+    characters, which is now matched without a regexp (`418d92c`).
 - ⏳ **IO-LLM-SECURITY** `lisp/emacs-anki-io-llm.el` is new and sends images to
   a third-party endpoint when enabled. It needs a security review before
   release. Off by default.
