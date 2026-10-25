@@ -204,15 +204,21 @@ dispatched."
     (process-put proc 'emacs-anki-controller-pending (substring data start))))
 
 (defun emacs-anki-controller--sentinel (proc event)
-  "Process sentinel: clean up the process object on exit."
-  (when (eq proc emacs-anki-controller--process)
-    (pcase (substring event 0 (min (length event) 14))
-      ("finished\n" (message "emacs-anki-controller: helper exited")
-                     (setq emacs-anki-controller--process nil))
-      ("exited abno" (message "emacs-anki-controller: helper failed: %s" event)
-                      (setq emacs-anki-controller--process nil)
-                      (emacs-anki-controller-mode -1))
-      (_ nil))))
+  "Process sentinel: once PROC has ended, release its buffer and state.
+A helper that exits 0 (it does after a STATUS line) leaves the mode on.
+Any other end -- non-zero exit, signal -- is reported and turns the
+mode off, so the mode never claims a helper that is gone."
+  (unless (process-live-p proc)
+    (when (buffer-live-p (process-buffer proc))
+      (kill-buffer (process-buffer proc)))
+    (when (eq proc emacs-anki-controller--process)
+      (setq emacs-anki-controller--process nil)
+      (if (and (eq (process-status proc) 'exit)
+               (zerop (process-exit-status proc)))
+          (message "emacs-anki-controller: helper exited")
+        (message "emacs-anki-controller: helper failed: %s"
+                 (string-trim event))
+        (emacs-anki-controller-mode -1)))))
 
 (defun emacs-anki-controller--start ()
   "Spawn the helper and store the process."
@@ -235,8 +241,12 @@ dispatched."
 
 (defun emacs-anki-controller--stop ()
   "Stop the helper and clean up."
-  (when (process-live-p emacs-anki-controller--process)
-    (delete-process emacs-anki-controller--process))
+  (when emacs-anki-controller--process
+    (let ((buffer (process-buffer emacs-anki-controller--process)))
+      (when (process-live-p emacs-anki-controller--process)
+        (delete-process emacs-anki-controller--process))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer))))
   (setq emacs-anki-controller--process nil))
 
 (define-minor-mode emacs-anki-controller-mode

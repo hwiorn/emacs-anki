@@ -267,3 +267,86 @@ the next chunk."
     (should (equal calls '(a)))
     (emacs-anki-controller--filter proc " B\nBUTTON_UP B\n")
     (should (equal calls '(b a)))))
+
+;; ---------------------------------------------------------------------
+;; Sentinel and lifecycle
+;; ---------------------------------------------------------------------
+
+(defun emacs-anki-controller-test--run-helper (script)
+  "Enable the mode with a helper running shell SCRIPT, wait for it to end.
+Return (BUFFER . MESSAGES): the helper's process buffer and the messages the
+adapter emitted.  The mode state is left as the sentinel set it."
+  (let* ((program (make-temp-file "emacs-anki-controller-helper" nil ".sh"
+                                  (concat "#!/bin/sh\n" script "\n")))
+         (emacs-anki-controller-helper-program program)
+         (emacs-anki-controller-bindings '(("global" nil)))
+         (messages nil)
+         (buffer nil))
+    (set-file-modes program #o700)
+    (unwind-protect
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (push (apply #'format-message fmt args) messages))))
+          (emacs-anki-controller-mode 1)
+          (setq buffer (process-buffer emacs-anki-controller--process))
+          (with-timeout (5 (error "helper sentinel did not run"))
+            (while emacs-anki-controller--process
+              (accept-process-output nil 0.05)))
+          (cons buffer (nreverse messages)))
+      (delete-file program))))
+
+(ert-deftest test-sentinel-abnormal-exit-disables-mode-and-cleans-up ()
+  "A helper that exits non-zero turns the mode off, clears the process
+variable, kills the process buffer and reports the failure."
+  (unwind-protect
+      (let ((result (emacs-anki-controller-test--run-helper "exit 3")))
+        (should-not emacs-anki-controller-mode)
+        (should-not emacs-anki-controller--process)
+        (should-not (buffer-live-p (car result)))
+        (should (cl-some (lambda (m) (string-match-p "helper failed" m))
+                         (cdr result))))
+    (emacs-anki-controller-mode -1)))
+
+(ert-deftest test-sentinel-killed-helper-disables-mode-and-cleans-up ()
+  "A helper killed by a signal is treated like an abnormal exit."
+  (unwind-protect
+      (let ((result (emacs-anki-controller-test--run-helper "kill -KILL $$")))
+        (should-not emacs-anki-controller-mode)
+        (should-not emacs-anki-controller--process)
+        (should-not (buffer-live-p (car result)))
+        (should (cl-some (lambda (m) (string-match-p "helper failed" m))
+                         (cdr result))))
+    (emacs-anki-controller-mode -1)))
+
+(ert-deftest test-sentinel-clean-exit-keeps-mode-and-cleans-up ()
+  "A helper that exits 0 (after its STATUS line) leaves the mode on, clears
+the process variable and kills the process buffer."
+  (unwind-protect
+      (let ((result (emacs-anki-controller-test--run-helper
+                     "echo 'STATUS unavailable'")))
+        (should emacs-anki-controller-mode)
+        (should-not emacs-anki-controller--process)
+        (should-not (buffer-live-p (car result)))
+        (should (cl-some (lambda (m) (string-match-p "helper exited" m))
+                         (cdr result)))
+        (should-not (cl-some (lambda (m) (string-match-p "helper failed" m))
+                             (cdr result))))
+    (emacs-anki-controller-mode -1)))
+
+(ert-deftest test-mode-disable-kills-process-buffer ()
+  "Turning the mode off deletes the helper and its process buffer."
+  (let* ((program (make-temp-file "emacs-anki-controller-helper" nil ".sh"
+                                  "#!/bin/sh\nexec sleep 30\n"))
+         (emacs-anki-controller-helper-program program)
+         (emacs-anki-controller-bindings '(("global" nil))))
+    (set-file-modes program #o700)
+    (unwind-protect
+        (progn
+          (emacs-anki-controller-mode 1)
+          (let ((proc emacs-anki-controller--process)
+                (buffer (process-buffer emacs-anki-controller--process)))
+            (emacs-anki-controller-mode -1)
+            (should-not (process-live-p proc))
+            (should-not (buffer-live-p buffer))))
+      (emacs-anki-controller-mode -1)
+      (delete-file program))))
