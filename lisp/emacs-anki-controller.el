@@ -32,6 +32,8 @@
 
 ;;; Code:
 
+(require 'seq)
+
 (defgroup emacs-anki-controller nil
   "Gamepad controller support for emacs-anki."
   :group 'emacs-anki)
@@ -53,11 +55,15 @@ When nil, `emacs-anki-controller-mode' refuses to enable."
     ("deck-browser" (("A"   . emacs-anki-decks-start-study)
                       ("UP"  . previous-line)
                       ("DOWN" . next-line)))
+    ("browser" (("A"   . emacs-anki-browser-open-card)
+                ("UP"  . previous-line)
+                ("DOWN" . next-line)))
     ("global" (("START"  . emacs-anki-controller-toggle-mode)
                ("SELECT" . emacs-anki-controller-show-bindings-help))))
   "Per-context controller bindings.
 Each entry is (CONTEXT . ALIST) where CONTEXT is one of
-\"reviewer\", \"deck-browser\", \"global\".  Lookup is per-context
+\"reviewer\" (study buffer), \"deck-browser\" (deck list and deck
+detail), \"browser\" (card browser), \"global\".  Lookup is per-context
 first, then global fallback (Contanki-compatible).  Unbound events
 drop silently."
   :type '(repeat (cons string (repeat (cons string symbol))))
@@ -79,8 +85,27 @@ as 0.0; only changes above this magnitude are emitted."
 
 (defvar emacs-anki-controller--context 'reviewer
   "The emacs-anki context to use for binding lookup.
-Updated by `emacs-anki-controller--set-context!' from
-`emacs-anki.el' when entering a reviewer / deck-browser buffer.")
+Set by `emacs-anki-controller--track-context' when a study, deck list,
+deck detail or card browser buffer enters its major mode.")
+
+(defconst emacs-anki-controller--mode-contexts
+  '((emacs-anki-study-mode . reviewer)
+    (emacs-anki-decks-mode . deck-browser)
+    (emacs-anki-deck-mode . deck-browser)
+    (emacs-anki-browser-mode . browser))
+  "Major modes of emacs-anki buffers and the binding context each selects.")
+
+(defun emacs-anki-controller--track-context ()
+  "Select the binding context for the major mode just entered.
+Runs from the mode hooks of `emacs-anki-controller--mode-contexts'."
+  (let ((entry (seq-find (lambda (entry) (derived-mode-p (car entry)))
+                         emacs-anki-controller--mode-contexts)))
+    (when entry
+      (setq emacs-anki-controller--context (cdr entry)))))
+
+(dolist (entry emacs-anki-controller--mode-contexts)
+  (add-hook (intern (format "%s-hook" (car entry)))
+            #'emacs-anki-controller--track-context))
 
 ;; ---------------------------------------------------------------------
 ;; Task 2: line parser
@@ -158,6 +183,18 @@ an fboundp symbol.  Signal user-error listing the first missing symbol."
            emacs-anki-controller--context)
       'reviewer))
 
+(defun emacs-anki-controller--run (command)
+  "Call COMMAND in the buffer the user is looking at.
+The filter runs in the helper's process buffer, but deck and browser
+commands act on the current buffer and point.  An error from COMMAND is
+reported rather than raised: an error escaping a process filter stalls
+Emacs and drops the rest of the chunk."
+  (with-current-buffer (window-buffer (selected-window))
+    (condition-case err
+        (funcall command)
+      (error (message "emacs-anki-controller: %s failed: %s"
+                      command (error-message-string err))))))
+
 (defun emacs-anki-controller--on-line (line context)
   "Parse LINE and dispatch the resolved symbol in CONTEXT.
 Malformed lines and unbound events are silent (no error, no
@@ -170,10 +207,10 @@ sees why the helper went inert."
     (pcase parsed
       (`(button ,name down)
        (let ((sym (emacs-anki-controller--resolve 'button name context)))
-         (when sym (funcall sym))))
+         (when sym (emacs-anki-controller--run sym))))
       (`(axis ,name ,_)
        (let ((sym (emacs-anki-controller--resolve 'axis name context)))
-         (when sym (funcall sym))))
+         (when sym (emacs-anki-controller--run sym))))
       (`(status ,kind)
        (emacs-anki-controller--on-status kind))
       (_ nil))))

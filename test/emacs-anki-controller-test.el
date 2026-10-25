@@ -381,3 +381,94 @@ the process variable and kills the process buffer."
   (should (equal (emacs-anki-controller-test--status-message
                   "STATUS wobbly\n")
                  "emacs-anki-controller: wobbly")))
+
+;; ---------------------------------------------------------------------
+;; Context tracking and dispatch environment
+;; ---------------------------------------------------------------------
+
+(defun emacs-anki-controller-test--context-after (mode)
+  "Return the controller context after entering MODE in a scratch buffer."
+  (let ((emacs-anki-controller--context 'unset))
+    (with-temp-buffer
+      (funcall mode))
+    emacs-anki-controller--context))
+
+(ert-deftest test-context-follows-emacs-anki-modes ()
+  "Entering a study / deck-list / deck-detail / card-browser buffer selects
+the matching binding context."
+  (should (eq (emacs-anki-controller-test--context-after 'emacs-anki-study-mode)
+              'reviewer))
+  (should (eq (emacs-anki-controller-test--context-after 'emacs-anki-decks-mode)
+              'deck-browser))
+  (should (eq (emacs-anki-controller-test--context-after 'emacs-anki-deck-mode)
+              'deck-browser))
+  (should (eq (emacs-anki-controller-test--context-after 'emacs-anki-browser-mode)
+              'browser)))
+
+(ert-deftest test-context-ignores-unrelated-modes ()
+  "Modes outside emacs-anki leave the context alone."
+  (should (eq (emacs-anki-controller-test--context-after 'text-mode) 'unset)))
+
+(defun emacs-anki-controller-test--shipped-bindings ()
+  "Return the shipped default value of `emacs-anki-controller-bindings'."
+  (eval (car (get 'emacs-anki-controller-bindings 'standard-value)) t))
+
+(ert-deftest test-shipped-deck-browser-binding-is-reachable ()
+  "With the shipped bindings, A pressed after entering the deck list runs
+the deck-list study command."
+  (let ((emacs-anki-controller-bindings
+         (emacs-anki-controller-test--shipped-bindings))
+        (emacs-anki-controller--context 'unset)
+        (called nil))
+    (cl-letf (((symbol-function 'emacs-anki-decks-start-study)
+               (lambda () (setq called t))))
+      (with-temp-buffer (emacs-anki-decks-mode))
+      (emacs-anki-controller--on-line
+       "BUTTON_DOWN A\n" (emacs-anki-controller--current-context))
+      (should called))))
+
+(ert-deftest test-shipped-browser-binding-is-reachable ()
+  "With the shipped bindings, A pressed after entering the card browser
+opens the card at point."
+  (let ((emacs-anki-controller-bindings
+         (emacs-anki-controller-test--shipped-bindings))
+        (emacs-anki-controller--context 'unset)
+        (called nil))
+    (cl-letf (((symbol-function 'emacs-anki-browser-open-card)
+               (lambda () (setq called t))))
+      (with-temp-buffer (emacs-anki-browser-mode))
+      (emacs-anki-controller--on-line
+       "BUTTON_DOWN A\n" (emacs-anki-controller--current-context))
+      (should called))))
+
+(ert-deftest test-dispatch-runs-in-the-selected-windows-buffer ()
+  "The bound command runs in the buffer the user is looking at, not in the
+helper's process buffer the filter happens to be called from."
+  (let ((emacs-anki-controller-bindings
+         '(("reviewer" (("A" . emacs-anki-controller-test--spy)))))
+        (target (generate-new-buffer " *emacs-anki-controller-target*"))
+        (seen nil))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer target)
+          (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+                     (lambda () (setq seen (current-buffer)))))
+            (with-temp-buffer
+              (emacs-anki-controller--on-line "BUTTON_DOWN A\n" 'reviewer)))
+          (should (eq seen target)))
+      (kill-buffer target))))
+
+(ert-deftest test-dispatch-command-error-is-reported-not-raised ()
+  "A bound command that signals does not escape the process filter; the
+failure is reported."
+  (let ((emacs-anki-controller-bindings
+         '(("reviewer" (("A" . emacs-anki-controller-test--spy)))))
+        (messages nil))
+    (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+               (lambda () (user-error "No deck selected")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (apply #'format-message fmt args) messages))))
+      (emacs-anki-controller--on-line "BUTTON_DOWN A\n" 'reviewer))
+    (should (cl-some (lambda (m) (string-match-p "No deck selected" m))
+                     messages))))
