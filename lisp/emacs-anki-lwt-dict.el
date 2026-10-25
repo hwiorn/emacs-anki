@@ -259,16 +259,34 @@ normalized here."
   (error "emacs-anki-lwt-dict: internal: :around should have returned (backend=%S)"
          backend))
 
+(defun emacs-anki-lwt-dict--ensure-loaded (backend)
+  "Load `emacs-anki-lwt-dict-source' for BACKEND when no dictionary is in memory.
+Signals a `user-error' naming `emacs-anki-lwt-dict-source' when it is
+unset, so the first lookup either works or says what to configure."
+  (unless emacs-anki-lwt-dict--hash
+    (unless emacs-anki-lwt-dict-source
+      (user-error "LWT dictionary not loaded: set `emacs-anki-lwt-dict-source' to a dictionary file"))
+    (emacs-anki-lwt-dict-load backend)))
+
+;;;###autoload
+(defun emacs-anki-lwt-dict-reload ()
+  "Read `emacs-anki-lwt-dict-source' into memory, replacing any loaded dictionary.
+Reports how many entries were read and how many lines were refused.
+`emacs-anki-lwt-dict-load' does the work; it is a generic function, which
+Emacs does not allow to be interactive, so this is the command."
+  (interactive)
+  (let ((result (emacs-anki-lwt-dict-load)))
+    (message "LWT dictionary loaded (entries: %d, refused lines: %d)"
+             (length (car result)) (cdr result))))
+
 (cl-defmethod emacs-anki-lwt-dict-lookup--raw (surface (_ (eql tsv)))
   "Hash lookup for the TSV backend."
-  (unless emacs-anki-lwt-dict--hash
-    (error "emacs-anki-lwt-dict: dictionary not loaded; call `emacs-anki-lwt-dict-load' first"))
+  (emacs-anki-lwt-dict--ensure-loaded 'tsv)
   (gethash surface emacs-anki-lwt-dict--hash))
 
 (cl-defmethod emacs-anki-lwt-dict-lookup--raw (surface (_ (eql edict)))
   "Hash lookup for the EDICT backend."
-  (unless emacs-anki-lwt-dict--hash
-    (error "emacs-anki-lwt-dict: dictionary not loaded; call `emacs-anki-lwt-dict-load' first"))
+  (emacs-anki-lwt-dict--ensure-loaded 'edict)
   (gethash surface emacs-anki-lwt-dict--hash))
 
 ;; --- test-only fixture installer -----------------------------------

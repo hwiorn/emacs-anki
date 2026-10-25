@@ -223,5 +223,38 @@ naming the variable and the missing method."
     (should-error (emacs-anki-lwt-dict-lookup "x")
                   :type 'emacs-anki-unsupported)))
 
+(ert-deftest emacs-anki-lwt-dict-test-lookup-loads-configured-source-on-first-use ()
+  "A lookup with no dictionary loaded reads `emacs-anki-lwt-dict-source'.
+The user configures the source and looks a word up; nothing else has
+to call `emacs-anki-lwt-dict-load' first."
+  (emacs-anki-lwt-dict-test--with-source
+   "alpha\t\tfirst letter\tgreek\n"
+   (let ((emacs-anki-lwt-dict--hash nil))
+     (let ((entries (emacs-anki-lwt-dict-lookup "alpha")))
+       (should (equal (alist-get :translation (car entries)) "first letter"))
+       (should emacs-anki-lwt-dict--hash)))))
+
+(ert-deftest emacs-anki-lwt-dict-test-lookup-without-source-says-what-to-configure ()
+  "With nothing loaded and no source, the error names the variable to set."
+  (let ((emacs-anki-lwt-dict--hash nil)
+        (emacs-anki-lwt-dict-source nil)
+        (emacs-anki-lwt-dict-backend 'tsv))
+    (let ((err (should-error (emacs-anki-lwt-dict-lookup "x")
+                             :type 'user-error)))
+      (should (string-match-p "emacs-anki-lwt-dict-source"
+                              (error-message-string err))))))
+
+(ert-deftest emacs-anki-lwt-dict-test-reload-is-an-interactive-command ()
+  "`emacs-anki-lwt-dict-reload' is a command that reads the configured source.
+`emacs-anki-lwt-dict-load' is a generic function and Emacs does not
+support interactive forms there, so the command wraps it."
+  (should (commandp 'emacs-anki-lwt-dict-reload))
+  (emacs-anki-lwt-dict-test--with-source
+   "alpha\t\tfirst letter\tgreek\nbroken line\n"
+   (let ((emacs-anki-lwt-dict--hash nil))
+     (call-interactively 'emacs-anki-lwt-dict-reload)
+     (should (gethash "alpha" emacs-anki-lwt-dict--hash))
+     (should (= 1 emacs-anki-lwt-dict--refused)))))
+
 (provide 'emacs-anki-lwt-dict-test)
 ;;; emacs-anki-lwt-dict-test.el ends here
