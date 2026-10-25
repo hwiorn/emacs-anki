@@ -1321,6 +1321,18 @@ Uses org heading hierarchy (parent = enclosing heading)."
 
 ;;; Priority (Task 3: RPC only)
 
+(defun emacs-anki-ir--set-card-priority (card priority)
+  "Record PRIORITY on the in-memory CARD, in `irPriority' and in its fields.
+`emacs-anki-ir--card-priority' reads the fields first, so leaving the
+`IRPriority' entry at its old value would make the next grade ignore the
+change.  The fields alist is replaced rather than edited, because it may be
+shared with the card the queue was built from."
+  (setf (alist-get 'irPriority card) priority)
+  (when-let* ((fields (alist-get 'fields card)))
+    (setf (alist-get 'fields card)
+          (cons (cons 'IRPriority (number-to-string priority))
+                (assq-delete-all 'IRPriority (copy-sequence fields))))))
+
 (defun emacs-anki-ir-priority-up ()
   "Increase priority (lower number).
 Updates Anki IR Meta card via RPC only."
@@ -1333,7 +1345,7 @@ Updates Anki IR Meta card via RPC only."
       (emacs-anki-ir--update-meta-card-fields
        card `((IRPriority . ,(number-to-string new-val))))
       ;; Update in-memory card alist
-      (setf (alist-get 'irPriority card) new-val)
+      (emacs-anki-ir--set-card-priority card new-val)
       (force-mode-line-update)
       (message "Priority: %d -> %d" current new-val))))
 
@@ -1349,7 +1361,7 @@ Updates Anki IR Meta card via RPC only."
       (emacs-anki-ir--update-meta-card-fields
        card `((IRPriority . ,(number-to-string new-val))))
       ;; Update in-memory card alist
-      (setf (alist-get 'irPriority card) new-val)
+      (emacs-anki-ir--set-card-priority card new-val)
       (force-mode-line-update)
       (message "Priority: %d -> %d" current new-val))))
 

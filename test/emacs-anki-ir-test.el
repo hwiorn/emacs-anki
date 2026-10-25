@@ -216,6 +216,44 @@ Priority is stored in Anki, not in org properties."
                                (emacs-anki-ir-session-current-card emacs-anki-ir--session))
                    50))))))
 
+(defun emacs-anki-ir-test--queue-card ()
+  "Return a card shaped like one `emacs-anki-ir--build-queue' returns.
+It is deep-copied, as decoding a bridge response produces it: no structure
+is shared with any other card."
+  (copy-tree
+   '((cardId . 100) (noteId . 200) (modelName . "IR Meta")
+     (irPriority . 50) (irType . "article")
+     (fields . ((IRType . "article") (OrgID . "o-1")
+                (IRPriority . "50") (IRInterval . "1.0")
+                (IRAFactor . "2.0") (IRReviewCount . "0"))))))
+
+(ert-deftest emacs-anki-ir-test-priority-change-reaches-next-grade ()
+  "A priority changed mid-session decides the next Good grade.
+Priority 50 -> 30 maps to an a-factor of 1.2 + 5.7 * 0.3 = 2.91, so a
+one-day interval grows to 2.91 and the card comes back in 3 days."
+  (let* ((emacs-anki-ir--session
+          (make-emacs-anki-ir-session
+           :current-card (emacs-anki-ir-test--queue-card)))
+         (emacs-anki-ir-priority-step 10)
+         (updates nil) (due nil))
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api args &optional _timeout)
+                 (cond ((equal api "note_update")
+                        (push (alist-get 'fields args) updates))
+                       ((equal api "cards_set_due_date")
+                        (setq due (alist-get 'days args))))
+                 t))
+              ((symbol-function 'emacs-anki-ir--advance) #'ignore))
+      (emacs-anki-ir-priority-up)
+      (emacs-anki-ir-priority-up)
+      (emacs-anki-ir-good)
+      (let* ((grade (car updates))
+             (a-factor (string-to-number (alist-get 'IRAFactor grade)))
+             (interval (string-to-number (alist-get 'IRInterval grade))))
+        (should (< (abs (- a-factor 2.91)) 1e-9))
+        (should (< (abs (- interval 2.91)) 1e-9))
+        (should (equal due "3"))))))
+
 (ert-deftest emacs-anki-ir-test-collect-ir-files ()
   "Test IR file collection from ir-directory only (v2; no inbox-file)."
   (let* ((dir (make-temp-file "ir-dir" t))
