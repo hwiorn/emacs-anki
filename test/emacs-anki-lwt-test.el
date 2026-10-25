@@ -331,8 +331,10 @@ the first push in BODY re-issues `note_type_ensure'."
 (ert-deftest test-push-term-calls-note-create-with-lwt-term-shape ()
   "With `P' pressed in `*LWT-Lookup*' and one entry shown, the
 stubbed `emacs-anki--rpc' receives a `note_create' call whose
-args carry `modelName = \"LWT-Term\"' and a `fields' alist
-whose keys are exactly `Word', `Reading', `Translation',
+args carry `noteType = \"LWT-Term\"' (the key both backends read;
+`modelName' is ignored by them, so a push naming the note type
+that way silently lands in whatever note type is current) and a
+`fields' alist whose keys are exactly `Word', `Reading', `Translation',
 `Context', `Status', `Session' (the documented LWT-Term field
 set).  Field values come from the entry shown, and the
 buffer shows a `card #N created' line."
@@ -358,7 +360,14 @@ buffer shows a `card #N created' line."
    (let* ((ordered (reverse emacs-anki-lwt-test--rpc-calls))
           (create-args (cadr (assoc "note_create" ordered))))
      (should create-args)
-     (should (equal (alist-get 'modelName create-args) "LWT-Term"))
+     ;; Both backends resolve the note type from `noteType' /
+     ;; `notetype' / `model' (scripts/emacs_anki_bridge.py
+     ;; `note_create', `emacs-anki-elisp--note-create'); `modelName'
+     ;; is read by neither.  The earlier assertion pinned
+     ;; `modelName', which only worked while `note_type_ensure' had
+     ;; just made LWT-Term the current note type.
+     (should (equal (alist-get 'noteType create-args) "LWT-Term"))
+     (should-not (assq 'modelName create-args))
      (let* ((fields (alist-get 'fields create-args))
             (field-keys (mapcar (lambda (k) (symbol-name (car k))) fields)))
        (should (equal (sort (copy-sequence field-keys) #'string<)
@@ -491,6 +500,42 @@ exercises both directions without a separate Cloze variant."
        (should (equal recall-name "Recall"))
        (should (equal recall-qfmt "{{Translation}}"))
        (should (equal recall-afmt "{{Word}}"))))))
+
+(ert-deftest test-push-term-retries-failed-notetype-ensure ()
+  "A `note_type_ensure' that fails leaves the first-use flag unset.
+The first push signals the ensure error and creates no note; a
+second push issues `note_type_ensure' again and then
+`note_create', instead of skipping the ensure because an earlier
+attempt had already flipped the flag."
+  (emacs-anki-lwt-test--with-clean-lookup
+   (emacs-anki-lwt-test--install-cat-fixture)
+   (emacs-anki-lwt-test--reset-rpc-capture)
+   (let ((ensure-attempts 0))
+     (cl-letf (((symbol-function 'emacs-anki--rpc)
+                (lambda (api &optional args _timeout)
+                  (push (list api args) emacs-anki-lwt-test--rpc-calls)
+                  (pcase api
+                    ("note_type_ensure"
+                     (setq ensure-attempts (1+ ensure-attempts))
+                     (when (= ensure-attempts 1)
+                       (user-error "collection locked"))
+                     t)
+                    ("note_create" `((noteId . 4242))))))
+               ((symbol-function 'emacs-anki-lwt-status-update)
+                #'emacs-anki-lwt-test--capture-status-update)
+               ((symbol-function 'emacs-anki-ir-register-term)
+                (lambda (_note-id) nil)))
+       (with-temp-buffer
+         (insert "the cat sat")
+         (goto-char 5)
+         (let ((transient-mark-mode nil))
+           (emacs-anki-lwt-lookup-at-point))
+         (with-current-buffer (get-buffer emacs-anki-lwt-lookup-buffer-name)
+           (should-error (emacs-anki-lwt-push-term) :type 'user-error)
+           (should-not (assoc "note_create" emacs-anki-lwt-test--rpc-calls))
+           (emacs-anki-lwt-push-term))))
+     (should (= 2 ensure-attempts))
+     (should (assoc "note_create" emacs-anki-lwt-test--rpc-calls)))))
 
 (ert-deftest test-push-term-calls-ir-hook ()
   "After a successful `note_create', the push path calls
@@ -642,6 +687,19 @@ Status field, no tags), which the impl interprets as a
 fresh note with an empty Status field and no
 LWT::status::* tags.")
 
+(defun emacs-anki-lwt-test--note-fields (status)
+  "Return the `fields' of a real `notes_info' row for an LWT-Term note.
+Both backends answer every field as `(NAME . ((value . V) (order . N)))'
+-- not as a bare string -- with the six LWT-Term fields in note-type
+order.  STATUS is the string stored in the Status field."
+  (let ((order -1))
+    (mapcar (lambda (name)
+              (cl-incf order)
+              (cons name
+                    `((value . ,(if (eq name 'Status) status ""))
+                      (order . ,order))))
+            '(Word Reading Translation Context Status Session))))
+
 (defun emacs-anki-lwt-test--capture-rpc-status-update (api &optional args _timeout)
   "Capture API/ARGS, then return a canned response for the
 status-update tests.  The four APIs the impl uses (notes_info,
@@ -661,7 +719,7 @@ if the impl issues an unexpected RPC."
                               ;; remove).
                               (list (list (cons 'noteId 0)
                                           (cons 'fields
-                                                (list (cons 'Status "")))
+                                                (emacs-anki-lwt-test--note-fields ""))
                                           (cons 'tags '())))))
     ("note_update"      t)
     ("note_tags_add"    t)
@@ -695,7 +753,7 @@ for `LWT::status::2'.  No `note_tags_remove' fires because
 no stale `LWT::status::*' tag is present."
   (let ((emacs-anki-lwt-test--note-info-response
          (list (list (cons 'noteId 1234)
-                     (cons 'fields (list (cons 'Status "")))
+                     (cons 'fields (emacs-anki-lwt-test--note-fields ""))
                      (cons 'tags '())))))
     (emacs-anki-lwt-test--with-status-update-capture
       (emacs-anki-lwt-status-update 1234 2))
@@ -729,7 +787,7 @@ for `LWT::status::3'.  No `note_update' fires because the
 field is already correct — the convergence is tag-only."
   (let ((emacs-anki-lwt-test--note-info-response
          (list (list (cons 'noteId 1234)
-                     (cons 'fields (list (cons 'Status "3")))
+                     (cons 'fields (emacs-anki-lwt-test--note-fields "3"))
                      (cons 'tags (list "LWT::status::1"
                                        "LWT::status::2"))))))
     (emacs-anki-lwt-test--with-status-update-capture
@@ -774,7 +832,7 @@ The convergence guarantee is: after this call, field and
 tag agree — no half-state is observable to the user."
   (let ((emacs-anki-lwt-test--note-info-response
          (list (list (cons 'noteId 1234)
-                     (cons 'fields (list (cons 'Status "4")))
+                     (cons 'fields (emacs-anki-lwt-test--note-fields "4"))
                      (cons 'tags '())))))
     (emacs-anki-lwt-test--with-status-update-capture
       (emacs-anki-lwt-status-update 1234 4))

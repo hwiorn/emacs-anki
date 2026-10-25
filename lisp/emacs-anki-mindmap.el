@@ -20,7 +20,11 @@
 
 ;;; Commentary:
 ;; Read-only Org-native view over the Anki collection.  Three levels
-;; by default: Deck → NoteType → title (truncated 60 chars + "…").
+;; by default: Deck → NoteType → title (truncated 60 chars + "…"), one
+;; node per note.  The backends answer `browser_search' per card and
+;; without note types or fields, so the deck comes from the cards and
+;; the note type and first field from one `notes_info' call;
+;; `emacs-anki-mindmap-card-limit' bounds how many cards are read.
 ;; Renders via Graphviz `dot' when the binary is on `exec-path',
 ;; otherwise falls back to a plain-text tree buffer.
 ;;
@@ -31,6 +35,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'org)
 
 (declare-function emacs-anki--rpc "emacs-anki" (api &optional args timeout))
 
@@ -50,32 +55,35 @@ with the U+2026 horizontal ellipsis."
   :type 'integer
   :group 'emacs-anki-mindmap)
 
-(defvar emacs-anki-mindmap--rpc-calls nil
-  "List of API names passed to `emacs-anki--rpc' during a mindmap run.
-Test-only spy; production code never reads this.  MINDMAP-1 is
-read-only — the assertion `no-rpc-mutation' is checked against this
-list in the test suite.")
+(defcustom emacs-anki-mindmap-card-limit 5000
+  "Maximum number of cards read from the collection for one mindmap.
+`browser_search' answers per card, and a note with several cards (cloze,
+reversed) uses several of them, so this bounds the work rather than the
+number of notes shown.  When more cards match, the mindmap covers the
+first ones and says so."
+  :type 'integer
+  :group 'emacs-anki-mindmap)
 
 ;; --- private helpers ----------------------------------------------------
-
-(defun emacs-anki-mindmap--record-rpc (api)
-  "Record API in `emacs-anki-mindmap--rpc-calls' (test spy)."
-  (push api emacs-anki-mindmap--rpc-calls))
 
 (defun emacs-anki-mindmap--dot-available-p ()
   "Return non-nil if the Graphviz `dot' binary is on `exec-path'."
   (and (executable-find "dot") t))
 
-(defun emacs-anki-mindmap--title-of (row)
-  "Return the first scalar field value of ROW, truncated per the defcustom.
-`browser_search' rows are alists with a `fields' alist whose values
-are strings.  We take the first field whose value is a non-empty
-string; everything else is dropped to keep nodes identifiable."
-  (let* ((fields (alist-get 'fields row))
-         (raw (or (and (consp fields)
-                       (let ((v (cdar fields)))
-                         (and (stringp v) (not (string= v "")) v)))
-                  "")))
+(defun emacs-anki-mindmap--title-of (note)
+  "Return the title of NOTE, a `notes_info' row, per the defcustoms.
+The title is the value of the field with order 0, with line breaks and
+runs of whitespace collapsed to single spaces so it stays on one line,
+truncated to `emacs-anki-mindmap-title-max' characters."
+  (let* ((fields (alist-get 'fields note))
+         (first-field (or (cl-find 0 fields
+                                   :key (lambda (field)
+                                          (alist-get 'order (cdr field))))
+                          (car fields)))
+         (value (alist-get 'value (cdr first-field)))
+         (raw (if (stringp value)
+                  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " value))
+                "")))
     (if (> (length raw) emacs-anki-mindmap-title-max)
         (concat (substring raw 0 emacs-anki-mindmap-title-max) "…")
       raw)))
@@ -99,47 +107,93 @@ so we inline a minimal version that depends only on `cl-lib'."
               (cons (car cell) (nreverse (cdr cell))))
             (nreverse groups))))
 
-(defun emacs-anki-mindmap--rows ()
-  "Return the list of `browser_search' rows after applying `deck-filter'.
-Card-only rows (no `noteId') are dropped — mindmap is notes-only."
-  (let* ((resp (emacs-anki--rpc "browser_search" nil))
+(defun emacs-anki-mindmap--search-query ()
+  "Return the `browser_search' query for `emacs-anki-mindmap-deck-filter'.
+Empty when no deck is filtered.  Only the quote and the backslash are
+escaped.  `_' and `*' stay wildcards (the Elisp backend does not read
+their escapes) and `deck:' also matches sub-decks; both only widen the
+search, and `--card-rows' compares the deck name exactly afterwards."
+  (if (string= emacs-anki-mindmap-deck-filter "")
+      ""
+    (format "deck:\"%s\""
+            (replace-regexp-in-string "[\\\"]" "\\\\\\&"
+                                      emacs-anki-mindmap-deck-filter))))
+
+(defun emacs-anki-mindmap--card-rows ()
+  "Return the `browser_search' rows (one per card) of the filtered deck.
+Rows carry `noteId' and `deck' (the card's deck name).  Rows without a
+`noteId' are dropped -- mindmap is notes-only -- and so are rows outside
+`emacs-anki-mindmap-deck-filter'.  Tells the user when the collection
+has more cards than `emacs-anki-mindmap-card-limit'."
+  (let* ((resp (emacs-anki--rpc
+                "browser_search"
+                `((query . ,(emacs-anki-mindmap--search-query))
+                  (limit . ,emacs-anki-mindmap-card-limit))))
          (rows (alist-get 'rows resp))
-         (rows (cl-remove-if-not
-                (lambda (r) (and (alist-get 'noteId r)
-                                  (alist-get 'modelName r)
-                                  (alist-get 'deckName r)))
-                rows)))
-    (emacs-anki-mindmap--record-rpc "browser_search")
-    (if (string= emacs-anki-mindmap-deck-filter "")
-        rows
-      (cl-remove-if-not
-       (lambda (r) (equal (alist-get 'deckName r)
-                          emacs-anki-mindmap-deck-filter))
-       rows))))
+         (total (alist-get 'total resp)))
+    (when (and (integerp total) (> total (length rows)))
+      (message "Mindmap covers the first %d of %d cards; raise `emacs-anki-mindmap-card-limit' to see more"
+               (length rows) total))
+    (cl-remove-if-not
+     (lambda (row)
+       (and (alist-get 'noteId row)
+            (or (string= emacs-anki-mindmap-deck-filter "")
+                (equal (alist-get 'deck row) emacs-anki-mindmap-deck-filter))))
+     rows)))
+
+(defun emacs-anki-mindmap--entries ()
+  "Return one (DECK MODEL TITLE) per note, in order of the notes' first card.
+A note with several cards appears once, under the deck of its first card.
+The model name and title come from a single `notes_info' call; a note it
+cannot resolve (nil reply) is left out."
+  (let ((seen (make-hash-table))
+        (first-cards nil))
+    (dolist (row (emacs-anki-mindmap--card-rows))
+      (unless (gethash (alist-get 'noteId row) seen)
+        (puthash (alist-get 'noteId row) t seen)
+        (push row first-cards)))
+    (setq first-cards (nreverse first-cards))
+    (when first-cards
+      (let ((notes (make-hash-table)))
+        (dolist (note (emacs-anki--rpc
+                       "notes_info"
+                       `((notes . ,(mapcar (lambda (row) (alist-get 'noteId row))
+                                           first-cards)))))
+          (when (and (consp note) (alist-get 'modelName note))
+            (puthash (alist-get 'noteId note) note notes)))
+        (cl-loop for row in first-cards
+                 for note = (gethash (alist-get 'noteId row) notes)
+                 when note
+                 collect (list (alist-get 'deck row)
+                               (alist-get 'modelName note)
+                               (emacs-anki-mindmap--title-of note)))))))
 
 ;; --- public surface ----------------------------------------------------
 
 (defun emacs-anki-mindmap-build-tree ()
   "Return the outline tree (Deck → NoteType → title) of the collection.
-The result is `((DECK ((MODEL (TITLE...)) ...)) ...)'.  Card-only
-rows (no `noteId', no `modelName', no `deckName') are dropped."
-  (let* ((rows (emacs-anki-mindmap--rows))
-         (by-deck (emacs-anki-mindmap--group-by (lambda (r) (alist-get 'deckName r)) rows)))
+The result is `((DECK ((MODEL (TITLE...)) ...)) ...)', one title per note.
+See `emacs-anki-mindmap-card-limit' for how much of the collection is read."
+  (let* ((entries (emacs-anki-mindmap--entries))
+         (by-deck (emacs-anki-mindmap--group-by #'car entries)))
     (mapcar
      (lambda (deck-group)
-       (let* ((deck (car deck-group))
-              (deck-rows (cdr deck-group))
-              (by-model (emacs-anki-mindmap--group-by (lambda (r) (alist-get 'modelName r))
-                                                     deck-rows)))
-         (list deck
-               (mapcar
-                (lambda (model-group)
-                  (let* ((model (car model-group))
-                         (model-rows (cdr model-group))
-                         (titles (mapcar #'emacs-anki-mindmap--title-of model-rows)))
-                    (list model titles)))
-                by-model))))
+       (list (car deck-group)
+             (mapcar
+              (lambda (model-group)
+                (list (car model-group)
+                      (mapcar #'caddr (cdr model-group))))
+              (emacs-anki-mindmap--group-by #'cadr (cdr deck-group)))))
      by-deck)))
+
+(defun emacs-anki-mindmap--dot-id (&rest parts)
+  "Return PARTS joined with \"/\" as one quoted dot identifier.
+The quote and the backslash are escaped, so no deck, note type or title
+can end the identifier early."
+  (concat "\""
+          (replace-regexp-in-string "[\\\"]" "\\\\\\&"
+                                    (mapconcat #'identity parts "/"))
+          "\""))
 
 (defun emacs-anki-mindmap-render-dot (tree)
   "Render TREE (as returned by `emacs-anki-mindmap-build-tree') as dot source.
@@ -150,38 +204,40 @@ each model to its deck."
     (insert "digraph mindmap {\n  rankdir=LR;\n  node [shape=box];\n")
     (dolist (deck-group tree)
       (let* ((deck (car deck-group))
-             (deck-id (format "\"%s\"" deck))
+             (deck-id (emacs-anki-mindmap--dot-id deck))
              (models (cadr deck-group)))
         (insert (format "  %s;\n" deck-id))
         (dolist (model-group models)
           (let* ((model (car model-group))
-                 (model-id (format "\"%s/%s\"" deck model))
+                 (model-id (emacs-anki-mindmap--dot-id deck model))
                  (titles (cadr model-group)))
             (insert (format "  %s;\n" model-id))
             (insert (format "  %s -> %s;\n" deck-id model-id))
             (dolist (title titles)
-              (let ((title-id (format "\"%s/%s/%s\"" deck model title)))
+              (let ((title-id (emacs-anki-mindmap--dot-id deck model title)))
                 (insert (format "  %s;\n" title-id))
                 (insert (format "  %s -> %s;\n" model-id title-id))))))))
     (insert "}\n")
     (buffer-string)))
 
 (defun emacs-anki-mindmap--render-text-buffer (tree)
-  "Render TREE as a plain-text outline in a new buffer.
-The buffer is named `*mindmap*' and returned.  No external
-dependencies; this is the fallback when `dot' is not on PATH."
-  (let ((buf (generate-new-buffer "*mindmap*")))
+  "Render TREE as an Org outline in the `*mindmap*' buffer and return it.
+Deck, note type and title are headings of level 1, 2 and 3.  The buffer
+is reused: its contents are replaced, not a new buffer made, each time.
+No external dependencies; this is the fallback when `dot' is not on PATH."
+  (let ((buf (get-buffer-create "*mindmap*")))
     (with-current-buffer buf
-      (dolist (deck-group tree)
-        (let* ((deck (car deck-group))
-               (models (cadr deck-group)))
-          (insert (format "* %s\n" deck))
-          (dolist (model-group models)
-            (let* ((model (car model-group))
-                   (titles (cadr model-group)))
-              (insert (format "** %s\n" model))
-              (dolist (title titles)
-                (insert (format "*** %s\n" title))))))))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (dolist (deck-group tree)
+          (insert (format "* %s\n" (car deck-group)))
+          (dolist (model-group (cadr deck-group))
+            (insert (format "** %s\n" (car model-group)))
+            (dolist (title (cadr model-group))
+              (insert (format "*** %s\n" title)))))
+        (org-mode)
+        (goto-char (point-min)))
+      (setq buffer-read-only t))
     buf))
 
 (defun emacs-anki-mindmap-render (tree &optional outfile)

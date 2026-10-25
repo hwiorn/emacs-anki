@@ -33,6 +33,7 @@
 (require 'cl-lib)
 (require 'thingatpt)
 (require 'emacs-anki-ir)
+(require 'emacs-anki-lwt-dict)
 
 (defgroup emacs-anki-lwt nil
   "Learn-with-Texts (LWT) reader and push path."
@@ -131,6 +132,7 @@ Bindings:
 
 ;;; Public entry point
 
+;;;###autoload
 (defun emacs-anki-lwt-lookup-at-point ()
   "Look up the surface at point (or active region) in the dict.
 When a region is active, the region text wins over the word at
@@ -144,6 +146,7 @@ Signals `user-error' when no surface is available."
       (user-error "LWT lookup: no word at point and no active region"))
     (emacs-anki-lwt--show-lookup surface)))
 
+;;;###autoload
 (defun emacs-anki-lwt-lookup-region ()
   "Look up the active region's text in the dict.
 Opens `*LWT-Lookup*' and renders the surface; a
@@ -165,6 +168,7 @@ the region is empty or whitespace-only."
       (user-error "LWT lookup-region: region is empty or whitespace"))
     (emacs-anki-lwt--show-lookup surface raw)))
 
+;;;###autoload
 (defun emacs-anki-lwt-lookup-minibuffer ()
   "Read a surface from the minibuffer and look it up in the dict.
 Opens `*LWT-Lookup*' and renders the entries.  This is
@@ -380,7 +384,9 @@ layer, not at the collection level."
          (info (emacs-anki--rpc "notes_info"
                                 (list (cons 'notes (list note-id)))))
          (row (and (consp info) (car info)))
-         (current-field (alist-get 'Status (alist-get 'fields row)))
+         ;; `notes_info' answers each field as `((value . V) (order . N))'.
+         (current-field (alist-get 'value
+                                   (alist-get 'Status (alist-get 'fields row))))
          (current-tags (alist-get 'tags row))
          (stale-tags (cl-remove-if-not
                       (lambda (tag) (and (stringp tag)
@@ -416,7 +422,6 @@ at point cannot be located."
          (entry (and entries (nth idx entries))))
     (when entry
       (unless emacs-anki-lwt--notetype-registered
-        (setq emacs-anki-lwt--notetype-registered t)
         ;; The spec shape matches the elisp backend's
         ;; `emacs-anki-elisp--note-type-spec-from-args' / `parse-spec'
         ;; contract (alist, name + fields + templates).  The default
@@ -439,7 +444,8 @@ at point cannot be located."
                                    (afmt . "{{Translation}}"))
                                   ((name . "Recall")
                                    (qfmt . "{{Translation}}")
-                                   (afmt . "{{Word}}"))]))))))
+                                   (afmt . "{{Word}}"))])))))
+        (setq emacs-anki-lwt--notetype-registered t))
       (let* ((fields
               (list (cons 'Word        (or (alist-get :word entry) ""))
                     (cons 'Reading     (or (alist-get :reading entry) ""))
@@ -469,7 +475,7 @@ at point cannot be located."
              (created (emacs-anki--rpc
                        "note_create"
                        (list (cons 'deck "LWT")
-                             (cons 'modelName "LWT-Term")
+                             (cons 'noteType "LWT-Term")
                              (cons 'fields fields))))
              (note-id (alist-get 'noteId created)))
         (when note-id
@@ -539,6 +545,7 @@ Only `C-c . l' is bound — to
 region when one is set.  The region and minibuffer entry
 points are reached via M-x.")
 
+;;;###autoload
 (define-minor-mode emacs-anki-lwt-mode
   "Minor mode for the Learn-with-Texts reader and push path.
 When enabled in a buffer,
