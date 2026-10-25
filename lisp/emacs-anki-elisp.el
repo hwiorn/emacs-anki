@@ -79,11 +79,19 @@ which the caller caches and resolves media against."
 
 ;;; Reads
 
+(defun emacs-anki-elisp--current-deck (db)
+  "Return the current deck of DB, or nil when there is none.
+`curDeck' names it.  Anki leaves that id naming a deck that has since been
+deleted, and reads it as deck 1; so does this."
+  (let ((id (alist-get 'curDeck (emacs-anki-elisp-db-config db))))
+    (or (and id (emacs-anki-elisp-db-deck db id))
+        (emacs-anki-elisp-db-deck db 1))))
+
 (defun emacs-anki-elisp--config-get (_args)
   "Answer `config_get' in the shape the bridge uses."
   (let* ((db (emacs-anki-elisp--db))
          (conf (emacs-anki-elisp-db-config db))
-         (current (emacs-anki-elisp-db-deck db (or (alist-get 'curDeck conf) 1))))
+         (current (emacs-anki-elisp--current-deck db)))
     `((currentDeck . ,(or (alist-get 'name current) ""))
       (currentModel . ,(or (alist-get 'name
                                      (emacs-anki-elisp-db-model
@@ -1692,24 +1700,24 @@ pattern is the start of the name up to its end or a separator.  Match with
   "Compile `deck:VALUE' for TERM into a (SQL . PARAMS) cons, as Anki reads it.
 
 `*' alone is every card and `filtered' is every card held in a filtered deck.
-`current' is the current deck, taken literally.  Any other VALUE is a glob on a
-deck's full name -- `*' a run, `_' one character, a backslash an escape as in a
-field search -- that selects a deck and every deck beneath it, case folded as
-deck names are (see `--search-deck-regexp' for how names are compared).  A card
+`current' is the current deck, taken literally (`emacs-anki-elisp--current-deck'
+says which that is), and finds nothing when there is none.  Any other VALUE is
+a glob on a deck's full name -- `*' a run, `_' one character, a backslash an
+escape as in a field search -- that selects a deck and every deck beneath it,
+case folded as deck names are (see `--search-deck-regexp' for how names are
+compared).  A card
 is found under the deck it is in and under the deck it came from, which differ
 for a card held in a filtered deck; negation selects the rest.  A name no deck
 has is an empty result, not an error."
   (cond
    ((equal value "*") (cons "1" nil))
    ((equal value "filtered") (cons "c.odid != 0" nil))
+   ((and (equal value "current") (null (emacs-anki-elisp--current-deck db)))
+    (cons "0" nil))
    (t
     (let* ((parts (if (equal value "current")
                       (string-to-list
-                       (or (alist-get 'name (emacs-anki-elisp-db-deck
-                                             db (or (alist-get 'curDeck
-                                                               (emacs-anki-elisp-db-config db))
-                                                    1)))
-                           ""))
+                       (or (alist-get 'name (emacs-anki-elisp--current-deck db)) ""))
                     (emacs-anki-elisp--search-glob-parts
                      (ucs-normalize-NFC-string value) term)))
            (regexp (emacs-anki-elisp--search-deck-regexp parts))

@@ -1275,5 +1275,107 @@ that deck and nothing else, and a name with a backslash is found, not refused."
                   (emacs-anki-elisp-close)))))
         (delete-directory dir t)))))
 
+(defconst emacs-anki-elisp-cards-test--deleted-current-script
+  "import json
+from anki.collection import Collection
+col = Collection(%S)
+basic = col.models.by_name('Basic')
+def add(front, did):
+    n = col.new_note(basic); n['Front'] = front; col.add_note(n, did)
+gone = col.decks.id('Gone'); kid = col.decks.id('Gone::Kid'); other = col.decks.id('Other')
+add('d1', 1); add('g1', gone); add('gk1', kid); add('o1', other); add('o2', other)
+col.decks.set_current(gone)
+col.decks.remove([gone])
+queries = json.loads(%S)
+def judged():
+    return [col.decks.current()['name'], [sorted(col.find_cards(q)) for q in queries]]
+out = {'deleted': gone, 'after-delete': judged()}
+col.set_config('curDeck', 99999999)
+out['never-existed'] = judged()
+col.close(downgrade=True)
+print('RESULT ' + json.dumps(out))
+"
+  "Anki deletes the current deck and then judges what the current deck is.
+The stored id is left naming a deck that is gone, and then one that never was;
+both times Anki falls back to deck 1.")
+
+(ert-deftest emacs-anki-elisp-cards-test-a-deleted-current-deck-falls-back-to-the-default-deck ()
+  "`deck:current' and `config_get' follow Anki when `curDeck' names no deck.
+Anki leaves the stored id dangling and reads it as deck 1.  The missing name
+used to become the component `blank', so `deck:current' found `blank' and
+`-deck:current' found the default deck's cards."
+  (emacs-anki-elisp-cards-test--with-anki
+    (let* ((dir (make-temp-file "emacs-anki-cards" t))
+           (path (expand-file-name "deleted.anki2" dir))
+           (queries '("deck:current" "-deck:current" "deck:current::Kid" "-deck:current::Kid"
+                      "deck:Default" "deck:Gone"))
+           (output (emacs-anki-elisp-cards-test--anki
+                    (format emacs-anki-elisp-cards-test--deleted-current-script
+                            path (json-serialize (vconcat queries))))))
+      (unwind-protect
+          (progn
+            (unless (string-match "^RESULT \\(.*\\)$" output)
+              (error "Anki did not answer: %s" output))
+            (let ((anki (json-parse-string (match-string 1 output)
+                                           :object-type 'alist :array-type 'list))
+                  (emacs-anki-backend 'emacs-anki)
+                  (emacs-anki-collection-path path)
+                  (emacs-anki-elisp--db nil))
+              (unwind-protect
+                  (dolist (scenario `(("after-delete" . ,(alist-get 'deleted anki))
+                                      ("never-existed" . 99999999)))
+                    (sqlite-execute
+                     (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))
+                     "update col set conf = json_set(conf, '$.curDeck', ?)"
+                     (list (cdr scenario)))
+                    (let ((expected (alist-get (intern (car scenario)) anki)))
+                      (should (equal (list (car scenario)
+                                           (alist-get 'currentDeck
+                                                      (emacs-anki-elisp-cards-test--rpc "config_get"))
+                                           (mapcar #'emacs-anki-elisp-cards-test--here-search queries))
+                                     (list (car scenario) (car expected) (cadr expected))))
+                      ;; Not vacuous: the default deck's own card is what `current' finds.
+                      (should (= 1 (length (car (cadr expected)))))))
+                (emacs-anki-elisp-close))))
+        (delete-directory dir t)))))
+
+(ert-deftest emacs-anki-elisp-cards-test-without-a-default-deck-the-current-deck-matches-nothing ()
+  "With `curDeck' naming no deck and no deck 1 to fall back to, nothing is current.
+`deck:current' finds nothing and `-deck:current' finds every card, and
+`config_get' names no deck.  Anki does not give this collection (it always has
+deck 1); the rule is the one the fallback implies."
+  (emacs-anki-elisp-cards-test--with-anki
+    (let* ((dir (make-temp-file "emacs-anki-cards" t))
+           (path (expand-file-name "nodefault.anki2" dir)))
+      (unwind-protect
+          (progn
+            (emacs-anki-elisp-cards-test--anki
+             (format emacs-anki-elisp-cards-test--filtered-deck-script path))
+            ;; A deck called `blank' is what an empty name would be read as.
+            (emacs-anki-elisp-cards-test--anki
+             (format "from anki.collection import Collection
+col = Collection(%S)
+note = col.new_note(col.models.by_name('Basic')); note['Front'] = 'blank1'
+col.add_note(note, col.decks.id('blank'))
+col.close(downgrade=True)
+" path))
+            (let ((emacs-anki-backend 'emacs-anki)
+                  (emacs-anki-collection-path path)
+                  (emacs-anki-elisp--db nil))
+              (unwind-protect
+                  (let ((handle (emacs-anki-elisp-db-handle (emacs-anki-elisp--db))))
+                    (sqlite-execute
+                     handle "update col set decks = json_remove(decks, '$.\"1\"'),
+conf = json_set(conf, '$.curDeck', 99999999)")
+                    (should-not (emacs-anki-elisp-cards-test--here-search "deck:current"))
+                    (should (equal (emacs-anki-elisp-cards-test--here-search "-deck:current")
+                                   (emacs-anki-elisp-cards-test--here-search "deck:*")))
+                    (should (emacs-anki-elisp-cards-test--here-search "-deck:current"))
+                    (should (equal (alist-get 'currentDeck
+                                              (emacs-anki-elisp-cards-test--rpc "config_get"))
+                                   "")))
+                (emacs-anki-elisp-close))))
+        (delete-directory dir t)))))
+
 (provide 'emacs-anki-elisp-cards-test)
 ;;; emacs-anki-elisp-cards-test.el ends here
