@@ -379,15 +379,19 @@ let a chain run for as long as the server cares to keep redirecting."
       (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'b)) 1))
       (should-not (cl-some #'process-live-p (emacs-anki-elisp-sync-wire-test--clients))))))
 
-(ert-deftest emacs-anki-elisp-sync-wire-test-an-answered-request-leaves-its-connection-for-the-next ()
-  "Sync makes several requests in a row; url.el's pooled connection serves them."
+(ert-deftest emacs-anki-elisp-sync-wire-test-an-answered-request-takes-its-connection-with-it ()
+  "Each request has a connection of its own and ends it with the reply.  One
+url.el kept for the next request would have the next body written inside
+`url-retrieve', with the request's bindings in force while Emacs runs timers."
   (emacs-anki-elisp-sync-wire-test--with-wire
       ((url a (lambda (client _request)
                 (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "ok"))))
     (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "ok")))
     (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "ok")))
+    (emacs-anki-elisp-sync-wire-test--idle 0.2)
     (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 2))
-    (should (= (length (emacs-anki-elisp-sync-wire-test--clients)) 1))))
+    (should (= (length (emacs-anki-elisp-sync-wire-test--clients)) 2))
+    (should-not (cl-some #'process-live-p (emacs-anki-elisp-sync-wire-test--clients)))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-another-request-started-while-waiting-gets-nothing-of-this-one ()
   "A timer's own request, made in the middle of the wait, goes out as url.el's
@@ -450,12 +454,11 @@ request stopped at a 302 with `http-redirect-limit'."
       (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'final)) 1)))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-answered-while-the-body-is-still-being-written-is-not-followed ()
-  "On a connection url.el kept from the last request, the body is written
-inside `url-retrieve', and a server that answers with a 307 before it has read
-the body has the answer read there too, before the request buffer could be
-told not to follow it.  That answer was followed under url.el's defaults, to a
-host the sync never approved, with the body and the credential in it."
-  (let ((connections 0)
+  "A server that answers a request with a 307 before it has read the body has
+the answer read while url.el is still writing the body.  It must not be
+followed under url.el's defaults, to a host the sync never approved, with the
+body and the credential in it."
+  (let ((connections 0) (answers (list 0))
         (body (concat emacs-anki-elisp-sync-wire-test--body
                       (make-string (* 16 1024 1024) ?x))))
     (emacs-anki-elisp-sync-wire-test--with-wire
@@ -468,25 +471,24 @@ host the sync never approved, with the body and the credential in it."
                 (set-process-filter
                  client
                  (lambda (client chunk)
-                   (process-put client :request
-                                (concat (process-get client :request) chunk))
-                   (cond
-                    ((not (process-get client :answered-first))
-                     (when (emacs-anki-elisp-sync-wire-test--take-request client)
-                       (process-put client :answered-first t)
-                       (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "first")))
-                    ((not (process-get client :redirected))
-                     (process-put client :redirected t)
-                     (emacs-anki-elisp-sync-wire-test--redirect
-                      client "307 Temporary Redirect" b-url))
-                    (t (process-put client :request ""))))))))
+                   (if (= (car answers) 0)
+                       (progn
+                         (process-put client :request
+                                      (concat (process-get client :request) chunk))
+                         (when (emacs-anki-elisp-sync-wire-test--take-request client)
+                           (cl-incf (car answers))
+                           (emacs-anki-elisp-sync-wire-test--reply
+                            client "200 OK" nil "first")))
+                     (unless (process-get client :redirected)
+                       (process-put client :redirected t)
+                       (emacs-anki-elisp-sync-wire-test--redirect
+                        client "307 Temporary Redirect" b-url))))))))
       (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "first")))
       (let ((emacs-anki-elisp-sync--timeout 30)
             (emacs-anki-sync-endpoint (replace-regexp-in-string "/sync/meta\\'" "/" url)))
         (should-error (emacs-anki-elisp-sync--url-transport url body)
                       :type 'emacs-anki-sync-failed))
       (emacs-anki-elisp-sync-wire-test--idle 0.3)
-      (should (= (length (emacs-anki-elisp-sync-wire-test--clients)) 1))
       (should (= connections 0))
       (should-not (emacs-anki-elisp-sync-wire-test--seen 'b)))))
 
@@ -603,61 +605,256 @@ and returned after the deadline had long passed."
       (should (string-match "\\`(0) \\([0-9.]+\\)" stdout))
       (should (< (string-to-number (match-string 1 stdout)) 2)))))
 
-(ert-deftest emacs-anki-elisp-sync-wire-test-a-server-that-stops-reading-on-a-kept-connection-is-cut-off-at-the-deadline ()
-  "On a connection url.el kept from the last request, the body is written inside
-`url-retrieve', so a deadline timer armed after it returns never ran while the
-server was not reading: a 1 s deadline was still blocked after 12 s.  The first
-request here is answered and its connection kept; the second sends a 16 MB
-body to a server that has stopped reading.  It runs in a child
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-server-that-stops-reading-after-an-answered-request-is-cut-off-at-the-deadline ()
+  "After an answered request, the next one sends a 16 MB body to a server that
+has stopped reading.  With a connection url.el kept, that body is written
+inside `url-retrieve', before a deadline timer armed after it returns exists:
+a 1 s deadline was still blocked after 12 s.  The request now has a new
+connection, and the timer is armed first all the same.  It runs in a child
 `emacs -Q --batch', where an error escaping to the top is not hidden by ERT:
-it must return `(0)' within the deadline plus a second, with no backtrace, no
-credential on either stream, and no process or request buffer left."
-  (emacs-anki-elisp-sync-wire-test--with-wire
-      ((url a (lambda (&rest _) nil)
-            (lambda (client)
-              (set-process-filter
-               client
-               (lambda (client chunk)
-                 (process-put client :request
-                              (concat (process-get client :request) chunk))
-                 (when (and (not (process-get client :answered-first))
-                            (emacs-anki-elisp-sync-wire-test--take-request client))
-                   (process-put client :answered-first t)
-                   (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "first")
-                   (set-process-filter client t)))))))
-    (pcase-let ((`(,exit ,stdout ,stderr)
-                 (emacs-anki-batch-fixture-run
-                  `(progn
-                     (require 'cl-lib)
-                     (require 'emacs-anki-elisp-sync)
-                     (let* ((emacs-anki-sync-endpoint ,(replace-regexp-in-string
-                                                        "/sync/meta\\'" "/" url))
-                            (first (emacs-anki-elisp-sync--url-transport
-                                    ,url (copy-sequence "first")))
-                            (emacs-anki-elisp-sync--timeout 1)
-                            (started (float-time))
-                            (result (emacs-anki-elisp-sync--url-transport
-                                     ,url (concat ,emacs-anki-elisp-sync-wire-test--body
-                                                  (make-string (* 16 1024 1024) ?x)))))
-                       (princ (format "%S %S %.2f %d %d" first result
-                                      (- (float-time) started)
-                                      (length (cl-remove-if-not #'process-live-p
-                                                                (process-list)))
-                                      (length (cl-remove-if-not
-                                               (lambda (buffer)
-                                                 (string-prefix-p " *http"
-                                                                  (buffer-name buffer)))
-                                               (buffer-list))))))))))
-      (should (eq exit 0))
-      (dolist (stream (list stdout stderr))
-        (should-not (string-search "Backtrace" stream))
-        (should-not (string-search "Error" stream))
-        (should-not (string-search emacs-anki-elisp-sync-wire-test--body stream)))
-      (should (string-match "\\`(200 \\. \"first\") (0) \\([0-9.]+\\) \\([0-9]+\\) \\([0-9]+\\)"
-                            stdout))
-      (should (< (string-to-number (match-string 1 stdout)) 2))
-      (should (equal (match-string 2 stdout) "0"))
-      (should (equal (match-string 3 stdout) "0")))))
+the result must be `(0)' within the deadline plus a second, with no backtrace,
+no credential on either stream, and no process or request buffer left."
+  (let ((answered 0))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((url a (lambda (&rest _) nil)
+              (lambda (client)
+                (if (> answered 0)
+                    (set-process-filter client t)
+                  (set-process-filter
+                   client
+                   (lambda (client chunk)
+                     (process-put client :request
+                                  (concat (process-get client :request) chunk))
+                     (when (emacs-anki-elisp-sync-wire-test--take-request client)
+                       (cl-incf answered)
+                       (emacs-anki-elisp-sync-wire-test--reply
+                        client "200 OK" nil "first"))))))))
+      (pcase-let ((`(,exit ,stdout ,stderr)
+                   (emacs-anki-batch-fixture-run
+                    `(progn
+                       (require 'cl-lib)
+                       (require 'emacs-anki-elisp-sync)
+                       (let* ((emacs-anki-sync-endpoint ,(replace-regexp-in-string
+                                                          "/sync/meta\\'" "/" url))
+                              (first (emacs-anki-elisp-sync--url-transport
+                                      ,url (copy-sequence "first")))
+                              (emacs-anki-elisp-sync--timeout 1)
+                              (started (float-time))
+                              (result (emacs-anki-elisp-sync--url-transport
+                                       ,url (concat ,emacs-anki-elisp-sync-wire-test--body
+                                                    (make-string (* 16 1024 1024) ?x)))))
+                         (princ (format "%S %S %.2f %d %d" first result
+                                        (- (float-time) started)
+                                        (length (cl-remove-if-not #'process-live-p
+                                                                  (process-list)))
+                                        (length (cl-remove-if-not
+                                                 (lambda (buffer)
+                                                   (string-prefix-p " *http"
+                                                                    (buffer-name buffer)))
+                                                 (buffer-list))))))))))
+        (should (eq exit 0))
+        (dolist (stream (list stdout stderr))
+          (should-not (string-search "Backtrace" stream))
+          (should-not (string-search "Error" stream))
+          (should-not (string-search emacs-anki-elisp-sync-wire-test--body stream)))
+        (should (string-match "\\`(200 \\. \"first\") (0) \\([0-9.]+\\) \\([0-9]+\\) \\([0-9]+\\)"
+                              stdout))
+        (should (< (string-to-number (match-string 1 stdout)) 2))
+        (should (equal (match-string 2 stdout) "0"))
+        (should (equal (match-string 3 stdout) "0"))))))
+
+(defun emacs-anki-elisp-sync-wire-test--slow-reader (answers)
+  "Return an ON-CONNECT function for a server slow to read after its first answer.
+ANSWERS is a cons whose car counts the requests answered so far.  The first
+request is read and answered at once with \"first\".  Every connection after
+that stops reading for a second, then reads a request whole and answers it
+\"second\"."
+  (lambda (client)
+    (cl-labels ((reader ()
+                  (set-process-filter
+                   client
+                   (lambda (client chunk)
+                     ;; Only the head is kept: a 16 MB body concatenated chunk
+                     ;; by chunk takes seconds, and is not what is tested.
+                     (unless (process-get client :expected)
+                       (process-put client :expected
+                                    (+ (string-search "\r\n\r\n" chunk) 4
+                                       (if (string-match "Content-Length: *\\([0-9]+\\)" chunk)
+                                           (string-to-number (match-string 1 chunk))
+                                         0))))
+                     (process-put client :got (+ (or (process-get client :got) 0)
+                                                 (length chunk)))
+                     (when (>= (process-get client :got) (process-get client :expected))
+                       (cl-incf (car answers))
+                       (emacs-anki-elisp-sync-wire-test--reply
+                        client "200 OK" nil (if (= (car answers) 1) "first" "second"))))))
+                (stall ()
+                  (set-process-filter client t)
+                  (run-at-time 1.0 nil
+                               (lambda () (when (process-live-p client) (reader))))))
+      (if (> (car answers) 0) (stall) (reader)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-another-request-started-during-a-slow-write-gets-nothing-of-this-one ()
+  "A request after one whose connection url.el kept used to have its body
+written inside `url-retrieve', with the method, headers, body and
+`url-max-redirections' still bound, while the server did not read.  A timer's
+request to another host, made then, went out as a POST with the credential, and
+its 302 was not followed.  Each request now has a connection of its own, never
+one another request left in url.el's pool, and url.el writes the body from its
+sentinel after the bindings are gone.  The first request here is another
+caller's, which leaves its connection to the server in the pool."
+  (let ((answers (list 0)) events
+        (body (concat emacs-anki-elisp-sync-wire-test--body
+                      (make-string (* 16 1024 1024) ?x))))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((final-url final (lambda (client _request)
+                            (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "final"))
+                    nil "127.0.0.4")
+         (hop-url hop (lambda (client _request)
+                        (emacs-anki-elisp-sync-wire-test--redirect
+                         client "302 Found" (concat final-url "/elsewhere")))
+                  nil "127.0.0.3")
+         (url a (lambda (&rest _) nil)
+              (emacs-anki-elisp-sync-wire-test--slow-reader answers)))
+      (with-current-buffer (url-retrieve-synchronously url t t 5)
+        (should (string-search "first" (buffer-string)))
+        (kill-buffer))
+      (run-at-time 0.3 nil
+                   (lambda ()
+                     (url-retrieve (concat hop-url "/poll")
+                                   (lambda (reply-events)
+                                     (setq events reply-events)
+                                     (kill-buffer (current-buffer)))
+                                   nil t t)))
+      (let ((emacs-anki-elisp-sync--timeout 30)
+            (emacs-anki-sync-endpoint (replace-regexp-in-string "/sync/meta\\'" "/" url)))
+        (should (equal (emacs-anki-elisp-sync--url-transport url body)
+                       '(200 . "second"))))
+      (emacs-anki-elisp-sync-wire-test--idle 0.5)
+      (let ((polls (emacs-anki-elisp-sync-wire-test--seen 'hop)))
+        (should (= (length polls) 1))
+        (should (string-prefix-p "GET /sync/meta/poll HTTP/1.1" (car polls)))
+        (should-not (string-search emacs-anki-elisp-sync-wire-test--body (car polls)))
+        (should-not (string-match-p "^Content-Type:\\|^Content-Length:" (car polls))))
+      (should events)
+      (should-not (plist-get events :error))
+      (should (plist-get events :redirect))
+      (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'final)) 1)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-kept-connection-closed-before-the-reply-is-not-retried-unguarded ()
+  "After a request on a kept connection, the server reads the next request's
+body and closes the connection.  url.el then sent that request again on a new
+connection from a sentinel nothing guarded, and a deadline falling while the
+retry's body was written made a batch Emacs print a backtrace holding the
+credential and exit 255.  Each request now has a connection of its own, which
+url.el does not retry; this runs in a child `emacs -Q --batch' and must exit 0
+with no backtrace and no credential on either stream, in about the deadline."
+  (let ((answered 0))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((url a (lambda (&rest _) nil)
+              (lambda (client)
+                (if (> answered 0)
+                    (set-process-filter client t)
+                  (set-process-filter
+                   client
+                   (lambda (client chunk)
+                     (if (= answered 0)
+                         (progn
+                           (process-put client :request
+                                        (concat (process-get client :request) chunk))
+                           (when (emacs-anki-elisp-sync-wire-test--take-request client)
+                             (cl-incf answered)
+                             (emacs-anki-elisp-sync-wire-test--reply
+                              client "200 OK" nil "first")))
+                       ;; The next request is read whole, and the connection
+                       ;; closed before it is answered.
+                       (process-put client :got (+ (or (process-get client :got) 0)
+                                                   (length chunk)))
+                       (when (> (process-get client :got) 16000000)
+                         (delete-process client)))))))))
+      (pcase-let ((`(,exit ,stdout ,stderr)
+                   (emacs-anki-batch-fixture-run
+                    `(progn
+                       (require 'emacs-anki-elisp-sync)
+                       (let* ((emacs-anki-sync-endpoint ,(replace-regexp-in-string
+                                                          "/sync/meta\\'" "/" url))
+                              (first (emacs-anki-elisp-sync--url-transport
+                                      ,url (copy-sequence "first")))
+                              (emacs-anki-elisp-sync--timeout 1)
+                              (started (float-time))
+                              (result (emacs-anki-elisp-sync--url-transport
+                                       ,url (concat ,emacs-anki-elisp-sync-wire-test--body
+                                                    (make-string (* 16 1024 1024) ?x)))))
+                         (princ (format "%S %S %.2f" first result
+                                        (- (float-time) started))))))))
+        (should (eq exit 0))
+        (dolist (stream (list stdout stderr))
+          (should-not (string-search "Backtrace" stream))
+          (should-not (string-search "Error" stream))
+          (should-not (string-search emacs-anki-elisp-sync-wire-test--body stream)))
+        (should (string-match "\\`(200 \\. \"first\") (0) \\([0-9.]+\\)" stdout))
+        (should (< (string-to-number (match-string 1 stdout)) 2))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-quit-or-error-inside-url-retrieve-leaves-no-request-alive ()
+  "A quit or an error raised after url.el has created the request but before
+`url-retrieve' returns left the request alive: the buffer was unknown to the
+caller and the timer that would have found it was cancelled.  url.el then sent
+it in the background, outside every binding.  Nothing may be alive afterwards,
+and the server is not asked twice."
+  (dolist (failure '((quit) (error "boom")))
+    (let ((processes (process-list)) (buffers (buffer-list)))
+      (emacs-anki-elisp-sync-wire-test--with-wire
+          ((url a (lambda (&rest _) nil)))
+        (cl-letf (((symbol-function 'url-retrieve)
+                   (let ((original (symbol-function 'url-retrieve)))
+                     (lambda (&rest arguments)
+                       (apply original arguments)
+                       (signal (car failure) (cdr failure))))))
+          (condition-case nil
+              (emacs-anki-elisp-sync-wire-test--post url 1)
+            (quit nil)))
+        (emacs-anki-elisp-sync-wire-test--idle 0.5)
+        (should-not (emacs-anki-elisp-sync-wire-test--stray-processes processes))
+        (should-not (emacs-anki-elisp-sync-wire-test--stray-buffers buffers))
+        (should (<= (length (emacs-anki-elisp-sync-wire-test--seen 'a)) 1))
+        (should-not (cl-some #'process-live-p (emacs-anki-elisp-sync-wire-test--clients)))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-the-deadline-leaves-a-request-with-an-equal-body-alone ()
+  "The deadline finds its request by the very string it sent, `eq', not by an
+equal one: another request that happens to carry the same text is not its to
+end."
+  (let ((other nil))
+    (emacs-anki-elisp-sync-wire-test--with-wire
+        ((b-url b (lambda (&rest _) nil))
+         (url a (lambda (&rest _) nil)))
+      (run-at-time 0.1 nil
+                   (lambda ()
+                     (let ((url-request-method "POST")
+                           (url-request-data (copy-sequence "EQUAL-BODY")))
+                       (setq other (url-retrieve (concat b-url "/other")
+                                                 #'ignore nil t t)))))
+      (should (equal (emacs-anki-elisp-sync-wire-test--post url 0.5 (copy-sequence "EQUAL-BODY"))
+                     '(0)))
+      (unwind-protect
+          (progn
+            (should (buffer-live-p other))
+            (should (process-live-p (get-buffer-process other))))
+        (when (buffer-live-p other)
+          (emacs-anki-elisp-sync--abandon other))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-the-sync-library-declares-the-connection-pool-it-binds ()
+  "A `let' of `url-http-open-connections' binds it dynamically only where the
+variable is known to be special.  Compiled without `url-http' loaded it was a
+lexical variable, and the binding that gives each request a connection of its
+own did nothing.  A fresh Emacs that has loaded only the sync library must
+know the variable."
+  (pcase-let ((`(,exit ,stdout ,_stderr)
+               (emacs-anki-batch-fixture-run
+                '(progn (require 'emacs-anki-elisp-sync)
+                        (princ (format "%S" (special-variable-p
+                                             'url-http-open-connections)))))))
+    (should (eq exit 0))
+    (should (string-prefix-p "t" stdout))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-the-wait-ends-at-the-deadline-without-its-timer ()
   "The timer ends a request at the deadline even while the body is being

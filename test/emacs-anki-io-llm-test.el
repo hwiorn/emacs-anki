@@ -1166,6 +1166,52 @@ either stream, and no process or request buffer left."
       (should (equal (match-string 2 stdout) "0"))
       (should (equal (match-string 3 stdout) "0")))))
 
+(ert-deftest emacs-anki-io-llm-test-wire-a-quit-or-error-inside-url-retrieve-leaves-no-request-alive ()
+  "A quit or an error raised after url.el has created the request but before
+`url-retrieve' returns left the request alive: the buffer was unknown to the
+caller and the timer that would have found it was cancelled.  url.el then sent
+it in the background, outside every binding.  Nothing may be alive afterwards,
+and the server is not asked twice."
+  (dolist (failure '((quit) (error "boom")))
+    (let ((processes (process-list)) (buffers (buffer-list)))
+      (emacs-anki-io-llm-test--with-wire ((url a (lambda (&rest _) nil)))
+        (cl-letf (((symbol-function 'url-retrieve)
+                   (let ((original (symbol-function 'url-retrieve)))
+                     (lambda (&rest arguments)
+                       (apply original arguments)
+                       (signal (car failure) (cdr failure))))))
+          (condition-case nil
+              (emacs-anki-io-llm-test--wire-post url 1)
+            (quit nil)))
+        (emacs-anki-io-llm-test--idle 0.5)
+        (should-not (emacs-anki-io-llm-test--stray processes buffers))
+        (should (<= (length (emacs-anki-io-llm-test--seen 'a :request)) 1))
+        (should-not (cl-some #'process-live-p (emacs-anki-io-llm-test--clients)))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-the-deadline-leaves-a-request-with-an-equal-body-alone ()
+  "The deadline finds its request by the very string it sent, `eq', not by an
+equal one: another request that happens to carry the same text is not its to
+end."
+  (let ((other nil))
+    (emacs-anki-io-llm-test--with-wire
+        ((b-url b (lambda (&rest _) nil))
+         (url a (lambda (&rest _) nil)))
+      (run-at-time 0.1 nil
+                   (lambda ()
+                     (let ((url-request-method "POST")
+                           (url-request-data (copy-sequence "EQUAL-BODY")))
+                       (setq other (url-retrieve (concat b-url "/other")
+                                                 #'ignore nil t t)))))
+      (should (equal (emacs-anki-io-llm-test--wire-post-body
+                      url (copy-sequence "EQUAL-BODY") 0.5)
+                     '(0)))
+      (unwind-protect
+          (progn
+            (should (buffer-live-p other))
+            (should (process-live-p (get-buffer-process other))))
+        (when (buffer-live-p other)
+          (emacs-anki-io-llm--abandon other))))))
+
 (ert-deftest emacs-anki-io-llm-test-wire-the-wait-ends-at-the-deadline-without-its-timer ()
   "The deadline ends a request even while the body is being written, by a
 timer, but the wait must not depend on the timer alone: with it gone the loop

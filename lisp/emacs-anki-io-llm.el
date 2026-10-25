@@ -496,8 +496,9 @@ The request is made with `url-retrieve' and waited for here, because
 `url-retrieve-synchronously' gives up at its timeout without ending the
 request: a reply arriving later was handled with url.el's global defaults,
 which follow redirects and resend the headers.  Here the request, its
-process and its buffer end on every way out -- reply, timeout, error, quit --
-so nothing answers after this function has returned.  A timer ends the request
+process and its buffer end on every way out -- reply, timeout, error, quit,
+whether or not `url-retrieve' had returned the buffer -- so nothing answers
+after this function has returned.  A timer ends the request
 at the deadline even while url.el is still writing the body, which the wait
 cannot see, and the sentinel is guarded against the error that write then
 signals (`emacs-anki-io-llm--guard-sentinel'); the wait also reads the clock,
@@ -613,7 +614,9 @@ itself set up."
                              (buffer-substring-no-properties (point) (point-max))
                              'utf-8))))))
       (when expiry (cancel-timer expiry))
-      (emacs-anki-io-llm--abandon buffer))
+      (emacs-anki-io-llm--abandon buffer)
+      (mapc #'emacs-anki-io-llm--abandon
+            (emacs-anki-io-llm--request-buffers body)))
     (cons status reply)))
 
 (defun emacs-anki-io-llm--check-status (status host note)
