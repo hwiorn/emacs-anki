@@ -382,6 +382,53 @@ let a chain run for as long as the server cares to keep redirecting."
       (should (= (length (emacs-anki-elisp-sync-wire-test--seen 'b)) 1))
       (should-not (cl-some #'process-live-p (emacs-anki-elisp-sync-wire-test--clients))))))
 
+(defun emacs-anki-elisp-sync-wire-test--pooled (url)
+  "Return the processes url.el's global pool holds for the host and port of URL.
+url.el marks a finished connection free more than once, so each is listed once."
+  (let ((parsed (url-generic-parse-url url)))
+    (delete-dups (copy-sequence (gethash (cons (url-host parsed) (url-port parsed))
+                                         url-http-open-connections)))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-requests-leave-no-dead-connection-in-the-global-pool ()
+  "url.el marks a connection free in the pool that is current when the reply is
+handled, which is the global one, since the request's own table is bound only
+around the call.  The request's connection is deleted afterwards with its
+sentinel silenced, so url.el's own cleanup never ran and each request left
+dead entries in the global pool, for the life of the session.  After several
+requests there are none for the server, and another caller's live connection
+to another server, which is in that pool, is still there."
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((other-url other (lambda (client _request)
+                          (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "other")))
+       (url a (lambda (client _request)
+                (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "ok"))))
+    (kill-buffer (url-retrieve-synchronously other-url t t 5))
+    (let ((foreign (emacs-anki-elisp-sync-wire-test--pooled other-url)))
+      (should (= (length foreign) 1))
+      (dotimes (_ 5)
+        (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "ok"))))
+      (emacs-anki-elisp-sync-wire-test--idle 0.2)
+      (should-not (emacs-anki-elisp-sync-wire-test--pooled url))
+      (should (equal (emacs-anki-elisp-sync-wire-test--pooled other-url) foreign))
+      (should (process-live-p (car foreign))))))
+
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-request-to-a-quick-server-is-quick ()
+  "A connection of its own per request must not cost a sleep per request.  The
+wait slept a poll of 0.05 s, which on loopback took the median request from
+11.5 ms on a kept connection to 51.5 ms on a new one, and a media sync does
+hundreds.  It is now about 6 ms; the bound is a median under 30 ms, far from
+both."
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((url a (lambda (client _request)
+                (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "ok"))))
+    (emacs-anki-elisp-sync-wire-test--post url)
+    (let ((samples nil))
+      (dotimes (_ 15)
+        (let ((started (float-time)))
+          (emacs-anki-elisp-sync-wire-test--post url)
+          (push (- (float-time) started) samples)))
+      (should (< (nth 7 (sort samples #'<)) 0.03)))))
+
 (ert-deftest emacs-anki-elisp-sync-wire-test-an-answered-request-takes-its-connection-with-it ()
   "Each request has a connection of its own and ends it with the reply.  One
 url.el kept for the next request would have the next body written inside

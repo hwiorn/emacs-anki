@@ -121,6 +121,12 @@ as an error."
 (defvar emacs-anki-elisp-sync--timeout 60
   "Seconds one sync request is waited for before it is given up.")
 
+(defconst emacs-anki-elisp-sync--poll 0.005
+  "Seconds the wait for a reply sleeps between looks at the request.
+Measured on loopback, a poll of 0.05 added about 40 ms to every request on a
+connection of its own (median 11.5 ms on a kept one, 51.5 ms on a new one);
+0.005 gives about 6 ms.")
+
 (defun emacs-anki-elisp-sync--abandon (buffer)
   "Stop the request filling BUFFER and kill BUFFER, whatever state it is in.
 The process's sentinel and filter are silenced before it is deleted:
@@ -128,7 +134,10 @@ The process's sentinel and filter are silenced before it is deleted:
 the request again.  `url-http-process', local to BUFFER, names the connection
 even after url.el has detached it to keep for reuse, so it goes too -- unless
 another live buffer has taken it since, as a redirect to the same host takes
-the connection the first request used."
+the connection the first request used.  url.el has also listed the connection
+as free in its pool, which is cleaned only by the sentinel being silenced here,
+so the connection is removed from the pool first (`url-http-idle-sentinel'),
+and nothing else in the pool is touched."
   (when (buffer-live-p buffer)
     (let ((process (or (get-buffer-process buffer)
                        (and (local-variable-p 'url-http-process buffer)
@@ -137,6 +146,7 @@ the connection the first request used."
       (when (and (processp process)
                  (let ((owner (process-buffer process)))
                    (or (eq owner buffer) (not (buffer-live-p owner)))))
+        (url-http-idle-sentinel process nil)
         (set-process-sentinel process #'ignore)
         (set-process-filter process #'ignore)
         (delete-process process))
@@ -333,7 +343,7 @@ the body it holds (`emacs-anki-elisp-sync--request-buffers')."
                           (not answered)
                           (< (float-time) deadline)
                           (not (emacs-anki-elisp-sync--failed-p buf)))
-                (accept-process-output nil 0.05))
+                (accept-process-output nil emacs-anki-elisp-sync--poll))
             (error nil))
           (when (and answered (buffer-live-p buf))
             (with-current-buffer buf

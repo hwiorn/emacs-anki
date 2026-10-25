@@ -238,6 +238,11 @@ A larger one is refused before anything is sent."
   "Seconds the built-in waits for the endpoint before giving up."
   :type 'integer :group 'emacs-anki)
 
+(defconst emacs-anki-io-llm--poll 0.005
+  "Seconds the wait for a reply sleeps between looks at the request.
+A long poll added its length to every request, which opens a connection of
+its own.")
+
 (defcustom emacs-anki-io-llm-max-reply-bytes (* 2 1024 1024)
   "Largest reply, in bytes, the built-in will read from the endpoint.
 A reply is a short list of boxes.  url.el reads whatever arrives into
@@ -389,7 +394,10 @@ The process's sentinel and filter are silenced before it is deleted:
 the request again.  Once a reply is complete url.el detaches the connection
 from BUFFER and keeps it alive for reuse; `url-http-process', local to
 BUFFER, still names it, so it goes too and nothing of the request outlives
-the call -- unless another live buffer has taken it since."
+the call -- unless another live buffer has taken it since.  url.el has also
+listed the connection as free in its pool, which is cleaned only by the
+sentinel being silenced here, so the connection is removed from the pool first
+(`url-http-idle-sentinel'), and nothing else in the pool is touched."
   (when (buffer-live-p buffer)
     (let ((process (or (get-buffer-process buffer)
                        (and (local-variable-p 'url-http-process buffer)
@@ -398,6 +406,7 @@ the call -- unless another live buffer has taken it since."
       (when (and (processp process)
                  (let ((owner (process-buffer process)))
                    (or (eq owner buffer) (not (buffer-live-p owner)))))
+        (url-http-idle-sentinel process nil)
         (set-process-sentinel process #'ignore)
         (set-process-filter process #'ignore)
         (delete-process process))
@@ -593,7 +602,7 @@ itself set up."
                         (not (emacs-anki-io-llm--failed-p buffer))
                         (not (emacs-anki-io-llm--oversize-p buffer))
                         (not (emacs-anki-io-llm--challenged-p buffer)))
-              (accept-process-output nil 0.05)))
+              (accept-process-output nil emacs-anki-io-llm--poll)))
           (when (emacs-anki-io-llm--oversize-p buffer)
             (user-error "The endpoint's reply is larger than %s (emacs-anki-io-llm-max-reply-bytes); it was not read"
                         (file-size-human-readable emacs-anki-io-llm-max-reply-bytes)))
