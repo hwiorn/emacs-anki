@@ -168,7 +168,7 @@ sees why the helper went inert."
                (not (eq parsed :error)))
       (message "emacs-anki-controller: %S" parsed))
     (pcase parsed
-      (`(button ,name ,_)
+      (`(button ,name down)
        (let ((sym (emacs-anki-controller--resolve 'button name context)))
          (when sym (funcall sym))))
       (`(axis ,name ,_)

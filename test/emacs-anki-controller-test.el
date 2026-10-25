@@ -149,6 +149,26 @@ dispatcher invokes the resolved symbol with no args."
       (emacs-anki-controller--on-line "BUTTON_DOWN A\n" 'reviewer)
       (should called))))
 
+(ert-deftest test-mode-button-press-and-release-dispatch-once ()
+  "One physical press emits BUTTON_DOWN then BUTTON_UP; only the press
+dispatches, so the bound command runs exactly once."
+  (let* ((calls 0)
+         (emacs-anki-controller-bindings
+          '(("reviewer" (("A" . emacs-anki-controller-test--spy))))))
+    (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+               (lambda () (setq calls (1+ calls)))))
+      (emacs-anki-controller--on-line "BUTTON_DOWN A\n" 'reviewer)
+      (emacs-anki-controller--on-line "BUTTON_UP A\n" 'reviewer)
+      (should (= calls 1)))))
+
+(ert-deftest test-mode-button-release-alone-does-not-dispatch ()
+  "A BUTTON_UP line never dispatches."
+  (let* ((emacs-anki-controller-bindings
+          '(("reviewer" (("A" . emacs-anki-controller-test--spy))))))
+    (cl-letf (((symbol-function 'emacs-anki-controller-test--spy)
+               (lambda () (error "should-not-fire"))))
+      (emacs-anki-controller--on-line "BUTTON_UP A\n" 'reviewer))))
+
 (ert-deftest test-mode-unbound-event-is-silent ()
   "An event with no per-context and no global entry does not signal
 and does not call any function."
