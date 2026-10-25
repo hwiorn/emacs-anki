@@ -1303,6 +1303,31 @@ checked against the endpoint, so a configured proxy is honoured."
       (emacs-anki-io-llm-test--idle 0.3)
       (should (equal foreign "hello")))))
 
+(ert-deftest emacs-anki-io-llm-test-wire-a-content-coding-is-refused-however-the-header-is-spelled ()
+  "Header names and coding names are not case sensitive: a reply with
+`content-encoding: gzip' is as compressed as one with `Content-Encoding: gzip'."
+  (let ((compressed (emacs-anki-io-llm-test--gzip "hello")))
+    (dolist (header '("content-encoding: gzip" "CONTENT-ENCODING: GZIP"
+                      "Content-encoding:\tgzip"))
+      (emacs-anki-io-llm-test--with-wire
+          ((url a (lambda (client _request)
+                    (emacs-anki-io-llm-test--send-raw
+                     client (format "HTTP/1.1 200 OK\r\n%s\r\nContent-Length: %d"
+                                    header (length compressed))
+                     compressed))))
+        (should (string-search "compressed"
+                               (emacs-anki-io-llm-test--refusal
+                                (lambda () (emacs-anki-io-llm-test--wire-post url 5)))))))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-identity-is-no-coding-however-it-is-spelled ()
+  (dolist (header '("content-encoding: identity" "CONTENT-ENCODING: IDENTITY"))
+    (emacs-anki-io-llm-test--with-wire
+        ((url a (lambda (client _request)
+                  (emacs-anki-io-llm-test--send-raw
+                   client (format "HTTP/1.1 200 OK\r\n%s\r\nContent-Length: 2" header)
+                   "{}"))))
+      (should (equal (emacs-anki-io-llm-test--wire-post url 5) '(200 . "{}"))))))
+
 (ert-deftest emacs-anki-io-llm-test-wire-an-identity-encoded-reply-is-read ()
   (emacs-anki-io-llm-test--with-wire
       ((url a (lambda (client _request)
