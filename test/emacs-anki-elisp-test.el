@@ -844,6 +844,150 @@ file stays, and the answer names which."
       (should (string-prefix-p "data is not valid base64: " (cadr err))))
     (should-not (file-exists-p (expand-file-name "a.bin" dir)))))
 
+(defconst emacs-anki-elisp-test--field-search-cases
+  ;; Each query and the first fields of the cards it finds, measured against
+  ;; Anki 26.08.1 (`col.find_cards') on this corpus.  What the cases settle:
+  ;; a field search is the whole raw field, not a substring and not stripped of
+  ;; markup; `*' is any run and `_' one character, `\*' and `\_' are
+  ;; themselves, and `?' is just a question mark; case is folded for ASCII only
+  ;; (`front:\u00e9cole' does not find `\u00c9COLE'); a query is NFC-normalized; the
+  ;; field name is a glob too, so `*:dog' reads every field; a name no field
+  ;; has finds nothing; and `note:' is a glob on the note type's name.
+  '(
+    ("front:dog" . ("dog" "dog"))
+    ("FRONT:DOG" . ("dog" "dog"))
+    ("front:*dog*" . ("<b>dog</b>" "Dog food" "back dog" "dog" "dog"))
+    ("front:d*" . ("Dog food" "dog" "dog"))
+    ("front:d_g" . ("dog" "dog"))
+    ("front:_og" . ("dog" "dog"))
+    ("front:" . ())
+    ("front:_*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("\"front:dog food\"" . ("Dog food"))
+    ("front:dog*food" . ("Dog food"))
+    ("front:a\\*b" . ("a*b"))
+    ("front:a\\_b" . ("a_b"))
+    ("front:a*b" . ("a*b" "a_b" "adb"))
+    ("front:*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("fr*:dog" . ("dog" "dog"))
+    ("*:dog" . ("back dog" "dog" "dog"))
+    ("back:dog" . ("back dog"))
+    ("-front:dog" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "door" "multi\nline" "roof" "stra\u00dfe" "window" "x:y" "{{c1::dog}}" "\u00c9COLE" "\u00e9"))
+    ("front:dog back:x" . ("dog"))
+    ("front:e\u0301" . ("\u00e9"))
+    ("front:\u00e9" . ("\u00e9"))
+    ("front:strasse" . ("STRASSE"))
+    ("front:STRA\u00dfE" . ("stra\u00dfe"))
+    ("front:\u00e9cole" . ())
+    ("front:\u00c9COLE" . ("\u00c9COLE"))
+    ("front:x:y" . ("x:y"))
+    ("\"front:x:y\"" . ("x:y"))
+    ("front:multi*line" . ("multi\nline"))
+    ("front:multi?line" . ())
+    ("front:*line" . ("multi\nline"))
+    ("palacename:alpha" . ("door" "window"))
+    ("\"PalaceName:Alpha\"" . ("door" "window"))
+    ("\"note:Palace Note\" \"PalaceName:alpha\"" . ("door" "window"))
+    ("concept:" . ("roof"))
+    ("concept:_*" . ("door" "window"))
+    ("nope:dog" . ())
+    ("front:dog OR note:cloze" . ("dog" "dog" "{{c1::dog}}"))
+    ("note:Palace*" . ("door" "roof" "window"))
+    ("note:\"Palace Note\"" . ("door" "roof" "window"))
+    ("note:Palace_Note" . ("door" "roof" "window"))
+    ("note:Palace\\_Note" . ())
+    ("note:Basic" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("note:basic" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("note:Bas*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("note:*" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "dog" "door" "multi\nline" "roof" "stra\u00dfe" "window" "x:y" "{{c1::dog}}" "\u00c9COLE" "\u00e9"))
+    ("note:" . ())
+    ("note:\"Reversed Basic\"" . ("dog"))
+    ("NOTE:Basic" . ("<b>dog</b>" "Dog food" "STRASSE" "a*b" "a_b" "adb" "back dog" "dog" "multi\nline" "stra\u00dfe" "x:y" "\u00c9COLE" "\u00e9"))
+    ("-note:Basic" . ("dog" "door" "roof" "window" "{{c1::dog}}"))
+    ("note:Basic front:dog" . ("dog")))
+  "Each is (QUERY . FIRST-FIELDS-OF-THE-CARDS-FOUND), sorted.")
+
+
+(defconst emacs-anki-elisp-test--reversed-spec
+  '((name . "Reversed Basic")
+    (fields . ["Front" "Back"])
+    (templates . [((name . "Card 1") (qfmt . "{{Front}}") (afmt . "{{FrontSide}}"))]))
+  "A second note type with the fixture Basic's field names.")
+
+(defconst emacs-anki-elisp-test--palace-spec
+  '((name . "Palace Note")
+    (fields . ["LocusName" "PalaceName" "Concept"])
+    (templates . [((name . "Card 1") (qfmt . "{{LocusName}}") (afmt . "{{FrontSide}}"))]))
+  "A note type shaped like the one `palace-open' searches.")
+
+(defun emacs-anki-elisp-test--field-corpus ()
+  "Fill the held collection with the notes `--field-search-cases' were measured on."
+  (pcase-dolist (`(,type ,spec ,names . ,values)
+                 `(("Basic" nil ("Front" "Back") "dog" "x")
+                   ("Basic" nil ("Front" "Back") "Dog food" "y")
+                   ("Basic" nil ("Front" "Back") "<b>dog</b>" "")
+                   ("Reversed Basic" ,emacs-anki-elisp-test--reversed-spec
+                    ("Front" "Back") "dog" "r")
+                   ("Basic" nil ("Front" "Back") "a*b" "z")
+                   ("Basic" nil ("Front" "Back") "adb" "z2")
+                   ("Basic" nil ("Front" "Back") "a_b" "z3")
+                   ("Basic" nil ("Front" "Back") "é" "nfd")
+                   ("Basic" nil ("Front" "Back") "STRASSE" "up")
+                   ("Basic" nil ("Front" "Back") "straße" "sharp")
+                   ("Basic" nil ("Front" "Back") "ÉCOLE" "school")
+                   ("Basic" nil ("Front" "Back") "x:y" "colon")
+                   ("Basic" nil ("Front" "Back") "back dog" "dog")
+                   ("Basic" nil ("Front" "Back") "multi\nline" "m")
+                   ("Palace Note" ,emacs-anki-elisp-test--palace-spec
+                    ("LocusName" "PalaceName" "Concept") "door" "Alpha" "c")
+                   ("Palace Note" ,emacs-anki-elisp-test--palace-spec
+                    ("LocusName" "PalaceName" "Concept") "window" "alpha" "c")
+                   ("Palace Note" ,emacs-anki-elisp-test--palace-spec
+                    ("LocusName" "PalaceName" "Concept") "roof" "Beta" "")
+                   ("Cloze" ,emacs-anki-elisp-test--cloze-spec
+                    ("Text" "Back Extra") "{{c1::dog}}" "extra")))
+    (emacs-anki-elisp-dispatch
+     "note_create"
+     `((deck . "Default") (noteType . ,type)
+       ,@(when spec `((noteTypeSpec . ,spec)))
+       (fields . ,(cl-mapcar #'cons names values))))))
+
+(defun emacs-anki-elisp-test--search-fronts (query)
+  "Return the first fields of the cards QUERY finds, sorted."
+  (sort (mapcar (lambda (row) (alist-get 'front row))
+                (alist-get 'rows (emacs-anki-elisp-dispatch
+                                  "browser_search"
+                                  `((query . ,query) (limit . 1000)))))
+        #'string<))
+
+(ert-deftest emacs-anki-elisp-test-search-field-and-note-terms-agree-with-anki ()
+  "`Field:value' and `note:Name' find what Anki finds, query by query.
+`palace-open' searches `\"note:Palace Note\" \"PalaceName:...\"', which the
+backend used to refuse outright."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--field-corpus)
+    (pcase-dolist (`(,query . ,fronts) emacs-anki-elisp-test--field-search-cases)
+      (should (equal (list query (emacs-anki-elisp-test--search-fronts query))
+                     (list query fronts))))))
+
+(ert-deftest emacs-anki-elisp-test-search-refuses-the-terms-it-cannot-compile-by-name ()
+  "Anki's other `key:value' terms, in any case, and the regex and
+no-combining forms of a field value are refused by name, not read as a field
+named `flag' or a field holding the text `re:...' -- both of which would answer
+an empty or wrong result as if it were the right one.  An escape Anki does not
+define is refused as it refuses it."
+  (emacs-anki-elisp-test--with-collection path
+    (emacs-anki-elisp-test--field-corpus)
+    (dolist (query '("front:re:^dog$" "front:nc:dog" "flag:1" "FLAG:1" "added:1" "edited:1"
+                     "rated:1" "introduced:1" "resched:1" "card:1" "w:dog" "re:dog"
+                     "nc:dog" "prop:ivl>1" "dupe:1,dog" "has-cd:x" "mid:1" "cid:1" "did:1"
+                     "preset:default" "Deck:Default" "TAG:x" "Is:new" "NID:1"
+                     ":dog" "front:a\\b" "front:a\\" "note:Bas\\ic"))
+      (let ((err (should-error (emacs-anki-elisp-dispatch
+                                "browser_search" `((query . ,query)))
+                               :type 'emacs-anki-unsupported)))
+        (should (equal (list query (cadr err))
+                       (list query "browser_search")))))))
+
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
   (let ((path (emacs-anki-elisp-fixture-make 11)))

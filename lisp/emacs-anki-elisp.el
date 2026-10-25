@@ -16,6 +16,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'ucs-normalize)
 (require 'emacs-anki-backend)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-queue)
@@ -1496,6 +1497,127 @@ filed under `JP::Core'.  Comparison is case-insensitive, as deck names are."
           (push (alist-get 'id (cdr entry)) ids))))
     ids))
 
+(defconst emacs-anki-elisp--search-keys
+  ;; Every prefix Anki's search parser gives a meaning of its own, found by
+  ;; sending each one a value it cannot accept and seeing which answered with a
+  ;; parse error, plus those that answer a result no field search would.  A
+  ;; term with any other prefix is a field search.
+  '("added" "edited" "rated" "introduced" "resched" "flag" "mid" "cid" "nid" "prop"
+    "dupe" "did" "card" "preset" "has-cd" "re" "nc" "w" "deck" "tag" "is" "note")
+  "The prefixes of a search term that are not the name of a field.")
+
+(defun emacs-anki-elisp--search-glob-char (char)
+  "Return a regexp matching CHAR, either case when it is an ASCII letter."
+  (if (or (<= ?a char ?z) (<= ?A char ?Z))
+      (format "[%c%c]" (downcase char) (upcase char))
+    (regexp-quote (string char))))
+
+(defun emacs-anki-elisp--search-glob (text term)
+  "Return the Emacs regexp matching exactly what TEXT, an Anki glob, matches.
+
+`*' is any run of characters, newlines included, and `_' is one.  A backslash
+makes the next character itself, for the eight Anki defines it for -- `\\',
+`\"', `*', `_', `:', `(', `)', `-' -- and any other escape, or one with nothing
+after it, refuses TERM by name as Anki refuses it.  Case is folded for ASCII
+letters only: measured, `front:école' does not find `ÉCOLE' in Anki,
+so a Unicode fold here would find more than Anki does."
+  (let ((i 0) (n (length text)) (parts nil))
+    (while (< i n)
+      (let ((ch (aref text i)))
+        (cond
+         ((eq ch ?\\)
+          (let ((next (and (< (1+ i) n) (aref text (1+ i)))))
+            (unless (memq next '(?\\ ?\" ?* ?_ ?: ?\( ?\) ?-))
+              (emacs-anki-elisp--search-refuse term))
+            (push (emacs-anki-elisp--search-glob-char next) parts)
+            (setq i (1+ i))))
+         ((eq ch ?*) (push "[^z-a]*" parts))
+         ((eq ch ?_) (push "[^z-a]" parts))
+         (t (push (emacs-anki-elisp--search-glob-char ch) parts))))
+      (setq i (1+ i)))
+    (concat "\\`" (apply #'concat (nreverse parts)) "\\'")))
+
+(defun emacs-anki-elisp--search-glob-match-p (regexp text)
+  "Return non-nil when REGEXP, from `--search-glob', matches all of TEXT."
+  (let ((case-fold-search nil))
+    (string-match-p regexp text)))
+
+(defun emacs-anki-elisp--search-ids-clause (ids)
+  "Return the (SQL . PARAMS) selecting the notes with IDS, or `0' for none.
+Passed as one JSON array rather than a placeholder each, which SQLite caps."
+  (if ids
+      (cons "n.id in (select value from json_each(?))"
+            (list (json-serialize (vconcat ids))))
+    (cons "0" nil)))
+
+(defun emacs-anki-elisp--search-note-type (db glob term)
+  "Compile `note:GLOB' for TERM: the notes whose note type's name GLOB matches."
+  (let* ((regexp (emacs-anki-elisp--search-glob (ucs-normalize-NFC-string glob) term))
+         (mids (delq nil
+                     (mapcar (lambda (entry)
+                               (and (emacs-anki-elisp--search-glob-match-p
+                                     regexp (or (alist-get 'name (cdr entry)) ""))
+                                    (alist-get 'id (cdr entry))))
+                             (emacs-anki-elisp-db-models db)))))
+    (if mids
+        (cons (format "n.mid in (%s)" (mapconcat (lambda (_) "?") mids ", "))
+              mids)
+      (cons "0" nil))))
+
+(defun emacs-anki-elisp--search-field (db name-glob value-glob term)
+  "Compile `NAME-GLOB:VALUE-GLOB' for TERM: notes with a field NAME-GLOB names
+holding exactly what VALUE-GLOB matches.
+
+The field name is a glob too, and a note type without such a field has no
+match.  The value is matched against the whole raw field -- markup and all --
+so `front:dog' does not find `<b>dog</b>'.  The notes are chosen here, a note
+type at a time, rather than in SQL: the field wanted is the Nth of a text
+column, and SQL's own case folding is not Anki's for anything but ASCII.
+`re:' and `nc:' at the start of the value mean a regex and a no-combining
+match in Anki, and are refused rather than read as text."
+  (when (string-match-p "\\`\\(?:re\\|nc\\):" (downcase value-glob))
+    (emacs-anki-elisp--search-refuse term))
+  (let ((name-regexp (emacs-anki-elisp--search-glob
+                      (ucs-normalize-NFC-string name-glob) term))
+        (value-regexp (emacs-anki-elisp--search-glob
+                       (ucs-normalize-NFC-string value-glob) term))
+        (ids nil))
+    (dolist (entry (emacs-anki-elisp-db-models db))
+      (let* ((model (cdr entry))
+             (indices (let ((at -1))
+                        (delq nil (mapcar
+                                   (lambda (field-name)
+                                     (setq at (1+ at))
+                                     (and (emacs-anki-elisp--search-glob-match-p
+                                           name-regexp field-name)
+                                          at))
+                                   (emacs-anki-elisp-note--field-names model))))))
+        (when indices
+          (dolist (row (sqlite-select (emacs-anki-elisp-db-handle db)
+                                      "select id, cast(flds as blob) from notes where mid = ?"
+                                      (list (alist-get 'id model))))
+            (let ((fields (split-string (emacs-anki-elisp-db-text (nth 1 row))
+                                        (string 31))))
+              (when (cl-some (lambda (index)
+                               (and (nth index fields)
+                                    (emacs-anki-elisp--search-glob-match-p
+                                     value-regexp (nth index fields))))
+                             indices)
+                (push (nth 0 row) ids)))))))
+    (emacs-anki-elisp--search-ids-clause ids)))
+
+(defun emacs-anki-elisp--search-keyed-term (db term key value)
+  "Compile TERM, `KEY:VALUE', which is `note:', another term of Anki's, or a field.
+Another prefix Anki gives a meaning to is refused by name in any case -- the
+exact-case ones this backend compiles are matched before this is reached -- so
+`Deck:x' is never read as a field called `Deck'.  So is an empty key."
+  (let ((lowered (downcase key)))
+    (cond
+     ((equal lowered "note") (emacs-anki-elisp--search-note-type db value term))
+     ((or (string-empty-p key) (member lowered emacs-anki-elisp--search-keys))
+      (emacs-anki-elisp--search-refuse term))
+     (t (emacs-anki-elisp--search-field db key value term)))))
+
 (defun emacs-anki-elisp--search-term (db term &optional quoted)
   "Compile one search TERM against DB into a (SQL . PARAMS) cons.
 
@@ -1550,8 +1672,9 @@ a deck whose real name has parens, `emacs-anki.el' and
               (list (emacs-anki-elisp-db-today db)
                     (emacs-anki-elisp-db-learn-cutoff db))))
        (t (emacs-anki-elisp--search-refuse term)))))
-   ((string-match-p ":" term)
-    (emacs-anki-elisp--search-refuse term))
+   ((string-match "\\`\\([^:]*\\):" term)
+    (emacs-anki-elisp--search-keyed-term
+     db term (match-string 1 term) (substring term (match-end 0))))
    (t
     (cons "n.flds like ? escape '\\'"
           (list (format "%%%s%%" (emacs-anki-elisp--search-wildcard-pattern term)))))))
