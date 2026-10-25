@@ -130,6 +130,30 @@ with the peak."
   (let ((rendered (emacs-anki-heatmap-render '((100 . 1) (101 . 4)))))
     (should (string-match-p "4" rendered))))
 
+(ert-deftest emacs-anki-heatmap-test-labels-rows-with-the-given-labeller ()
+  "A labeller turns the day a row starts at into the text that heads it.
+
+A bare day number says nothing to a reader; the caller knows the calendar."
+  (let* ((rendered (emacs-anki-heatmap-render
+                    '((10 . 1) (11 . 2))
+                    (lambda (day) (format "2026-06-%02d" (- day 9)))))
+         (row (car (split-string rendered "\n"))))
+    (should (string-prefix-p "2026-06-01 " row))
+    (should-not (string-match-p "\\b10\\b" row))))
+
+(ert-deftest emacs-anki-heatmap-test-dated-rows-fit-a-terminal ()
+  "A row headed with an ISO date still fits 80 columns.
+
+The date heads each line, and it is wider than a bare day number, so the marks
+per line have to leave room for it."
+  (let* ((days (mapcar (lambda (i) (cons i (mod i 5))) (number-sequence 1 400)))
+         (lines (split-string
+                 (emacs-anki-heatmap-render
+                  days (lambda (day) (format "2026-06-%02d" (1+ (mod day 28)))))
+                 "\n")))
+    (dolist (line lines)
+      (should (<= (length line) 80)))))
+
 (ert-deftest emacs-anki-heatmap-test-wraps-long-histories ()
   "A long history wraps instead of becoming one unreadable line.
 

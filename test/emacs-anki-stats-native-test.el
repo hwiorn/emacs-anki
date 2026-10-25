@@ -81,21 +81,56 @@ counting them would make every due-date change look like a lapse."
 
 ;;; Daily histogram
 
+(defun emacs-anki-stats-native-test--epoch (day hour minute &optional month year)
+  "Return the local DAY HOUR:MINUTE of MONTH YEAR (default June 2026) in seconds."
+  (float-time (encode-time 0 minute hour day (or month 6) (or year 2026))))
+
+(defun emacs-anki-stats-native-test--entry (seconds)
+  "Return a revlog entry for a review at SECONDS since the epoch."
+  `((id . ,(truncate (* 1000 seconds)))))
+
 (ert-deftest emacs-anki-stats-native-test-daily-buckets-by-day ()
-  "Reviews are bucketed into local days, and a day with none is a real zero."
+  "Reviews are bucketed into collection days, and a day with none is a real zero."
   (let* ((day (* 24 60 60))
-         (t0 (float-time (encode-time 0 0 12 1 6 2026)))
-         (entries (list `((id . ,(truncate (* 1000 t0))))
-                        `((id . ,(truncate (* 1000 t0))))
-                        ;; nothing on day 2
-                        `((id . ,(truncate (* 1000 (+ t0 (* 2 day))))))))
-         (days (emacs-anki-stats-daily entries)))
+         (crt (emacs-anki-stats-native-test--epoch 1 4 0))
+         (t0 (+ crt (* 8 3600)))
+         (entries (mapcar #'emacs-anki-stats-native-test--entry
+                          (list t0 t0
+                                ;; nothing on day 2
+                                (+ t0 (* 2 day)))))
+         (days (emacs-anki-stats-daily entries crt)))
     (should (= (length days) 3))
-    (should (equal (mapcar #'cdr days) '(2 0 1)))))
+    (should (equal (mapcar #'cdr days) '(2 0 1)))
+    (should (equal (mapcar #'car days) '(0 1 2)))))
+
+(ert-deftest emacs-anki-stats-native-test-daily-splits-at-the-rollover ()
+  "A day ends where the collection's day ends, not at local midnight.
+
+With the day starting at 04:00, a review at 23:00 and one at 03:30 the next
+morning are the same study day, and one at 04:30 is the next.  Splitting at
+midnight reports the late-night session as two days, which breaks a streak
+that was kept."
+  (let* ((crt (emacs-anki-stats-native-test--epoch 1 4 0))
+         (entries (mapcar #'emacs-anki-stats-native-test--entry
+                          (list (emacs-anki-stats-native-test--epoch 1 23 0)
+                                (emacs-anki-stats-native-test--epoch 2 3 30)
+                                (emacs-anki-stats-native-test--epoch 2 4 30))))
+         (days (emacs-anki-stats-daily entries crt)))
+    (should (equal days '((0 . 2) (1 . 1))))))
+
+(ert-deftest emacs-anki-stats-native-test-day-label-is-an-iso-date ()
+  "A day is labelled with the date it began on, across month and year ends."
+  (let ((crt (emacs-anki-stats-native-test--epoch 1 4 0)))
+    (should (equal (emacs-anki-stats-day-label 0 crt) "2026-06-01"))
+    (should (equal (emacs-anki-stats-day-label 1 crt) "2026-06-02"))
+    (should (equal (emacs-anki-stats-day-label 30 crt) "2026-07-01"))
+    (should (equal (emacs-anki-stats-day-label -1 crt) "2026-05-31")))
+  (let ((crt (emacs-anki-stats-native-test--epoch 30 23 0 12 2026)))
+    (should (equal (emacs-anki-stats-day-label 3 crt) "2027-01-02"))))
 
 (ert-deftest emacs-anki-stats-native-test-daily-handles-empty ()
   "No reviews yields no days rather than a fabricated range."
-  (should (null (emacs-anki-stats-daily nil))))
+  (should (null (emacs-anki-stats-daily nil 0))))
 
 (provide 'emacs-anki-stats-native-test)
 ;;; emacs-anki-stats-native-test.el ends here

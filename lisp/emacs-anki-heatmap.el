@@ -58,20 +58,22 @@ a single shade."
   "Return the highest count in DAYS, an alist of day number to count."
   (apply #'max 0 (mapcar #'cdr days)))
 
-(defcustom emacs-anki-heatmap-row-width 70
+(defcustom emacs-anki-heatmap-row-width 66
   "Marks per line before the heatmap wraps.
 
 A dense history is one mark per day, so three years is over a thousand of
 them.  On a single line that is unreadable in a terminal, which is what this
-project renders for by default."
+project renders for by default.  The default leaves room for an ISO date
+heading each line within 80 columns."
   :type 'integer
   :group 'emacs-anki)
 
-(defun emacs-anki-heatmap--row (days)
+(defun emacs-anki-heatmap--row (days &optional label)
   "Render DAYS as one mark per day, oldest first, wrapped to fit a terminal.
 
-Lines carry the day number they start at, because a wrapped grid with no
-scale leaves the reader unable to say which mark is which day."
+Lines are headed with LABEL, a function of the day a line starts at that
+defaults to the number itself, because a wrapped grid with no scale leaves the
+reader unable to say which mark is which day."
   (let* ((scale (emacs-anki-heatmap--scale (emacs-anki-heatmap--peak days)))
          (width (max 1 emacs-anki-heatmap-row-width))
          (lines nil)
@@ -81,7 +83,10 @@ scale leaves the reader unable to say which mark is which day."
              (marks (mapconcat (lambda (day)
                                  (emacs-anki-heatmap--glyph (cdr day) scale))
                                chunk "")))
-        (push (format "%6d %s" (car (car chunk)) marks) lines)
+        (push (format "%6s %s"
+                      (funcall (or label #'number-to-string) (car (car chunk)))
+                      marks)
+              lines)
         (setq remaining (seq-drop remaining width))))
     (mapconcat #'identity (nreverse lines) "\n")))
 
@@ -107,15 +112,16 @@ count is left out, since no day is drawn with its mark."
              do (setq previous upper))
     (mapconcat #'identity (nreverse parts) "  ")))
 
-(defun emacs-anki-heatmap-render (days)
+(defun emacs-anki-heatmap-render (days &optional label)
   "Render DAYS as a heatmap row with its legend.
 DAYS is an alist of day number to count, as `emacs-anki-stats-daily' returns.
+LABEL turns a day number into the text heading a row.
 An empty history is reported in words: a row of blanks would read as a run of
 days with nothing done, which is a different statement from having no history."
   (if (null days)
       "No reviews recorded."
     (let ((scale (emacs-anki-heatmap--scale (emacs-anki-heatmap--peak days))))
-      (concat (emacs-anki-heatmap--row days)
+      (concat (emacs-anki-heatmap--row days label)
               "\n"
               (emacs-anki-heatmap--legend scale)))))
 
