@@ -12,9 +12,9 @@
 ;;; Code:
 
 (require 'ert)
-;; `emacs-anki' is the supported entry point: it owns the IR RPC wrappers and
-;; pulls in `emacs-anki-ir'.  Requiring the IR module alone leaves those
-;; wrappers undefined.
+;; The tests below run with the whole frontend loaded.  What the IR commands
+;; do when only `emacs-anki-ir' is loaded is covered by the fresh-process
+;; tests further down.
 (require 'emacs-anki)
 
 (ert-deftest emacs-anki-ir-test-due-cards-rpc ()
@@ -322,6 +322,109 @@ A leftover session makes every later `emacs-anki-ir-read' refuse to start."
                 ((symbol-function 'message) #'ignore))
         (should-error (emacs-anki-ir-read))
         (should-not emacs-anki-ir--session)))))
+
+(defun emacs-anki-ir-test--fresh-emacs (form)
+  "Evaluate FORM in a fresh Emacs and return (EXIT . OUTPUT).
+OUTPUT is what FORM printed plus the process's stderr.  The process starts
+with nothing loaded, which is how an autoloaded command meets the world: this
+test process has already required `emacs-anki' and cannot show what happens
+without it."
+  (let* ((lisp-dir (file-name-directory (locate-library "emacs-anki-ir")))
+         (emacs (expand-file-name invocation-name invocation-directory))
+         (stderr (make-temp-file "ir-fresh-stderr")))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((exit (call-process emacs nil (list t stderr) nil
+                                    "-Q" "--batch" "-L" lisp-dir
+                                    "-L" (expand-file-name "vendor" lisp-dir)
+                                    "--eval" (prin1-to-string form))))
+            (insert-file-contents stderr)
+            (cons exit (buffer-string))))
+      (delete-file stderr))))
+
+(defconst emacs-anki-ir-test--stub-bridge
+  '(with-eval-after-load 'emacs-anki
+     (defvar ir-test-calls nil)
+     (fset 'emacs-anki--request
+           (lambda (api &rest _)
+             (push api ir-test-calls)
+             (when (equal api "note_create")
+               '((noteId . 1) (cardIds . (2)))))))
+  "Form recording every bridge request once the frontend is loaded.
+Each request is answered with nothing, except `note_create', which gets the
+note and card ids a real answer carries.")
+
+(defconst emacs-anki-ir-test--autoload-probes
+  '((read "ir_due_cards" (emacs-anki-ir-read))
+    (lookup "browser_search"
+            (with-temp-buffer (org-mode) (emacs-anki-ir-lookup "term")))
+    (reactivate "browser_search"
+                (with-temp-buffer
+                  (org-mode)
+                  (insert "* T\n:PROPERTIES:\n:ID: x\n:END:\n")
+                  (goto-char (point-min))
+                  (condition-case nil (emacs-anki-ir-reactivate)
+                    (user-error nil))))
+    (import-noter "note_create"
+                  (with-temp-buffer
+                    (org-mode)
+                    (insert "* T\n:PROPERTIES:\n:NOTER_DOCUMENT: /x.pdf\n:END:\n")
+                    (goto-char (point-min))
+                    (emacs-anki-ir-import-noter)))
+    (import-region "note_create"
+                   (with-temp-buffer
+                     (insert "some text")
+                     (let ((transient-mark-mode t))
+                       (set-mark (point-min))
+                       (activate-mark)
+                       (emacs-anki-ir-import-region))))
+    (import-buffer "note_create"
+                   (with-temp-buffer
+                     (insert "some text")
+                     (emacs-anki-ir-import-buffer)))
+    (import-file "note_create"
+                 (let ((file (expand-file-name "in.txt" emacs-anki-ir-directory)))
+                   (with-temp-file file (insert "some text"))
+                   (emacs-anki-ir-import-file file)))
+    (import-url "note_create"
+                (let ((file (expand-file-name "in.html" emacs-anki-ir-directory)))
+                  (with-temp-file file (insert "<title>T</title><p>text</p>"))
+                  (emacs-anki-ir-import-url (concat "file://" file)))))
+  "Each autoloaded IR command as (NAME API FORM).
+FORM runs in a fresh Emacs that has required only `emacs-anki-ir'; API is the
+bridge request the command is expected to have made by the time it returns.")
+
+(ert-deftest emacs-anki-ir-test-fetch-due-cards-needs-only-the-ir-module ()
+  "`emacs-anki-ir--fetch-due-cards' is defined by the IR module itself."
+  (let ((result (emacs-anki-ir-test--fresh-emacs
+                 '(progn (require 'emacs-anki-ir)
+                         (princ (fboundp 'emacs-anki-ir--fetch-due-cards))))))
+    (should (equal result '(0 . "t")))))
+
+(ert-deftest emacs-anki-ir-test-commands-work-with-only-the-ir-module-loaded ()
+  "Each autoloaded IR command reaches the bridge in a process that required
+nothing but `emacs-anki-ir'.  The bridge entry points belong to `emacs-anki',
+which an autoload of the IR module does not load."
+  (dolist (probe emacs-anki-ir-test--autoload-probes)
+    (pcase-let ((`(,name ,api ,form) probe))
+      (let ((result
+             (emacs-anki-ir-test--fresh-emacs
+              `(progn
+                 (require 'emacs-anki-ir)
+                 ,emacs-anki-ir-test--stub-bridge
+                 (let ((emacs-anki-ir-directory (make-temp-file "ir-dir" t)))
+                   (cl-letf (((symbol-function 'emacs-anki-ir--read-priority)
+                              (lambda () 50))
+                             ((symbol-function 'read-string)
+                              (lambda (_prompt &optional initial &rest _)
+                                (or initial "Title")))
+                             ((symbol-function 'find-file) #'ignore)
+                             ((symbol-function 'message) #'ignore))
+                     ,form))
+                 (princ ir-test-calls)))))
+        (ert-info ((format "%s: %s" name (cdr result)))
+          (should (equal 0 (car result)))
+          (should (string-match-p (regexp-quote api) (cdr result))))))))
 
 (ert-deftest emacs-anki-ir-test-collect-ir-files ()
   "Test IR file collection from ir-directory only (v2; no inbox-file)."

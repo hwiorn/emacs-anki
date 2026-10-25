@@ -21,8 +21,17 @@
 (require 'emacs-anki-ir-state)
 (require 'emacs-anki-ir-backend)
 (require 'emacs-anki-ir-backend-org)
+(require 'emacs-anki-backend)
 
 ;;; RPC wrapper
+
+(defun emacs-anki-ir--require-frontend ()
+  "Load `emacs-anki', which owns the bridge the IR commands talk to.
+Called at run time by each autoloaded command rather than required at the
+top of this file: `emacs-anki' requires this module, and an autoload of this
+module alone would otherwise reach the bridge through functions that are
+not loaded."
+  (require 'emacs-anki))
 
 (defun emacs-anki-ir--rpc (api args &optional timeout)
   "Call bridge API with error handling.
@@ -206,6 +215,10 @@ range is clamped rather than extrapolated."
 
 ;;; Queue
 
+(defun emacs-anki-ir--fetch-due-cards ()
+  "Fetch all due cards from the IR deck via bridge."
+  (emacs-anki--rpc "ir_due_cards" `((deck . ,emacs-anki-ir-deck)) 30))
+
 (defun emacs-anki-ir--classify-card (card)
   "Return `meta' if CARD's modelName is \"IR Meta\", else `content'."
   (if (equal (alist-get 'modelName card) emacs-anki-ir-meta-note-type)
@@ -261,6 +274,7 @@ needed.  Org headings are opened later in `--present-card'."
   "Start an incremental reading session.
 Optional TYPE-FILTER limits to \"article\" or \"extract\" only."
   (interactive)
+  (emacs-anki-ir--require-frontend)
   (when emacs-anki-ir--session
     (user-error "IR session already active. Use Q to quit first"))
   (setq emacs-anki-ir--meta-model-ensured nil)
@@ -693,6 +707,7 @@ Updates Anki via RPC only."
 Unsuspends the Anki meta card and sets status back to active.
 Looks up the meta card by OrgID of the current heading."
   (interactive)
+  (emacs-anki-ir--require-frontend)
   (let* ((org-id (org-entry-get nil "ID"))
          (ir-cards (when org-id
                      (emacs-anki-ir--rpc "browser_search"
@@ -1208,6 +1223,7 @@ absence is the answer a reader came for.
 
 Returns the matching rows, or nil when the collection holds none."
   (interactive)
+  (emacs-anki-ir--require-frontend)
   (let* ((backend (or (emacs-anki-ir-backend--current)
                       (user-error "No IR backend for %s" major-mode)))
          (term (or term (emacs-anki-ir-backend-term-at-point backend))))
@@ -1467,6 +1483,7 @@ REFS is optional plist (:ref-title :ref-author :ref-source)."
   "Import selected region as a new IR article.
 Creates a per-article file in `emacs-anki-ir-directory'."
   (interactive)
+  (emacs-anki-ir--require-frontend)
   (unless (use-region-p) (user-error "No region selected"))
   (let* ((text (buffer-substring-no-properties (region-beginning) (region-end)))
          (source-file (buffer-file-name))
@@ -1487,6 +1504,7 @@ Creates a per-article file in `emacs-anki-ir-directory'."
 For org files: adds #+IR_ARTICLE_ID in-place, creates IR Meta card.
 For other files: creates per-article org file."
   (interactive)
+  (emacs-anki-ir--require-frontend)
   (let* ((source-file (buffer-file-name))
          (ext (when source-file (file-name-extension source-file)))
          (title (read-string "Article title: " (buffer-name)))
@@ -1533,6 +1551,7 @@ For other files: creates per-article org file."
   "Import FILE as an IR article.
 Creates a per-article org file in `emacs-anki-ir-directory'."
   (interactive "fImport file: ")
+  (emacs-anki-ir--require-frontend)
   (let* ((ext (file-name-extension file))
          (title (read-string "Article title: "
                              (file-name-sans-extension (file-name-nondirectory file))))
@@ -1608,6 +1627,7 @@ Creates a per-article org file in `emacs-anki-ir-directory'."
   "Import URL as an IR article.
 Creates a per-article org file with the fetched and rendered content."
   (interactive "sURL: ")
+  (emacs-anki-ir--require-frontend)
   (require 'url)
   (message "[IR] Fetching %s..." url)
   (let* ((response-buf (url-retrieve-synchronously url t))
@@ -1640,6 +1660,7 @@ Creates a per-article org file with the fetched and rendered content."
   "Register current org-noter heading as IR article.
 Creates an IR Meta card for the heading in-place."
   (interactive)
+  (emacs-anki-ir--require-frontend)
   (unless (org-entry-get nil "NOTER_DOCUMENT")
     (user-error "Not an org-noter heading"))
   (let* ((title (org-get-heading t t t t))
