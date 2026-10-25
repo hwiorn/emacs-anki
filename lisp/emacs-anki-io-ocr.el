@@ -479,6 +479,7 @@ a non-empty block left untouched when declined.  Needs no image to be
 shown and no graphical frame."
   (interactive)
   (require 'org)
+  (require 'emacs-anki)
   (unless (derived-mode-p 'org-mode)
     (user-error "Must be in org-mode buffer"))
   (org-back-to-heading t)

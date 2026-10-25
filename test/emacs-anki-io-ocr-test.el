@@ -1270,6 +1270,46 @@ landed in the user's file as org text."
                               (emacs-anki-io--read-org-masks-block)))
                      '("Fresh"))))))
 
+(defconst emacs-anki-io-ocr-test--marker-in-prose
+  (concat "* Notes on #+begin_io_masks\n"
+          ":PROPERTIES:\n:ANKI_IO_IMAGE: /x.png\n:END:\n"
+          "Write the masks after #+begin_io_masks and before #+end_io_masks.\n"
+          "#+begin_io_masks opens the block, then one mask per line.\n")
+  "Lines that name the opening marker without being one.
+The heading ends with it, one sentence holds it mid-line and one starts with
+it and goes on, so a search anchored at neither end of the line, or at only
+one, matches one of them.")
+
+(ert-deftest emacs-anki-io-ocr-test-an-opening-marker-in-prose-does-not-start-a-block ()
+  "A `#+begin_io_masks' inside a heading or a sentence is not a block.
+
+With the opening marker matched anywhere on a line the reader took a heading
+that merely mentioned it for the block's start, and the writer deleted from
+that heading's line, taking the heading and its properties with it."
+  (let ((block "#+begin_io_masks\n(:id 1 :type rect :x 1 :y 1 :width 5 :height 5)\n#+end_io_masks\n"))
+    (with-temp-buffer
+      (org-mode)
+      (insert emacs-anki-io-ocr-test--marker-in-prose block)
+      (goto-char (point-min))
+      (should (equal (emacs-anki-io--read-org-masks-block)
+                     "(:id 1 :type rect :x 1 :y 1 :width 5 :height 5)\n"))
+      (should (emacs-anki-io--replace-masks-block
+               (list (list :id 1 :type 'rect :x 2 :y 2 :width 6 :height 6
+                           :ocr-text "see #+begin_io_masks here"))))
+      (should (string-prefix-p emacs-anki-io-ocr-test--marker-in-prose (buffer-string)))
+      (should (equal (plist-get (car (emacs-anki-io--parse-org-masks-block
+                                      (emacs-anki-io--read-org-masks-block)))
+                                :ocr-text)
+                     "see #+begin_io_masks here")))
+    (with-temp-buffer
+      (org-mode)
+      (insert emacs-anki-io-ocr-test--marker-in-prose)
+      (goto-char (point-min))
+      (let ((before (buffer-string)))
+        (should-not (emacs-anki-io--read-org-masks-block))
+        (should-not (emacs-anki-io--replace-masks-block (list (list :id 1 :type 'rect))))
+        (should (equal (buffer-string) before))))))
+
 (ert-deftest emacs-anki-io-ocr-test-replace-masks-block-nil-without-a-block ()
   "Returns nil and touches nothing when the subtree has no masks block."
   (emacs-anki-io-ocr-test--with-heading
@@ -1441,6 +1481,38 @@ one column used to become single masks."
                           "</svg>")))
           (texts (mapcar (lambda (m) (plist-get m :ocr-text)) masks)))
      (should (equal texts (apply #'append rows))))))
+
+(ert-deftest emacs-anki-io-ocr-test-the-command-runs-after-loading-only-this-module ()
+  "The command calls into `emacs-anki' itself, so it loads it rather than
+trusting the caller to have: a clean Emacs that requires only this module
+gets as far as looking for tesseract, which is set to something absent."
+  (let* ((lisp (file-name-directory (locate-library "emacs-anki-io-ocr")))
+         (emacs (expand-file-name invocation-name invocation-directory))
+         (dir (make-temp-file "emacs-anki-io-ocr-test" t))
+         (image (expand-file-name "p.png" dir))
+         (form `(progn
+                  (require 'emacs-anki-io-ocr)
+                  (require 'org)
+                  (setq emacs-anki-io-ocr-command "no-such-tesseract-for-this-test")
+                  (princ (with-temp-buffer
+                           (org-mode)
+                           (insert (format "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: %s\n:END:\n%s"
+                                           ,image
+                                           "#+begin_io_masks\n#+end_io_masks\n"))
+                           (goto-char (point-min))
+                           (condition-case err
+                               (emacs-anki-io-ocr-fill-masks)
+                             (user-error (error-message-string err))
+                             (error (car err))))))))
+    (unwind-protect
+        (progn
+          (with-temp-file image (insert "not a real png, path only"))
+          (with-temp-buffer
+            (should (= 0 (call-process emacs nil '(t nil) nil "-Q" "--batch" "-L" lisp
+                                       "-L" (expand-file-name "vendor" lisp)
+                                       "--eval" (prin1-to-string form))))
+            (should (string-prefix-p "tesseract not found" (buffer-string)))))
+      (delete-directory dir t))))
 
 (provide 'emacs-anki-io-ocr-test)
 ;;; emacs-anki-io-ocr-test.el ends here
