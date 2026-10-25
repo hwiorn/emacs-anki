@@ -669,17 +669,19 @@ be a guess shown to the user at the moment they are deciding."
                          (- (plist-get scheduled :due-seconds) now))))))
      emacs-anki-elisp--study-rating-labels)))
 
-(defun emacs-anki-elisp--study-payload (db card remaining)
-  "Return the study reply for CARD in DB, with REMAINING already counted.
+(defun emacs-anki-elisp--card-detail (db card-id)
+  "Return what is known about CARD-ID in DB, as the alist both card readers share.
 
-CARD is what the queue answered.  Rendering may signal, and it is allowed to:
-a template this backend cannot handle is reported by name rather than shown
-as a card with a hole in it."
-  (let* ((card-id (plist-get card :card-id))
-         (row (car (sqlite-select
-                    (emacs-anki-elisp-db-handle db)
-                    "select nid, did, ord, flags from cards where id = ?"
-                    (list card-id))))
+`study_next' adds its buttons and counts to this, and `browser_card' adds the
+deck and queue.  A card that is not there is refused with Anki's own `No such
+card' wording, which AnkiConnect's `cardsInfo' recognises.  Rendering may
+signal, and it is allowed to: a template this backend cannot handle is
+reported by name rather than shown as a card with a hole in it."
+  (let* ((row (or (car (sqlite-select
+                        (emacs-anki-elisp-db-handle db)
+                        "select nid, did, ord, flags from cards where id = ?"
+                        (list card-id)))
+                  (user-error "No such card: %s" card-id)))
          (note (emacs-anki-elisp--study-note db (nth 0 row)))
          (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
          (cloze (eql (alist-get 'type model) 1))
@@ -714,16 +716,50 @@ as a card with a hole in it."
       (tags . ,tags)
       (front . ,front)
       (back . ,back)
-      (ansButtonCount . ,(length emacs-anki-elisp--study-rating-labels))
-      (answerOptions . ,(emacs-anki-elisp--study-answer-options db card-id))
       ;; Media is a separate endpoint family this backend does not serve, so
       ;; there is nothing to play rather than something omitted.
       (questionAudio . ,nil)
       (answerAudio . ,nil)
-      (replayQuestionAudioOnAnswer . ,nil)
-      (remaining . ((newCount . ,(plist-get remaining :new))
-                    (lrnCount . ,(plist-get remaining :learning))
-                    (revCount . ,(plist-get remaining :review)))))))
+      (replayQuestionAudioOnAnswer . ,nil))))
+
+(defun emacs-anki-elisp--study-payload (db card remaining)
+  "Return the study reply for CARD in DB, with REMAINING already counted.
+
+CARD is what the queue answered."
+  (let ((card-id (plist-get card :card-id)))
+    (append (emacs-anki-elisp--card-detail db card-id)
+            `((ansButtonCount . ,(length emacs-anki-elisp--study-rating-labels))
+              (answerOptions . ,(emacs-anki-elisp--study-answer-options db card-id))
+              (remaining . ((newCount . ,(plist-get remaining :new))
+                            (lrnCount . ,(plist-get remaining :learning))
+                            (revCount . ,(plist-get remaining :review))))))))
+
+(defun emacs-anki-elisp--browser-card (args)
+  "Answer `browser_card' for ARGS' `cardId' in the shape the bridge uses.
+
+The card's detail plus its deck, by name, and its queue.  `fields' is keyed by
+symbol, as the bridge's own object decodes: `emacs-anki-palace' and the org
+sync both read it that way."
+  (let* ((db (emacs-anki-elisp--db))
+         (card-id (alist-get 'cardId args)))
+    (unless (integerp card-id)
+      (user-error "browser_card needs a card id"))
+    (let* ((detail (emacs-anki-elisp--card-detail db card-id))
+           (row (car (sqlite-select (emacs-anki-elisp-db-handle db)
+                                    "select queue from cards where id = ?"
+                                    (list card-id)))))
+      (append
+       (mapcar (lambda (entry)
+                 (if (eq (car entry) 'fields)
+                     (cons 'fields (mapcar (lambda (field)
+                                             (cons (intern (car field)) (cdr field)))
+                                           (cdr entry)))
+                   entry))
+               detail)
+       `((deck . ,(or (alist-get 'name (emacs-anki-elisp-db-deck
+                                        db (alist-get 'deckId detail)))
+                      ""))
+         (queue . ,(nth 0 row)))))))
 
 (defun emacs-anki-elisp--study-next (args)
   "Answer `study_next' for ARGS, or nil when nothing is due."
@@ -1196,6 +1232,7 @@ transaction, as each is its own call in the bridge."
 
 (defconst emacs-anki-elisp--implemented
   '(("bridge_ping" . emacs-anki-elisp--ping)
+    ("browser_card" . emacs-anki-elisp--browser-card)
     ("browser_search" . emacs-anki-elisp--browser-search)
     ("config_get" . emacs-anki-elisp--config-get)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
