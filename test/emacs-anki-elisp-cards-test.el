@@ -1064,6 +1064,48 @@ col.close(downgrade=True)
               (should (cl-some (lambda (row) (= (nth 4 row) 2147483647)) (cadr anki-rows)))))
         (delete-directory dir t)))))
 
+(defun emacs-anki-elisp-cards-test--python-stripped ()
+  "Return the code points Python's `str.strip()' removes from either end of a string.
+Asked of the bundled Python, which is the one the bridge runs on: the ones it
+removes from both ends of \"2\", across the first three planes."
+  (let ((output (emacs-anki-elisp-cards-test--anki
+                 "import json
+print('STRIPPED ' + json.dumps([c for c in range(0x30000)
+                                if not 0xD800 <= c <= 0xDFFF
+                                and ('2' + chr(c)).strip() == '2'
+                                and (chr(c) + '2').strip() == '2']))
+")))
+    (unless (string-match "^STRIPPED \\(.*\\)$" output)
+      (error "Python did not answer: %s" output))
+    (append (json-parse-string (match-string 1 output) :array-type 'list) nil)))
+
+(ert-deftest emacs-anki-elisp-cards-test-a-due-date-is-stripped-as-the-bridge-strips-it ()
+  "The bridge strips `days' with Python's `str.strip()' before Anki reads it, so
+every character that removes is accepted around a due date -- U+000B, U+001F,
+U+0085, a no-break space, an ideographic space -- and no other is: `string-trim'
+removes only space, tab, newline and carriage return."
+  (emacs-anki-elisp-cards-test--with-anki
+    (let ((stripped (emacs-anki-elisp-cards-test--python-stripped)))
+      ;; Not vacuous: the set is the known one, and holds what `string-trim' misses.
+      (should (equal stripped '(9 10 11 12 13 28 29 30 31 32 133 160 5760
+                                8192 8193 8194 8195 8196 8197 8198 8199 8200 8201 8202
+                                8232 8233 8239 8287 12288)))
+      (emacs-anki-elisp-cards-test--with
+        (let ((card (car (emacs-anki-elisp-cards-test--make-cards 1))))
+          (dolist (char stripped)
+            (dolist (days (list (concat "2" (string char)) (concat (string char) "2")
+                                (concat (string char) "2" (string char))))
+              (should (equal (list char (emacs-anki-elisp-cards-test--rpc
+                                         "cards_set_due_date" :cardIds (list card) :days days))
+                             (list char '((count . 1) (days . "2")))))))
+          ;; Characters that look like white space and are not stripped.
+          (dolist (char '(#x200b #xfeff #x180e #x2060 #xad #x1b #x0))
+            (should-not (memq char stripped))
+            (should-error (emacs-anki-elisp-cards-test--rpc
+                           "cards_set_due_date" :cardIds (list card)
+                           :days (concat "2" (string char)))
+                          :type 'user-error)))))))
+
 ;;; Decks, filtered decks and the search that names them
 
 (defconst emacs-anki-elisp-cards-test--filtered-deck-script

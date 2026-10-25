@@ -1374,11 +1374,13 @@ request with one bad id changes no card."
 
 (defun emacs-anki-elisp--cards-set-due-date (args)
   "Answer `cards_set_due_date' for ARGS: `cardIds' and `days'.
-Answers `count', the ids asked for, and `days' stripped of white space, the way
-the bridge does before it hands the text to Anki.
+Answers `count', the ids asked for, and `days' stripped of white space as
+Python's `str.strip()' strips it, the way the bridge does before it hands the
+text to Anki.
 See `emacs-anki-elisp-cards-set-due-date' for what is written."
   (let ((ids (emacs-anki-elisp--card-ids args))
-        (days (string-trim (format "%s" (or (alist-get 'days args) "")))))
+        (days (emacs-anki-elisp-note--bridge-trim
+               (format "%s" (or (alist-get 'days args) "")))))
     (emacs-anki-elisp-cards-set-due-date (emacs-anki-elisp--db) ids days)
     `((count . ,(length ids))
       (days . ,days))))
