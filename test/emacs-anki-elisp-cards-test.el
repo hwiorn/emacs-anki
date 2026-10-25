@@ -312,6 +312,35 @@ card a filtered deck holds; a card it could not find was a card it created again
             (kill-buffer buf)))
         (delete-directory dir t)))))
 
+(ert-deftest emacs-anki-elisp-cards-test-repair-writes-the-interval-it-schedules ()
+  "A repaired extract's IRInterval is the interval its card is scheduled by.
+`emacs-anki-ir-extract' writes the extract interval to IRInterval and schedules
+the card its ceiling in days out; repair wrote the article interval, 1.0, and
+scheduled two days out, so the field and the due date disagreed from the start."
+  (emacs-anki-elisp-cards-test--with
+    (let* ((dir (make-temp-file "emacs-anki-ir" t))
+           (emacs-anki-ir-directory dir)
+           (emacs-anki-ir-extract-initial-interval 2.5)
+           (today (emacs-anki-elisp-cards-test--today)))
+      (unwind-protect
+          (progn
+            (with-temp-file (expand-file-name "article.org" dir)
+              (insert "* Article\n:PROPERTIES:\n:ID: art-1\n:END:\n"
+                      "** Extract\n:PROPERTIES:\n:ID: ex-1\n:ANKI_DECK: IR\n"
+                      ":ANKI_NOTE_TYPE: Basic\n:ANKI_TAGS: ir ir-extract\n:END:\nbody\n"))
+            (emacs-anki-ir-repair)
+            (let* ((row (car (emacs-anki-elisp-cards-test--rpc "ir_all_cards" :deck "IR")))
+                   (card (alist-get 'cardId row)))
+              (should (equal (alist-get 'OrgID (alist-get 'fields row)) "ex-1"))
+              (should (equal (alist-get 'IRInterval (alist-get 'fields row)) "2.5"))
+              (should (equal (emacs-anki-elisp-cards-test--cols card 'due 'ivl)
+                             (list (+ today 3) 3)))))
+        (dolist (buf (buffer-list))
+          (when (and (buffer-file-name buf) (string-prefix-p dir (buffer-file-name buf)))
+            (with-current-buffer buf (set-buffer-modified-p nil))
+            (kill-buffer buf)))
+        (delete-directory dir t)))))
+
 ;;; Setting a due date
 
 (ert-deftest emacs-anki-elisp-cards-test-a-new-card-given-a-due-date-becomes-a-review-card ()
