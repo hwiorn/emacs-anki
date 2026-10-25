@@ -1034,10 +1034,12 @@ would have printed what it was sent."
   (skip-unless (emacs-anki-tls-fixture-available-p))
   (dolist (scheme '("https" "HTTPS" "hTTpS"))
     (emacs-anki-tls-fixture-with-server (port received)
-      (let ((network-security-level 'low))
+      (let ((network-security-level 'low)
+            (started (float-time)))
         (should (equal (emacs-anki-io-llm-test--wire-post
-                        (format "%s://127.0.0.1:%d/v1" scheme port) 1)
-                       '(0))))
+                        (format "%s://127.0.0.1:%d/v1" scheme port) 5)
+                       '(0)))
+        (should (< (- (float-time) started) 2)))
       (emacs-anki-io-llm-test--idle 0.3)
       (should-not (string-search emacs-anki-io-llm-test--key (funcall received)))
       (should-not (string-search "{\"p\":1}" (funcall received))))))
@@ -1117,6 +1119,52 @@ backtrace holding the whole request, key included, and exited 255."
         (should-not (string-search emacs-anki-io-llm-test--key stream)))
       (should (string-match "\\`(0) \\([0-9.]+\\)" stdout))
       (should (< (string-to-number (match-string 1 stdout)) 2)))))
+
+(ert-deftest emacs-anki-io-llm-test-wire-a-write-inside-url-retrieve-is-cut-off-at-the-deadline ()
+  "When url.el writes the body inside `url-retrieve', a deadline timer armed
+after the call returns never runs: on a connection it kept, as sync's does, the
+write blocks while the server is not reading.  This request opens a fresh
+connection, so the write is stood in for: `url-retrieve' is advised to wait,
+timers running, until its request buffer is gone, and then to signal as the
+write does when the process was deleted under it.  It runs in a child
+`emacs -Q --batch', where an error escaping to the top is not hidden by ERT:
+the request must end at the deadline with status 0, no backtrace, no key on
+either stream, and no process or request buffer left."
+  (emacs-anki-io-llm-test--with-wire ((url a (lambda (&rest _) nil)))
+    (pcase-let ((`(,exit ,stdout ,stderr)
+                 (emacs-anki-batch-fixture-run
+                  `(progn
+                     (require 'cl-lib)
+                     (require 'emacs-anki-io-llm)
+                     (advice-add 'url-retrieve :around
+                                 (lambda (original &rest arguments)
+                                   (let ((buffer (apply original arguments)))
+                                     (while (buffer-live-p buffer)
+                                       (accept-process-output nil 0.05))
+                                     (error "Output file descriptor of 127.0.0.1 is closed"))))
+                     (let* ((started (float-time))
+                            (result (cl-letf (((symbol-function 'auth-source-search)
+                                               (lambda (&rest _)
+                                                 (list (list :secret
+                                                             (lambda ()
+                                                               ,emacs-anki-io-llm-test--key))))))
+                                      (emacs-anki-io-llm--post ,url 'anthropic "{\"p\":1}" 1))))
+                       (princ (format "%d %.2f %d %d" (car result) (- (float-time) started)
+                                      (length (cl-remove-if-not #'process-live-p
+                                                                (process-list)))
+                                      (length (cl-remove-if-not
+                                               (lambda (buffer)
+                                                 (string-prefix-p " *http" (buffer-name buffer)))
+                                               (buffer-list))))))))))
+      (should (eq exit 0))
+      (dolist (stream (list stdout stderr))
+        (should-not (string-search "Backtrace" stream))
+        (should-not (string-search "Error" stream))
+        (should-not (string-search emacs-anki-io-llm-test--key stream)))
+      (should (string-match "\\`0 \\([0-9.]+\\) \\([0-9]+\\) \\([0-9]+\\)" stdout))
+      (should (< (string-to-number (match-string 1 stdout)) 2))
+      (should (equal (match-string 2 stdout) "0"))
+      (should (equal (match-string 3 stdout) "0")))))
 
 (ert-deftest emacs-anki-io-llm-test-wire-the-wait-ends-at-the-deadline-without-its-timer ()
   "The deadline ends a request even while the body is being written, by a

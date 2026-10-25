@@ -603,6 +603,62 @@ and returned after the deadline had long passed."
       (should (string-match "\\`(0) \\([0-9.]+\\)" stdout))
       (should (< (string-to-number (match-string 1 stdout)) 2)))))
 
+(ert-deftest emacs-anki-elisp-sync-wire-test-a-server-that-stops-reading-on-a-kept-connection-is-cut-off-at-the-deadline ()
+  "On a connection url.el kept from the last request, the body is written inside
+`url-retrieve', so a deadline timer armed after it returns never ran while the
+server was not reading: a 1 s deadline was still blocked after 12 s.  The first
+request here is answered and its connection kept; the second sends a 16 MB
+body to a server that has stopped reading.  It runs in a child
+`emacs -Q --batch', where an error escaping to the top is not hidden by ERT:
+it must return `(0)' within the deadline plus a second, with no backtrace, no
+credential on either stream, and no process or request buffer left."
+  (emacs-anki-elisp-sync-wire-test--with-wire
+      ((url a (lambda (&rest _) nil)
+            (lambda (client)
+              (set-process-filter
+               client
+               (lambda (client chunk)
+                 (process-put client :request
+                              (concat (process-get client :request) chunk))
+                 (when (and (not (process-get client :answered-first))
+                            (emacs-anki-elisp-sync-wire-test--take-request client))
+                   (process-put client :answered-first t)
+                   (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "first")
+                   (set-process-filter client t)))))))
+    (pcase-let ((`(,exit ,stdout ,stderr)
+                 (emacs-anki-batch-fixture-run
+                  `(progn
+                     (require 'cl-lib)
+                     (require 'emacs-anki-elisp-sync)
+                     (let* ((emacs-anki-sync-endpoint ,(replace-regexp-in-string
+                                                        "/sync/meta\\'" "/" url))
+                            (first (emacs-anki-elisp-sync--url-transport
+                                    ,url (copy-sequence "first")))
+                            (emacs-anki-elisp-sync--timeout 1)
+                            (started (float-time))
+                            (result (emacs-anki-elisp-sync--url-transport
+                                     ,url (concat ,emacs-anki-elisp-sync-wire-test--body
+                                                  (make-string (* 16 1024 1024) ?x)))))
+                       (princ (format "%S %S %.2f %d %d" first result
+                                      (- (float-time) started)
+                                      (length (cl-remove-if-not #'process-live-p
+                                                                (process-list)))
+                                      (length (cl-remove-if-not
+                                               (lambda (buffer)
+                                                 (string-prefix-p " *http"
+                                                                  (buffer-name buffer)))
+                                               (buffer-list))))))))))
+      (should (eq exit 0))
+      (dolist (stream (list stdout stderr))
+        (should-not (string-search "Backtrace" stream))
+        (should-not (string-search "Error" stream))
+        (should-not (string-search emacs-anki-elisp-sync-wire-test--body stream)))
+      (should (string-match "\\`(200 \\. \"first\") (0) \\([0-9.]+\\) \\([0-9]+\\) \\([0-9]+\\)"
+                            stdout))
+      (should (< (string-to-number (match-string 1 stdout)) 2))
+      (should (equal (match-string 2 stdout) "0"))
+      (should (equal (match-string 3 stdout) "0")))))
+
 (ert-deftest emacs-anki-elisp-sync-wire-test-the-wait-ends-at-the-deadline-without-its-timer ()
   "The timer ends a request at the deadline even while the body is being
 written, but the wait must not depend on it alone: with the timer gone the

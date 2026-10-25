@@ -163,6 +163,19 @@ signalled as it was."
              (error (when (buffer-live-p buffer)
                       (signal (car err) (cdr err)))))))))))
 
+(defun emacs-anki-elisp-sync--request-buffers (body)
+  "Return the live url.el request buffers that are sending BODY.
+They are found by the string itself, which url.el keeps, as it was given, in
+the buffer-local `url-http-data' from the moment it creates the buffer.  That
+is how the deadline reaches a request `url-retrieve' has not returned yet,
+whose buffer the caller does not hold, and it names no other request's."
+  (cl-remove-if-not
+   (lambda (buffer)
+     (and (buffer-live-p buffer)
+          (local-variable-p 'url-http-data buffer)
+          (eq (buffer-local-value 'url-http-data buffer) body)))
+   (buffer-list)))
+
 (defun emacs-anki-elisp-sync--failed-p (buffer)
   "Return non-nil when the connection filling BUFFER failed to open.
 A TLS handshake that gnutls refuses -- the certificate is not trusted --
@@ -255,7 +268,10 @@ answers before it has read the body is heard there.  And
 request, so a reply arriving later, a redirect say, was followed and the body
 sent on.  Here a timeout, an error or a quit ends the request, its process and
 its buffer; a timer ends it at the deadline even while the body is still being
-written, and a connection that failed to open ends the wait at once.  An
+written, and a connection that failed to open ends the wait at once.  The timer
+is armed before `url-retrieve' is called: on a connection url.el kept, the body
+is written inside the call, and the request's buffer, not yet returned, is
+found by the body it holds (`emacs-anki-elisp-sync--request-buffers').  An
 answered request leaves url.el's connection in its pool, as before."
   (let ((url-show-status nil)
         ;; A certificate problem is a refusal here, not a warning or a
@@ -276,6 +292,11 @@ answered request leaves url.el's connection in its pool, as before."
         (location nil))
     (unwind-protect
         (progn
+          (setq expiry (run-at-time
+                        (max 0 (- deadline (float-time))) nil
+                        (lambda ()
+                          (mapc #'emacs-anki-elisp-sync--abandon
+                                (emacs-anki-elisp-sync--request-buffers body)))))
           (setq buf (let ((url-request-method "POST")
                           (url-request-extra-headers
                            `(("Content-Type" . ,(concat "multipart/form-data; boundary="
@@ -289,8 +310,6 @@ answered request leaves url.el's connection in its pool, as before."
           (when (buffer-live-p buf)
             (with-current-buffer buf (setq-local url-max-redirections 0))
             (emacs-anki-elisp-sync--guard-sentinel buf))
-          (setq expiry (run-at-time (max 0 (- deadline (float-time))) nil
-                                    (lambda () (emacs-anki-elisp-sync--abandon buf))))
           (condition-case nil
               (while (and (buffer-live-p buf)
                           (not answered)
