@@ -556,6 +556,129 @@ refused by name: AnkiConnect's `modelFieldNames' answers for a named type."
                              :type 'user-error)))
       (should (string-search "Nope" (cadr err))))))
 
+(defconst emacs-anki-elisp-test--cloze-spec
+  '((name . "Cloze") (type . "cloze")
+    (fields . ["Text" "Back Extra"])
+    (templates . [((name . "Cloze") (qfmt . "{{cloze:Text}}")
+                   (afmt . "{{cloze:Text}}<br>{{Back Extra}}"))]))
+  "A cloze note type whose only cloze field is `Text'.")
+
+(defun emacs-anki-elisp-test--can-add (model deck fields &optional options)
+  "Return (CAN-ADD . ERROR) `notes_can_add' answers for one note."
+  (let ((row (car (emacs-anki-elisp-dispatch
+                   "notes_can_add"
+                   `((notes . (((modelName . ,model) (deckName . ,deck)
+                                (fields . ,fields)
+                                ,@(when options `((options . ,options)))))))))))
+    (cons (alist-get 'canAdd row) (alist-get 'error row))))
+
+(defconst emacs-anki-elisp-test--can-add-cases
+  ;; Expected values measured against Anki 26.08.1 through the bridge's own
+  ;; `notes_can_add', on a collection holding Basic `dup' in Parent, `inchild'
+  ;; in Parent::Child, `inother' in Other, and a Cloze `{{c1::cl}}' in Parent
+  ;; (here JP, JP::Core and JP Extra).  Varying the options, the note type and
+  ;; the deck is what tells the scope rules apart: a corpus of plain
+  ;; duplicates agrees with every wrong rule.
+  '(("empty first field" "Basic" "JP" (("Front" . "") ("Back" . "x")) nil nil
+     "cannot create note because it is empty")
+    ("a bare br is empty" "Basic" "JP" (("Front" . "<br>") ("Back" . "x")) nil nil
+     "cannot create note because it is empty")
+    ("a zero width space is not" "Basic" "JP" (("Front" . "​") ("Back" . "x")) nil t nil)
+    ("a duplicate" "Basic" "JP" (("Front" . "dup")) nil nil
+     "cannot create note because it is a duplicate")
+    ("a duplicate, allowed" "Basic" "JP" (("Front" . "dup")) ((allowDuplicate . t)) t nil)
+    ("field names match ignoring case" "Basic" "JP" (("front" . "dup")) nil nil
+     "cannot create note because it is a duplicate")
+    ("a duplicate in another deck is one by default" "Basic" "JP Extra"
+     (("Front" . "dup")) nil nil "cannot create note because it is a duplicate")
+    ("deck scope, same deck" "Basic" "JP" (("Front" . "dup"))
+     ((duplicateScope . "deck")) nil "cannot create note because it is a duplicate")
+    ("deck scope, other deck" "Basic" "JP Extra" (("Front" . "dup"))
+     ((duplicateScope . "deck")) t nil)
+    ("deck scope ignores children" "Basic" "JP" (("Front" . "inchild"))
+     ((duplicateScope . "deck")) t nil)
+    ("deck scope with children" "Basic" "JP" (("Front" . "inchild"))
+     ((duplicateScope . "deck") (duplicateScopeOptions . ((checkChildren . t))))
+     nil "cannot create note because it is a duplicate")
+    ("deck scope named deck" "Basic" "JP Extra" (("Front" . "dup"))
+     ((duplicateScope . "deck") (duplicateScopeOptions . ((deckName . "JP"))))
+     nil "cannot create note because it is a duplicate")
+    ("deck scope named deck that is missing" "Basic" "JP Extra" (("Front" . "dup"))
+     ((duplicateScope . "deck") (duplicateScopeOptions . ((deckName . "Nope"))))
+     t nil)
+    ("all models" "Cloze" "JP" (("Text" . "dup"))
+     ((duplicateScopeOptions . ((checkAllModels . t))))
+     nil "cannot create note because it is a duplicate")
+    ("another model is not a duplicate by default" "Cloze" "JP"
+     (("Text" . "{{c1::dup}}")) nil t nil)
+    ;; The scoped path takes Python's strip of the raw text, not Anki's
+    ;; markup-stripping emptiness test.
+    ("deck scope: a bare br is not empty" "Basic" "JP" (("Front" . "<br>"))
+     ((duplicateScope . "deck")) t nil)
+    ("deck scope: spaces are empty" "Basic" "JP" (("Front" . "   "))
+     ((duplicateScope . "deck")) nil "cannot create note because it is empty")
+    ("deck scope skips the cloze check" "Basic" "JP" (("Front" . "{{c1::x}}"))
+     ((duplicateScope . "deck")) t nil)
+    ("a cloze in a basic note" "Basic" "JP" (("Front" . "{{c1::x}}")) nil nil
+     "cannot create note for unknown reason")
+    ("a cloze note with no cloze" "Cloze" "JP" (("Text" . "plain")) nil nil
+     "cannot create note for unknown reason")
+    ("a cloze note with one" "Cloze" "JP" (("Text" . "{{c1::z}}")) nil t nil)
+    ("a cloze in the other field" "Cloze" "JP"
+     (("Text" . "{{c1::a}}") ("Back Extra" . "{{c2::b}}")) nil nil
+     "cannot create note for unknown reason")
+    ("an unclosed cloze is text" "Basic" "JP" (("Front" . "{{c1::x")) nil t nil)
+    ("a cloze duplicate" "Cloze" "JP" (("Text" . "{{c1::cl}}")) nil nil
+     "cannot create note because it is a duplicate")
+    ("unknown note type" "Nope" "JP" (("Front" . "x")) nil nil
+     "model was not found: Nope")
+    ("unknown deck" "Basic" "Nope" (("Front" . "x")) nil nil
+     "deck was not found: Nope")
+    ("note type and deck match ignoring case" "basic" "jp" (("Front" . "fresh"))
+     nil t nil)
+    ("a field the note type lacks is dropped" "Basic" "JP" (("Nope" . "fresh")) nil nil
+     "cannot create note because it is empty")
+    ("a null field is empty" "Basic" "JP" (("Front" . nil)) nil nil
+     "cannot create note because it is empty")
+    ("a number is its digits" "Basic" "JP" (("Front" . 42)) nil t nil))
+  "Each case is (LABEL MODEL DECK FIELDS OPTIONS CAN-ADD ERROR).")
+
+(ert-deftest emacs-anki-elisp-test-notes-can-add-agrees-with-anki ()
+  "`notes_can_add' answers what the bridge answers, case by case, so
+AnkiConnect's `addNote' refuses on this backend exactly what it refuses there."
+  (emacs-anki-elisp-test--with-collection path
+    (dolist (note '(("dup" "JP") ("inchild" "JP::Core") ("inother" "JP Extra")))
+      (emacs-anki-elisp-dispatch
+       "note_create" `((deck . ,(cadr note)) (noteType . "Basic")
+                       (fields . (("Front" . ,(car note)) ("Back" . "b"))))))
+    (emacs-anki-elisp-dispatch
+     "note_create" `((deck . "JP") (noteTypeSpec . ,emacs-anki-elisp-test--cloze-spec)
+                     (fields . (("Text" . "{{c1::cl}}")))))
+    (dolist (case emacs-anki-elisp-test--can-add-cases)
+      (pcase-let ((`(,label ,model ,deck ,fields ,options ,can-add ,error) case))
+        (should (equal (list label (emacs-anki-elisp-test--can-add
+                                    model deck fields options))
+                       (list label (cons can-add error))))))))
+
+(ert-deftest emacs-anki-elisp-test-notes-can-add-answers-every-note ()
+  "One malformed note does not abort the batch, an empty batch answers none,
+and a `notes' that is no list is refused."
+  (emacs-anki-elisp-test--with-collection path
+    (should (equal (emacs-anki-elisp-dispatch "notes_can_add" '((notes . nil))) nil))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "notes_can_add"
+                    '((notes . (5 ((modelName . "Basic") (deckName . "JP")
+                                   (fields . (("Front" . "ok"))))))))
+                   '(((canAdd . nil) (error . "note must be an object"))
+                     ((canAdd . t) (error . nil)))))
+    (should (equal (emacs-anki-elisp-dispatch
+                    "notes_can_add"
+                    `((notes . ,(vector '((modelName . "Basic") (deckName . "JP")
+                                          (fields . (("Front" . "ok"))))))))
+                   '(((canAdd . t) (error . nil)))))
+    (should-error (emacs-anki-elisp-dispatch "notes_can_add" '((notes . "ab")))
+                  :type 'user-error)))
+
 (ert-deftest emacs-anki-elisp-test-search-filters-by-deck ()
   "`deck:\=' selects a deck and its descendants, as Anki\='s own search does."
   (let ((path (emacs-anki-elisp-fixture-make 11)))

@@ -1009,6 +1009,144 @@ because the caller asked about a particular one."
       (user-error "Note type not found: %s" name))
     (emacs-anki-elisp-note--field-names model)))
 
+(defun emacs-anki-elisp--can-add-field-text (value)
+  "Return VALUE as the text the bridge's `str(value)' makes of it; null is empty."
+  (cond ((memq value '(nil :null :json-null)) "")
+        ((stringp value) value)
+        (t (format "%s" value))))
+
+(defun emacs-anki-elisp--can-add-fields (model given)
+  "Return a new note's fields for MODEL, filled from GIVEN as AnkiConnect does.
+
+A field is matched ignoring case and the first match wins; a name the note
+type does not have is dropped, which is why `{\"Nope\": \"x\"}' is an empty
+note rather than an error."
+  (let ((names (emacs-anki-elisp-note--field-names model)))
+    (mapcar (lambda (name)
+              (let ((entry (cl-find-if
+                            (lambda (field)
+                              (string-equal-ignore-case (format "%s" (car field)) name))
+                            (reverse given))))
+                (if entry (emacs-anki-elisp--can-add-field-text (cdr entry)) "")))
+            names)))
+
+(defun emacs-anki-elisp--scoped-duplicate-state (db model deck fields options)
+  "Return `empty', `duplicate' or `normal' for a note under OPTIONS' scope rules.
+
+The bridge's `_note_duplicate_or_empty' for a `duplicateScope' of `deck' or
+`checkAllModels': emptiness is Python's strip of the raw first field, not
+Anki's markup-stripping test, no cloze check is made, and a duplicate is any
+other note of the same checksum -- in the same note type unless
+`checkAllModels' -- that has a card in the scope's decks.  The scope is the
+note's own deck, or `duplicateScopeOptions.deckName' when it names one (a
+name no deck has makes duplicates impossible), plus the decks beneath it when
+`checkChildren'."
+  (let* ((scope-options (let ((raw (alist-get 'duplicateScopeOptions options)))
+                          (and (consp raw) raw)))
+         (by-deck (equal (alist-get 'duplicateScope options) "deck"))
+         (all-models (emacs-anki-elisp-notetype--truthy-p
+                      (alist-get 'checkAllModels scope-options)))
+         (scope-name (and by-deck (alist-get 'deckName scope-options)))
+         (scope-deck (and scope-name
+                          (cdr (emacs-anki-elisp-db-find-named
+                                (emacs-anki-elisp-db-decks db)
+                                (format "%s" scope-name)))))
+         (scope (or scope-deck deck))
+         (handle (emacs-anki-elisp-db-handle db)))
+    (cond
+     ((string-empty-p (emacs-anki-elisp-note--bridge-trim (or (car fields) "")))
+      'empty)
+     ((and scope-name (not scope-deck)) 'normal)
+     (t
+      (let* ((dids (and by-deck
+                        (if (emacs-anki-elisp-notetype--truthy-p
+                             (alist-get 'checkChildren scope-options))
+                            (emacs-anki-elisp--search-deck-ids
+                             db (alist-get 'name scope))
+                          (list (alist-get 'id scope)))))
+             (csum (emacs-anki-elisp-note-checksum
+                    (emacs-anki-elisp-note-checksum-text fields)))
+             (others (mapcar #'car
+                             (if all-models
+                                 (sqlite-select
+                                  handle "select id from notes where csum = ?"
+                                  (list csum))
+                               (sqlite-select
+                                handle "select id from notes where csum = ? and mid = ?"
+                                (list csum (alist-get 'id model)))))))
+        (if (cl-some (lambda (note-id)
+                       (or (null dids)
+                           (cl-some (lambda (row) (memql (car row) dids))
+                                    (sqlite-select handle
+                                                   "select did from cards where nid = ?"
+                                                   (list note-id)))))
+                     others)
+            'duplicate
+          'normal))))))
+
+(defun emacs-anki-elisp--note-can-add-one (db note)
+  "Return the `{canAdd, error}' answer for NOTE, one AnkiConnect note object.
+
+The bridge's `_note_can_add_one', in its order: the note type, then the deck,
+then the fields' state.  The wording is AnkiConnect's own, which is what its
+callers show the user."
+  (if (not (consp note))
+      '((canAdd . nil) (error . "note must be an object"))
+    (let* ((model-name (emacs-anki-elisp-note--bridge-trim
+                        (format "%s" (or (alist-get 'modelName note) ""))))
+           (model (and (not (string-empty-p model-name))
+                       (cdr (emacs-anki-elisp-db-find-named
+                             (emacs-anki-elisp-db-models db) model-name))))
+           (deck-name (emacs-anki-elisp-note--bridge-trim
+                       (format "%s" (or (alist-get 'deckName note) ""))))
+           (deck (and (not (string-empty-p deck-name))
+                      (emacs-anki-elisp-db-find-named
+                       (emacs-anki-elisp-db-decks db) deck-name))))
+      (cond
+       ((null model)
+        `((canAdd . nil) (error . ,(format "model was not found: %s" model-name))))
+       ((null deck)
+        `((canAdd . nil) (error . ,(format "deck was not found: %s" deck-name))))
+       (t
+        (let* ((fields (emacs-anki-elisp--can-add-fields
+                        model (let ((raw (alist-get 'fields note))) (and (consp raw) raw))))
+               (options (let ((raw (alist-get 'options note))) (and (consp raw) raw)))
+               (scoped (or (equal (alist-get 'duplicateScope options) "deck")
+                           (emacs-anki-elisp-notetype--truthy-p
+                            (alist-get 'checkAllModels
+                                       (alist-get 'duplicateScopeOptions options)))))
+               (state (if scoped
+                          (emacs-anki-elisp--scoped-duplicate-state
+                           db model (cdr deck) fields options)
+                        (emacs-anki-elisp-note-fields-state db model fields))))
+          (pcase state
+            ('empty '((canAdd . nil) (error . "cannot create note because it is empty")))
+            ('duplicate
+             (if (emacs-anki-elisp-notetype--truthy-p (alist-get 'allowDuplicate options))
+                 '((canAdd . t) (error . nil))
+               '((canAdd . nil)
+                 (error . "cannot create note because it is a duplicate"))))
+            ('normal '((canAdd . t) (error . nil)))
+            (_ '((canAdd . nil)
+                 (error . "cannot create note for unknown reason"))))))))))
+
+(defun emacs-anki-elisp--notes-can-add (args)
+  "Answer `notes_can_add' for ARGS: `{canAdd, error}' per note in `notes'.
+
+One answer for every note, in order: a note that is malformed or whose check
+fails is a refusal at its own position and never aborts the batch, because a
+caller asking about N notes needs N answers.  `notes' may be absent or empty,
+which answers none, and must otherwise be a list or array."
+  (let ((notes (alist-get 'notes args)))
+    (unless (or (null notes) (listp notes) (vectorp notes))
+      (user-error "notes must be a list of note objects"))
+    (let ((db (emacs-anki-elisp--db)))
+      (mapcar (lambda (note)
+                (condition-case err
+                    (emacs-anki-elisp--note-can-add-one db note)
+                  (error `((canAdd . nil) (error . ,(error-message-string err))))))
+              (append notes nil)))))
+
 (defun emacs-anki-elisp--notes-delete (args)
   "Answer `notes_delete' for ARGS: `deleted' is the count asked for."
   `((deleted . ,(emacs-anki-elisp-notes-delete (emacs-anki-elisp--db)
@@ -1068,6 +1206,7 @@ transaction, as each is its own call in the bridge."
     ("note_type_fields" . emacs-anki-elisp--note-type-fields)
     ("note_types_list" . emacs-anki-elisp--note-types-list)
     ("note_update" . emacs-anki-elisp--note-update)
+    ("notes_can_add" . emacs-anki-elisp--notes-can-add)
     ("notes_create_batch" . emacs-anki-elisp--notes-create-batch)
     ("notes_delete" . emacs-anki-elisp--notes-delete)
     ("notes_info" . emacs-anki-elisp--notes-info)

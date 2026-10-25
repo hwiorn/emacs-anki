@@ -777,6 +777,63 @@ and csum = ? and id != ?"
                                         (emacs-anki-elisp-note-checksum text)
                                         note-id))))))
 
+(defun emacs-anki-elisp-note--cloze-field-names (model)
+  "Return the names of the fields MODEL's question templates run `cloze' on.
+
+Only the question side counts, measured against Anki 26.8.1: a field that
+only an answer template clozes is not a cloze field.  `{{type:cloze:Name}}'
+counts, because a filter chain's last element is the field and any earlier
+one may be `cloze'."
+  (let ((names nil))
+    (dolist (template (alist-get 'tmpls model))
+      (let ((qfmt (or (alist-get 'qfmt template) "")) (start 0))
+        (while (string-match "{{\\([^{}]*\\)}}" qfmt start)
+          (let ((parts (split-string (match-string 1 qfmt) ":")))
+            (when (member "cloze" (butlast parts))
+              (push (string-trim (car (last parts))) names)))
+          (setq start (match-end 0)))))
+    names))
+
+(defun emacs-anki-elisp-note--cloze-misplaced-p (model fields)
+  "Return non-nil when FIELDS hold a cloze deletion MODEL cannot use.
+
+A standard note type has no use for one anywhere.  A cloze note type needs one
+in a field its question template clozes, and has no use for one in any other
+field.  Anki answers a different number for each of these three cases; every
+caller here treats them alike, so they are one answer."
+  (let* ((names (emacs-anki-elisp-note--field-names model))
+         (clozed (lambda (index)
+                   (and (emacs-anki-elisp-note--cloze-ordinals-in
+                         (or (nth index fields) ""))
+                        t)))
+         (indices (number-sequence 0 (1- (length names)))))
+    (if (eql (alist-get 'type model) 1)
+        (let ((cloze-names (emacs-anki-elisp-note--cloze-field-names model)))
+          (or (cl-some (lambda (i) (and (not (member (nth i names) cloze-names))
+                                        (funcall clozed i)))
+                       indices)
+              (not (cl-some (lambda (i) (and (member (nth i names) cloze-names)
+                                             (funcall clozed i)))
+                            indices))))
+      (cl-some clozed indices))))
+
+(defun emacs-anki-elisp-note-fields-state (db model fields)
+  "Return what Anki's `fields_check' finds in a new note of MODEL holding FIELDS.
+
+One of `empty', `unusable' (a cloze deletion where the note type cannot use
+it, or none where it needs one), `duplicate' or `normal', checked in that
+order -- measured: a cloze note whose first field is empty is empty, and a
+duplicate that also holds a stray cloze deletion is unusable.  Empty is the
+first field stripped of markup and Unicode whitespace, so `<br>' and
+`&nbsp;' are empty and a zero width space is not."
+  (cond
+   ((string-match-p (concat "\\`[" emacs-anki-elisp-note--white-space "]*\\'")
+                    (emacs-anki-elisp-note-checksum-text fields))
+    'empty)
+   ((emacs-anki-elisp-note--cloze-misplaced-p model fields) 'unusable)
+   ((emacs-anki-elisp-note--duplicate-p db 0 model fields) 'duplicate)
+   (t 'normal)))
+
 (defun emacs-anki-elisp-note-create (db &rest options)
   "Add a note to DB.  Return what was made, as a plist.
 
