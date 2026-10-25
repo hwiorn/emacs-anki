@@ -80,6 +80,45 @@ is decoration rather than information."
     (dolist (glyph (append emacs-anki-heatmap-glyphs nil))
       (should (string-match-p (regexp-quote (char-to-string glyph)) legend)))))
 
+(defun emacs-anki-heatmap-test--legend-bounds (scale)
+  "Return the legend for SCALE as an alist of glyph to its stated upper bound."
+  (let ((legend (emacs-anki-heatmap--legend scale))
+        (start 0)
+        bounds)
+    (while (string-match "\\(.\\) <=\\([0-9]+\\)" legend start)
+      (push (cons (string-to-char (match-string 1 legend))
+                  (string-to-number (match-string 2 legend)))
+            bounds)
+      (setq start (match-end 0)))
+    (nreverse bounds)))
+
+(ert-deftest emacs-anki-heatmap-test-legend-agrees-with-every-glyph ()
+  "Each count renders the mark whose legend range holds it.
+
+The legend rounded its bounds up while the marks round the level up, so with
+a peak of ten a count of 3 drew one shade and the legend said that shade
+stopped at 2 -- and 8 drew the top block while the legend ended the one below
+at 8.  Checked for every count up to every peak, since the disagreement moves
+with the peak."
+  (dolist (peak (number-sequence 1 40))
+    (let ((scale (emacs-anki-heatmap--scale peak))
+          (bounds (emacs-anki-heatmap-test--legend-bounds peak)))
+      (should (string-match-p "none" (emacs-anki-heatmap--legend scale)))
+      (cl-loop for count from 1 to peak
+               for glyph = (aref emacs-anki-heatmap-glyphs
+                                 (emacs-anki-heatmap--level count scale))
+               for stated = (car (seq-find (lambda (entry) (>= (cdr entry) count))
+                                           bounds))
+               do (should (equal (list peak count glyph)
+                                 (list peak count stated))))
+      ;; The legend names no mark that no count can draw.
+      (dolist (entry bounds)
+        (should (cl-some (lambda (count)
+                           (= (aref emacs-anki-heatmap-glyphs
+                                    (emacs-anki-heatmap--level count scale))
+                              (car entry)))
+                         (number-sequence 1 peak)))))))
+
 (ert-deftest emacs-anki-heatmap-test-empty-history-says-so ()
   "No reviews is reported in words, not as a row of empty marks."
   (let ((rendered (emacs-anki-heatmap-render nil)))

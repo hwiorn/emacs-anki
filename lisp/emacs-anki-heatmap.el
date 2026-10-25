@@ -86,19 +86,26 @@ scale leaves the reader unable to say which mark is which day."
     (mapconcat #'identity (nreverse lines) "\n")))
 
 (defun emacs-anki-heatmap--legend (scale)
-  "Return a line explaining what each mark in the row stands for under SCALE."
+  "Return a line explaining what each mark in the row stands for under SCALE.
+
+Level L holds the counts up to `floor' of L times SCALE over the top level:
+`emacs-anki-heatmap--level' rounds a count up, so the largest count it still
+puts at L is the floor, not the ceiling.  A level too narrow to hold any whole
+count is left out, since no day is drawn with its mark."
   (let* ((top (1- (length emacs-anki-heatmap-glyphs)))
-         (parts
-          (cons (format "%s none" (char-to-string (aref emacs-anki-heatmap-glyphs 0)))
-                (cl-loop for level from 1 to top
-                         collect
-                         (let ((upper (if (= level top)
-                                          (or scale 0)
-                                        (ceiling (* (or scale 0) (/ (float level) top))))))
-                           (format "%s <=%d"
-                                   (char-to-string (aref emacs-anki-heatmap-glyphs level))
-                                   upper))))))
-    (mapconcat #'identity parts "  ")))
+         (scale (or scale 0))
+         (previous 0)
+         (parts (list (format "%s none"
+                              (char-to-string (aref emacs-anki-heatmap-glyphs 0))))))
+    (cl-loop for level from 1 to top
+             for upper = (/ (* level scale) top)
+             when (> upper previous)
+             do (push (format "%s <=%d"
+                              (char-to-string (aref emacs-anki-heatmap-glyphs level))
+                              upper)
+                      parts)
+             do (setq previous upper))
+    (mapconcat #'identity (nreverse parts) "  ")))
 
 (defun emacs-anki-heatmap-render (days)
   "Render DAYS as a heatmap row with its legend.
