@@ -465,14 +465,23 @@ endpoint is itself http on loopback and so is the target."
 
 (ert-deftest emacs-anki-elisp-sync-test-redirect-targets-with-unusual-hosts ()
   "The host the policy judges is the host url.el connects to.
-Each row is (ENDPOINT TARGET HOST ALLOWED): HOST is what `url-generic-parse-url'
-reads as TARGET's host, which url.el opens the connection to, and is written
-out here from the URL's syntax, not computed.  A percent-escape, a NUL, a
-user name, a backslash, a fragment or a query must not make the host look like
-an AnkiWeb one while the connection goes elsewhere, nor the other way round."
+Each row is (ENDPOINT TARGET HOST ALLOWED): HOST is the host url.el opens the
+connection to, which it reads from TARGET after `url-retrieve' has encoded it
+(`url-encode-url') and parsed it, and is written out here from the URL's
+syntax, not computed.  A percent-escape, a NUL, a user name, a backslash, a
+fragment or a query must not make the host look like an AnkiWeb one while the
+connection goes elsewhere, nor the other way round.  The first three rows are
+what a review found judged on a host different from the one connected to:
+`%23', `%40' and `%00' in a host, decoded by the parser."
   (let ((emacs-anki-elisp-sync-redirect-hosts nil))
     (pcase-dolist (`(,endpoint ,target ,host ,allowed)
                    '(("https://sync.ankiweb.net/"
+                      "https://evil.test%23.ankiweb.net/" "evil.test" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://evil.test%40.ankiweb.net/" ".ankiweb.net" nil)
+                     ("https://sync.ankiweb.net/"
+                      "https://evil.test%00.ankiweb.net/" "evil.test\0.ankiweb.net" nil)
+                     ("https://sync.ankiweb.net/"
                       "https://sync2.ankiweb.net%2f@evil.test/" "evil.test" nil)
                      ("https://sync.ankiweb.net/"
                       "https://sync2.ankiweb.net%00.evil.test/"
@@ -511,7 +520,7 @@ an AnkiWeb one while the connection goes elsewhere, nor the other way round."
                       "http://127.0.0.1%00.evil.test/" "127.0.0.1\0.evil.test" nil)
                      ("http://127.0.0.1:8080/"
                       "http://[::1%25lo]:9/" "[::1%lo]" nil)))
-      (should (equal (url-host (url-generic-parse-url target)) host))
+      (should (equal (url-host (url-generic-parse-url (url-encode-url target))) host))
       (should (eq (and (emacs-anki-elisp-sync--redirect-allowed-p target endpoint) t)
                   allowed)))))
 

@@ -258,6 +258,7 @@ that host.  Each of these spells a loopback host after a user name, a fragment
 or a query, with another name where a careless reading would find the host; the
 request must reach the loopback server, addressed as such."
   (dolist (spelling '("http://evil.test@127.0.0.1:%d/sync/second"
+                      "http://evil.test%%40127.0.0.1:%d/sync/second"
                       "http://127.0.0.1:%d#@evil.test/sync/second"
                       "http://127.0.0.1:%d?@evil.test/sync/second"))
     (emacs-anki-elisp-sync-wire-test--with-wire
@@ -282,7 +283,9 @@ the loopback server, which the server that answered the first request names,
 is not sent the body."
   (dolist (spelling '("http://127.0.0.1:%d\\@evil.test/sync/second"
                       "http://127.0.0.1%%2f@evil.test:%d/sync/second"
-                      "http://127.0.0.1%%00.evil.test:%d/sync/second"))
+                      "http://127.0.0.1%%00.evil.test:%d/sync/second"
+                      "http://%%00127.0.0.1:%d/sync/second"
+                      "http://127.0.0.1%%09:%d/sync/second"))
     (emacs-anki-elisp-sync-wire-test--with-wire
         ((b-url b (lambda (client _request)
                     (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b")))

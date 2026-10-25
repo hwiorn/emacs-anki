@@ -211,19 +211,31 @@ may not be any host under co.uk."
            (condition-case nil (url-domsuf-cookie-allowed-p parent) (error nil))
            parent))))
 
+(defconst emacs-anki-elisp-sync--host-syntax
+  "\\`\\(?:\\(?:[a-z0-9-]+\\.\\)*[a-z0-9-]+\\.?\\|\\[[0-9a-f:.]+\\]\\)\\'"
+  "What a host may be to be sent a redirected request: dot-separated labels of
+letters, digits and hyphens, none empty, or a bracketed IPv6 literal.  Anything
+else -- a character that was a percent-escape, a control, a space, a character
+of another script, an empty label -- is refused, however it parses, because
+it is not certain that what is judged is what the connection is made to.")
+
 (defun emacs-anki-elisp-sync--redirect-allowed-p (target endpoint)
   "Return non-nil when a request to ENDPOINT may be redirected to TARGET.
 Both are URLs.  TARGET must be https, or http when ENDPOINT is http on loopback
 and TARGET is on loopback too -- the credential is not sent in the clear to
 anywhere else -- and its host must be ENDPOINT's, a sibling of it, one under
 ankiweb.net, or one of `emacs-anki-elisp-sync-redirect-hosts'.  The host is
-what `url-generic-parse-url' reads after any user name, so
-https://sync.ankiweb.net@evil.com/ is evil.com."
-  (let* ((to (url-generic-parse-url target))
+what `url-generic-parse-url' reads, after any user name, from TARGET encoded
+as `url-retrieve' encodes it (it decodes percent-escapes, `%23' and `%40'
+among them, so the host read before encoding is not always the one connected
+to), so https://sync.ankiweb.net@evil.com/ is evil.com.  It must also be
+plainly a host (`emacs-anki-elisp-sync--host-syntax')."
+  (let* ((to (url-generic-parse-url (url-encode-url target)))
          (from (url-generic-parse-url endpoint))
          (host (emacs-anki-elisp-sync--host-name (url-host to)))
          (home (emacs-anki-elisp-sync--host-name (url-host from))))
     (and (not (string-empty-p host))
+         (string-match-p emacs-anki-elisp-sync--host-syntax (downcase (url-host to)))
          (pcase (url-type to)
            ("https" t)
            ("http" (and (equal (url-type from) "http")
@@ -285,7 +297,8 @@ the body it holds (`emacs-anki-elisp-sync--request-buffers')."
         ;; address: demanding a certificate there would refuse a server that
         ;; has none to offer.  Which one this is, is what url.el reads --
         ;; HTTPS://host is https -- not the spelling of the URL.
-        (gnutls-verify-error (if (equal (url-type (url-generic-parse-url url)) "http")
+        (gnutls-verify-error (if (equal (url-type (url-generic-parse-url (url-encode-url url)))
+                                        "http")
                                  gnutls-verify-error
                                t))
         (buf nil)
