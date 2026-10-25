@@ -22,6 +22,9 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'url)
+(require 'url-parse)
+(require 'gnutls)
 
 ;;; Customization
 
@@ -200,6 +203,253 @@ onto the occlusion meant to hide it."
 See `emacs-anki-io-llm--parse-reply' and `emacs-anki-io-llm--boxes-to-masks'."
   (emacs-anki-io-llm--boxes-to-masks
    (emacs-anki-io-llm--parse-reply reply) width height coordinates))
+
+;;; The built-in request
+
+(defcustom emacs-anki-io-llm-endpoint nil
+  "URL the built-in `emacs-anki-io-llm-request' posts the image to.
+There is no default: the built-in has no third party baked in.  It must be
+https, or http on localhost, 127.0.0.1 or ::1 for a model running on this
+machine, and must not carry a user or password: the key comes from
+`auth-source', looked up by this URL's host."
+  :type '(choice (const :tag "Not set" nil) string)
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-io-llm-model nil
+  "Model name the built-in `emacs-anki-io-llm-request' asks for."
+  :type '(choice (const :tag "Not set" nil) string)
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-io-llm-api-style 'anthropic
+  "Request and reply shape of `emacs-anki-io-llm-endpoint'.
+`anthropic' is the Messages API (`x-api-key', content blocks); `openai' is
+chat completions (`Authorization: Bearer', image_url parts), which most
+local servers also speak."
+  :type '(choice (const anthropic) (const openai))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-io-llm-max-image-bytes (* 5 1024 1024)
+  "Largest image file, in bytes, the built-in will upload.
+A larger one is refused before anything is sent."
+  :type 'integer :group 'emacs-anki)
+
+(defcustom emacs-anki-io-llm-timeout 60
+  "Seconds the built-in waits for the endpoint before giving up."
+  :type 'integer :group 'emacs-anki)
+
+(defconst emacs-anki-io-llm--loopback-hosts '("localhost" "127.0.0.1" "[::1]")
+  "Hosts for which plain http is allowed, for a model on this machine.")
+
+(defconst emacs-anki-io-llm--media-types
+  '(("png" . "image/png") ("jpg" . "image/jpeg") ("jpeg" . "image/jpeg")
+    ("gif" . "image/gif") ("webp" . "image/webp"))
+  "Image types providers accept, by file extension.")
+
+(defconst emacs-anki-io-llm--max-output-tokens 4096
+  "Reply length asked of the model; a list of boxes is short.")
+
+(defun emacs-anki-io-llm--endpoint-host (endpoint)
+  "Return the host of ENDPOINT, or refuse it by name.
+Refused: unset, not https (except http on a loopback host), no host, or a
+user or password in the URL -- the host a user is shown would then not be
+the one a credential suits.  The URL itself is not echoed, since it might
+hold such a credential."
+  (when (or (null endpoint) (string-empty-p endpoint))
+    (user-error "emacs-anki-io-llm-endpoint is not set; the built-in has no default host"))
+  (let* ((parsed (url-generic-parse-url endpoint))
+         (type (url-type parsed))
+         (host (url-host parsed)))
+    (unless (and host (not (string-empty-p host))
+                 (or (equal type "https")
+                     (and (equal type "http")
+                          (member host emacs-anki-io-llm--loopback-hosts))))
+      (user-error "emacs-anki-io-llm-endpoint must be an https URL, or http on localhost, 127.0.0.1 or ::1 (host is %s)"
+                  (if (and host (not (string-empty-p host))) host "missing")))
+    (when (or (url-user parsed) (url-password parsed))
+      (user-error "emacs-anki-io-llm-endpoint must not carry credentials; the key comes from auth-source"))
+    host))
+
+(defun emacs-anki-io-llm--media-type (path)
+  "Return the MIME type of the image at PATH, or refuse a type no provider takes."
+  (or (cdr (assoc (downcase (or (file-name-extension path) ""))
+                  emacs-anki-io-llm--media-types))
+      (user-error "%s is not a PNG, JPEG, GIF or WebP image; providers accept no other type"
+                  (file-name-nondirectory path))))
+
+(defun emacs-anki-io-llm--check-size (path)
+  "Refuse PATH when it is over `emacs-anki-io-llm-max-image-bytes'."
+  (let ((size (file-attribute-size
+               (or (file-attributes path)
+                   (user-error "Cannot read %s" (file-name-nondirectory path))))))
+    (when (> size emacs-anki-io-llm-max-image-bytes)
+      (user-error "%s is %s, over the %s limit (emacs-anki-io-llm-max-image-bytes); nothing was sent"
+                  (file-name-nondirectory path) (file-size-human-readable size)
+                  (file-size-human-readable emacs-anki-io-llm-max-image-bytes)))))
+
+(defun emacs-anki-io-llm--key-entry (host)
+  "Return the `auth-source' entry holding a secret for HOST, or nil.
+The secret itself is not read here: a back end may decrypt it only when
+asked, and asking is for the moment of sending."
+  (require 'auth-source)
+  (car (auth-source-search :host host :max 1 :require '(:secret))))
+
+(defun emacs-anki-io-llm--api-key (entry host)
+  "Return the secret string of auth-source ENTRY for HOST, or refuse."
+  (let* ((secret (plist-get entry :secret))
+         (key (if (functionp secret) (funcall secret) secret)))
+    (if (and (stringp key) (not (string-empty-p key)))
+        key
+      (user-error "The auth-source entry for %s has no usable secret" host))))
+
+(defun emacs-anki-io-llm--preflight (image-path)
+  "Refuse, before anything is asked or sent, what the built-in cannot do.
+Checks the style, endpoint, model, image type, image size and that
+`auth-source' has a key for the endpoint's host.  Returns that host.  The
+command asks the user to confirm a send only after this has passed, so
+nobody is asked to approve a send that was going to be refused."
+  (let ((host (emacs-anki-io-llm--endpoint-host emacs-anki-io-llm-endpoint)))
+    (unless (memq emacs-anki-io-llm-api-style '(anthropic openai))
+      (user-error "emacs-anki-io-llm-api-style must be anthropic or openai"))
+    (when (string-empty-p (or emacs-anki-io-llm-model ""))
+      (user-error "emacs-anki-io-llm-model is not set"))
+    (emacs-anki-io-llm--media-type image-path)
+    (emacs-anki-io-llm--check-size image-path)
+    (unless (emacs-anki-io-llm--key-entry host)
+      (user-error "No API key for %s in auth-source; add an entry with host %s and the key as its password"
+                  host host))
+    host))
+
+(defun emacs-anki-io-llm--request-headers (style key)
+  "Return the request headers for API STYLE carrying KEY.
+The key travels in a header only: not in the URL, not in the body."
+  (if (eq style 'openai)
+      `(("Authorization" . ,(concat "Bearer " key))
+        ("Content-Type" . "application/json"))
+    `(("x-api-key" . ,key)
+      ("anthropic-version" . "2023-06-01")
+      ("Content-Type" . "application/json"))))
+
+(defun emacs-anki-io-llm--request-body (style model prompt media-type base64)
+  "Return the JSON body (UTF-8 bytes) asking MODEL PROMPT about an image.
+STYLE picks the provider's shape; the image is BASE64 of MEDIA-TYPE."
+  (json-serialize
+   (if (eq style 'openai)
+       `((model . ,model)
+         (messages . [((role . "user")
+                       (content . [((type . "text") (text . ,prompt))
+                                   ((type . "image_url")
+                                    (image_url . ((url . ,(concat "data:" media-type
+                                                                  ";base64," base64)))))]))]))
+     `((model . ,model)
+       (max_tokens . ,emacs-anki-io-llm--max-output-tokens)
+       (messages . [((role . "user")
+                     (content . [((type . "image")
+                                  (source . ((type . "base64")
+                                             (media_type . ,media-type)
+                                             (data . ,base64))))
+                                 ((type . "text") (text . ,prompt))]))])))))
+
+(defun emacs-anki-io-llm--reply-text (style body)
+  "Return the model's text from the HTTP BODY of API STYLE, or refuse."
+  (let* ((parsed (condition-case nil
+                     (json-parse-string body :object-type 'alist :array-type 'list
+                                        :null-object nil :false-object nil)
+                   (error (user-error "The endpoint's reply was not JSON"))))
+         (text (and (consp parsed)
+                    (if (eq style 'openai)
+                        (let ((content (alist-get 'content
+                                                  (alist-get 'message
+                                                             (car-safe (alist-get 'choices parsed))))))
+                          (and (stringp content) content))
+                      (let ((parts (cl-loop for part in (alist-get 'content parsed)
+                                            when (and (consp part)
+                                                      (equal (alist-get 'type part) "text")
+                                                      (stringp (alist-get 'text part)))
+                                            collect (alist-get 'text part))))
+                        (and parts (apply #'concat parts)))))))
+    (or text (user-error "The endpoint's reply held no text content"))))
+
+(defun emacs-anki-io-llm--post (url headers body timeout)
+  "POST BODY to URL with HEADERS.  Return (STATUS . REPLY-BODY).
+
+STATUS is 0 when nothing answered -- no network, a timeout, or a failure
+inside url.el -- and REPLY-BODY is then the error symbol's name, or nil on a
+timeout: never the request, whose headers carry the key.  A redirect is not
+followed (`url-max-redirections' 0, which leaves the 3xx response in the
+buffer): following it would send the key to a host nobody confirmed.  An
+https certificate problem is a refusal, not a prompt.  This is the only
+function in the module that reaches url.el."
+  (let ((url-request-method "POST")
+        (url-request-extra-headers headers)
+        (url-request-data body)
+        (url-show-status nil)
+        (url-max-redirections 0)
+        (gnutls-verify-error (if (string-prefix-p "https://" url t)
+                                 t
+                               gnutls-verify-error))
+        (buffer nil) (status 0) (reply nil))
+    (unwind-protect
+        (progn
+          (setq buffer (condition-case err
+                           (url-retrieve-synchronously url t t timeout)
+                         (error (setq reply (symbol-name (car err))) nil)))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer
+              (set-buffer-multibyte nil)
+              (goto-char (point-min))
+              (setq status (if (re-search-forward "^HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
+                               (string-to-number (match-string 1))
+                             0))
+              (goto-char (point-min))
+              (when (re-search-forward "\r?\n\r?\n" nil t)
+                (setq reply (decode-coding-string
+                             (buffer-substring-no-properties (point) (point-max))
+                             'utf-8))))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))
+    (cons status reply)))
+
+(defun emacs-anki-io-llm--check-status (status host note)
+  "Refuse unless STATUS from HOST is a success.  NOTE explains status 0.
+The response body is never repeated: a provider may echo a masked key in it."
+  (cond
+   ((= status 0)
+    (user-error "No response from %s (no network, or timed out after %d s)%s"
+                host emacs-anki-io-llm-timeout
+                (if note (format " [%s]" note) "")))
+   ((<= 300 status 399)
+    (user-error "%s answered with a redirect (HTTP %d); it was not followed, because that would send the key to a host you did not confirm"
+                host status))
+   ((not (<= 200 status 299))
+    (user-error "HTTP %d from %s%s" status host
+                (pcase status
+                  ((or 401 403) ": the key was rejected; check its auth-source entry")
+                  (404 ": no such endpoint or model; check emacs-anki-io-llm-endpoint and emacs-anki-io-llm-model")
+                  (413 ": the image is too large for the provider")
+                  (429 ": rate limited or out of quota")
+                  (_ ""))))))
+
+(defun emacs-anki-io-llm-request (image-path prompt)
+  "Ask the model at `emacs-anki-io-llm-endpoint' about IMAGE-PATH; return its text.
+The built-in `emacs-anki-io-llm-function': IMAGE-PATH and PROMPT in, the
+model's reply text out.  Refuses what `emacs-anki-io-llm--preflight'
+refuses, then sends the image base64-encoded with the key from
+`auth-source'.  Every failure is a `user-error' naming what failed and
+never containing the key."
+  (let* ((host (emacs-anki-io-llm--preflight image-path))
+         (key (emacs-anki-io-llm--api-key (emacs-anki-io-llm--key-entry host) host))
+         (base64 (with-temp-buffer
+                   (set-buffer-multibyte nil)
+                   (insert-file-contents-literally image-path)
+                   (base64-encode-string (buffer-string) t)))
+         (result (emacs-anki-io-llm--post
+                  emacs-anki-io-llm-endpoint
+                  (emacs-anki-io-llm--request-headers emacs-anki-io-llm-api-style key)
+                  (emacs-anki-io-llm--request-body
+                   emacs-anki-io-llm-api-style emacs-anki-io-llm-model prompt
+                   (emacs-anki-io-llm--media-type image-path) base64)
+                  emacs-anki-io-llm-timeout)))
+    (emacs-anki-io-llm--check-status (car result) host (cdr result))
+    (emacs-anki-io-llm--reply-text emacs-anki-io-llm-api-style (cdr result))))
 
 (provide 'emacs-anki-io-llm)
 ;;; emacs-anki-io-llm.el ends here
