@@ -42,8 +42,12 @@ conflicts ignored and says why, rather than guessing at a merge rule.
 
 ## The decision this plan rests on
 
-**This backend cannot upload, so it must refuse to sync when it has anything
-to upload.**
+**Superseded (see `docs/requirements/2026-09-14-sync-upload.allium`): this
+backend now uploads local changes, so an incremental sync sends them instead of
+refusing. The decision below is kept as it stood when this plan was written.**
+
+**At the time, this backend could not upload, so it had to refuse to sync when
+it had anything to upload.**
 
 There is no study path and no editor, so a collection it holds has no local
 changes — today. That will not always be true, and a sync that quietly
