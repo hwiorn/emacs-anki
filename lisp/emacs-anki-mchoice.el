@@ -481,8 +481,10 @@ Returns \"shuffle\" (default) or \"noshuffle\"."
 
 (defun emacs-anki--org-mchoice-parse-choices ()
   "Parse checkbox list from current subtree body.
-Returns plist (:choices LIST :answers LIST) where each answer is 1 (on) or 0 (off).
-Handles both [X] and [x] as checked (org-element only recognizes uppercase [X] as `on')."
+Returns plist (:choices LIST :answers LIST) where each answer is 1 (on) or
+0 (off).
+Handles both [X] and [x] as checked (org-element only recognizes uppercase
+[X] as `on')."
   (save-excursion
     (org-back-to-heading t)
     (org-end-of-meta-data t)
@@ -802,8 +804,7 @@ Returns an HTML string."
                        (filled-marker (if (eq mode 'sc) "●" "☑"))
                        (new-marker (if selected filled-marker empty-marker))
                        (line-start (line-beginning-position))
-                       (line-end (line-end-position))
-                       (line-text (buffer-substring-no-properties line-start line-end)))
+                       (line-end (line-end-position)))
                   ;; Replace marker between [ and ] preserving text properties
                   (save-excursion
                     (goto-char line-start)
@@ -817,7 +818,8 @@ Returns an HTML string."
             (forward-line 1)))))))
 
 (defun emacs-anki--mchoice-attach-properties ()
-  "Attach mchoice-index and keymap text properties to choice lines after SHR render."
+  "Attach mchoice-index and keymap text properties to choice lines.
+Run after SHR renders them."
   (save-excursion
     (goto-char (point-min))
     (let ((idx 0))

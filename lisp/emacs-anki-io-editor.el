@@ -827,9 +827,9 @@ REL-X and REL-Y are 0.0-1.0 fractions of the full image."
 
 ;;; Double-Click Handler
 
-(defun emacs-anki-io-editor--handle-double-click (event)
-  "Handle double-click EVENT.  In path mode, close the path."
-  (interactive "e")
+(defun emacs-anki-io-editor--handle-double-click ()
+  "Handle a double-click.  In path mode, close the path."
+  (interactive)
   (when (and (eq emacs-anki-io-editor--current-tool 'path)
              emacs-anki-io-editor--path-points
              (>= (length emacs-anki-io-editor--path-points) 3))
@@ -1230,9 +1230,11 @@ CALLBACK is called with (masks mode) on finish."
     (user-error "%s" (concat "Cannot open the mask editor: this frame cannot show "
                              "images.  In a terminal, write the masks in an org "
                              "heading's #+begin_io_masks block instead")))
-  ;; Get image dimensions
+  ;; Get image dimensions, at scale 1 as `emacs-anki-io--image-dimensions'
+  ;; does: unscaled, a display with `image-scaling-factor' above 1 reports an
+  ;; enlarged size and every stored mask is in pixels the exporter will not read.
   (let* ((origin-buf (current-buffer))
-         (img (create-image image-path nil nil))
+         (img (create-image image-path nil nil :scale 1))
          (size (image-size img t))
          (img-w (car size))
          (img-h (cdr size))

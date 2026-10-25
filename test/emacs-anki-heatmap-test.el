@@ -80,6 +80,45 @@ is decoration rather than information."
     (dolist (glyph (append emacs-anki-heatmap-glyphs nil))
       (should (string-match-p (regexp-quote (char-to-string glyph)) legend)))))
 
+(defun emacs-anki-heatmap-test--legend-bounds (scale)
+  "Return the legend for SCALE as an alist of glyph to its stated upper bound."
+  (let ((legend (emacs-anki-heatmap--legend scale))
+        (start 0)
+        bounds)
+    (while (string-match "\\(.\\) <=\\([0-9]+\\)" legend start)
+      (push (cons (string-to-char (match-string 1 legend))
+                  (string-to-number (match-string 2 legend)))
+            bounds)
+      (setq start (match-end 0)))
+    (nreverse bounds)))
+
+(ert-deftest emacs-anki-heatmap-test-legend-agrees-with-every-glyph ()
+  "Each count renders the mark whose legend range holds it.
+
+The legend rounded its bounds up while the marks round the level up, so with
+a peak of ten a count of 3 drew one shade and the legend said that shade
+stopped at 2 -- and 8 drew the top block while the legend ended the one below
+at 8.  Checked for every count up to every peak, since the disagreement moves
+with the peak."
+  (dolist (peak (number-sequence 1 40))
+    (let ((scale (emacs-anki-heatmap--scale peak))
+          (bounds (emacs-anki-heatmap-test--legend-bounds peak)))
+      (should (string-match-p "none" (emacs-anki-heatmap--legend scale)))
+      (cl-loop for count from 1 to peak
+               for glyph = (aref emacs-anki-heatmap-glyphs
+                                 (emacs-anki-heatmap--level count scale))
+               for stated = (car (seq-find (lambda (entry) (>= (cdr entry) count))
+                                           bounds))
+               do (should (equal (list peak count glyph)
+                                 (list peak count stated))))
+      ;; The legend names no mark that no count can draw.
+      (dolist (entry bounds)
+        (should (cl-some (lambda (count)
+                           (= (aref emacs-anki-heatmap-glyphs
+                                    (emacs-anki-heatmap--level count scale))
+                              (car entry)))
+                         (number-sequence 1 peak)))))))
+
 (ert-deftest emacs-anki-heatmap-test-empty-history-says-so ()
   "No reviews is reported in words, not as a row of empty marks."
   (let ((rendered (emacs-anki-heatmap-render nil)))
@@ -90,6 +129,30 @@ is decoration rather than information."
   "A rendered heatmap carries its own legend."
   (let ((rendered (emacs-anki-heatmap-render '((100 . 1) (101 . 4)))))
     (should (string-match-p "4" rendered))))
+
+(ert-deftest emacs-anki-heatmap-test-labels-rows-with-the-given-labeller ()
+  "A labeller turns the day a row starts at into the text that heads it.
+
+A bare day number says nothing to a reader; the caller knows the calendar."
+  (let* ((rendered (emacs-anki-heatmap-render
+                    '((10 . 1) (11 . 2))
+                    (lambda (day) (format "2026-06-%02d" (- day 9)))))
+         (row (car (split-string rendered "\n"))))
+    (should (string-prefix-p "2026-06-01 " row))
+    (should-not (string-match-p "\\b10\\b" row))))
+
+(ert-deftest emacs-anki-heatmap-test-dated-rows-fit-a-terminal ()
+  "A row headed with an ISO date still fits 80 columns.
+
+The date heads each line, and it is wider than a bare day number, so the marks
+per line have to leave room for it."
+  (let* ((days (mapcar (lambda (i) (cons i (mod i 5))) (number-sequence 1 400)))
+         (lines (split-string
+                 (emacs-anki-heatmap-render
+                  days (lambda (day) (format "2026-06-%02d" (1+ (mod day 28)))))
+                 "\n")))
+    (dolist (line lines)
+      (should (<= (length line) 80)))))
 
 (ert-deftest emacs-anki-heatmap-test-wraps-long-histories ()
   "A long history wraps instead of becoming one unreadable line.

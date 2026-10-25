@@ -145,6 +145,42 @@ an internal error from `image-size' surfacing as the user's answer."
       (should (string-search "cannot show images" (error-message-string err)))
       (should (string-search "begin_io_masks" (error-message-string err))))))
 
+(defun emacs-anki-io-terminal-test--editor-size (factor)
+  "Return the image size the editor records with `image-scaling-factor' FACTOR.
+The display is simulated: `image-size' reports 800x600 times the image's own
+`:scale', or times FACTOR when it has none -- what Emacs 29 does."
+  (emacs-anki-io-terminal-test--with-image dir
+    (let ((image-scaling-factor factor)
+          (buffer-name "*IO Mask Editor: io.png*"))
+      (cl-letf (((symbol-function 'emacs-anki-io--can-show-images-p) (lambda () t))
+                ((symbol-function 'create-image)
+                 (lambda (file &optional _type _data-p &rest props)
+                   `(image :file ,file ,@props)))
+                ((symbol-function 'image-size)
+                 (lambda (spec &optional _pixels)
+                   (let ((scale (or (plist-get (cdr spec) :scale) image-scaling-factor)))
+                     (cons (round (* 800 scale)) (round (* 600 scale))))))
+                ((symbol-function 'window-pixel-width) (lambda (&rest _) 1000))
+                ((symbol-function 'switch-to-buffer) #'ignore))
+        (unwind-protect
+            (progn
+              (emacs-anki-io-editor-open (expand-file-name "io.png" dir))
+              (with-current-buffer buffer-name
+                (cons emacs-anki-io-editor--image-width
+                      emacs-anki-io-editor--image-height)))
+          (when (get-buffer buffer-name)
+            (kill-buffer buffer-name)))))))
+
+(ert-deftest emacs-anki-io-terminal-test-editor-measures-the-image-unscaled ()
+  "The editor records the image's own pixel size whatever the display scaling.
+
+Export measures at scale 1 and warns about exactly this: measured without it,
+a display with `image-scaling-factor' 2 reports an image twice its size, and
+every mask the editor stores is in pixels the exporter will not read as the
+image's."
+  (should (equal (emacs-anki-io-terminal-test--editor-size 1.0) '(800 . 600)))
+  (should (equal (emacs-anki-io-terminal-test--editor-size 2.0) '(800 . 600))))
+
 (ert-deftest emacs-anki-io-terminal-test-editor-advertises-the-keys-it-binds ()
   "Every key the editor's header line names is bound to a command.
 

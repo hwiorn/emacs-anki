@@ -492,6 +492,63 @@ real image at all."
         (should (<= (+ (plist-get mask :x) (plist-get mask :width)) 40))
         (should (<= (+ (plist-get mask :y) (plist-get mask :height)) 40))))))
 
+;; Reporting words dropped below the confidence threshold
+
+(defun emacs-anki-io-ocr-test--fill-messages (&rest rows)
+  "Run `emacs-anki-io-ocr-fill-masks' on a heading whose OCR finds ROWS.
+Return the messages it showed, oldest first."
+  (let (messages)
+    (emacs-anki-io-ocr-test--with-heading
+      (cl-letf (((symbol-function 'emacs-anki-io-ocr--tesseract-available-p) (lambda () t))
+                ((symbol-function 'emacs-anki-io-ocr--lang-available-p) (lambda (_lang) t))
+                ((symbol-function 'emacs-anki-io--image-dimensions)
+                 (lambda (&rest _) '(400 . 400)))
+                ((symbol-function 'emacs-anki-io-ocr--run)
+                 (lambda (&rest _) (apply #'emacs-anki-io-ocr-test--tsv rows)))
+                ((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (setq messages (append messages
+                                          (list (apply #'format format-string args)))))))
+        (emacs-anki-io-ocr-fill-masks)))
+    messages))
+
+(ert-deftest emacs-anki-io-ocr-test-counts-words-below-the-confidence-threshold ()
+  (let ((tsv (emacs-anki-io-ocr-test--tsv
+              (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 20 90.0 "Kept")
+              (emacs-anki-io-ocr-test--row 5 1 2 1 1 10 100 60 20 59.0 "Low")
+              (emacs-anki-io-ocr-test--row 5 1 3 1 1 10 200 60 20 10.0 "Lower")
+              (emacs-anki-io-ocr-test--row 5 1 4 1 1 10 300 60 20 60.0 "Edge"))))
+    (should (= (emacs-anki-io-ocr--low-confidence-count tsv) 2))
+    (let ((emacs-anki-io-ocr-min-confidence 95))
+      (should (= (emacs-anki-io-ocr--low-confidence-count tsv) 4)))))
+
+(ert-deftest emacs-anki-io-ocr-test-success-says-when-words-were-dropped ()
+  "The success message names how many words fell below the threshold.
+
+Dropping them is right, but silently: a mask quietly missing from the block
+looks like a label OCR never saw, and the reader has no way to know a lower
+`emacs-anki-io-ocr-min-confidence' would have kept it."
+  (let ((messages (emacs-anki-io-ocr-test--fill-messages
+                   (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 20 90.0 "Kept")
+                   (emacs-anki-io-ocr-test--row 5 1 2 1 1 10 100 60 20 30.0 "Faint")
+                   (emacs-anki-io-ocr-test--row 5 1 3 1 1 10 200 60 20 20.0 "Fainter"))))
+    (should (string-search "OCR proposed 1 mask(s)" (car (last messages))))
+    (should (string-search "dropped 2 word(s)" (car (last messages))))
+    (should (string-search "below confidence 60" (car (last messages))))))
+
+(ert-deftest emacs-anki-io-ocr-test-success-is-quiet-when-nothing-was-dropped ()
+  (let ((messages (emacs-anki-io-ocr-test--fill-messages
+                   (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 20 90.0 "Kept"))))
+    (should (equal (car (last messages)) "OCR proposed 1 mask(s)"))))
+
+(ert-deftest emacs-anki-io-ocr-test-finding-nothing-says-when-words-were-dropped ()
+  "When every word was too uncertain, the empty result says so."
+  (let ((messages (emacs-anki-io-ocr-test--fill-messages
+                   (emacs-anki-io-ocr-test--row 5 1 1 1 1 10 10 60 20 30.0 "Faint"))))
+    (should (string-search "OCR found no masks" (car (last messages))))
+    (should (string-search "dropped 1 word(s) below confidence 60"
+                           (car (last messages))))))
+
 (ert-deftest emacs-anki-io-ocr-test-emits-pixel-rects ()
   (let ((boxes (list (list :left 10 :top 20 :width 30 :height 40 :text "One")
                       (list :left 50 :top 60 :width 10 :height 10 :text "Two"))))

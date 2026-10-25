@@ -151,7 +151,8 @@ covers a different span than the one asked for is wrong in a way the reader
 cannot see."
   (let* ((entries (emacs-anki-elisp--revlog (alist-get 'period args)))
          (r (emacs-anki-stats-retention entries))
-         (days (emacs-anki-stats-daily entries))
+         (crt (emacs-anki-elisp-db-crt (emacs-anki-elisp--db)))
+         (days (emacs-anki-stats-daily entries crt))
          (rate (lambda (key total)
                  (let ((v (plist-get r key)))
                    (if v (format "%.0f%% of %d" (* 100 v) (plist-get r total))
@@ -160,7 +161,9 @@ cannot see."
             (format "<p>Young: %s</p>" (funcall rate :young-rate :young-total))
             (format "<p>Mature: %s</p>" (funcall rate :mature-rate :mature-total))
             "<h2>History</h2>"
-            (format "<pre>%s</pre>" (emacs-anki-heatmap-render days)))))
+            (format "<pre>%s</pre>" (emacs-anki-heatmap-render
+                                   days (lambda (day)
+                                          (emacs-anki-stats-day-label day crt)))))))
 
 ;;; Sync
 

@@ -20,6 +20,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'emacs-anki-elisp-sched)
 
 (defconst emacs-anki-stats-mature-interval 21
   "Interval in days at which Anki begins counting a card as mature.")
@@ -66,20 +67,33 @@ the second."
           :mature-total mt :mature-passed mp
           :mature-rate (and (> mt 0) (/ (float mp) mt)))))
 
-(defun emacs-anki-stats--entry-day (entry)
-  "Return ENTRY's review day as days since the epoch, in local time.
-`revlog.id' is the review's timestamp in milliseconds."
-  (let ((seconds (/ (or (alist-get 'id entry) 0) 1000)))
-    (time-to-days (seconds-to-time seconds))))
+(defun emacs-anki-stats--entry-day (entry crt)
+  "Return ENTRY's review day as a collection day number counted from CRT.
+`revlog.id' is the review's timestamp in milliseconds.  CRT is the
+collection's creation second, which Anki sets at the hour its day rolls over,
+so a day boundary is measured from it rather than from local midnight."
+  (emacs-anki-elisp-sched--day-number (/ (or (alist-get 'id entry) 0) 1000) crt))
 
-(defun emacs-anki-stats-daily (entries)
-  "Count ENTRIES per day, as an alist of day number to count.
+(defun emacs-anki-stats-day-label (day crt)
+  "Return the ISO date collection day DAY began on, counting from CRT.
+Calendar arithmetic on the date CRT falls on, not 86400 seconds per day, so a
+daylight-saving change never moves the label to a neighbouring date."
+  (let ((origin (decode-time (seconds-to-time crt))))
+    (format-time-string
+     "%F" (encode-time 0 0 12 (+ (decoded-time-day origin) day)
+                       (decoded-time-month origin) (decoded-time-year origin)))))
+
+(defun emacs-anki-stats-daily (entries crt)
+  "Count ENTRIES per collection day, as an alist of day number to count.
+Days are counted from CRT, the collection's creation second: see
+`emacs-anki-stats--entry-day'.  `emacs-anki-stats-day-label' names a day.
 
 The range is dense: a day between the first and last review with nothing in
 it appears with a count of zero, because there the zero is the measurement.
 An empty log yields nil rather than a fabricated range."
   (when entries
-    (let* ((days (mapcar #'emacs-anki-stats--entry-day entries))
+    (let* ((days (mapcar (lambda (entry) (emacs-anki-stats--entry-day entry crt))
+                         entries))
            (first (apply #'min days))
            (last (apply #'max days))
            (counts (make-hash-table :test #'eql))

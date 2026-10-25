@@ -15,6 +15,11 @@
 (declare-function emacs-anki--org-overlap-settings-from-entry "emacs-anki-ovcloze" (&rest _ignored))
 (declare-function emacs-anki--org-overlap-settings-resolved "emacs-anki-ovcloze" (&optional value &rest _ignored))
 (declare-function emacs-anki--org-ovcloze-segments "emacs-anki-ovcloze" (body source line-end))
+(declare-function org-back-to-heading "org" (&optional invisible-ok))
+(declare-function org-entry-put "org" (pom property value))
+(declare-function emacs-anki--rpc "emacs-anki-backend" (api &optional args timeout))
+(declare-function emacs-anki--mark-dirty "emacs-anki" (&optional reason))
+(declare-function emacs-anki--org-prepare-note-specs-for-create "emacs-anki" (notes &optional ensured-cache))
 
 (defconst emacs-anki-lpcg-front-template
   (mapconcat
@@ -86,35 +91,105 @@
                      (afmt . ,emacs-anki-lpcg-back-template))))
       (css . ,emacs-anki-lpcg-css))))
 
-(defun emacs-anki--org-ovcloze-lpcg-fields (segments heading settings)
+(defun emacs-anki--org-ovcloze-lpcg-fields (segments heading settings index)
+  "Return the LPCG fields of the note for segment INDEX of SEGMENTS.
+INDEX is zero-based.  Line is that segment, Context the preceding N segments
+\(N is the context size in SETTINGS) and Sequence the one-based position,
+zero-padded.  HEADING is the Title."
   (let* ((context-size (max 0 (or (alist-get 'context settings nil nil #'equal) 0)))
-         (line (string-join segments "\n"))
-         (context-lines (cl-subseq segments 0 (min context-size (length segments))))
-         (context (string-join context-lines "\n"))
+         (context (string-join
+                   (cl-subseq segments (max 0 (- index context-size)) index)
+                   "\n"))
          (author (string-trim (or (org-entry-get (point) "ANKI_AUTHOR" t) "")))
          (prompt (if (string-empty-p context)
                      "[...]"
-                   (format "%s\n[...]" context)))
-         fields)
-    (push (cons "Line" line) fields)
-    (push (cons "Context" context) fields)
-    (push (cons "Title" heading) fields)
-    (push (cons "Author" author) fields)
-    (push (cons "Sequence" "001") fields)
-    (push (cons "Prompt" prompt) fields)
-    (nreverse fields)))
+                   (format "%s\n[...]" context))))
+    `(("Line" . ,(nth index segments))
+      ("Context" . ,context)
+      ("Title" . ,heading)
+      ("Author" . ,author)
+      ("Sequence" . ,(format "%03d" (1+ index)))
+      ("Prompt" . ,prompt))))
 
 (defun emacs-anki--org-subtree-fields-lpcg (&optional settings)
+  "Return the LPCG fields of the heading at point, one note per line.
+:fields are those of the first line's note and :extra-line-fields those of
+the others, so a heading of one line is the single-note shape."
   (let* ((body (emacs-anki--org-subtree-body-raw))
          (heading (string-trim (org-get-heading t t t t)))
          (resolved-settings (or settings (emacs-anki--org-overlap-settings-from-entry)))
          (source (alist-get 'mode resolved-settings nil nil #'equal))
          (line-end (alist-get 'lineEnd resolved-settings nil nil #'equal))
          (segments (emacs-anki--org-ovcloze-segments body source line-end))
-         (fields (emacs-anki--org-ovcloze-lpcg-fields segments heading resolved-settings)))
-    (list :fields fields
+         (line-fields (cl-loop for index below (length segments)
+                               collect (emacs-anki--org-ovcloze-lpcg-fields
+                                        segments heading resolved-settings index))))
+    (list :fields (car line-fields)
+          :extra-line-fields (cdr line-fields)
           :settings (emacs-anki--org-overlap-settings-resolved resolved-settings)
           :segments (or segments nil))))
+
+(define-error 'emacs-anki-lpcg-sync-unsupported
+  "LPCG heading with several lines cannot be synced" 'user-error)
+
+(defun emacs-anki--org-expand-line-specs (spec)
+  "Return the note specs SPEC stands for, one per line of an LPCG heading.
+SPEC holds the first line's note and the others' fields in `extraLineFields'.
+A spec without them is returned alone."
+  (let ((base (assq-delete-all 'extraLineFields (copy-alist spec))))
+    (cons base
+          (mapcar (lambda (fields)
+                    (mapcar (lambda (pair)
+                              (if (eq (car pair) 'fields) (cons 'fields fields) pair))
+                            base))
+                  (alist-get 'extraLineFields spec)))))
+
+(defun emacs-anki--org-lpcg-heading-note-ids ()
+  "Return the note ids the heading at point owns, from a previous push.
+`ANKI_LPCG_NOTE_IDS' lists one per line; a heading pushed before there was a
+note per line owns just its `ANKI_NOTE_ID'."
+  (let ((raw (or (org-entry-get (point) "ANKI_LPCG_NOTE_IDS" nil)
+                 (org-entry-get (point) "ANKI_NOTE_ID" nil))))
+    (mapcar #'string-to-number (split-string (or raw "") "[, ]+" t))))
+
+(defun emacs-anki--org-push-line-notes (specs)
+  "Create or update the notes of one LPCG heading, SPECS being one per line.
+With as many recorded ids as lines the notes are edited in place, which keeps
+their review history.  Otherwise the recorded notes are removed and every line
+is created anew, as the Image Occlusion Enhanced push does.  The ids are
+written to `ANKI_LPCG_NOTE_IDS' and the first to `ANKI_NOTE_ID'."
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((old-ids (emacs-anki--org-lpcg-heading-note-ids))
+           (ids
+            (if (= (length old-ids) (length specs))
+                (progn
+                  (emacs-anki--rpc
+                   "notes_update_batch"
+                   `((notes . ,(vconcat
+                                (cl-mapcar
+                                 (lambda (id spec)
+                                   `((noteId . ,id)
+                                     (fields . ,(alist-get 'fields spec))))
+                                 old-ids specs)))))
+                  old-ids)
+              (when old-ids
+                (emacs-anki--rpc "notes_delete" `((noteIds . ,(vconcat old-ids)))))
+              (let* ((prepared (emacs-anki--org-prepare-note-specs-for-create specs))
+                     (response (emacs-anki--rpc
+                                "notes_create_batch"
+                                `((notes . ,(vconcat prepared))) 120)))
+                (delq nil (mapcar (lambda (row)
+                                    (alist-get 'noteId (alist-get 'result row)))
+                                  (alist-get 'results response)))))))
+      (when ids
+        (org-entry-put (point) "ANKI_LPCG_NOTE_IDS"
+                       (mapconcat #'number-to-string ids ","))
+        (org-entry-put (point) "ANKI_NOTE_ID" (number-to-string (car ids))))
+      (emacs-anki--mark-dirty 'org-create)
+      (unless (= (length ids) (length specs))
+        (user-error "Created %d of %d LPCG line notes" (length ids) (length specs)))
+      (message "LPCG heading pushed as %d line notes" (length ids)))))
 
 (provide 'emacs-anki-lpcg)
 

@@ -222,6 +222,24 @@ passes over them as the screen does."
         (should (string-search "Item01" front))
         (should-not (string-search "Item10" front))))))
 
+;;; context-window-boundary
+
+(ert-deftest emacs-anki-enhanced-cloze-test-context-reaches-exactly-n-back ()
+  "With context 1 on card 4 of 5, item 3 shows on the front and item 2 does not.
+
+The context is the N deletions just before the active one.  One more than
+that leaks a deletion the reader has not earned on this card."
+  (let* ((case-fold-search nil)
+         (source (mapconcat (lambda (idx) (format "{{c%d::Item%02d}}" idx idx))
+                            (number-sequence 1 5) " "))
+         (front (emacs-anki--study-ovcloze-render-source
+                 source (emacs-anki--study-ovcloze-parse-config "1|list|line|20")
+                 4 nil)))
+    (should (string-search "Item03" front))
+    (should-not (string-search "Item02" front))
+    (should-not (string-search "Item01" front))
+    (should-not (string-search "Item04" front))))
+
 ;;; refuses-other-cards
 
 (ert-deftest emacs-anki-enhanced-cloze-test-refuses-other-cards ()

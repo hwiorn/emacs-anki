@@ -3015,9 +3015,200 @@ it back onto the replacement, and the next card overwrote the first note."
         (should (eq (alist-get 'mode settings nil nil #'equal) 'list))
         (should (eq (alist-get 'lineEnd settings nil nil #'equal) 'line))
         (should (= (alist-get 'context settings nil nil #'equal) 1))
-        (should (string-match-p (regexp-quote "One") line))
-        (should (string-match-p (regexp-quote "Two") line))
-        (should (string-match-p (regexp-quote "[...]" ) prompt))))))
+        (should (equal line "One"))
+        (should (string-match-p (regexp-quote "[...]" ) prompt))
+        (should (equal (alist-get "Line"
+                                  (car (alist-get 'extraLineFields spec nil nil #'equal))
+                                  nil nil #'equal)
+                       "Two"))))))
+
+(defun emacs-anki-test--lpcg-org (lines &optional context properties)
+  "Return an LPCG heading whose body is the list LINES, with CONTEXT lines.
+PROPERTIES is extra drawer text."
+  (concat "* Poem\n:PROPERTIES:\n:ANKI_STYLE: lpcg\n:ANKI_NOTE_TYPE: LPCG 1.0\n"
+          ":ANKI_DECK: D\n:ANKI_AUTHOR: Writer\n:ANKI_OVERLAP_MODE: list\n"
+          ":ANKI_OVERLAP_LINE_END: line\n"
+          (format ":ANKI_OVERLAP_CONTEXT: %d\n" (or context 1))
+          (or properties "")
+          ":END:\n"
+          (mapconcat (lambda (line) (format "- %s\n" line)) lines "")))
+
+(defun emacs-anki-test--lpcg-specs (lines &optional context)
+  "Return the note specs a push of the LPCG heading over LINES creates."
+  (let ((emacs-anki-org-export-note-fields-on-push nil))
+    (with-temp-buffer
+      (insert (emacs-anki-test--lpcg-org lines context))
+      (org-mode)
+      (goto-char (point-min))
+      (emacs-anki--org-collect-note-specs 'subtree))))
+
+(defun emacs-anki-test--spec-field (spec name)
+  "Return field NAME of note SPEC."
+  (alist-get name (alist-get 'fields spec nil nil #'equal) nil nil #'equal))
+
+(ert-deftest emacs-anki-org-lpcg-makes-one-note-per-line ()
+  "Real LPCG makes a note per line: Line is that line, Context the lines before.
+
+A heading used to become one note whose Line was the whole poem, so a
+reader was asked to recite everything and never got the prompt of the line
+before the one being learned."
+  (let ((specs (emacs-anki-test--lpcg-specs '("Alpha" "Beta" "Gamma") 1)))
+    (should (= (length specs) 3))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Line")) specs)
+                   '("Alpha" "Beta" "Gamma")))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Context")) specs)
+                   '("" "Alpha" "Beta")))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Prompt")) specs)
+                   '("[...]" "Alpha\n[...]" "Beta\n[...]")))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Sequence")) specs)
+                   '("001" "002" "003")))
+    (dolist (spec specs)
+      (should (equal (emacs-anki-test--spec-field spec "Title") "Poem"))
+      (should (equal (emacs-anki-test--spec-field spec "Author") "Writer"))
+      (should (equal (alist-get 'deck spec nil nil #'equal) "D"))
+      (should (equal (alist-get 'style spec nil nil #'equal) "lpcg"))
+      (should-not (assq 'extraLineFields spec)))))
+
+(ert-deftest emacs-anki-org-lpcg-context-is-the-preceding-n-lines ()
+  "Context is the N lines before the line, fewer at the start, none at 0."
+  (let ((specs (emacs-anki-test--lpcg-specs '("A" "B" "C" "D") 2)))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Context")) specs)
+                   '("" "A" "A\nB" "B\nC"))))
+  (let ((specs (emacs-anki-test--lpcg-specs '("A" "B" "C") 0)))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Context")) specs)
+                   '("" "" "")))
+    (should (equal (mapcar (lambda (s) (emacs-anki-test--spec-field s "Prompt")) specs)
+                   '("[...]" "[...]" "[...]")))))
+
+(ert-deftest emacs-anki-org-lpcg-sequence-is-zero-padded-to-three-digits ()
+  (let* ((specs (emacs-anki-test--lpcg-specs
+                 (cl-loop for i from 1 to 12 collect (format "Line %d" i))))
+         (sequences (mapcar (lambda (s) (emacs-anki-test--spec-field s "Sequence"))
+                            specs)))
+    (should (equal (nth 0 sequences) "001"))
+    (should (equal (nth 8 sequences) "009"))
+    (should (equal (nth 11 sequences) "012"))))
+
+(defun emacs-anki-test--lpcg-push (org-text created-ids)
+  "Push the LPCG heading ORG-TEXT; the batch create answers CREATED-IDS.
+Return (PROPERTIES . CALLS): the heading's drawer as an alist afterwards, and
+the (API . ARGS) of every RPC made, in order."
+  (let ((emacs-anki-org-export-note-fields-on-push nil)
+        (emacs-anki--sync-dirty nil)
+        calls)
+    (with-temp-buffer
+      (insert org-text)
+      (org-mode)
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (setq calls (append calls (list (cons api args))))
+                   (pcase api
+                     ("notes_create_batch"
+                      `((count . ,(length created-ids))
+                        (results . ,(cl-loop for id in created-ids for i from 0
+                                             collect `((index . ,i)
+                                                       (result . ((noteId . ,id))))))))
+                     (_ '((count . 1))))))
+                ((symbol-function 'message) #'ignore))
+        (unwind-protect
+            (emacs-anki-org-push-subtree)
+          (goto-char (point-min))))
+      (cons (org-entry-properties nil 'standard) calls))))
+
+(ert-deftest emacs-anki-org-lpcg-push-creates-every-line-and-records-the-ids ()
+  "One batch creates a note per line; ids land in ANKI_LPCG_NOTE_IDS like IOE's."
+  (let* ((result (emacs-anki-test--lpcg-push
+                  (emacs-anki-test--lpcg-org '("Alpha" "Beta" "Gamma"))
+                  '(11 12 13)))
+         (props (car result))
+         (calls (cdr result)))
+    (should (equal (mapcar #'car calls) '("note_type_ensure" "notes_create_batch")))
+    (should (= (length (alist-get 'notes (cdr (assoc "notes_create_batch" calls))
+                                  nil nil #'equal))
+               3))
+    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "11,12,13"))
+    (should (equal (cdr (assoc "ANKI_NOTE_ID" props)) "11"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-updates-the-notes-in-place ()
+  "With as many recorded ids as lines, a re-push edits the notes: no delete.
+
+Deleting and recreating would throw away each line's review history over a
+typo."
+  (let* ((result (emacs-anki-test--lpcg-push
+                  (emacs-anki-test--lpcg-org
+                   '("Alpha" "Beta") nil
+                   ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
+                  nil))
+         (props (car result))
+         (calls (cdr result))
+         (rows (append (alist-get 'notes (cdr (assoc "notes_update_batch" calls))
+                                  nil nil #'equal)
+                       nil)))
+    (should (equal (mapcar #'car calls) '("notes_update_batch")))
+    (should (equal (mapcar (lambda (row) (alist-get 'noteId row)) rows) '(11 12)))
+    (should (equal (alist-get "Line" (alist-get 'fields (cadr rows)) nil nil #'equal)
+                   "Beta"))
+    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "11,12"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-with-another-line-count-replaces-the-notes ()
+  "A poem that gained a line cannot reuse the old notes: they are removed.
+
+Keeping them would leave a stale note for every line that moved."
+  (let* ((result (emacs-anki-test--lpcg-push
+                  (emacs-anki-test--lpcg-org
+                   '("Alpha" "Beta" "Gamma") nil
+                   ":ANKI_NOTE_ID: 11\n:ANKI_LPCG_NOTE_IDS: 11,12\n")
+                  '(21 22 23)))
+         (props (car result))
+         (calls (cdr result)))
+    (should (equal (mapcar #'car calls)
+                   '("notes_delete" "note_type_ensure" "notes_create_batch")))
+    (should (equal (append (alist-get 'noteIds (cdr (assoc "notes_delete" calls))
+                                      nil nil #'equal)
+                           nil)
+                   '(11 12)))
+    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "21,22,23"))
+    (should (equal (cdr (assoc "ANKI_NOTE_ID" props)) "21"))))
+
+(ert-deftest emacs-anki-org-lpcg-repush-adopts-a-legacy-whole-poem-note ()
+  "A heading pushed before per-line notes owns one ANKI_NOTE_ID; it is replaced."
+  (let* ((result (emacs-anki-test--lpcg-push
+                  (emacs-anki-test--lpcg-org '("Alpha" "Beta") nil ":ANKI_NOTE_ID: 7\n")
+                  '(31 32)))
+         (props (car result))
+         (calls (cdr result)))
+    (should (equal (append (alist-get 'noteIds (cdr (assoc "notes_delete" calls))
+                                      nil nil #'equal)
+                           nil)
+                   '(7)))
+    (should (equal (cdr (assoc "ANKI_LPCG_NOTE_IDS" props)) "31,32"))))
+
+(ert-deftest emacs-anki-org-lpcg-push-reports-a-line-that-was-not-created ()
+  "A batch that answers for fewer notes than lines is an error."
+  (should-error
+   (emacs-anki-test--lpcg-push (emacs-anki-test--lpcg-org '("Alpha" "Beta")) '(41))
+   :type 'user-error))
+
+(ert-deftest emacs-anki-org-lpcg-sync-refuses-a-multi-line-heading ()
+  "Sync tracks one note id per heading, so it must not quietly sync one line."
+  (let ((emacs-anki-org-export-note-fields-on-push nil))
+    (with-temp-buffer
+      (insert (emacs-anki-test--lpcg-org '("Alpha" "Beta")))
+      (org-mode)
+      (goto-char (point-min))
+      (should-error (emacs-anki--org-collect-entries 'subtree)
+                    :type 'emacs-anki-lpcg-sync-unsupported)
+      (should-error (emacs-anki--org-collect-entries 'file)
+                    :type 'emacs-anki-lpcg-sync-unsupported))))
+
+(ert-deftest emacs-anki-org-lpcg-sync-keeps-a-single-line-heading ()
+  (let ((emacs-anki-org-export-note-fields-on-push nil))
+    (with-temp-buffer
+      (insert (emacs-anki-test--lpcg-org '("Alpha")))
+      (org-mode)
+      (goto-char (point-min))
+      (should (= (length (emacs-anki--org-collect-entries 'file)) 1)))))
 
 (ert-deftest emacs-anki-org-ovcloze-large-segment-export-stays-ovcloze ()
   (let ((emacs-anki-org-export-note-fields-on-push nil)
@@ -3203,12 +3394,12 @@ it back onto the replacement, and the next card overwrote the first note."
                                 (lineEnd . line)
                                 (context . 1)
                                 (templateStyle . emacs-anki)))
-            (fields . (("Line" . "Alpha\nBeta")
-                       ("Context" . "Alpha")
+            (fields . (("Line" . "Alpha")
+                       ("Context" . "")
                        ("Title" . "LPCG Title")
                        ("Author" . "Writer")
                        ("Sequence" . "001")
-                       ("Prompt" . "Alpha\n[...]")))))
+                       ("Prompt" . "[...]")))))
          (spec-imported (emacs-anki-test--card-roundtrip-spec card-original 'lpcg))
          (card-exported (emacs-anki-test--canonical-card-from-spec spec-imported)))
     (should (equal (emacs-anki-test--canonical-card card-original)

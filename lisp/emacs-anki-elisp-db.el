@@ -171,6 +171,11 @@ subtree apart, and comparing case-sensitively would order `Banana' before
                 (emacs-anki-elisp-db-decks db))
         #'emacs-anki-elisp-db--name-lessp))
 
+(defun emacs-anki-elisp-db-crt (db)
+  "Return DB's creation second, the origin its day numbers count from."
+  (or (caar (sqlite-select (emacs-anki-elisp-db-handle db) "select crt from col"))
+      0))
+
 (defun emacs-anki-elisp-db-today (db)
   "Return the current day number for DB, counted from its creation day.
 `col.crt' is the collection's creation time in seconds, and card due dates

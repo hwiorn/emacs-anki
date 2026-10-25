@@ -51,6 +51,8 @@
 (declare-function emacs-anki-ovcloze-note-type-spec "emacs-anki-ovcloze" (&optional note-type-name))
 (declare-function emacs-anki-cloze-overlapper-note-type-spec "emacs-anki-cloze-overlapper" (&optional note-type-name))
 (declare-function emacs-anki-lpcg-note-type-spec "emacs-anki-lpcg" (&optional note-type-name))
+(declare-function emacs-anki--org-expand-line-specs "emacs-anki-lpcg" (spec))
+(declare-function emacs-anki--org-push-line-notes "emacs-anki-lpcg" (specs))
 (declare-function emacs-anki-mchoice-note-type-spec "emacs-anki-mchoice" (&optional note-type-name))
 (declare-function emacs-anki--org-subtree-fields-mchoice "emacs-anki-mchoice" ())
 (declare-function emacs-anki--study-mchoice-family-p "emacs-anki-mchoice" (&optional card))
@@ -8402,6 +8404,15 @@ every call exactly as before.")
         (setq spec `((deck . ,deck)
                       (fields . ,fields)
                       (style . ,(emacs-anki--org-style-name style))))
+        (when-let* ((extra (and (eq style 'lpcg)
+                                (plist-get style-result :extra-line-fields))))
+          (setq spec (append spec
+                             `((extraLineFields
+                                . ,(mapcar (lambda (line-fields)
+                                             (emacs-anki--org-normalize-fields
+                                              line-fields note-type source-dir
+                                              export-html style))
+                                           extra))))))
         (when (memq style '(ovcloze overlapper lpcg))
           (setq spec (append spec `((overlapSettings . ,resolved-overlap-settings)))))
         (unless (string-empty-p note-type)
@@ -8422,7 +8433,8 @@ every call exactly as before.")
           ('subtree
            (let ((spec (emacs-anki--org-subtree-note-spec nil)))
              (when spec
-               (push spec notes))))
+               (dolist (line-spec (emacs-anki--org-expand-line-specs spec))
+                 (push line-spec notes)))))
           (_
            ;; MAJOR-R7-7: see `emacs-anki--org-import-build-note-index'.
            (org-element-cache-reset)
@@ -8431,7 +8443,8 @@ every call exactly as before.")
               (let ((spec (emacs-anki--org-skipping-non-notes
                            (lambda () (emacs-anki--org-subtree-note-spec t)))))
                 (when spec
-                  (push spec notes))))
+                  (dolist (line-spec (emacs-anki--org-expand-line-specs spec))
+                    (push line-spec notes)))))
              nil
              nil)))))
     (when (seq-find (lambda (spec)
@@ -8447,11 +8460,14 @@ except inside a palace: a palace is one walk, so leaving out a refused locus
 would create it with a place missing, and the refusal is signalled instead.
 A heading outside palace style that names the palace note type is signalled
 too, so the note it holds is not left out without a word, and so is an
-occlusion heading -- one naming its image -- that cannot be exported."
+occlusion heading -- one naming its image -- that cannot be exported.  So is
+an LPCG heading of several lines, which sync would otherwise reduce to its
+first line's note."
   (condition-case err
       (funcall collect)
     (error
-     (if (or (emacs-anki-palace--org-within-palace-p)
+     (if (or (eq (car err) 'emacs-anki-lpcg-sync-unsupported)
+             (emacs-anki-palace--org-within-palace-p)
              (equal (string-trim (or (org-entry-get (point) "ANKI_NOTE_TYPE" t) ""))
                     emacs-anki-palace-note-type)
              (org-entry-get (point) "ANKI_IO_IMAGE"))
@@ -8624,15 +8640,21 @@ Calls note_type_ensure RPC once per unique note type name."
 
 (defun emacs-anki-org-push-subtree (&optional async)
   "Create one Anki note from current org subtree.
-With prefix ASYNC, queue it in async chunk worker."
+With prefix ASYNC, queue it in async chunk worker.
+An LPCG subtree makes a note per line and is always pushed synchronously,
+because the ids of those notes are written back to it."
   (interactive "P")
-  (let ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
-         (spec (car (emacs-anki--org-collect-note-specs 'subtree))))
+  (let* ((emacs-anki--org-media-cache (make-hash-table :test 'equal))
+         (specs (emacs-anki--org-collect-note-specs 'subtree))
+         (spec (car specs)))
     ;; Skip RPC if IO already handled creation (IOE path)
-    (if (assoc "_io_handled" (alist-get 'fields spec nil nil #'equal))
-        (progn
-          (emacs-anki--mark-dirty 'org-create)
-          (message "Image Occlusion Enhanced notes created via IO pipeline"))
+    (cond
+     ((assoc "_io_handled" (alist-get 'fields spec nil nil #'equal))
+      (emacs-anki--mark-dirty 'org-create)
+      (message "Image Occlusion Enhanced notes created via IO pipeline"))
+     ((equal (alist-get 'style spec nil nil #'equal) "lpcg")
+      (emacs-anki--org-push-line-notes specs))
+     (t
       (if async
           (emacs-anki--org-create-start (list spec))
         (let* ((prepared (car (emacs-anki--org-prepare-note-specs-for-create (list spec))))
@@ -8643,7 +8665,7 @@ With prefix ASYNC, queue it in async chunk worker."
           (emacs-anki--mark-dirty 'org-create)
           (message "Created note %s (%s cards)"
                    note-id
-                   (alist-get 'cardsCreated result nil nil #'equal)))))))
+                   (alist-get 'cardsCreated result nil nil #'equal))))))))
 
 (defun emacs-anki-org-push-buffer (&optional async)
   "Create Anki notes from all note-like headings in current org buffer.
@@ -8707,6 +8729,10 @@ STYLE must be one of:
   (save-excursion
     (org-back-to-heading t)
     (let ((spec (emacs-anki--org-subtree-note-spec allow-empty)))
+      (when (alist-get 'extraLineFields spec)
+        (signal 'emacs-anki-lpcg-sync-unsupported
+                (list (format "%S makes one note per line, and sync tracks one note id per heading; use `emacs-anki-org-push-subtree'"
+                              (org-get-heading t t t t)))))
       (when spec
         (list :marker (point-marker)
               :heading (org-get-heading t t t t)

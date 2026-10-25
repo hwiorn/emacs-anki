@@ -1100,6 +1100,33 @@ believes it is this month\='s."
               (should (string-match-p "of 3<" (concat life "<"))))))
       (delete-file path))))
 
+(ert-deftest emacs-anki-elisp-test-stats-report-labels-days-by-the-collection-day ()
+  "The history is headed with an ISO date and split at the collection's day.
+
+It used to head each row with `time-to-days\=', a number like 739914 that no
+reader can place, and to split days at local midnight whatever hour the
+collection's day begins at."
+  (let ((path (emacs-anki-elisp-fixture-make 11))
+        (crt (truncate (float-time (encode-time 0 0 4 1 6 2026)))))
+    (unwind-protect
+        (progn
+          (let ((db (sqlite-open path))
+                (id 0))
+            (sqlite-execute db "update col set crt = ?" (list crt))
+            ;; 23:00 on the 1st and 03:30 on the 2nd are one study day.
+            (dolist (offset '(68400 84600 90000))
+              (cl-incf id)
+              (sqlite-execute
+               db "insert into revlog (id,cid,usn,ease,ivl,lastIvl,factor,time,type) \
+values (?,1,-1,3,10,10,2500,1000,1)"
+               (list (* 1000 (+ crt offset id)))))
+            (sqlite-close db))
+          (emacs-anki-elisp-test--searching path
+            (let ((report (emacs-anki-elisp-dispatch "stats_report" '((period . 2)))))
+              (should (string-match-p "2026-06-01 █▒" report))
+              (should-not (string-match-p "[0-9]\\{5,6\\} " report)))))
+      (delete-file path))))
+
 (ert-deftest emacs-anki-elisp-test-unimplemented-and-impossible-read-differently ()
   "A feature that is coming and one that never will say different things.
 
