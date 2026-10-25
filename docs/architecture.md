@@ -110,12 +110,14 @@ Changing the backend releases whatever the previous one held, and the bridge
 process starts only when the bridge is selected.
 
 The native backend keeps an Anki **schema 11** collection in Emacs's built-in
-SQLite. It serves 16 of the 47 API names the bridge dispatches -- `bridge_ping`,
-`browser_search`, `config_get`, `deck_tree_flat`, `note_create`,
-`note_type_ensure`, `note_update`, `notes_create_batch`, `notes_update_batch`,
-`notes_delete`,
-`stats_report`, `study_answer`, `study_next`, `sync_login`, `sync_start` and
-`sync_run` -- and refuses the rest by name; `emacs-anki-backend-supports-p`
+SQLite. It serves 30 of the 52 API names the bridge dispatches -- `bridge_ping`,
+`browser_card`, `browser_search`, `cards_set_due_date`, `cards_suspend`,
+`cards_unsuspend`, `config_get`, `deck_tree_flat`, `ir_all_cards`, `ir_due_cards`,
+`media_write_batch`, `media_write_file`, `note_create`, `note_tags_add`,
+`note_tags_remove`, `note_type_ensure`, `note_type_fields`, `note_types_list`,
+`note_update`, `notes_can_add`, `notes_create_batch`, `notes_delete`,
+`notes_info`, `notes_update_batch`, `stats_report`, `study_answer`,
+`study_next`, `sync_login`, `sync_run` and `sync_start` -- and refuses the rest by name; `emacs-anki-backend-supports-p`
 answers about what works today, not what is planned, so the dashboard only
 offers what will succeed. It syncs that collection over the uncompressed
 multipart path (sync version 10), which needs neither zstd nor protobuf:
@@ -125,7 +127,8 @@ against a real account. Download, incremental sync, upload and media all
 work, both ways. Notes are created and removed as Anki creates and removes
 them (`lisp/emacs-anki-elisp-note.el`, judged by Anki's own check in
 `test/emacs-anki-elisp-interop-test.el`), singly or in the batches org push
-and sync send; creating a note type is still refused by name.
+and sync send. `note_type_ensure` creates a note type that does not exist yet;
+a schema change to an existing one is refused by name.
 Rationale, evidence and phasing are in
 `docs/plans/2026-09-13-backend-split-plan.md`; the protocol and feasibility
 evidence is under `docs/research/`.
