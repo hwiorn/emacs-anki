@@ -21,7 +21,8 @@ Allium: entity rules on-call, on-customize for deck-filter."
   (should (fboundp 'emacs-anki-mindmap-render))
   (should (fboundp 'emacs-anki-mindmap-open))
   (should (custom-variable-p 'emacs-anki-mindmap-deck-filter))
-  (should (custom-variable-p 'emacs-anki-mindmap-title-max)))
+  (should (custom-variable-p 'emacs-anki-mindmap-title-max))
+  (should (custom-variable-p 'emacs-anki-mindmap-card-limit)))
 
 (provide 'emacs-anki-mindmap-delegation-test)
 ;;; emacs-anki-mindmap-delegation-test.el ends here
