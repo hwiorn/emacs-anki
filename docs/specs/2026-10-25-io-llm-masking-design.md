@@ -120,6 +120,22 @@ Sending the user's image to a third party must be an act, not a side effect.
   that stay around the wait.  Those restrict rather than expose: an unrelated
   request started during the wait is also not redirected or authenticated, a
   cost of at most `emacs-anki-io-llm-timeout` seconds that is not a disclosure.
+- **No proxy for a loopback endpoint.** A `url-proxy-services` entry would send
+  the whole request, key and image in cleartext, to the proxy even for
+  `http://localhost`.  `url-proxy-services` is bound to nil around the
+  `url-retrieve` call when the endpoint host is loopback.  For an https
+  endpoint the user's proxy is kept on purpose: it is handed only the CONNECT
+  line (the request travels inside the TLS session, which
+  `gnutls-verify-error` verifies against the endpoint, not the proxy), and
+  users behind a mandatory proxy could not otherwise use the feature at all.
+  No authentication scheme is registered, so a proxy that demands credentials
+  answers 407 and the call reports that status.
+- **The POST opens its own connection.** url.el keeps a finished connection
+  for reuse, keyed by the target's host and port only, whatever proxy or
+  certificate settings it was opened under.  `url-http-open-connections` is
+  bound to an empty table around the `url-retrieve` call, so the POST never
+  takes one: an earlier request to `localhost:11434` made under a proxy would
+  otherwise have carried the key to that proxy despite the binding above.
 - **url.el is set up first.** `url-do-setup` runs before any of these
   bindings.  It is otherwise run lazily inside the first `url-retrieve`, where
   its `setq`s of `url-registered-auth-schemes` and the no_proxy entry of
@@ -189,6 +205,9 @@ short, a reused connection, a 401 under each scheme (no prompt, no lookup, no
 second request), a stored Basic credential for the host (url.el sends it
 unasked unless no scheme is registered), another request started by a timer in
 the middle of the wait (it must carry no key, no body and not be a POST),
+a proxy configured for a loopback endpoint (a control proves it would have been
+used, and a connection left by that control is not reused), a https endpoint
+through a proxy (which sees only the CONNECT),
 cookies, a first use of url.el in the session (its setup must outlive the
 POST), `url-debug` on (a control proves the log would hold the key), what url.el sees while waiting, and the key on the wire in the
 style's one header.  Each was proved by mutation.  The key is a recognisable string; a test

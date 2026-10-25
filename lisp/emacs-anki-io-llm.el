@@ -25,6 +25,7 @@
 (require 'url)
 (require 'url-parse)
 (require 'url-auth)
+(require 'url-http)
 (require 'gnutls)
 
 ;;; Customization
@@ -438,7 +439,12 @@ kept, and `url-debug' is off so the request is not logged.
 The method, headers and body are bound around the `url-retrieve' call alone:
 url.el copies them into the request buffer there, and waiting runs timers
 and process filters, so any other url.el request started meanwhile would
-otherwise go out with the key and the image.
+otherwise go out with the key and the image.  The same call binds
+`url-proxy-services' to nil for a loopback endpoint -- a proxy would be
+handed the request in cleartext -- and keeps the user's for https, where a
+proxy sees only the CONNECT.  `url-http-open-connections' is an empty table
+there, so no connection another request left for reuse is taken: it was
+opened under that request's proxy and certificate settings.
 
 `url-do-setup' runs first, outside every binding here: it would otherwise run
 inside the first `url-retrieve' and its `setq's -- the Basic and Digest
@@ -456,11 +462,15 @@ itself set up."
         (buffer nil) (done nil) (status 0) (reply nil))
     (unwind-protect
         (progn
-          (setq buffer (let ((url-request-method "POST")
-                             (url-request-extra-headers
-                              (emacs-anki-io-llm--request-headers
-                               style (emacs-anki-io-llm--endpoint-host url)))
-                             (url-request-data body))
+          (setq buffer (let* ((host (emacs-anki-io-llm--endpoint-host url))
+                              (url-request-method "POST")
+                              (url-request-extra-headers
+                               (emacs-anki-io-llm--request-headers style host))
+                              (url-request-data body)
+                              (url-proxy-services
+                               (unless (member host emacs-anki-io-llm--loopback-hosts)
+                                 url-proxy-services))
+                              (url-http-open-connections (make-hash-table :test 'equal)))
                          (condition-case err
                              (url-retrieve url
                                            (lambda (events)
