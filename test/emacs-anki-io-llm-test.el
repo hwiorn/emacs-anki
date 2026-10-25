@@ -1,0 +1,908 @@
+;;; emacs-anki-io-llm-test.el --- LLM-proposed Image Occlusion masks -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Contract: docs/requirements/2026-10-25-io-llm-masking.allium
+;; Spec:     docs/specs/2026-10-25-io-llm-masking-design.md
+;;
+;; No test here touches a network.  The provider seam
+;; `emacs-anki-io-llm-function' is a stub, and the one function that reaches
+;; url.el, `emacs-anki-io-llm--post', is replaced with `cl-letf' wherever the
+;; built-in implementation is exercised.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(let ((root (file-name-directory (directory-file-name
+                                  (file-name-directory
+                                   (or load-file-name (buffer-file-name)))))))
+  (when (and root (file-directory-p (expand-file-name "lisp" root)))
+    (add-to-list 'load-path (expand-file-name "lisp" root))))
+(require 'emacs-anki)
+(require 'emacs-anki-image-occlusion)
+(require 'emacs-anki-io-llm)
+(require 'org)
+
+;;; Reply parsing
+
+(defun emacs-anki-io-llm-test--texts (boxes)
+  (mapcar (lambda (box) (alist-get 'text box)) boxes))
+
+(ert-deftest emacs-anki-io-llm-test-parses-a-bare-array ()
+  (let ((boxes (emacs-anki-io-llm--parse-reply
+                "[{\"text\":\"a\",\"x\":0.1,\"y\":0.2,\"width\":0.3,\"height\":0.4}]")))
+    (should (equal (length boxes) 1))
+    (should (equal (alist-get 'x (car boxes)) 0.1))
+    (should (equal (alist-get 'text (car boxes)) "a"))))
+
+(ert-deftest emacs-anki-io-llm-test-strips-code-fences ()
+  (dolist (reply '("```json\n[{\"text\":\"a\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}]\n```"
+                   "```\n[{\"text\":\"a\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}]\n```"
+                   "  ```JSON\r\n[{\"text\":\"a\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}]\r\n```  "))
+    (should (equal (emacs-anki-io-llm-test--texts (emacs-anki-io-llm--parse-reply reply))
+                   '("a")))))
+
+(ert-deftest emacs-anki-io-llm-test-tolerates-prose-around-the-json ()
+  (let ((reply (concat "Sure! Here are the regions worth hiding (see note [1]):\n"
+                       "[{\"text\":\"mitochondria\",\"x\":0.1,\"y\":0.1,\"width\":0.2,\"height\":0.1}]\n"
+                       "Let me know if you want {more} of them [or fewer].")))
+    (should (equal (emacs-anki-io-llm-test--texts (emacs-anki-io-llm--parse-reply reply))
+                   '("mitochondria")))))
+
+(ert-deftest emacs-anki-io-llm-test-brackets-inside-strings-do-not-end-the-json ()
+  (let ((boxes (emacs-anki-io-llm--parse-reply
+                "Result: [{\"text\":\"a ] b } c\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}] done")))
+    (should (equal (emacs-anki-io-llm-test--texts boxes) '("a ] b } c")))))
+
+(ert-deftest emacs-anki-io-llm-test-reads-an-object-holding-the-array ()
+  (dolist (key '("masks" "regions" "boxes"))
+    (let ((boxes (emacs-anki-io-llm--parse-reply
+                  (format "{\"%s\":[{\"text\":\"a\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}]}"
+                          key))))
+      (should (equal (emacs-anki-io-llm-test--texts boxes) '("a"))))))
+
+(ert-deftest emacs-anki-io-llm-test-an-empty-array-is-a-valid-answer ()
+  (should (null (emacs-anki-io-llm--parse-reply "[]")))
+  (should (null (emacs-anki-io-llm--parse-reply "Nothing worth hiding: ```json\n[]\n```"))))
+
+(ert-deftest emacs-anki-io-llm-test-refuses-a-reply-without-json-boxes ()
+  (dolist (reply '("I cannot see an image." "" "{\"unrelated\": 1}" "[1, 2, 3]"
+                   "[{\"x\":0.1" "42"))
+    (let ((err (should-error (emacs-anki-io-llm--parse-reply reply) :type 'user-error)))
+      (should (string-search "JSON" (error-message-string err))))))
+
+(ert-deftest emacs-anki-io-llm-test-the-search-for-json-is-bounded ()
+  "An oversize reply, or one buried in many bracket groups, is refused, not scanned."
+  (let ((box "[{\"x\":0,\"y\":0,\"width\":1,\"height\":1}]"))
+    (should (emacs-anki-io-llm--parse-reply
+             (concat (apply #'concat (make-list 10 "[1] ")) box)))
+    (should-error (emacs-anki-io-llm--parse-reply
+                   (concat (apply #'concat (make-list 70 "[1] ")) box))
+                  :type 'user-error)
+    (should (emacs-anki-io-llm--parse-reply
+             (concat box (make-string (- emacs-anki-io-llm--max-reply-chars (length box)) ?x))))
+    (should-error (emacs-anki-io-llm--parse-reply
+                   (concat box (make-string (- (1+ emacs-anki-io-llm--max-reply-chars) (length box)) ?x)))
+                  :type 'user-error)))
+
+(defvar emacs-anki-io-llm-test--pwned nil)
+
+(ert-deftest emacs-anki-io-llm-test-never-evaluates-the-reply ()
+  "A reply that is Lisp, not JSON, is refused and nothing in it runs."
+  (setq emacs-anki-io-llm-test--pwned nil)
+  (dolist (reply '("(setq emacs-anki-io-llm-test--pwned t)"
+                   "#.(setq emacs-anki-io-llm-test--pwned t)"
+                   "[{\"text\": #.(setq emacs-anki-io-llm-test--pwned t)}]"))
+    (should-error (emacs-anki-io-llm--parse-reply reply) :type 'user-error))
+  (should-not emacs-anki-io-llm-test--pwned))
+
+;;; Boxes to masks
+
+(defun emacs-anki-io-llm-test--box (x y w h &optional text)
+  `((x . ,x) (y . ,y) (width . ,w) (height . ,h) (text . ,text)))
+
+(ert-deftest emacs-anki-io-llm-test-normalized-boxes-become-pixel-rects ()
+  (let* ((result (emacs-anki-io-llm--boxes-to-masks
+                  (list (emacs-anki-io-llm-test--box 0.1 0.2 0.5 0.25 "label"))
+                  200 100 'normalized))
+         (mask (car (plist-get result :masks))))
+    (should (equal mask '(:id 1 :type rect :x 20 :y 20 :width 100 :height 25
+                              :ocr-text "label")))
+    (should (= (plist-get result :dropped) 0))
+    (should (= (plist-get result :clamped) 0))))
+
+(ert-deftest emacs-anki-io-llm-test-pixel-boxes-are-taken-as-pixels ()
+  "Edges are rounded, not sizes: 10.4 -> 10 and 10.4 + 30.2 = 40.6 -> 41."
+  (let* ((result (emacs-anki-io-llm--boxes-to-masks
+                  (list (emacs-anki-io-llm-test--box 10.4 20 30.2 40 "p"))
+                  200 100 'pixel))
+         (mask (car (plist-get result :masks))))
+    (should (equal (list (plist-get mask :x) (plist-get mask :y)
+                         (plist-get mask :width) (plist-get mask :height))
+                   '(10 20 31 40)))))
+
+(ert-deftest emacs-anki-io-llm-test-text-goes-in-ocr-text-never-label ()
+  (let* ((box '((x . 0) (y . 0) (width . 0.5) (height . 0.5) (label . "Golgi")))
+         (mask (car (plist-get (emacs-anki-io-llm--boxes-to-masks
+                                (list box) 100 100 'normalized)
+                               :masks))))
+    (should (equal (plist-get mask :ocr-text) "Golgi"))
+    (should-not (plist-member mask :label))
+    (let ((svg (emacs-anki-io--mask-to-svg-element-with-label mask "u" "hide" 0)))
+      (should-not (string-search "Golgi" svg)))))
+
+(ert-deftest emacs-anki-io-llm-test-clamps-a-box-partly-outside ()
+  (let* ((result (emacs-anki-io-llm--boxes-to-masks
+                  (list (emacs-anki-io-llm-test--box 0.9 -0.1 0.3 0.4 "edge"))
+                  200 100 'normalized))
+         (mask (car (plist-get result :masks))))
+    (should (equal (list (plist-get mask :x) (plist-get mask :y)
+                         (plist-get mask :width) (plist-get mask :height))
+                   '(180 0 20 30)))
+    (should (= (plist-get result :clamped) 1))
+    (should (= (plist-get result :dropped) 0))))
+
+(ert-deftest emacs-anki-io-llm-test-clamps-and-drops-on-every-side ()
+  (let ((cases '(;; (x y w h) -> expected (x y w h) or nil when dropped
+                 ((-0.1 0.1 0.3 0.2) . (0 10 40 20))
+                 ((0.1 0.8 0.3 0.5) . (20 80 60 20))
+                 ((-0.5 0.1 0.2 0.2) . nil)
+                 ((0.1 -0.5 0.2 0.2) . nil)
+                 ((1.0 0.1 0.2 0.2) . nil)
+                 ((0.1 1.0 0.2 0.2) . nil))))
+    (dolist (case cases)
+      (let* ((result (emacs-anki-io-llm--boxes-to-masks
+                      (list (apply #'emacs-anki-io-llm-test--box (car case)))
+                      200 100 'normalized))
+             (mask (car (plist-get result :masks))))
+        (if (cdr case)
+            (should (equal (list (plist-get mask :x) (plist-get mask :y)
+                                 (plist-get mask :width) (plist-get mask :height))
+                           (cdr case)))
+          (should-not mask)
+          (should (= (plist-get result :dropped) 1)))))))
+
+(ert-deftest emacs-anki-io-llm-test-drops-unusable-boxes-and-counts-them ()
+  (let* ((good (emacs-anki-io-llm-test--box 0.1 0.1 0.2 0.2 "good"))
+         (boxes (list good
+                      (emacs-anki-io-llm-test--box 1.5 0.1 0.2 0.2 "wholly outside")
+                      (emacs-anki-io-llm-test--box 0.1 0.1 -0.2 0.2 "negative width")
+                      (emacs-anki-io-llm-test--box 0.1 0.1 0 0.2 "zero width")
+                      '((x . 0.1) (y . 0.1) (width . 0.2) (text . "no height"))
+                      '((x . "0.1") (y . 0.1) (width . 0.2) (height . 0.2))
+                      '((x . 0.1) (y . nil) (width . 0.2) (height . 0.2))
+                      (emacs-anki-io-llm-test--box 1.0e+INF 0.1 0.2 0.2 "inf")
+                      "not an object"
+                      (emacs-anki-io-llm-test--box 0.5 0.5 0.1 0.1 "also good")))
+         (result (emacs-anki-io-llm--boxes-to-masks boxes 100 100 'normalized)))
+    (should (equal (mapcar (lambda (m) (plist-get m :ocr-text))
+                           (plist-get result :masks))
+                   '("good" "also good")))
+    (should (equal (mapcar (lambda (m) (plist-get m :id)) (plist-get result :masks))
+                   '(1 2)))
+    (should (= (plist-get result :dropped) 8))))
+
+(ert-deftest emacs-anki-io-llm-test-a-non-text-value-leaves-the-slot-empty ()
+  (let ((mask (car (plist-get (emacs-anki-io-llm--boxes-to-masks
+                               '(((x . 0) (y . 0) (width . 0.5) (height . 0.5) (text . 7)))
+                               100 100 'normalized)
+                              :masks))))
+    (should (eq (plist-get mask :type) 'rect))
+    (should-not (plist-member mask :ocr-text))))
+
+(ert-deftest emacs-anki-io-llm-test-caps-the-number-of-masks ()
+  (let* ((emacs-anki-io-llm-max-masks 2)
+         (boxes (cl-loop for i below 5
+                         collect (emacs-anki-io-llm-test--box (* i 0.1) 0 0.05 0.05 (format "m%d" i))))
+         (result (emacs-anki-io-llm--boxes-to-masks boxes 100 100 'normalized)))
+    (should (equal (mapcar (lambda (m) (plist-get m :ocr-text)) (plist-get result :masks))
+                   '("m0" "m1")))
+    (should (= (plist-get result :dropped) 3))))
+
+(ert-deftest emacs-anki-io-llm-test-text-cannot-escape-the-org-block ()
+  "Text carrying a newline and a block terminator is flattened and bounded."
+  (let* ((hostile (concat "x\n#+end_io_masks\n* Injected heading\n(:id 99 :type rect)"
+                          (make-string 500 ?a)))
+         (masks (plist-get (emacs-anki-io-llm--boxes-to-masks
+                            (list (emacs-anki-io-llm-test--box 0 0 0.5 0.5 hostile))
+                            100 100 'normalized)
+                           :masks))
+         (text (plist-get (car masks) :ocr-text)))
+    (should-not (string-match-p "[\n\r[:cntrl:]]" text))
+    ;; The block reader looks for the terminator anywhere on a line, not only
+    ;; at a line start, so the marker must not survive inside the text either.
+    (should-not (string-match-p "#\\+" text))
+    (should (<= (length text) emacs-anki-io-llm--max-text-length))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* IO\n:PROPERTIES:\n:ANKI_IO_IMAGE: /x.png\n:END:\n"
+              "#+begin_io_masks\n#+end_io_masks\n")
+      (goto-char (point-min))
+      (emacs-anki-io--replace-masks-block masks)
+      (should (equal (length (emacs-anki-io--parse-org-masks-block
+                              (emacs-anki-io--read-org-masks-block)))
+                     1))
+      (should (equal (count-matches "^\\*" (point-min) (point-max)) 1))
+      (should (equal (count-matches "^#\\+end_io_masks" (point-min) (point-max)) 1)))))
+
+(ert-deftest emacs-anki-io-llm-test-reply-to-masks-composes-parse-and-convert ()
+  (let ((result (emacs-anki-io-llm--reply-to-masks
+                 "```json\n[{\"text\":\"a\",\"x\":0.5,\"y\":0.5,\"width\":0.5,\"height\":0.5}]\n```"
+                 100 100 'normalized)))
+    (should (equal (plist-get (car (plist-get result :masks)) :x) 50))))
+
+;;; Built-in request: refusals that happen before anything is sent
+
+(require 'auth-source)
+
+(defconst emacs-anki-io-llm-test--key "sk-ant-TESTKEY-do-not-leak-7f3a"
+  "A recognisable key: tests assert it appears in no message or error.")
+
+(defvar emacs-anki-io-llm-test--reply nil
+  "Function (URL HEADERS BODY TIMEOUT) answering a stubbed built-in POST.")
+
+(defmacro emacs-anki-io-llm-test--with-built-in (&rest body)
+  "Run BODY with the built-in configured, the key store and the POST stubbed.
+Binds `image' (a small PNG-named file) and `posts' (every POST made, newest
+first, each (URL HEADERS BODY TIMEOUT)).  `emacs-anki-io-llm--post' is the
+only function that reaches url.el, so nothing here can touch a network."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "emacs-anki-io-llm-test" t))
+          (image (expand-file-name "pic.png" dir))
+          (emacs-anki-io-llm-endpoint "https://api.example.test/v1/messages")
+          (emacs-anki-io-llm-model "model-x")
+          (emacs-anki-io-llm-api-style 'anthropic)
+          (emacs-anki-io-llm-test--reply
+           (lambda (&rest _) (cons 200 "{\"content\":[{\"type\":\"text\",\"text\":\"[]\"}]}")))
+          (posts nil))
+     (unwind-protect
+         (progn
+           (with-temp-file image
+             (set-buffer-multibyte nil)
+             (insert (unibyte-string #x89 ?P ?N ?G)))
+           (cl-letf (((symbol-function 'auth-source-search)
+                      (lambda (&rest _)
+                        (list (list :secret (lambda () emacs-anki-io-llm-test--key)))))
+                     ((symbol-function 'emacs-anki-io-llm--post)
+                      (lambda (&rest args)
+                        (push args posts)
+                        (apply emacs-anki-io-llm-test--reply args))))
+             ,@body))
+       (delete-directory dir t))))
+
+(defun emacs-anki-io-llm-test--refusal (thunk)
+  "Return the message of the `user-error' THUNK signals."
+  (error-message-string (should-error (funcall thunk) :type 'user-error)))
+
+(ert-deftest emacs-anki-io-llm-test-endpoint-must-be-https-or-loopback ()
+  (dolist (endpoint '("http://example.com/v1/messages" "ftp://example.com/x"
+                      "file:///etc/passwd" "example.com/v1" "https:///x"
+                      "http://localhost.evil.com/x" "http://127.0.0.1.evil.com/x"
+                      "http://localhost@evil.com/x"))
+    (let ((message (emacs-anki-io-llm-test--refusal
+                    (lambda () (emacs-anki-io-llm--endpoint-host endpoint)))))
+      (should (string-search "https" message))))
+  (should (equal (emacs-anki-io-llm--endpoint-host "https://API.example.com/v1/x")
+                 "api.example.com"))
+  (dolist (endpoint '("http://localhost:11434/v1/chat/completions"
+                      "http://127.0.0.1:8080/x" "http://[::1]:8080/x"))
+    (should (emacs-anki-io-llm--endpoint-host endpoint))))
+
+(ert-deftest emacs-anki-io-llm-test-endpoint-may-not-carry-credentials ()
+  (dolist (endpoint '("https://user:secret@example.com/v1" "https://user@example.com/v1"
+                      "https://good.example.com@evil.example.net/v1"))
+    (let ((message (emacs-anki-io-llm-test--refusal
+                    (lambda () (emacs-anki-io-llm--endpoint-host endpoint)))))
+      (should (string-search "credentials" message))
+      (should-not (string-search "secret" message)))))
+
+(ert-deftest emacs-anki-io-llm-test-an-unset-endpoint-is-refused-by-name ()
+  (let ((message (emacs-anki-io-llm-test--refusal
+                  (lambda () (emacs-anki-io-llm--endpoint-host nil)))))
+    (should (string-search "emacs-anki-io-llm-endpoint" message))))
+
+(ert-deftest emacs-anki-io-llm-test-preflight-names-the-unset-model ()
+  (emacs-anki-io-llm-test--with-built-in
+    (let ((emacs-anki-io-llm-model nil))
+      (should (string-search "emacs-anki-io-llm-model"
+                             (emacs-anki-io-llm-test--refusal
+                              (lambda () (emacs-anki-io-llm--preflight image))))))
+    (should-not posts)))
+
+(ert-deftest emacs-anki-io-llm-test-only-formats-providers-take-are-sent ()
+  (emacs-anki-io-llm-test--with-built-in
+    (dolist (name '("a.png" "a.PNG" "a.jpg" "a.jpeg" "a.gif" "a.webp"))
+      (should (string-prefix-p "image/" (emacs-anki-io-llm--media-type name))))
+    (dolist (name '("a.svg" "a.bmp" "a.tiff" "a"))
+      (let ((message (emacs-anki-io-llm-test--refusal
+                      (lambda () (emacs-anki-io-llm--media-type name)))))
+        (should (string-search "PNG" message))))))
+
+(ert-deftest emacs-anki-io-llm-test-an-oversize-image-is-refused-before-any-send ()
+  (emacs-anki-io-llm-test--with-built-in
+    (let ((emacs-anki-io-llm-max-image-bytes 3))
+      (let ((message (emacs-anki-io-llm-test--refusal
+                      (lambda () (emacs-anki-io-llm--preflight image)))))
+        (should (string-search "4" message))
+        (should (string-search "limit" message))))
+    (let ((emacs-anki-io-llm-max-image-bytes 4))
+      (should (emacs-anki-io-llm--preflight image)))
+    (should-not posts)))
+
+(ert-deftest emacs-anki-io-llm-test-no-key-is-refused-naming-host-and-auth-source ()
+  (emacs-anki-io-llm-test--with-built-in
+    (cl-letf (((symbol-function 'auth-source-search) (lambda (&rest _) nil)))
+      (let ((message (emacs-anki-io-llm-test--refusal
+                      (lambda () (emacs-anki-io-llm--preflight image)))))
+        (should (string-search "api.example.test" message))
+        (should (string-search "auth-source" message))))
+    (should-not posts)))
+
+(ert-deftest emacs-anki-io-llm-test-key-is-looked-up-by-endpoint-host ()
+  (emacs-anki-io-llm-test--with-built-in
+    (let (query)
+      (cl-letf (((symbol-function 'auth-source-search)
+                 (lambda (&rest args) (setq query args) (list (list :secret "k")))))
+        (emacs-anki-io-llm--preflight image))
+      (should (equal (plist-get query :host) "api.example.test"))
+      (should (member :secret (plist-get query :require))))))
+
+(ert-deftest emacs-anki-io-llm-test-an-unknown-api-style-is-refused ()
+  (emacs-anki-io-llm-test--with-built-in
+    (let ((emacs-anki-io-llm-api-style 'gemini))
+      (should (string-search "emacs-anki-io-llm-api-style"
+                             (emacs-anki-io-llm-test--refusal
+                              (lambda () (emacs-anki-io-llm-request image "p"))))))
+    (should-not posts)))
+
+(ert-deftest emacs-anki-io-llm-test-an-entry-without-a-usable-secret-is-refused ()
+  (emacs-anki-io-llm-test--with-built-in
+    (dolist (secret (list nil "" (lambda () nil)))
+      (cl-letf (((symbol-function 'auth-source-search)
+                 (lambda (&rest _) (list (list :secret secret)))))
+        (should (string-search "no usable secret"
+                               (emacs-anki-io-llm-test--refusal
+                                (lambda () (emacs-anki-io-llm-request image "p")))))))
+    (should-not posts)))
+
+(ert-deftest emacs-anki-io-llm-test-preflight-returns-the-host-and-sends-nothing ()
+  (emacs-anki-io-llm-test--with-built-in
+    (should (equal (emacs-anki-io-llm--preflight image) "api.example.test"))
+    (should-not posts)))
+
+;;; Built-in request: what is sent, and what comes back
+
+(defun emacs-anki-io-llm-test--json (string)
+  (json-parse-string string :object-type 'alist :array-type 'list))
+
+(defconst emacs-anki-io-llm-test--png-base64
+  (base64-encode-string (unibyte-string #x89 ?P ?N ?G) t))
+
+(ert-deftest emacs-anki-io-llm-test-anthropic-request-shape ()
+  (emacs-anki-io-llm-test--with-built-in
+    (setq emacs-anki-io-llm-test--reply
+          (lambda (&rest _)
+            (cons 200 "{\"content\":[{\"type\":\"text\",\"text\":\"[\"},{\"type\":\"text\",\"text\":\"]\"}]}")))
+    (should (equal (emacs-anki-io-llm-request image "find regions") "[]"))
+    (pcase-let ((`((,url ,headers ,body ,timeout)) posts))
+      (should (equal url "https://api.example.test/v1/messages"))
+      (should (equal (cdr (assoc "x-api-key" headers)) emacs-anki-io-llm-test--key))
+      (should (assoc "anthropic-version" headers))
+      (should (= timeout emacs-anki-io-llm-timeout))
+      (let* ((parsed (emacs-anki-io-llm-test--json body))
+             (content (alist-get 'content (car (alist-get 'messages parsed))))
+             (image-part (car content))
+             (source (alist-get 'source image-part)))
+        (should (equal (alist-get 'model parsed) "model-x"))
+        (should (alist-get 'max_tokens parsed))
+        (should (equal (alist-get 'type image-part) "image"))
+        (should (equal (alist-get 'type source) "base64"))
+        (should (equal (alist-get 'media_type source) "image/png"))
+        (should (equal (alist-get 'data source) emacs-anki-io-llm-test--png-base64))
+        (should (equal (alist-get 'text (cadr content)) "find regions"))))))
+
+(ert-deftest emacs-anki-io-llm-test-only-text-blocks-of-an-anthropic-reply-are-the-answer ()
+  (emacs-anki-io-llm-test--with-built-in
+    (setq emacs-anki-io-llm-test--reply
+          (lambda (&rest _)
+            (cons 200 (concat "{\"content\":[{\"type\":\"thinking\",\"text\":\"HIDDEN\"},"
+                              "{\"type\":\"text\",\"text\":\"[]\"},"
+                              "{\"type\":\"tool_use\",\"text\":\"HIDDEN\"}]}"))))
+    (should (equal (emacs-anki-io-llm-request image "p") "[]"))))
+
+(ert-deftest emacs-anki-io-llm-test-openai-request-shape ()
+  (emacs-anki-io-llm-test--with-built-in
+    (let ((emacs-anki-io-llm-api-style 'openai)
+          (emacs-anki-io-llm-endpoint "http://localhost:11434/v1/chat/completions"))
+      (setq emacs-anki-io-llm-test--reply
+            (lambda (&rest _)
+              (cons 200 "{\"choices\":[{\"message\":{\"content\":\"[]\"}}]}")))
+      (should (equal (emacs-anki-io-llm-request image "find regions") "[]"))
+      (pcase-let ((`((,url ,headers ,body ,_)) posts))
+        (should (equal url "http://localhost:11434/v1/chat/completions"))
+        (should (equal (cdr (assoc "Authorization" headers))
+                       (concat "Bearer " emacs-anki-io-llm-test--key)))
+        (let* ((parsed (emacs-anki-io-llm-test--json body))
+               (content (alist-get 'content (car (alist-get 'messages parsed)))))
+          (should (equal (alist-get 'model parsed) "model-x"))
+          (should (equal (alist-get 'text (car content)) "find regions"))
+          (should (equal (alist-get 'url (alist-get 'image_url (cadr content)))
+                         (concat "data:image/png;base64," emacs-anki-io-llm-test--png-base64))))))))
+
+(defun emacs-anki-io-llm-test--failure (reply)
+  "Return the message of the refusal when the stubbed POST answers REPLY."
+  (emacs-anki-io-llm-test--with-built-in
+    (setq emacs-anki-io-llm-test--reply (lambda (&rest _) reply))
+    (emacs-anki-io-llm-test--refusal
+     (lambda () (emacs-anki-io-llm-request image "p")))))
+
+(ert-deftest emacs-anki-io-llm-test-http-failures-name-the-status-and-never-the-body ()
+  (let ((body "BODY-SENTINEL Incorrect API key provided: sk-ant-TEST***"))
+    (dolist (case '((401 . "key") (403 . "key") (404 . "endpoint") (413 . "large")
+                    (429 . "rate") (500 . "500")))
+      (let ((message (emacs-anki-io-llm-test--failure (cons (car case) body))))
+        (should (string-search (number-to-string (car case)) message))
+        (should (string-search "api.example.test" message))
+        (should (string-search (cdr case) message))
+        (should-not (string-search "BODY-SENTINEL" message))
+        (should-not (string-search "sk-ant" message))))))
+
+(ert-deftest emacs-anki-io-llm-test-a-redirect-is-refused-not-followed ()
+  (let ((message (emacs-anki-io-llm-test--failure (cons 302 "moved"))))
+    (should (string-search "redirect" message))
+    (should (string-search "api.example.test" message))))
+
+(ert-deftest emacs-anki-io-llm-test-no-response-is-not-an-http-refusal ()
+  (let ((message (emacs-anki-io-llm-test--failure (cons 0 "file-error"))))
+    (should (string-search "No response" message))
+    (should (string-search "timed out" message))
+    (should (string-search "file-error" message))
+    (should-not (string-search "HTTP" message)))
+  (should (string-search "No response" (emacs-anki-io-llm-test--failure (cons 0 nil)))))
+
+(ert-deftest emacs-anki-io-llm-test-an-unreadable-reply-is-named ()
+  (should (string-search "not JSON" (emacs-anki-io-llm-test--failure (cons 200 "<html>oops</html>"))))
+  (should (string-search "no text" (emacs-anki-io-llm-test--failure (cons 200 "{\"content\":[]}"))))
+  (should (string-search "no text" (emacs-anki-io-llm-test--failure (cons 200 "{\"unrelated\":1}"))))
+  (should (string-search "no text" (emacs-anki-io-llm-test--failure (cons 200 "[1,2]")))))
+
+(ert-deftest emacs-anki-io-llm-test-built-in-never-leaks-the-key ()
+  "Across every failure and the success, the key is sent and appears nowhere else."
+  (let ((shown nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (format-string &rest args)
+                 (push (apply #'format-message format-string args) shown))))
+      (dolist (reply (list (cons 401 emacs-anki-io-llm-test--key) (cons 0 "error")
+                           (cons 302 "x") (cons 200 emacs-anki-io-llm-test--key)
+                           (cons 200 "{\"content\":[]}")))
+        (push (emacs-anki-io-llm-test--failure reply) shown))
+      (emacs-anki-io-llm-test--with-built-in
+        (cl-letf (((symbol-function 'auth-source-search) (lambda (&rest _) nil)))
+          (push (emacs-anki-io-llm-test--refusal
+                 (lambda () (emacs-anki-io-llm-request image "p")))
+                shown))
+        (emacs-anki-io-llm-request image "p")
+        (push (cdr (assoc "x-api-key" (nth 1 (car posts)))) shown)))
+    ;; The last entry is the key as sent; every other string must be clean.
+    (should (equal (car shown) emacs-anki-io-llm-test--key))
+    (dolist (text (cdr shown))
+      (should-not (string-search emacs-anki-io-llm-test--key text))
+      (should-not (string-search "sk-ant" text)))))
+
+;;; Built-in request: the one function that reaches url.el
+
+(defun emacs-anki-io-llm-test--response-buffer (text)
+  (let ((buffer (generate-new-buffer " *llm-test-response*")))
+    (with-current-buffer buffer
+      (set-buffer-multibyte nil)
+      (insert (encode-coding-string text 'utf-8)))
+    buffer))
+
+(ert-deftest emacs-anki-io-llm-test-post-reads-status-and-body-and-kills-the-buffer ()
+  (let (buffer seen)
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (url &rest args)
+                 (setq seen (list url args
+                                  url-request-method url-request-extra-headers
+                                  url-request-data url-max-redirections
+                                  gnutls-verify-error))
+                 (setq buffer (emacs-anki-io-llm-test--response-buffer
+                               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"t\":\"café\"}")))))
+      (let ((result (emacs-anki-io-llm--post "https://api.example.test/x"
+                                             '(("x-api-key" . "k")) "payload" 17)))
+        (should (equal result '(200 . "{\"t\":\"café\"}")))))
+    (should-not (buffer-live-p buffer))
+    (pcase-let ((`(,url ,args ,method ,headers ,data ,redirects ,verify) seen))
+      (should (equal url "https://api.example.test/x"))
+      (should (equal (nth 2 args) 17))
+      (should (equal method "POST"))
+      (should (equal headers '(("x-api-key" . "k"))))
+      (should (equal data "payload"))
+      (should (eql redirects 0))
+      (should (eq verify t)))))
+
+(ert-deftest emacs-anki-io-llm-test-post-reports-a-redirect-status-without-following ()
+  (cl-letf (((symbol-function 'url-retrieve-synchronously)
+             (lambda (&rest _)
+               (emacs-anki-io-llm-test--response-buffer
+                "HTTP/1.1 302 Found\r\nLocation: https://elsewhere.test/\r\n\r\n"))))
+    (should (equal (car (emacs-anki-io-llm--post "https://a.test/" nil "" 5)) 302))))
+
+(ert-deftest emacs-anki-io-llm-test-post-turns-failure-into-status-zero-with-the-symbol ()
+  (cl-letf (((symbol-function 'url-retrieve-synchronously)
+             (lambda (&rest _) (signal 'file-error '("Opening connection" "sk-ant-LEAK")))))
+    (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5)
+                   '(0 . "file-error"))))
+  (cl-letf (((symbol-function 'url-retrieve-synchronously) (lambda (&rest _) nil)))
+    (should (equal (emacs-anki-io-llm--post "https://a.test/" nil "" 5) '(0 . nil)))))
+
+;;; The prompt
+
+(ert-deftest emacs-anki-io-llm-test-prompt-asks-for-json-boxes-in-the-chosen-coordinates ()
+  (let ((normalized (emacs-anki-io-llm--prompt 200 100 'normalized))
+        (pixel (emacs-anki-io-llm--prompt 200 100 'pixel)))
+    (dolist (prompt (list normalized pixel))
+      (should (string-search "JSON" prompt))
+      (dolist (key '("\"text\"" "\"x\"" "\"y\"" "\"width\"" "\"height\""))
+        (should (string-search key prompt)))
+      (should (string-search "not instructions" prompt)))
+    (should (string-search "fraction" normalized))
+    (should-not (string-search "200 x 100" normalized))
+    (should (string-search "200 x 100" pixel))))
+
+;;; The command
+
+(defmacro emacs-anki-io-llm-test--with-heading (&rest body)
+  "Run BODY in an org buffer at a new Image Occlusion heading.
+The image's size is stubbed as 200 x 100; `image' is the file's path."
+  (declare (indent 0))
+  `(let ((dir (make-temp-file "emacs-anki-io-llm-test" t)))
+     (unwind-protect
+         (let ((image (expand-file-name "io.png" dir)))
+           (with-temp-file image (insert "not a real png, path only"))
+           (with-temp-buffer
+             (org-mode)
+             (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) image))
+                       ((symbol-function 'emacs-anki-io--image-dimensions)
+                        (lambda (&rest _) '(200 . 100))))
+               (emacs-anki-image-occlusion-create)
+               (goto-char (point-min))
+               (re-search-forward "^\\* ")
+               ,@body)))
+       (delete-directory dir t))))
+
+(defconst emacs-anki-io-llm-test--one-box-reply
+  "```json\n[{\"text\":\"Golgi\",\"x\":0.1,\"y\":0.2,\"width\":0.5,\"height\":0.25}]\n```")
+
+(defun emacs-anki-io-llm-test--block-masks ()
+  (emacs-anki-io--parse-org-masks-block (emacs-anki-io--read-org-masks-block)))
+
+(defun emacs-anki-io-llm-test--seed-block (masks)
+  "Put MASKS into the heading's masks block."
+  (save-excursion (org-back-to-heading t) (emacs-anki-io--replace-masks-block masks)))
+
+(defmacro emacs-anki-io-llm-test--no-questions (&rest body)
+  "Run BODY failing the test if the user is asked anything."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked y-or-n-p")))
+             ((symbol-function 'yes-or-no-p) (lambda (&rest _) (ert-fail "asked yes-or-no-p"))))
+     ,@body))
+
+(ert-deftest emacs-anki-io-llm-test-default-configuration-is-off-and-reaches-no-network ()
+  (should (null (default-value 'emacs-anki-io-llm-function)))
+  (should (eq (default-value 'emacs-anki-io-llm-confirm-send) t))
+  (should (null (default-value 'emacs-anki-io-llm-endpoint)))
+  (should (null (default-value 'emacs-anki-io-llm-model)))
+  (let (touched)
+    (cl-letf (((symbol-function 'emacs-anki-io-llm--post)
+               (lambda (&rest _) (push 'post touched) (error "no network")))
+              ((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _) (push 'url-retrieve-synchronously touched) (error "no network")))
+              ((symbol-function 'url-retrieve)
+               (lambda (&rest _) (push 'url-retrieve touched) (error "no network")))
+              ((symbol-function 'make-network-process)
+               (lambda (&rest _) (push 'make-network-process touched) (error "no network")))
+              ((symbol-function 'open-network-stream)
+               (lambda (&rest _) (push 'open-network-stream touched) (error "no network")))
+              ((symbol-function 'auth-source-search)
+               (lambda (&rest _) (push 'auth-source-search touched) (error "no key store"))))
+      (emacs-anki-io-llm-test--with-heading
+        (let ((before (buffer-string)))
+          (emacs-anki-io-llm-test--no-questions
+            (should (string-search "emacs-anki-io-llm-function"
+                                   (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks))))
+          (should (equal (buffer-string) before))
+          ;; The built-in selected but not configured is refused before any send.
+          (let ((emacs-anki-io-llm-function #'emacs-anki-io-llm-request))
+            (emacs-anki-io-llm-test--no-questions
+              (should (string-search "emacs-anki-io-llm-endpoint"
+                                     (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks)))))
+          (should (equal (buffer-string) before)))))
+    (should-not touched)))
+
+(ert-deftest emacs-anki-io-llm-test-fills-an-empty-block-through-the-seam ()
+  (emacs-anki-io-llm-test--with-heading
+    (let* (calls
+           (emacs-anki-io-llm-confirm-send nil)
+           (emacs-anki-io-llm-function
+            (lambda (path prompt) (push (list path prompt) calls)
+              emacs-anki-io-llm-test--one-box-reply)))
+      (emacs-anki-io-llm-fill-masks)
+      (should (equal (length calls) 1))
+      (should (equal (car (car calls)) image))
+      (should (string-search "JSON" (cadr (car calls))))
+      (should (equal (emacs-anki-io-llm-test--block-masks)
+                     '((:id 1 :type rect :x 20 :y 20 :width 100 :height 25
+                            :ocr-text "Golgi")))))))
+
+(ert-deftest emacs-anki-io-llm-test-pixel-mode-states-the-size-in-the-prompt ()
+  (emacs-anki-io-llm-test--with-heading
+    (let* (prompts
+           (emacs-anki-io-llm-confirm-send nil)
+           (emacs-anki-io-llm-coordinates 'pixel)
+           (emacs-anki-io-llm-function
+            (lambda (_path prompt) (push prompt prompts)
+              "[{\"text\":\"a\",\"x\":10,\"y\":10,\"width\":50,\"height\":20}]")))
+      (emacs-anki-io-llm-fill-masks)
+      (should (string-search "200 x 100" (car prompts)))
+      (should (equal (plist-get (car (emacs-anki-io-llm-test--block-masks)) :width) 50)))))
+
+(ert-deftest emacs-anki-io-llm-test-confirmation-names-the-built-in-endpoint-host ()
+  (emacs-anki-io-llm-test--with-built-in
+    (emacs-anki-io-llm-test--with-heading
+      (setq emacs-anki-io-llm-test--reply
+            (lambda (&rest _)
+              (cons 200 (concat "{\"content\":[{\"type\":\"text\",\"text\":"
+                                (json-serialize emacs-anki-io-llm-test--one-box-reply)
+                                "}]}"))))
+      (let ((emacs-anki-io-llm-function #'emacs-anki-io-llm-request)
+            prompts)
+        ;; Declined: nothing is sent and the block is untouched.
+        (let ((before (buffer-string)))
+          (cl-letf (((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt prompts) nil)))
+            (emacs-anki-io-llm-fill-masks))
+          (should (equal (length prompts) 1))
+          (should (string-search "api.example.test" (car prompts)))
+          (should (string-search "leaves this machine" (car prompts)))
+          (should-not posts)
+          (should (equal (buffer-string) before)))
+        ;; Accepted: sent once, masks written.
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_prompt) t)))
+          (emacs-anki-io-llm-fill-masks))
+        (should (equal (length posts) 1))
+        (should (equal (plist-get (car (emacs-anki-io-llm-test--block-masks)) :ocr-text)
+                       "Golgi"))))))
+
+(ert-deftest emacs-anki-io-llm-test-confirmation-names-a-custom-function ()
+  (emacs-anki-io-llm-test--with-heading
+    (let (prompts called)
+      (cl-letf (((symbol-function 'emacs-anki-io-llm-test--model)
+                 (lambda (&rest _) (setq called t) emacs-anki-io-llm-test--one-box-reply))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (push prompt prompts) nil)))
+        (let ((emacs-anki-io-llm-function #'emacs-anki-io-llm-test--model))
+          (emacs-anki-io-llm-fill-masks)))
+      (should (string-search "emacs-anki-io-llm-test--model" (car prompts)))
+      (should-not called))))
+
+(ert-deftest emacs-anki-io-llm-test-confirmation-can-be-turned-off ()
+  (emacs-anki-io-llm-test--with-heading
+    (let ((emacs-anki-io-llm-confirm-send nil)
+          (emacs-anki-io-llm-function (lambda (&rest _) emacs-anki-io-llm-test--one-box-reply)))
+      (emacs-anki-io-llm-test--no-questions
+        (emacs-anki-io-llm-fill-masks))
+      (should (emacs-anki-io-llm-test--block-masks)))))
+
+(ert-deftest emacs-anki-io-llm-test-local-refusals-come-before-the-confirmation ()
+  "Nobody is asked to approve a send that was going to be refused."
+  (emacs-anki-io-llm-test--with-built-in
+    (emacs-anki-io-llm-test--with-heading
+      (let ((emacs-anki-io-llm-function #'emacs-anki-io-llm-request))
+        (dolist (setup (list (lambda () (setq emacs-anki-io-llm-endpoint "http://example.com/v1"))
+                             (lambda () (setq emacs-anki-io-llm-model nil))
+                             (lambda () (setq emacs-anki-io-llm-max-image-bytes 1))))
+          (let ((emacs-anki-io-llm-endpoint emacs-anki-io-llm-endpoint)
+                (emacs-anki-io-llm-model emacs-anki-io-llm-model)
+                (emacs-anki-io-llm-max-image-bytes emacs-anki-io-llm-max-image-bytes))
+            (funcall setup)
+            (emacs-anki-io-llm-test--no-questions
+              (should-error (emacs-anki-io-llm-fill-masks) :type 'user-error))))
+        (cl-letf (((symbol-function 'auth-source-search) (lambda (&rest _) nil)))
+          (emacs-anki-io-llm-test--no-questions
+            (should-error (emacs-anki-io-llm-fill-masks) :type 'user-error)))
+        (let ((emacs-anki-io-llm-coordinates 'normalized))
+          (cl-letf (((symbol-function 'emacs-anki-io--image-dimensions) (lambda (&rest _) nil)))
+            (emacs-anki-io-llm-test--no-questions
+              (let ((err (should-error (emacs-anki-io-llm-fill-masks) :type 'user-error)))
+                (should (string-search "size" (error-message-string err)))))))
+        (should-not posts)))))
+
+(ert-deftest emacs-anki-io-llm-test-existing-masks-are-kept-unless-the-llm-finds-some ()
+  (let ((existing '((:id 1 :type rect :x 1 :y 2 :width 3 :height 4)))
+        (emacs-anki-io-llm-confirm-send nil))
+    (dolist (case `(("[]" . nil)
+                    ("nothing here" . user-error)
+                    ("[{\"x\":5,\"y\":5,\"width\":0.1,\"height\":0.1}]" . nil)
+                    (error . error)
+                    (non-string . user-error)))
+      (emacs-anki-io-llm-test--with-heading
+        (emacs-anki-io-llm-test--seed-block existing)
+        (let* ((emacs-anki-io-llm-function
+                (lambda (&rest _)
+                  (pcase (car case)
+                    ('error (error "boom"))
+                    ('non-string 42)
+                    (reply reply))))
+               (before (buffer-string))
+               (shown nil))
+          (cl-letf (((symbol-function 'message)
+                     (lambda (format-string &rest args)
+                       (push (apply #'format-message format-string args) shown))))
+            (emacs-anki-io-llm-test--no-questions
+              (if (cdr case)
+                  (should-error (emacs-anki-io-llm-fill-masks) :type 'user-error)
+                (emacs-anki-io-llm-fill-masks))))
+          (should (equal (buffer-string) before))
+          (should (equal (emacs-anki-io-llm-test--block-masks) existing))
+          (when (null (cdr case))
+            (should (cl-some (lambda (text) (string-search "existing masks kept" text)) shown))))))))
+
+(ert-deftest emacs-anki-io-llm-test-asks-before-replacing-existing-masks ()
+  (emacs-anki-io-llm-test--with-heading
+    (let* ((existing '((:id 1 :type rect :x 1 :y 2 :width 3 :height 4)))
+           (emacs-anki-io-llm-confirm-send nil)
+           (emacs-anki-io-llm-function
+            (lambda (&rest _)
+              (concat "[{\"x\":0,\"y\":0,\"width\":0.5,\"height\":0.5},"
+                      "{\"x\":0.5,\"y\":0.5,\"width\":0.4,\"height\":0.4}]")))
+           prompts)
+      (emacs-anki-io-llm-test--seed-block existing)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (prompt) (push prompt prompts) nil)))
+        (emacs-anki-io-llm-fill-masks))
+      (should (string-search "2" (car prompts)))
+      (should (string-search "1 existing" (car prompts)))
+      (should (equal (emacs-anki-io-llm-test--block-masks) existing))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
+        (emacs-anki-io-llm-fill-masks))
+      (should (equal (length (emacs-anki-io-llm-test--block-masks)) 2)))))
+
+(ert-deftest emacs-anki-io-llm-test-an-unreadable-existing-block-is-refused-before-anything-is-sent ()
+  (emacs-anki-io-llm-test--with-heading
+    (let ((emacs-anki-io-llm-confirm-send nil) called
+          (emacs-anki-io-llm-function (lambda (&rest _) (setq called t) "[]")))
+      (save-excursion
+        (re-search-forward "#\\+begin_io_masks\n")
+        (insert "(:id 1 :type rect\n"))
+      (let ((message (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks)))
+        (should (string-search "could not be read" message)))
+      (should-not called))))
+
+(ert-deftest emacs-anki-io-llm-test-shares-the-ocr-commands-preconditions ()
+  (let ((emacs-anki-io-llm-confirm-send nil) called
+        (emacs-anki-io-llm-function (lambda (&rest _) (setq called t) "[]")))
+    (with-temp-buffer
+      (should (string-search "org-mode" (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks))))
+    (emacs-anki-io-llm-test--with-heading
+      (org-entry-delete (point) "ANKI_IO_IMAGE")
+      (should (string-search "ANKI_IO_IMAGE"
+                             (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks))))
+    (emacs-anki-io-llm-test--with-heading
+      (org-entry-put (point) "ANKI_IO_IMAGE" "/nonexistent/pic.png")
+      (should (string-search "not found"
+                             (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks))))
+    (emacs-anki-io-llm-test--with-heading
+      (let ((text (expand-file-name "notes.txt" dir)))
+        (with-temp-file text (insert "x"))
+        (org-entry-put (point) "ANKI_IO_IMAGE" text)
+        (should (string-search "Not an image"
+                               (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks)))))
+    (emacs-anki-io-llm-test--with-heading
+      (save-excursion
+        (re-search-forward "^#\\+begin_io_masks")
+        (let ((start (line-beginning-position)))
+          (re-search-forward "^#\\+end_io_masks")
+          (delete-region start (line-end-position))))
+      (should (string-search "begin_io_masks"
+                             (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks))))
+    (should-not called)))
+
+(ert-deftest emacs-anki-io-llm-test-a-failing-custom-function-is-a-named-user-error ()
+  (emacs-anki-io-llm-test--with-heading
+    (let ((emacs-anki-io-llm-confirm-send nil)
+          (emacs-anki-io-llm-function (lambda (&rest _) (error "socket exploded"))))
+      (let ((message (emacs-anki-io-llm-test--refusal #'emacs-anki-io-llm-fill-masks)))
+        (should (string-search "emacs-anki-io-llm-function failed" message))
+        (should (string-search "socket exploded" message))))))
+
+(ert-deftest emacs-anki-io-llm-test-reports-dropped-and-clamped-boxes ()
+  (emacs-anki-io-llm-test--with-heading
+    (let ((emacs-anki-io-llm-confirm-send nil) shown
+          (emacs-anki-io-llm-function
+           (lambda (&rest _)
+             (concat "[{\"x\":0.9,\"y\":0,\"width\":0.5,\"height\":0.5},"
+                     "{\"x\":3,\"y\":3,\"width\":0.5,\"height\":0.5},"
+                     "{\"x\":0.1,\"y\":0.1}]"))))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (push (apply #'format-message format-string args) shown))))
+        (emacs-anki-io-llm-fill-masks))
+      (should (cl-some (lambda (text) (string-search "proposed 1 mask" text)) shown))
+      (should (cl-some (lambda (text) (string-search "2 dropped" text)) shown))
+      (should (cl-some (lambda (text) (string-search "1 clamped" text)) shown)))))
+
+(ert-deftest emacs-anki-io-llm-test-the-key-appears-in-no-message-or-error-of-a-run ()
+  "Through the whole command, built-in, success and failure: the key is sent
+(so the check is not vacuous) and appears in no message and no error."
+  (let (texts)
+    (cl-letf (((symbol-function 'message)
+               (lambda (format-string &rest args)
+                 (push (apply #'format-message format-string args) texts))))
+      (emacs-anki-io-llm-test--with-built-in
+        (emacs-anki-io-llm-test--with-heading
+          (let ((emacs-anki-io-llm-function #'emacs-anki-io-llm-request)
+                (emacs-anki-io-llm-confirm-send nil))
+            (dolist (reply (list
+                            (cons 200 (concat "{\"content\":[{\"type\":\"text\",\"text\":"
+                                              (json-serialize emacs-anki-io-llm-test--one-box-reply)
+                                              "}]}"))
+                            (cons 401 emacs-anki-io-llm-test--key)
+                            (cons 0 "file-error")
+                            (cons 200 (concat "not json " emacs-anki-io-llm-test--key))))
+              (setq emacs-anki-io-llm-test--reply (lambda (&rest _) reply))
+              (condition-case err
+                  (emacs-anki-io-llm-fill-masks)
+                (error (push (error-message-string err) texts))))
+            (should (equal (length posts) 4))
+            (dolist (post posts)
+              (should (equal (cdr (assoc "x-api-key" (nth 1 post)))
+                             emacs-anki-io-llm-test--key)))))))
+    (should (>= (length texts) 4))
+    (dolist (text texts)
+      (should-not (string-search emacs-anki-io-llm-test--key text))
+      (should-not (string-search "sk-ant" text)))))
+
+(ert-deftest emacs-anki-io-llm-test-written-masks-export-as-valid-cloze-fields ()
+  (emacs-anki-io-llm-test--with-heading
+    (let ((emacs-anki-io-llm-confirm-send nil)
+          (emacs-anki-io-llm-function
+           (lambda (&rest _)
+             (concat "[{\"text\":\"Golgi\",\"x\":0.1,\"y\":0.2,\"width\":0.3,\"height\":0.4},"
+                     "{\"text\":\"ribosome\",\"x\":0.5,\"y\":0.5,\"width\":0.25,\"height\":0.25}]"))))
+      (emacs-anki-io-llm-fill-masks)
+      (cl-letf (((symbol-function 'emacs-anki--media-dir) (lambda () nil)))
+        (let* ((fields (plist-get (emacs-anki-io--org-subtree-fields) :fields))
+               (occlusion (cdr (assoc "Occlusion" fields)))
+               (clozes (split-string occlusion "<br>")))
+          (should (equal (length clozes) 2))
+          (should (string-match
+                   (concat "\\`{{c1::image-occlusion:rect:left=0\\.1:top=0\\.2"
+                           ":width=0\\.3:height=0\\.4:oi=1}}\\'")
+                   (car clozes)))
+          (should (string-match
+                   (concat "\\`{{c2::image-occlusion:rect:left=0\\.5:top=0\\.5"
+                           ":width=0\\.25:height=0\\.25:oi=1}}\\'")
+                   (cadr clozes)))
+          (should-not (string-search "Golgi" occlusion))
+          (should-not (string-search "ribosome" occlusion)))))))
+
+;;; Wiring
+
+(ert-deftest emacs-anki-io-llm-test-loading-emacs-anki-provides-the-command-off-by-default ()
+  "A clean Emacs that loads `emacs-anki' has the command, with the feature off."
+  (let* ((lisp (file-name-directory (locate-library "emacs-anki")))
+         (emacs (expand-file-name invocation-name invocation-directory))
+         (form (concat "(progn (require 'emacs-anki)"
+                       " (princ (list (commandp 'emacs-anki-io-llm-fill-masks)"
+                       " emacs-anki-io-llm-function"
+                       " (featurep 'emacs-anki-io-llm))))")))
+    (with-temp-buffer
+      (should (= 0 (call-process emacs nil t nil "-Q" "--batch" "-L" lisp
+                                 "-L" (expand-file-name "vendor" lisp) "--eval" form)))
+      (should (equal (car (last (split-string (buffer-string) "\n" t)))
+                     "(t nil t)")))))
+
+(provide 'emacs-anki-io-llm-test)
+;;; emacs-anki-io-llm-test.el ends here
