@@ -221,6 +221,18 @@ see `emacs-anki-elisp-notetype--python-whitespace'."
                   (push entry order))))))))
     (nreverse order)))
 
+(defun emacs-anki-elisp-notetype--template-rows (value)
+  "Return the rows of VALUE, a spec's `templates', or nil when it is no array.
+A JSON array decodes to a vector, but the Elisp spec builders write a list
+of row alists, so both are arrays here.  A JSON object decodes to an alist of
+key/value conses, which is not: every one of its entries has an atom for a
+car, where a row of a list has a row (itself an alist) in that place."
+  (cond ((vectorp value) (append value nil))
+        ((and (consp value)
+              (not (seq-every-p (lambda (entry) (and (consp entry) (atom (car entry))))
+                                value)))
+         value)))
+
 (defun emacs-anki-elisp-notetype--parse-spec (spec update-templates)
   "Return SPEC read the way the bridge reads it, as a plist, or refuse.
 UPDATE-TEMPLATES governs how a spec with two same-named templates collapses;
@@ -264,12 +276,8 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
          ;; The bridge only reads `templates' when `isinstance(raw_templates,
          ;; list)'; any other shape -- a JSON object among them -- is
          ;; silently ignored and the default `Card 1' template used, same as
-         ;; an absent `templates' key.  A JSON array parses (with
-         ;; `:array-type \\='array', the shape every real caller uses) to a
-         ;; vector, and a JSON object to an alist, so `vectorp' alone tells
-         ;; the two apart -- unlike `fields-value' above, `listp' must not
-         ;; also pass here: an object's alist rows are bare (key . value)
-         ;; conses, not the name/qfmt/afmt rows `--raw-templates' expects.
+         ;; an absent `templates' key.  See `--template-rows' for how the
+         ;; two Elisp spellings of an array are told from an object.
          (templates-value (alist-get 'templates spec))
          (templates (emacs-anki-elisp-notetype--unique-templates
                      (or (delq nil
@@ -280,7 +288,7 @@ compares an update against -- see `emacs-anki-elisp-notetype--update'."
                                              (list :name tname :raw-name (nth 0 raw)
                                                    :qfmt (nth 1 raw) :afmt (nth 2 raw)))))
                                        (emacs-anki-elisp-notetype--raw-templates
-                                        (and (vectorp templates-value) (append templates-value nil))
+                                        (emacs-anki-elisp-notetype--template-rows templates-value)
                                         update-templates)))
                          (list (list :name "Card 1" :raw-name "Card 1" :qfmt "{{Front}}"
                                      :afmt "{{FrontSide}}<hr id=answer>{{Back}}"))))))
