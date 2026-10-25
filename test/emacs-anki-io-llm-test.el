@@ -1121,6 +1121,8 @@ The image's size is stubbed as 200 x 100; `image' is the file's path."
           (should (equal (length prompts) 1))
           (should (string-search "api.example.test" (car prompts)))
           (should (string-search "leaves this machine" (car prompts)))
+          (should (string-search image (car prompts)))
+          (should (string-search "(25 B)" (car prompts)))
           (should-not posts)
           (should (equal (buffer-string) before)))
         ;; Accepted: sent once, masks written.
@@ -1140,7 +1142,29 @@ The image's size is stubbed as 200 x 100; `image' is the file's path."
         (let ((emacs-anki-io-llm-function #'emacs-anki-io-llm-test--model))
           (emacs-anki-io-llm-fill-masks)))
       (should (string-search "emacs-anki-io-llm-test--model" (car prompts)))
+      (should (string-search image (car prompts)))
+      (should (string-search "(25 B)" (car prompts)))
       (should-not called))))
+
+(ert-deftest emacs-anki-io-llm-test-the-question-names-the-destination-then-the-file ()
+  "The destination comes first, so a long path cannot push it out of sight, and
+a control character in the path -- an org property may carry one -- is shown
+as `?', not sent to the terminal."
+  (let* ((dir (make-temp-file "emacs-anki-io-llm-test" t))
+         (path (expand-file-name "a\e[2Jb.png" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file path (set-buffer-multibyte nil) (insert (make-string 2048 ?x)))
+          (let ((question (emacs-anki-io-llm--send-question path "host api.example.test")))
+            (should (string-prefix-p "Send to host api.example.test" question))
+            (should (string-search "leaves this machine" question))
+            (should (string-search "(2 KiB)" question))
+            (should (string-search (concat dir "/a?[2Jb.png") question))
+            (should-not (string-match-p "[[:cntrl:]]" question)))
+          (delete-file path)
+          (should (string-search "size unknown"
+                                 (emacs-anki-io-llm--send-question path "x"))))
+      (delete-directory dir t))))
 
 (ert-deftest emacs-anki-io-llm-test-confirmation-can-be-turned-off ()
   (emacs-anki-io-llm-test--with-heading

@@ -536,7 +536,8 @@ reads the key store or the network."
 (defcustom emacs-anki-io-llm-confirm-send t
   "Non-nil asks before every send of an image to `emacs-anki-io-llm-function'.
 The question names the endpoint host for the built-in, or the function for
-your own, and says the image leaves this machine.  Set it to nil to stop
+your own, then the image's full path and size, and says the image leaves this
+machine.  Set it to nil to stop
 being asked -- only once you trust where the function sends images."
   :type 'boolean :group 'emacs-anki)
 
@@ -572,10 +573,24 @@ refused without the network has been (`emacs-anki-io-llm--preflight'); for
 another function it is the function, whose destination is its own business."
   (cond
    ((eq emacs-anki-io-llm-function #'emacs-anki-io-llm-request)
-    (emacs-anki-io-llm--preflight image-path))
+    (format "host %s" (emacs-anki-io-llm--preflight image-path)))
    ((symbolp emacs-anki-io-llm-function)
     (format "the function %s" emacs-anki-io-llm-function))
    (t "an anonymous function")))
+
+(defun emacs-anki-io-llm--send-question (image-path where)
+  "Return the question asking to send IMAGE-PATH to WHERE.
+The destination comes first, so a long path cannot push it out of sight; then
+the whole path and the size, since the user is approving those bytes going
+there.  A control character in the path, which an org property may carry, is
+shown as `?'."
+  (let ((attributes (file-attributes image-path)))
+    (format "Send to %s for LLM masking?  The image leaves this machine: %s (%s).  "
+            where
+            (replace-regexp-in-string "[[:cntrl:]]" "?" image-path)
+            (if attributes
+                (file-size-human-readable (file-attribute-size attributes) 'iec " ")
+              "size unknown"))))
 
 (defun emacs-anki-io-llm--ask (image-path prompt)
   "Call `emacs-anki-io-llm-function' on IMAGE-PATH and PROMPT; return its text.
@@ -640,8 +655,7 @@ org block before exporting."
                                    (file-name-nondirectory image-path))))
              (where (emacs-anki-io-llm--destination image-path)))
         (when (and emacs-anki-io-llm-confirm-send
-                   (not (y-or-n-p (format "Send %s to %s for LLM masking?  The image leaves this machine.  "
-                                          (file-name-nondirectory image-path) where))))
+                   (not (y-or-n-p (emacs-anki-io-llm--send-question image-path where))))
           (message "Nothing sent; existing masks kept")
           (cl-return-from emacs-anki-io-llm-fill-masks nil))
         (let* ((reply (emacs-anki-io-llm--ask
