@@ -85,10 +85,13 @@ holding one under `masks`, `regions` or `boxes`.
 
 Sending the user's image to a third party must be an act, not a side effect.
 
-- **Per-call confirmation.** `y-or-n-p` names the endpoint host and that the
-  image leaves the machine.  `emacs-anki-io-llm-confirm-send` set to nil skips
-  it (documented as the opt-out).  For a custom function the prompt names the
-  function, since the destination is its own business.
+- **Per-call confirmation.** `y-or-n-p` names the endpoint host first, then the
+  image's full path and size, and says the image leaves the machine.  The host
+  comes first so a long path cannot push it out of sight, and a control
+  character in the path (an org property may hold one) is shown as `?`.
+  `emacs-anki-io-llm-confirm-send` set to nil skips it (documented as the
+  opt-out).  For a custom function the prompt names the function, since the
+  destination is its own business.
 - **Order.** Everything that can be refused locally is refused *before* the
   prompt: not-HTTPS endpoint, endpoint with credentials in it, no model, image
   over `emacs-anki-io-llm-max-image-bytes`, unsupported image type (providers
@@ -98,15 +101,39 @@ Sending the user's image to a third party must be an act, not a side effect.
   a local model.  `gnutls-verify-error` is t for HTTPS.  Redirects are not
   followed (`url-max-redirections` 0): a redirect would carry the key to a host
   the user never confirmed.
-- **The key** is read from `auth-source` at send time, by host, held in a local
-  variable and put in a request header only.  It is not in a defcustom, not in
-  the URL, not in any message or error.  HTTP errors report the status and a
-  fixed hint, never the response body (some providers echo a masked key there).
-  Transport errors report the error *symbol* only.
+- **The request ends on every exit.** The request is made with `url-retrieve`
+  and waited for in a bounded loop, never with `url-retrieve-synchronously`:
+  that gives up at its timeout without ending the request, and a 3xx arriving
+  afterwards was handled under url.el's global defaults (30 redirects, no
+  verification) and resent the headers, key included.  Here the request's
+  process (including the connection url.el keeps alive for reuse, whose
+  sentinel is silenced first because it answers a closed connection by sending
+  the request again) and its buffer are deleted on a reply, a timeout, an error
+  and a quit alike.  A reply cut short by the timeout is no reply.
+- **url.el is made inert while it waits.** `url-request-noninteractive` is t (no
+  question can be asked, including the network security manager's), no
+  authentication scheme is registered (a 401 or 407 can neither prompt nor have
+  url.el search `auth-source` and resend; it is reported as a status), cookies
+  are neither sent nor kept, and `url-debug` is off so the request, headers
+  included, is not logged to `*URL-DEBUG*`.
+- **The key** is read from `auth-source` at send time, by host, *inside* the
+  POST as the headers are built (`emacs-anki-io-llm--request-headers`); it is
+  no function's argument and no variable outlives that call, so no backtrace
+  taken beneath the caller shows it.  The POST checks its URL as the endpoint
+  is checked and looks the key up for that URL's host.  It is not in a
+  defcustom, not in the URL, not in any message or error.  HTTP errors report
+  the status and a fixed hint, never the response body (some providers echo a
+  masked key there).  Transport errors report the error *symbol* only.
 - **Timeout** `emacs-anki-io-llm-timeout` seconds; no response is reported as
-  "no network or timed out", distinct from a server saying no.
+  "no network or timed out", distinct from a server saying no.  The loop
+  bounds the wait for a reply; a connect or TLS handshake that Emacs performs
+  blocking is bounded by the operating system, not by this loop (untested: the
+  socket tests speak plain http on loopback).
 - Errors are named: no function, no endpoint, no model, no key, size, type,
   declined, no network, HTTP status, redirect, not JSON, no usable boxes.
+- **Dependencies.** The command (and `emacs-anki-io-ocr-fill-masks`) requires
+  `emacs-anki` when it runs, because it calls into it; it cannot rely on the
+  caller having loaded it.
 
 ## Not verifiable offline
 
@@ -122,8 +149,8 @@ whoever holds a key.
 
 This module sends a user's file to the network with a credential.  A security
 review must look at `emacs-anki-io-llm.el` before it is released: the endpoint
-validation, the redirect and certificate settings, the key's path from
-`auth-source` to the header, what every error and message can contain, and the
+validation, the redirect and certificate settings, what happens to a request
+that outlives its timeout, the key's path from `auth-source` to the header, what every error and message can contain, and the
 reply-to-org-text path.  Known and accepted for now: the reply body is not
 size-capped beyond what `url.el` and the timeout bound, the request is
 synchronous (it blocks Emacs up to the timeout, like OCR's `call-process`), and
@@ -132,10 +159,20 @@ boxes -- the output is only boxes, and the block is the review surface.
 
 ## Testing
 
-Everything runs against a stub `emacs-anki-io-llm-function` or a stub of
+Most tests run against a stub `emacs-anki-io-llm-function` or a stub of
 `emacs-anki-io-llm--post`, the single function that touches `url.el`.  A test
 asserts the default configuration reaches neither, nor `url-retrieve*`, nor a
-network process, nor `auth-source`.  The key is a recognisable string; a test
+network process, nor `auth-source`.
+
+What a stubbed `url-retrieve-synchronously` cannot show is tested against real
+sockets: stub servers on 127.0.0.1 inside the test process answer while the POST
+waits.  They cover an immediate redirect, a redirect that arrives after the
+timeout (it must never reach the second server), a timeout and a quit (no live
+process, connection or buffer is left, and nothing is sent again), a reply cut
+short, a reused connection, a 401 under each scheme (no prompt, no lookup, no
+second request), cookies, `url-debug` on (a control proves the log would hold
+the key), what url.el sees while waiting, and the key on the wire in the
+style's one header.  Each was proved by mutation.  The key is a recognisable string; a test
 collects every `message` and every error string on success and every failure
 path and asserts it appears in none of them (and that it *was* sent, so the
 assertion is not vacuous).  The resulting masks are exported through
