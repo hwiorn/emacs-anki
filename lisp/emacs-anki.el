@@ -1749,20 +1749,31 @@ look."
       (emacs-anki--insert-audio-buttons audio-files label))))
 
 (defun emacs-anki--process-filter (_proc chunk)
-  (setq emacs-anki--read-buffer (concat emacs-anki--read-buffer chunk))
-  (let (line)
-    (while (string-match "\n" emacs-anki--read-buffer)
-      (setq line (substring emacs-anki--read-buffer 0 (match-beginning 0)))
-      (setq emacs-anki--read-buffer (substring emacs-anki--read-buffer (match-end 0)))
-      (unless (string-empty-p line)
-        (condition-case err
-            (emacs-anki--consume-line line)
-          (error
-           (with-current-buffer (get-buffer-create emacs-anki--proc-buffer)
-             (goto-char (point-max))
-             (insert (format "\n[emacs-anki ignored non-JSON line]\n%s\nerror: %s\n"
-                             line
-                             (error-message-string err))))))))))
+  (if (not (string-search "\n" chunk))
+      (setq emacs-anki--read-buffer
+            (cond
+             ((listp emacs-anki--read-buffer) (cons chunk emacs-anki--read-buffer))
+             ((string-empty-p emacs-anki--read-buffer) (list chunk))
+             (t (list chunk emacs-anki--read-buffer))))
+    (let* ((buf (if (listp emacs-anki--read-buffer)
+                    (apply #'concat (nreverse (cons chunk emacs-anki--read-buffer)))
+                  (concat emacs-anki--read-buffer chunk)))
+           (start 0)
+           nl)
+      (while (setq nl (string-search "\n" buf start))
+        (let ((line (substring buf start nl)))
+          (setq start (1+ nl))
+          (unless (string-empty-p line)
+            (condition-case err
+                (emacs-anki--consume-line line)
+              (error
+               (with-current-buffer (get-buffer-create emacs-anki--proc-buffer)
+                 (goto-char (point-max))
+                 (insert (format "\n[emacs-anki ignored non-JSON line]\n%s\nerror: %s\n"
+                                 line
+                                 (error-message-string err)))))))))
+      (setq emacs-anki--read-buffer
+            (if (< start (length buf)) (substring buf start) "")))))
 
 (defun emacs-anki--process-sentinel (_proc event)
   (unless (emacs-anki--process-live-p)

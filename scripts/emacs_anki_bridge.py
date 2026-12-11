@@ -1265,16 +1265,27 @@ class Bridge:
         card_ids = list(col.find_cards(query))
         sliced = card_ids[offset : offset + limit]
         rows: list[dict[str, Any]] = []
+        deck_names: dict[int, str] = {}
+        note_fronts: dict[int, str] = {}
         for cid in sliced:
             card = col.get_card(cid)
-            note = card.note()
-            keys = list(note.keys())
-            front = note[keys[0]] if keys else ""
+            nid = int(card.nid)
+            front = note_fronts.get(nid)
+            if front is None:
+                note = card.note()
+                keys = list(note.keys())
+                front = note[keys[0]] if keys else ""
+                note_fronts[nid] = front
+            did = int(card.did)
+            deck_name = deck_names.get(did)
+            if deck_name is None:
+                deck_name = col.decks.name(did)
+                deck_names[did] = deck_name
             rows.append(
                 {
                     "cardId": int(card.id),
-                    "noteId": int(card.nid),
-                    "deck": col.decks.name(card.did),
+                    "noteId": nid,
+                    "deck": deck_name,
                     "front": front,
                     "queue": int(card.queue),
                     "due": int(card.due),

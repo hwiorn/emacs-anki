@@ -145,14 +145,19 @@ not mention is left where it was.
 Replacing the whole map with what arrived deletes every deck and notetype the
 server had no reason to send -- which a live sync caught as seven decks on
 the server against one here."
-  (let ((merged (copy-sequence existing)))
+  (let ((updates (make-hash-table :test 'eq))
+        (order nil))
     (dolist (entry (append entries nil))
       (let ((id (alist-get 'id entry)))
         (when id
           (let ((key (intern (format "%s" id))))
-            (setq merged (assq-delete-all key merged))
-            (setq merged (append merged (list (cons key entry))))))))
-    merged))
+            (unless (gethash key updates)
+              (push key order))
+            (puthash key entry updates)))))
+    (let ((kept (cl-remove-if (lambda (pair) (gethash (car pair) updates)) existing))
+          (appended (mapcar (lambda (key) (cons key (gethash key updates)))
+                            (nreverse order))))
+      (append kept appended))))
 
 (defun emacs-anki-elisp-sync-apply--current (db column)
   "Return DB's COLUMN JSON in a form that can be written back unchanged.
@@ -188,11 +193,18 @@ settings on every sync where the server was not the newer side."
     (when (and tags (> (length tags) 0))
       ;; Tags merge too: the server sends the ones that changed, and a tag it
       ;; did not mention is still in use here.
-      (let ((merged (copy-sequence (emacs-anki-elisp-sync-apply--current db "tags"))))
+      (let* ((existing (emacs-anki-elisp-sync-apply--current db "tags"))
+             (seen (make-hash-table :test 'eq))
+             (added nil))
+        (dolist (pair existing)
+          (puthash (car pair) t seen))
         (dolist (tag (append tags nil))
-          (unless (assq (intern tag) merged)
-            (setq merged (append merged (list (cons (intern tag) 0))))))
-        (emacs-anki-elisp-db-set-col-json db "tags" merged)))
+          (let ((sym (intern tag)))
+            (unless (gethash sym seen)
+              (puthash sym t seen)
+              (push (cons sym 0) added))))
+        (emacs-anki-elisp-db-set-col-json
+         db "tags" (if added (append existing (nreverse added)) existing))))
     (when (assq 'conf changes)
       (emacs-anki-elisp-db-set-col-json db "conf" (alist-get 'conf changes)))
     (when (assq 'crt changes)

@@ -595,50 +595,80 @@ cast(tags as blob) from notes where id = ?"
     (dolist (name names (nreverse result))
       (push (cons name (or (pop contents) "")) result))))
 
-(defun emacs-anki-elisp--notes-info-row (db note-id)
-  "Return NOTE-ID's `notes_info' row from DB, or nil when it cannot be read.
-
-CRITICAL-R9-1: `emacs-anki--org-sync-batch-fetch-import-hashes' needs
-this to re-fetch a note's real Anki-side field content, the same as the
-bridge's own `notes_info' does; without it the M6 conflict check
-\(`emacs-anki--org-sync-entry-anki-conflict-p') can never confirm Anki's
-current fields under this backend and fails safe on every update
-forever, mistaking an unconfirmable check for a real conflict.
-
-Reuses `emacs-anki-elisp--study-note' and
-`emacs-anki-elisp--study-field-alist' -- the same field-content read and
-name/value pairing `study_next' already relies on -- rather than
-querying the notes table again by hand.
-
-MAJOR-R10-3: also reports `cards', every card id belonging to NOTE-ID --
-the bridge's own `notes_info' (`scripts/emacs_anki_bridge.py') always
-carries this fifth key alongside noteId/modelName/tags/fields.  Missing
-it here did not surface as a refusal: registering `notes_info' as
-implemented lets `emacs-anki-backend-supports-p' answer non-nil for it,
-which lets `emacs-anki-connect--serve's pre-dispatch gate stop refusing
-AnkiConnect's `notesInfo' against this backend -- so the shape mismatch
-answered a real note as having NO cards at all instead (reviewer
-probe-b-notesinfo.el, scenario B1)."
-  (condition-case nil
-      (let* ((note (emacs-anki-elisp--study-note db note-id))
-             (model (emacs-anki-elisp-db-model db (plist-get note :model-id)))
-             (field-alist (emacs-anki-elisp--study-field-alist
-                           model (plist-get note :fields)))
-             (order -1))
-        `((noteId . ,note-id)
-          (modelName . ,(or (alist-get 'name model) ""))
-          (tags . ,(plist-get note :tags))
-          (fields . ,(mapcar (lambda (pair)
-                               (cl-incf order)
-                               (cons (intern (car pair))
-                                     `((value . ,(cdr pair)) (order . ,order))))
-                             field-alist))
-          (cards . ,(mapcar #'car
-                            (sqlite-select
-                             (emacs-anki-elisp-db-handle db)
-                             "select id from cards where nid = ? order by id"
-                             (list note-id))))))
-    (error nil)))
+(defun emacs-anki-elisp--notes-info-batch (db raw-ids)
+  "Return `notes_info' rows from DB for RAW-IDS using batched SQLite queries.
+Parses `col.models' once and fetches notes and cards in chunks of 500 IDs
+instead of issuing 3 queries + 1 JSON parse per note."
+  (let* ((handle (emacs-anki-elisp-db-handle db))
+         (unique-ids (let ((seen (make-hash-table :test 'eql))
+                           (acc nil))
+                       (dolist (id raw-ids (nreverse acc))
+                         (when (and (numberp id) (not (gethash id seen)))
+                           (puthash id t seen)
+                           (push id acc))))))
+    (if (null unique-ids)
+        (make-list (length raw-ids) nil)
+      (let* ((models (emacs-anki-elisp-db-models db))
+             (model-cache (make-hash-table :test 'eql))
+             (notes-by-id (make-hash-table :test 'eql :size (length unique-ids)))
+             (cards-by-nid (make-hash-table :test 'eql :size (length unique-ids)))
+             (chunk-size 500)
+             (rest unique-ids))
+        (while rest
+          (let* ((chunk (let ((c nil) (n 0))
+                          (while (and rest (< n chunk-size))
+                            (push (pop rest) c)
+                            (cl-incf n))
+                          (nreverse c)))
+                 (placeholders (mapconcat (lambda (_) "?") chunk ",")))
+            (dolist (row (sqlite-select
+                          handle
+                          (format "select id, mid, flds, tags from notes where id in (%s)"
+                                  placeholders)
+                          chunk))
+              (puthash (nth 0 row) row notes-by-id))
+            (dolist (crow (sqlite-select
+                           handle
+                           (format "select nid, id from cards where nid in (%s) order by nid, id"
+                                   placeholders)
+                           chunk))
+              (push (nth 1 crow) (gethash (nth 0 crow) cards-by-nid)))))
+        (mapcar
+         (lambda (raw-id)
+           (when (numberp raw-id)
+             (condition-case nil
+                 (let ((row (gethash raw-id notes-by-id)))
+                   (when row
+                     (let* ((mid (nth 1 row))
+                            (meta (or (gethash mid model-cache)
+                                      (let ((m (emacs-anki-elisp-db--by-id models mid)))
+                                        (when m
+                                          (let* ((mname (or (alist-get 'name m) ""))
+                                                 (fnames (mapcar (lambda (f) (alist-get 'name f))
+                                                                 (sort (copy-sequence (alist-get 'flds m))
+                                                                       (lambda (a b)
+                                                                         (< (or (alist-get 'ord a) 0)
+                                                                            (or (alist-get 'ord b) 0))))))
+                                                 (entry (cons mname fnames)))
+                                            (puthash mid entry model-cache)
+                                            entry))))))
+                       (when meta
+                         (let* ((contents (split-string (or (nth 2 row) "") (string 31)))
+                                (tags (split-string (or (nth 3 row) "") " " t))
+                                (order -1)
+                                (fields (mapcar (lambda (fname)
+                                                  (cl-incf order)
+                                                  (cons (intern fname)
+                                                        `((value . ,(or (pop contents) ""))
+                                                          (order . ,order))))
+                                                (cdr meta))))
+                           `((noteId . ,raw-id)
+                             (modelName . ,(car meta))
+                             (tags . ,tags)
+                             (fields . ,fields)
+                             (cards . ,(nreverse (copy-sequence (gethash raw-id cards-by-nid))))))))))
+               (error nil))))
+         raw-ids)))))
 
 (defun emacs-anki-elisp--notes-info (args)
   "Answer `notes_info' for ARGS: fields, tags and notetype per note id.
@@ -648,11 +678,8 @@ resolve -- not a number, or no such note in the collection -- answers
 nil at that position rather than being skipped, so the reply still lines
 up positionally with the ids that were asked for, the same as the
 bridge's own `notes_info' (`scripts/emacs_anki_bridge.py')."
-  (let ((db (emacs-anki-elisp--db)))
-    (mapcar (lambda (raw-id)
-              (and (numberp raw-id)
-                   (emacs-anki-elisp--notes-info-row db raw-id)))
-            (alist-get 'notes args))))
+  (emacs-anki-elisp--notes-info-batch (emacs-anki-elisp--db)
+                                      (alist-get 'notes args)))
 
 (defun emacs-anki-elisp--study-template (model ord)
   "Return the template MODEL uses for a card at ORD.
@@ -938,10 +965,18 @@ with the tags and registers every tag it writes."
   (emacs-anki-elisp--tags-edit
    args
    (lambda (current tags)
-     (let ((merged current))
-       (dolist (tag tags merged)
-         (unless (cl-member tag merged :test #'string-equal-ignore-case)
-           (setq merged (append merged (list tag)))))))))
+     (let ((seen (make-hash-table :test 'equal))
+           (added nil))
+       (dolist (tag current)
+         (puthash (downcase tag) t seen))
+       (dolist (tag tags)
+         (let ((key (downcase tag)))
+           (unless (gethash key seen)
+             (puthash key t seen)
+             (push tag added))))
+       (if added
+           (append current (nreverse added))
+         current)))))
 
 (defun emacs-anki-elisp--note-tags-remove (args)
   "Answer `note_tags_remove' for ARGS.

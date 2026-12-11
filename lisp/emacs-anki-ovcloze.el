@@ -481,19 +481,21 @@ there, and the study renderer still falls back to it."
 
 (defun emacs-anki--org-ovcloze-split-punctuation (text)
   (let ((value (replace-regexp-in-string "[ \t\n]+" " " (or text "")))
-        (buffer "")
+        (start 0)
+        (len 0)
         segments)
-    (dotimes (idx (length value))
-      (let ((ch (aref value idx)))
-        (setq buffer (concat buffer (string ch)))
-        (when (memq ch '(?. ?! ??))
-          (let ((segment (emacs-anki--org-ovcloze-clean-segment buffer)))
-            (when segment
-              (push segment segments)))
-          (setq buffer ""))))
-    (let ((tail (emacs-anki--org-ovcloze-clean-segment buffer)))
-      (when tail
-        (push tail segments)))
+    (setq len (length value))
+    (dotimes (idx len)
+      (when (memq (aref value idx) '(?. ?! ??))
+        (let ((segment (emacs-anki--org-ovcloze-clean-segment
+                        (substring value start (1+ idx)))))
+          (when segment
+            (push segment segments)))
+        (setq start (1+ idx))))
+    (when (< start len)
+      (let ((tail (emacs-anki--org-ovcloze-clean-segment (substring value start))))
+        (when tail
+          (push tail segments))))
     (nreverse segments)))
 
 (defun emacs-anki--org-ovcloze-element-segment (element begin-key end-key)
