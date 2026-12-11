@@ -1887,16 +1887,33 @@ instead, which is never true for the second, so it never ran there."
            (not (string-empty-p emacs-anki-collection-path)))
     (emacs-anki--process-live-p)))
 
+(defconst emacs-anki--credential-apis '("sync_login" "sync_start" "sync_run")
+  "Bridge RPC names whose arguments may carry plaintext sync passwords.")
+
 (defun emacs-anki--request (api &optional args timeout)
   (emacs-anki--maybe-restart-stale-bridge)
   (unless (emacs-anki--process-live-p)
     (emacs-anki-start))
-  (let* ((id (emacs-anki--next-id))
+  (let* ((sensitive (member api emacs-anki--credential-apis))
+         (debug-on-error (if sensitive nil debug-on-error))
+         (backtrace-on-error-noninteractive
+          (if sensitive nil backtrace-on-error-noninteractive))
+         (id (emacs-anki--next-id))
          (ticket (vector nil nil nil nil))
-         (payload (json-encode `((id . ,id) (api . ,api) (args . ,(or args '())))))
+         (payload nil)
+         (frame nil)
          (deadline (+ (float-time) (or timeout 20.0))))
     (puthash id ticket emacs-anki--pending)
-    (process-send-string emacs-anki--proc (concat payload "\n"))
+    (unwind-protect
+        (progn
+          (setq payload (json-encode `((id . ,id) (api . ,api) (args . ,(or args '())))))
+          (setq frame (concat payload "\n"))
+          (when sensitive
+            (ignore-errors (clear-string payload)))
+          (process-send-string emacs-anki--proc frame))
+      (when sensitive
+        (when (stringp payload) (ignore-errors (clear-string payload)))
+        (when (stringp frame) (ignore-errors (clear-string frame)))))
     (while (and (not (aref ticket 0)) (emacs-anki--process-live-p) (< (float-time) deadline))
       (accept-process-output emacs-anki--proc 0.1))
     (remhash id emacs-anki--pending)
@@ -2274,9 +2291,9 @@ first would be asking for it on behalf of a request that never goes out."
 (defun emacs-anki--sync-credentials (&optional noninteractive-auto)
   (let* ((email (or emacs-anki-auth-email emacs-anki-auth-source-user ""))
          (password (cond
+                    ((and (not noninteractive-auto) emacs-anki--sync-auth-ready) "")
                     ((not (string-empty-p emacs-anki-sync-password)) emacs-anki-sync-password)
                     ((emacs-anki--auth-source-password email))
-                    ((and (not noninteractive-auto) emacs-anki--sync-auth-ready) "")
                     (noninteractive-auto "")
                     (t (read-passwd "AnkiWeb password: ")))))
     (when (and (string-empty-p email) (not noninteractive-auto))

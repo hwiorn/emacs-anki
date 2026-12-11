@@ -2765,5 +2765,62 @@ class BridgeRealCollectionIrDueTests(unittest.TestCase):
         self.assertEqual([(row["cardId"], row["isDue"]) for row in rows], [(due, True)])
 
 
+class SyncSecretRedactionTests(unittest.TestCase):
+    def test_sync_login_redacts_hkey_from_response(self):
+        bridge = Bridge()
+
+        class _FakeAuth:
+            hkey = "super-secret-hkey-token"
+            endpoint = "https://sync.ankiweb.net/"
+
+        class _FakeCol:
+            def sync_login(self, email, password, endpoint):
+                return _FakeAuth()
+
+        bridge._col = _FakeCol()
+        orig_msg = emacs_anki_bridge_module._msg_to_dict
+        emacs_anki_bridge_module._msg_to_dict = lambda obj: {
+            "hkey": obj.hkey,
+            "endpoint": obj.endpoint,
+        }
+        try:
+            res = bridge.sync_login(
+                {"email": "user@example.com", "password": "secret-password"}
+            )
+        finally:
+            emacs_anki_bridge_module._msg_to_dict = orig_msg
+
+        self.assertNotIn("hkey", res)
+        self.assertNotIn("super-secret-hkey-token", str(res))
+        self.assertTrue(res.get("authenticated"))
+        self.assertEqual(res.get("endpoint"), "https://sync.ankiweb.net/")
+        self.assertEqual(bridge._sync_auth.hkey, "super-secret-hkey-token")
+
+    def test_sync_worker_redacts_password_and_hkey_from_error_and_traceback(self):
+        bridge = Bridge()
+
+        class _FakeAuth:
+            hkey = "top-secret-hkey-999"
+
+        bridge._sync_auth = _FakeAuth()
+
+        def _boom(email, password, endpoint, full_sync_mode):
+            raise RuntimeError(
+                f"login failed with password={password} hkey=top-secret-hkey-999"
+            )
+
+        bridge._sync_operation = _boom
+        bridge._sync_jobs["job-sec"] = {"id": "job-sec", "state": "queued"}
+        bridge._sync_worker(
+            "job-sec", "user@example.com", "my-plain-password-123", None, "auto"
+        )
+        job = bridge._sync_jobs["job-sec"]
+        self.assertEqual(job["state"], "failed")
+        self.assertNotIn("my-plain-password-123", job["error"])
+        self.assertNotIn("top-secret-hkey-999", job["error"])
+        self.assertNotIn("my-plain-password-123", job["traceback"] or "")
+        self.assertNotIn("top-secret-hkey-999", job["traceback"] or "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2174,13 +2174,29 @@ class Bridge:
                     rows.append({"name": item.name, "path": str(item)})
         return {"addonsPath": str(addons_root), "rows": rows}
 
+    @staticmethod
+    def _redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
+        if not text:
+            return text
+        redacted = text
+        for secret in secrets:
+            if secret:
+                redacted = redacted.replace(secret, "[REDACTED]")
+        return redacted
+
     def sync_login(self, args: dict[str, Any]) -> dict[str, Any]:
         col = self._col_obj()
         email = str(args.get("email", ""))
         password = str(args.get("password", ""))
         endpoint = args.get("endpoint")
         self._sync_auth = col.sync_login(email, password, endpoint)
-        return _msg_to_dict(self._sync_auth)
+        raw = _msg_to_dict(self._sync_auth)
+        if isinstance(raw, dict):
+            hkey = raw.get("hkey")
+            result = {k: v for k, v in raw.items() if k != "hkey"}
+            result["authenticated"] = bool(hkey)
+            return result
+        return {"authenticated": bool(getattr(self._sync_auth, "hkey", None))}
 
     def _sync_operation(
         self,
@@ -2317,7 +2333,9 @@ class Bridge:
                 job["errorCode"] = None
                 job["traceback"] = None
         except Exception as exc:
-            detail = str(exc)
+            hkey = str(getattr(getattr(self, "_sync_auth", None), "hkey", "") or "")
+            secrets = (password, hkey)
+            detail = self._redact_secrets(str(exc), secrets)
             error_type = type(exc).__name__
             error_code = None
             if (
@@ -2325,6 +2343,7 @@ class Bridge:
                 and "Full sync conflict requires explicit mode" in detail
             ):
                 error_code = "FULL_SYNC_CONFLICT"
+            tb = self._redact_secrets(traceback.format_exc(), secrets)
             with self._sync_lock:
                 job = self._sync_jobs[job_id]
                 job["state"] = "failed"
@@ -2333,7 +2352,7 @@ class Bridge:
                 job["error"] = f"{error_type}: {detail}"
                 job["errorType"] = error_type
                 job["errorCode"] = error_code
-                job["traceback"] = traceback.format_exc()
+                job["traceback"] = tb
 
     def sync_start(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._has_running_export():
