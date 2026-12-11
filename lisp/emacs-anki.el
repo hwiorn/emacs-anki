@@ -1580,11 +1580,21 @@ look."
     (when (and media-dir (file-directory-p media-dir))
       media-dir)))
 
+(defvar emacs-anki--audio-process nil
+  "Active external audio player process, stopped before playing the next clip.")
+
+(defvar-local emacs-anki--study-last-window-size nil
+  "Last `(WIDTH . HEIGHT)' rendered in the study window.")
+
 (defun emacs-anki--media-file-path (filename)
   (let ((media-dir (emacs-anki--media-dir)))
     (unless media-dir
       (user-error "Could not locate the collection's media directory"))
-    (expand-file-name filename media-dir)))
+    (let* ((root (file-name-as-directory (expand-file-name media-dir)))
+           (resolved (expand-file-name filename root)))
+      (unless (string-prefix-p root resolved)
+        (user-error "Refusing media path outside collection.media: %s" filename))
+      resolved)))
 
 (defun emacs-anki--file-url-to-path (url)
   (when (and (stringp url) (string-prefix-p "file://" url))
@@ -1654,20 +1664,34 @@ look."
            (funcall emacs-anki--shr-default-tag-img dom)
          (insert (format "[Image error: %s]" (or src ""))))))))
 
+(defun emacs-anki-stop-audio ()
+  "Stop any currently playing `emacs-anki' external audio process."
+  (interactive)
+  (when (and emacs-anki--audio-process (process-live-p emacs-anki--audio-process))
+    (ignore-errors (delete-process emacs-anki--audio-process)))
+  (setq emacs-anki--audio-process nil))
+
 (defun emacs-anki-play-media-file (filename)
   "Play media FILENAME from the active Anki collection.media directory."
   (interactive "sMedia filename: ")
   (let ((path (emacs-anki--media-file-path filename)))
     (unless (file-exists-p path)
       (user-error "Media file not found: %s" path))
+    (emacs-anki-stop-audio)
     (cond
      ((and emacs-anki-audio-player-command
            (executable-find emacs-anki-audio-player-command))
-      (start-process "emacs-anki-audio" nil emacs-anki-audio-player-command path))
+      (setq emacs-anki--audio-process
+            (start-process "emacs-anki-audio" nil emacs-anki-audio-player-command path)))
      ((executable-find "mpv")
-      (start-process "emacs-anki-audio" nil "mpv" "--no-terminal" "--really-quiet" path))
+      (setq emacs-anki--audio-process
+            (start-process "emacs-anki-audio" nil "mpv" "--no-terminal" "--really-quiet" "--" path)))
      ((executable-find "ffplay")
-      (start-process "emacs-anki-audio" nil "ffplay" "-nodisp" "-autoexit" "-loglevel" "quiet" path))
+      (setq emacs-anki--audio-process
+            (start-process "emacs-anki-audio" nil "ffplay" "-nodisp" "-autoexit" "-loglevel" "quiet" path)))
+     ((executable-find "afplay")
+      (setq emacs-anki--audio-process
+            (start-process "emacs-anki-audio" nil "afplay" path)))
      ((fboundp 'play-sound-file)
       (play-sound-file path))
      (t
@@ -1675,11 +1699,14 @@ look."
     (message "Playing media: %s" filename)))
 
 (defun emacs-anki--extract-sound-tags (html)
-  (let ((start 0)
+  (let ((case-fold-search t)
+        (start 0)
         (value (or html ""))
         (files '()))
     (while (string-match "\\[sound:\\([^]]+\\)\\]" value start)
-      (push (match-string 1 value) files)
+      (let ((name (string-trim (match-string 1 value))))
+        (unless (string-empty-p name)
+          (push name files)))
       (setq start (match-end 0)))
     (nreverse files)))
 
@@ -4524,10 +4551,12 @@ and gets nil, which leaves the window in charge."
 (defun emacs-anki--study-pane-width (layout total-width)
   (let* ((available (max 20 (- total-width 2)))
          (candidate (pcase layout
-                      ('horizontal-half (max 30 (/ (- total-width 3) 2)))
-                      ('fullscreen (max 42 (min 120 (floor (* total-width 0.78)))))
-                      (_ (max 42 (min 120 (floor (* total-width 0.92))))))))
-    (max 20 (min candidate available))))
+                      ('horizontal-half (max 10 (/ (max 20 (- total-width 3)) 2)))
+                      ('fullscreen (max 20 (min 120 (floor (* total-width 0.78)))))
+                      (_ (max 20 (min 120 (floor (* total-width 0.92))))))))
+    (if (eq layout 'horizontal-half)
+        (min candidate available)
+      (max 20 (min candidate available)))))
 
 (defun emacs-anki--study-single-pane-width (total-width)
   (let* ((available (max 20 (- total-width 2)))
@@ -4607,7 +4636,7 @@ and gets nil, which leaves the window in charge."
     (string-join (nreverse lines) "\n")))
 
 (defun emacs-anki--study-grid-string (layout front back &optional include-answer)
-  (let* ((width (max 60 (emacs-anki--study-window-width)))
+  (let* ((width (max 20 (emacs-anki--study-window-width)))
          (effective-layout (emacs-anki--study-effective-layout layout include-answer width))
          (pane-width (if include-answer
                          (emacs-anki--study-pane-width effective-layout width)
@@ -4624,15 +4653,18 @@ and gets nil, which leaves the window in charge."
       (concat question "\n\n" answer)))))
 
 (defun emacs-anki--study-window-size-change (_frame)
-  (let ((buffer (get-buffer "*emacs-anki-study*")))
-    (when (and buffer
-               (not emacs-anki--study-resize-guard)
-               (get-buffer-window buffer t))
+  (let* ((buffer (get-buffer "*emacs-anki-study*"))
+         (win (and buffer (get-buffer-window buffer t))))
+    (when (and win (not emacs-anki--study-resize-guard))
       (with-current-buffer buffer
         (when (and (derived-mode-p 'emacs-anki-study-mode)
                    emacs-anki--study-card)
-          (let ((emacs-anki--study-resize-guard t))
-            (emacs-anki--study-render)))))))
+          (let ((size (when (windowp win)
+                        (cons (window-width win) (window-height win)))))
+            (unless (and size (equal size emacs-anki--study-last-window-size))
+              (setq emacs-anki--study-last-window-size size)
+              (let ((emacs-anki--study-resize-guard t))
+                (emacs-anki--study-render)))))))))
 
 (defun emacs-anki--study-template-centered-p (html)
   (let* ((raw (or html ""))
@@ -4659,7 +4691,7 @@ and gets nil, which leaves the window in charge."
          (top-margin (if vertical-center
                          (max 0 (/ (- (emacs-anki--study-window-height) line-count) 2))
                        0))
-         (window-width (max 60 (emacs-anki--study-window-width)))
+         (window-width (max 20 (emacs-anki--study-window-width)))
          (left-padding (if center-content
                            (max 0 (/ (- window-width max-width) 2))
                          0))

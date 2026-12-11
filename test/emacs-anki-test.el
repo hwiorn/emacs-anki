@@ -8597,6 +8597,63 @@ result with no signal at all; this must at least log the mismatch."
         (should (equal (nth 0 creds) "sync@example.com"))
         (should (equal (nth 1 creds) ""))))))
 
+(ert-deftest emacs-anki-media-file-path-rejects-traversal ()
+  "Media filenames resolving outside collection.media are refused."
+  (cl-letf (((symbol-function 'emacs-anki--media-dir) (lambda () "/tmp/col.media")))
+    (should (equal (emacs-anki--media-file-path "voice.mp3")
+                   "/tmp/col.media/voice.mp3"))
+    (should-error (emacs-anki--media-file-path "../secret.txt") :type 'user-error)
+    (should-error (emacs-anki--media-file-path "/etc/passwd") :type 'user-error)))
+
+(ert-deftest emacs-anki-play-media-file-falls-back-to-afplay-and-stops-previous ()
+  "Audio playback falls back to afplay and stops any previous audio process."
+  (let ((emacs-anki--audio-process 'old-proc)
+        (emacs-anki-audio-player-command nil)
+        (killed nil)
+        (start-args nil))
+    (cl-letf (((symbol-function 'emacs-anki--media-file-path) (lambda (_) "/tmp/voice.mp3"))
+              ((symbol-function 'file-exists-p) (lambda (_) t))
+              ((symbol-function 'process-live-p) (lambda (p) (eq p 'old-proc)))
+              ((symbol-function 'delete-process) (lambda (p) (setq killed p)))
+              ((symbol-function 'executable-find)
+               (lambda (name) (when (equal name "afplay") "/usr/bin/afplay")))
+              ((symbol-function 'start-process)
+               (lambda (&rest args) (setq start-args args) 'new-proc))
+              ((symbol-function 'message) #'ignore))
+      (emacs-anki-play-media-file "voice.mp3")
+      (should (eq killed 'old-proc))
+      (should (equal (nth 2 start-args) "afplay"))
+      (should (eq emacs-anki--audio-process 'new-proc)))))
+
+(ert-deftest emacs-anki-study-compose-horizontal-fits-narrow-width ()
+  "Horizontal study pane width fits narrow windows and falls back to vertical-half."
+  (let* ((pane-w (emacs-anki--study-pane-width 'horizontal-half 44))
+         (out (emacs-anki--study-compose-horizontal
+               "Question line that is quite long"
+               "Answer line that is quite long"
+               pane-w))
+         (max-w (apply #'max (mapcar #'string-width (split-string out "\n")))))
+    (should (<= max-w 44))
+    (should (eq (emacs-anki--study-effective-layout 'horizontal-half t 44)
+                'vertical-half))))
+
+(ert-deftest emacs-anki-study-window-size-change-skips-unchanged-size ()
+  "Window-size-change hook does not re-render study buffer when size is unchanged."
+  (with-temp-buffer
+    (rename-buffer "*emacs-anki-study*" t)
+    (emacs-anki-study-mode)
+    (let ((emacs-anki--study-card '((cardId . 1)))
+          (emacs-anki--study-last-window-size nil)
+          (renders 0))
+      (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) (selected-window)))
+                ((symbol-function 'window-width) (lambda (&rest _) 80))
+                ((symbol-function 'window-height) (lambda (&rest _) 24))
+                ((symbol-function 'emacs-anki--study-render)
+                 (lambda () (cl-incf renders))))
+        (emacs-anki--study-window-size-change nil)
+        (emacs-anki--study-window-size-change nil)
+        (should (= renders 1))))))
+
 (provide 'emacs-anki-test)
 
 ;;; emacs-anki-test.el ends here
