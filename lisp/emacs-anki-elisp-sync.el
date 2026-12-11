@@ -66,6 +66,13 @@ header and optional `zstd' compression (when the `zstd' binary is on PATH).
   :type 'boolean
   :group 'emacs-anki-sync)
 
+(defcustom emacs-anki-elisp-sync-zstd-min-bytes 256
+  "Minimum payload byte size before spawning `zstd' for Sync v11 requests.
+Tiny control payloads (such as `{}` for `chunk'/`finish') are faster and
+smaller uncompressed (`c=0') than spawning an external `zstd' process."
+  :type 'integer
+  :group 'emacs-anki-sync)
+
 (defvar emacs-anki-elisp-sync--request-headers nil
   "When non-nil, overrides `url-request-extra-headers' for the current sync POST.")
 
@@ -511,8 +518,10 @@ refused would go looking at their account instead of their network."
          (use-v11 (eq emacs-anki-elisp-sync-protocol 'v11))
          (compress (and use-v11
                         emacs-anki-elisp-sync-use-zstd
-                        (executable-find "zstd")
-                        (> (length (or payload "")) 0)))
+                        (>= (length (or payload ""))
+                            emacs-anki-elisp-sync-zstd-min-bytes)
+                        (> (length (or payload "")) 0)
+                        (executable-find "zstd")))
          (raw-bytes (if (multibyte-string-p (or payload ""))
                         (encode-coding-string payload 'utf-8)
                       (or payload "")))

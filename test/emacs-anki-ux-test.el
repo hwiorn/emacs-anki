@@ -93,6 +93,7 @@
         (captured-body nil)
         (emacs-anki-elisp-sync-protocol 'v11)
         (emacs-anki-elisp-sync-use-zstd t)
+        (emacs-anki-elisp-sync-zstd-min-bytes 0)
         (emacs-anki-sync-endpoint "http://127.0.0.1:8080/"))
     (let ((emacs-anki-elisp-sync--transport
            (lambda (_url body)
