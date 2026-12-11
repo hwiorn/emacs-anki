@@ -6186,6 +6186,8 @@ Org's own minor whitespace churn, must not itself look like an edit."
 
 (ert-deftest emacs-anki-study-render-centered-template-centers-content-only ()
   (let ((emacs-anki--study-deck "Default")
+         (emacs-anki-study-content-centering 'auto)
+         (emacs-anki-study-center-chrome nil)
          (emacs-anki-study-layout 'fullscreen)
          (emacs-anki--study-show-back t)
          (emacs-anki--study-card
@@ -6220,6 +6222,8 @@ Org's own minor whitespace churn, must not itself look like an edit."
 
 (ert-deftest emacs-anki-study-render-non-centered-template-does-not-force-centering ()
   (let ((emacs-anki--study-deck "Default")
+        (emacs-anki-study-content-centering 'auto)
+        (emacs-anki-study-center-chrome nil)
         (emacs-anki-study-layout 'fullscreen)
         (emacs-anki--study-show-back nil)
         (emacs-anki--study-card
@@ -8655,6 +8659,40 @@ result with no signal at all; this must at least log the mismatch."
         (emacs-anki--study-window-size-change nil)
         (emacs-anki--study-window-size-change nil)
         (should (= renders 1))))))
+
+(ert-deftest emacs-anki-study-centered-style-and-presets ()
+  "Study UI centers chrome/content by default and presets switch style live."
+  (should (eq (default-value 'emacs-anki-study-content-centering) 'always))
+  (let ((emacs-anki-study-content-centering 'always)
+        (emacs-anki-study-center-chrome t)
+        (emacs-anki-study-max-width 88))
+    (cl-letf (((symbol-function 'emacs-anki--study-window-width) (lambda () 140)))
+      (let ((pfx (emacs-anki--study-chrome-prefix 88)))
+        (should (= (length pfx) 26))))
+    (emacs-anki-study-customize-style 'left-classic)
+    (should (eq emacs-anki-study-content-centering 'never))
+    (should (equal (emacs-anki--study-chrome-prefix 88) ""))
+    (emacs-anki-study-customize-style 'compact-centered)
+    (should (eq emacs-anki-study-content-centering 'always))
+    (should (= emacs-anki-study-max-width 68))))
+
+(ert-deftest emacs-anki-org-sync-dir-starts-async-batched-worker ()
+  "Directory Org sync collects headings across .org files and starts async sync."
+  (let* ((dir (make-temp-file "emacs-anki-orgdir-" t))
+         (f1 (expand-file-name "a.org" dir))
+         (f2 (expand-file-name "b.org" dir))
+         (started nil))
+    (unwind-protect
+        (progn
+          (with-temp-file f1
+            (insert "* Card A\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nA\n** Back\n1\n"))
+          (with-temp-file f2
+            (insert "* Card B\n:PROPERTIES:\n:ANKI_DECK: Default\n:ANKI_NOTE_TYPE: Basic\n:END:\n** Front\nB\n** Back\n2\n"))
+          (cl-letf (((symbol-function 'emacs-anki--org-sync-start)
+                     (lambda (entries) (setq started entries))))
+            (emacs-anki-org-sync-dir dir)
+            (should (= (length started) 2))))
+      (delete-directory dir t))))
 
 (provide 'emacs-anki-test)
 

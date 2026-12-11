@@ -53,6 +53,7 @@
 (declare-function emacs-anki-study-bury-card "emacs-anki" ())
 (declare-function emacs-anki-study-suspend-card "emacs-anki" ())
 (declare-function emacs-anki-study-set-layout "emacs-anki" (&optional layout))
+(declare-function emacs-anki-study-customize-style "emacs-anki" (&optional preset))
 (declare-function emacs-anki-stats "emacs-anki" ())
 (declare-function emacs-anki-sync "emacs-anki" ())
 (declare-function emacs-anki-home "emacs-anki" ())
@@ -258,6 +259,7 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
        ("Bury Card" . emacs-anki-study-bury-card)
        ("Suspend Card" . emacs-anki-study-suspend-card)
        ("Switch Study Layout" . emacs-anki-study-set-layout)
+       ("Customize Study UI Style" . emacs-anki-study-customize-style)
        ("Back to Decks" . emacs-anki-decks))))
    ((derived-mode-p 'emacs-anki-mindmap-mode)
     '(("Study Deck / Open Note" . emacs-anki-mindmap-action-at-point)
@@ -370,6 +372,7 @@ while keeping `emacs-anki' action keys accessible."
         "u" #'emacs-anki-study-undo
         "r" #'emacs-anki-study-replay-audio
         "e" #'emacs-anki-study-edit-note
+        "V" #'emacs-anki-study-customize-style
         "a" #'emacs-anki-context-actions
         "q" #'quit-window))
     (when (boundp 'emacs-anki-mindmap-mode-map)
@@ -397,6 +400,7 @@ while keeping `emacs-anki' action keys accessible."
   (when (boundp 'emacs-anki-browser-mode-map)
     (define-key emacs-anki-browser-mode-map (kbd "a") #'emacs-anki-context-actions))
   (when (boundp 'emacs-anki-study-mode-map)
+    (define-key emacs-anki-study-mode-map (kbd "V") #'emacs-anki-study-customize-style)
     (define-key emacs-anki-study-mode-map (kbd "C-c .") #'emacs-anki-context-actions))
   (with-eval-after-load 'evil
     (emacs-anki-ux-setup-evil)))

@@ -512,8 +512,8 @@ Each directory entry is searched recursively for `*.org' files."
   :type 'integer
   :group 'emacs-anki)
 
-(defcustom emacs-anki-org-create-chunk-size 50
-  "Number of org-derived notes to create per batch RPC call."
+(defcustom emacs-anki-org-create-chunk-size 200
+  "Number of org-derived notes to create or update per batch RPC call."
   :type 'integer
   :group 'emacs-anki)
 
@@ -541,14 +541,29 @@ When nil, emacs-anki falls back to `mpv', `ffplay', or `play-sound-file'."
                  (const :tag "Vertical half (top/bottom)" vertical-half))
   :group 'emacs-anki)
 
-(defcustom emacs-anki-study-content-centering 'auto
+(defcustom emacs-anki-study-content-centering 'always
   "How study content should be horizontally centered.
+`always' centers the card canvas like Anki Desktop (default).
 `auto' follows template alignment signals.
-`always' forces centered content.
-`never' disables forced centering."
-  :type '(choice (const :tag "Auto (template-driven)" auto)
-                 (const :tag "Always center content" always)
-                 (const :tag "Never center content" never))
+`never' aligns content to the left edge."
+  :type '(choice (const :tag "Always center content (Anki-style)" always)
+                 (const :tag "Auto (template-driven)" auto)
+                 (const :tag "Left-aligned (never center)" never))
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-max-width 88
+  "Maximum character width of the centered study card canvas on wide windows."
+  :type 'integer
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-center-chrome t
+  "When non-nil and study content is centered, also center header and actions."
+  :type 'boolean
+  :group 'emacs-anki)
+
+(defcustom emacs-anki-study-top-padding 1
+  "Number of blank lines inserted above the study card overview."
+  :type 'integer
   :group 'emacs-anki)
 
 (defcustom emacs-anki-study-autoplay-question-audio t
@@ -950,20 +965,35 @@ unreadable.  Filtering the entry avoids both."
       (insert (propertize (cadr entry) 'face 'emacs-anki-hint-label-face)))
     (insert "\n\n")))
 
-(defun emacs-anki--insert-study-overview (deck new lrn rev)
-  (insert (propertize "Deck: " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize (or deck "(current)") 'face 'emacs-anki-study-deck-face))
-  (insert "\n")
-  (insert (propertize "Remaining " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize "New " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize (number-to-string new) 'face 'emacs-anki-study-new-count-face))
-  (insert (propertize " / " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize "Learn " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize (number-to-string lrn) 'face 'emacs-anki-study-learn-count-face))
-  (insert (propertize " / " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize "Review " 'face 'emacs-anki-study-meta-label-face))
-  (insert (propertize (number-to-string rev) 'face 'emacs-anki-study-review-count-face))
-  (insert "\n\n"))
+(defun emacs-anki--study-chrome-prefix (&optional block-width)
+  "Return horizontal left-padding spaces for study chrome blocks."
+  (if (and emacs-anki-study-center-chrome
+           (not (eq emacs-anki-study-content-centering 'never)))
+      (let* ((win-w (max 20 (emacs-anki--study-window-width)))
+             (target-w (min win-w (or block-width emacs-anki-study-max-width)))
+             (pad (max 0 (/ (- win-w target-w) 2))))
+        (if (> pad 0) (make-string pad ?\s) ""))
+    ""))
+
+(defun emacs-anki--insert-study-overview (deck new lrn rev &optional left-prefix)
+  (let ((pfx (or left-prefix "")))
+    (when (> emacs-anki-study-top-padding 0)
+      (insert-char ?\n emacs-anki-study-top-padding))
+    (insert pfx)
+    (insert (propertize "Deck: " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize (or deck "(current)") 'face 'emacs-anki-study-deck-face))
+    (insert "\n")
+    (insert pfx)
+    (insert (propertize "Remaining " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize "New " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize (number-to-string new) 'face 'emacs-anki-study-new-count-face))
+    (insert (propertize " / " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize "Learn " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize (number-to-string lrn) 'face 'emacs-anki-study-learn-count-face))
+    (insert (propertize " / " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize "Review " 'face 'emacs-anki-study-meta-label-face))
+    (insert (propertize (number-to-string rev) 'face 'emacs-anki-study-review-count-face))
+    (insert "\n\n")))
 
 (defun emacs-anki--study-card-flag (&optional card)
   (let* ((target (or card emacs-anki--study-card))
@@ -4084,8 +4114,10 @@ and gets nil, which leaves the window in charge."
   (interactive)
   (emacs-anki-study-set-layout 'horizontal-half))
 
-(defun emacs-anki--insert-study-answer-buttons (&optional pane-width)
+(defun emacs-anki--insert-study-answer-buttons (&optional pane-width left-prefix)
   (let ((options (emacs-anki--study-answer-options emacs-anki--study-card)))
+    (when (and (stringp left-prefix) (> (length left-prefix) 0))
+      (insert left-prefix))
     (insert (propertize "Answer Actions: " 'face 'shadow))
     (dolist (opt options)
       (let* ((ease (nth 0 opt))
@@ -4549,18 +4581,22 @@ and gets nil, which leaves the window in charge."
     (emacs-anki--normalize-grid-panel-content (buffer-string) pane-width)))
 
 (defun emacs-anki--study-pane-width (layout total-width)
-  (let* ((available (max 20 (- total-width 2)))
+  (let* ((max-w (max 40 emacs-anki-study-max-width))
+         (available (max 20 (- total-width 2)))
          (candidate (pcase layout
-                      ('horizontal-half (max 10 (/ (max 20 (- total-width 3)) 2)))
-                      ('fullscreen (max 20 (min 120 (floor (* total-width 0.78)))))
-                      (_ (max 20 (min 120 (floor (* total-width 0.92))))))))
+                      ('horizontal-half
+                       (max 10 (min (/ (- max-w 3) 2)
+                                    (/ (max 20 (- total-width 3)) 2))))
+                      ('fullscreen (max 20 (min max-w (floor (* total-width 0.78)))))
+                      (_ (max 20 (min max-w (floor (* total-width 0.92))))))))
     (if (eq layout 'horizontal-half)
         (min candidate available)
       (max 20 (min candidate available)))))
 
 (defun emacs-anki--study-single-pane-width (total-width)
-  (let* ((available (max 20 (- total-width 2)))
-         (candidate (max 42 (min 120 (floor (* total-width 0.92))))))
+  (let* ((max-w (max 40 emacs-anki-study-max-width))
+         (available (max 20 (- total-width 2)))
+         (candidate (max 20 (min max-w (floor (* total-width 0.92))))))
     (max 20 (min candidate available))))
 
 (defun emacs-anki--study-effective-layout (layout include-answer total-width)
@@ -4765,58 +4801,60 @@ PERIOD is 0 (month), 1 (year), or 2 (all-time)."
                                   front
                                   back
                                   emacs-anki--study-show-back))
-            (when emacs-anki-study-show-overview
-              (let* ((remaining (alist-get 'remaining emacs-anki--study-card nil nil #'equal))
-                     (new (or (alist-get 'newCount remaining nil nil #'equal) 0))
-                     (lrn (or (alist-get 'lrnCount remaining nil nil #'equal) 0))
-                     (rev (or (alist-get 'revCount remaining nil nil #'equal) 0)))
-                (emacs-anki--insert-study-overview emacs-anki--study-deck new lrn rev)))
-            (if emacs-anki--study-show-back
-                (progn
-                  (let* ((window-width (max 60 (emacs-anki--study-window-width)))
-                         (pane-width (if answer-only
-                                         (emacs-anki--study-single-pane-width window-width)
-                                       (emacs-anki--study-pane-width effective-layout window-width)))
-                          (content (if answer-only
-                                       (emacs-anki--study-answer-panel-string back pane-width)
-                                     (emacs-anki--study-grid-string effective-layout front back t))))
-                    (emacs-anki--insert-centered-content
-                     content
-                     (eq effective-layout 'fullscreen)
-                     center-content))
-                  (insert "\n")
-                  (when (emacs-anki--study-typed-required-p emacs-anki--study-card)
-                    (insert (propertize "Typed input: " 'face 'emacs-anki-study-meta-label-face))
-                    (if emacs-anki--study-typed-checked
-                        (insert (propertize (if emacs-anki--study-typed-correct
-                                                "correct"
-                                              "incorrect")
-                                            'face (if emacs-anki--study-typed-correct
-                                                      'emacs-anki-answer-easy-face
-                                                    'emacs-anki-answer-again-face)))
-                      (insert (propertize "not provided" 'face 'shadow)))
-                    (let ((expected (emacs-anki--study-typed-expected emacs-anki--study-card)))
-                      (unless (string-empty-p expected)
-                        (insert (format " (expected: %s)" expected))))
-                    (insert "\n\n"))
-                  (emacs-anki--insert-study-answer-buttons
-                   (if answer-only
-                       (emacs-anki--study-single-pane-width (emacs-anki--study-window-width))
-                     (emacs-anki--study-pane-width effective-layout
-                                                  (emacs-anki--study-window-width)))))
-              (let ((content (emacs-anki--study-grid-string effective-layout front nil nil)))
-                (emacs-anki--insert-centered-content
-                 content
-                 (eq effective-layout 'fullscreen)
-                 center-content))
-              (insert "\n")
-              (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
+            (let* ((win-w (max 20 (emacs-anki--study-window-width)))
+                   (pane-w (if answer-only
+                               (emacs-anki--study-single-pane-width win-w)
+                             (emacs-anki--study-pane-width effective-layout win-w)))
+                   (chrome-prefix (if center-content
+                                      (emacs-anki--study-chrome-prefix pane-w)
+                                    "")))
+              (when emacs-anki-study-show-overview
+                (let* ((remaining (alist-get 'remaining emacs-anki--study-card nil nil #'equal))
+                       (new (or (alist-get 'newCount remaining nil nil #'equal) 0))
+                       (lrn (or (alist-get 'lrnCount remaining nil nil #'equal) 0))
+                       (rev (or (alist-get 'revCount remaining nil nil #'equal) 0)))
+                  (emacs-anki--insert-study-overview
+                   emacs-anki--study-deck new lrn rev chrome-prefix)))
+              (if emacs-anki--study-show-back
                   (progn
-                    (if emacs-anki--study-typed-checked
-                        (insert (format "Typed input captured. Press SPC to reveal answer (%s).\n"
-                                        (if emacs-anki--study-typed-correct "correct" "incorrect")))
-                (insert "Typed input required. Press t to enter answer before reveal.\n")))
-                (insert "Press SPC to reveal answer.\n")))
+                    (let* ((content (if answer-only
+                                        (emacs-anki--study-answer-panel-string back pane-w)
+                                      (emacs-anki--study-grid-string effective-layout front back t))))
+                      (emacs-anki--insert-centered-content
+                       content
+                       (eq effective-layout 'fullscreen)
+                       center-content))
+                    (insert "\n")
+                    (when (emacs-anki--study-typed-required-p emacs-anki--study-card)
+                      (insert chrome-prefix)
+                      (insert (propertize "Typed input: " 'face 'emacs-anki-study-meta-label-face))
+                      (if emacs-anki--study-typed-checked
+                          (insert (propertize (if emacs-anki--study-typed-correct
+                                                  "correct"
+                                                "incorrect")
+                                              'face (if emacs-anki--study-typed-correct
+                                                        'emacs-anki-answer-easy-face
+                                                      'emacs-anki-answer-again-face)))
+                        (insert (propertize "not provided" 'face 'shadow)))
+                      (let ((expected (emacs-anki--study-typed-expected emacs-anki--study-card)))
+                        (unless (string-empty-p expected)
+                          (insert (format " (expected: %s)" expected))))
+                      (insert "\n\n"))
+                    (emacs-anki--insert-study-answer-buttons pane-w chrome-prefix))
+                (let ((content (emacs-anki--study-grid-string effective-layout front nil nil)))
+                  (emacs-anki--insert-centered-content
+                   content
+                   (eq effective-layout 'fullscreen)
+                   center-content))
+                (insert "\n")
+                (insert chrome-prefix)
+                (if (emacs-anki--study-typed-required-p emacs-anki--study-card)
+                    (progn
+                      (if emacs-anki--study-typed-checked
+                          (insert (format "Typed input captured. Press SPC to reveal answer (%s).\n"
+                                          (if emacs-anki--study-typed-correct "correct" "incorrect")))
+                        (insert "Typed input required. Press t to enter answer before reveal.\n")))
+                  (insert "Press SPC to reveal answer.\n"))))
             (cond
              ((emacs-anki--study-ovcloze-family-p emacs-anki--study-card)
               (emacs-anki--study-highlight-ovcloze-active-placeholder))
@@ -9644,10 +9682,87 @@ When ASYNC is non-nil, process in async chunk worker."
         (message "Org buffer sync: created %d, updated %d, skipped %d, failed %d"
                  created updated skipped failed)))))
 
+(defun emacs-anki-study-customize-style (&optional preset)
+  "Interactively customize study session UI style and re-render immediately.
+PRESET may be `anki-centered', `anki-wide', `compact-centered', `left-classic',
+or `customize'."
+  (interactive)
+  (let* ((choices '(("Anki Centered (88 cols)" . anki-centered)
+                    ("Anki Wide Centered (110 cols)" . anki-wide)
+                    ("Compact Centered (68 cols)" . compact-centered)
+                    ("Left-Aligned Classic" . left-classic)
+                    ("Open Customize Group" . customize)))
+         (chosen (or preset
+                     (cdr (assoc (completing-read "Study UI style: "
+                                                  (mapcar #'car choices) nil t)
+                                 choices)))))
+    (pcase chosen
+      ('anki-centered
+       (setq emacs-anki-study-content-centering 'always
+             emacs-anki-study-center-chrome t
+             emacs-anki-study-max-width 88
+             emacs-anki-study-top-padding 1))
+      ('anki-wide
+       (setq emacs-anki-study-content-centering 'always
+             emacs-anki-study-center-chrome t
+             emacs-anki-study-max-width 110
+             emacs-anki-study-top-padding 1))
+      ('compact-centered
+       (setq emacs-anki-study-content-centering 'always
+             emacs-anki-study-center-chrome t
+             emacs-anki-study-max-width 68
+             emacs-anki-study-top-padding 0))
+      ('left-classic
+       (setq emacs-anki-study-content-centering 'never
+             emacs-anki-study-center-chrome nil
+             emacs-anki-study-top-padding 0))
+      ('customize
+       (customize-group 'emacs-anki)))
+    (when (and (not (eq chosen 'customize))
+               (get-buffer "*emacs-anki-study*"))
+      (with-current-buffer "*emacs-anki-study*"
+        (setq emacs-anki--study-last-window-size nil)
+        (when emacs-anki--study-card
+          (emacs-anki--study-render))))
+    (message "Study UI style applied: %s" chosen)))
+
 (defun emacs-anki-org-sync-buffer-async ()
   "Async convenience wrapper for `emacs-anki-org-sync-buffer'."
   (interactive)
   (emacs-anki-org-sync-buffer t))
+
+(defun emacs-anki-org-sync-dir (directory &optional sync)
+  "Sync all Anki Org headings under DIRECTORY to Anki.
+Runs asynchronously in non-blocking batched chunks by default; with prefix
+arg SYNC, runs synchronously."
+  (interactive "DOrg directory to sync: \nP")
+  (let* ((files (directory-files-recursively (expand-file-name directory) "\\.org\\'"))
+         (entries nil)
+         (emacs-anki--org-media-cache (make-hash-table :test 'equal)))
+    (dolist (file files)
+      (let* ((existing (find-buffer-visiting file))
+             (buf (or existing (find-file-noselect file))))
+        (unwind-protect
+            (with-current-buffer buf
+              (when (derived-mode-p 'org-mode)
+                (setq entries (nconc entries (emacs-anki--org-collect-entries 'file)))))
+          (unless existing
+            (when (and (buffer-live-p buf) (not (buffer-modified-p buf)))
+              (kill-buffer buf))))))
+    (unless entries
+      (user-error "No Anki note subtrees found under %s" directory))
+    (if sync
+        (let* ((result (emacs-anki--org-sync-run-entries entries))
+               (created (or (plist-get result :created) 0))
+               (updated (or (plist-get result :updated) 0))
+               (skipped (or (plist-get result :skipped) 0))
+               (failed (or (plist-get result :failed) 0)))
+          (when (> (+ created updated) 0)
+            (emacs-anki--mark-dirty 'org-sync))
+          (message "Org dir sync (%d files): created %d, updated %d, skipped %d, failed %d"
+                   (length files) created updated skipped failed)
+          result)
+      (emacs-anki--org-sync-start entries))))
 
 (defun emacs-anki--read-tag-list (prompt)
   (or (emacs-anki--split-space-tags (read-string prompt))
