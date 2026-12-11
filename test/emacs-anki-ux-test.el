@@ -131,26 +131,46 @@
         (should (= (alist-get 'missing rep) 1))))))
 
 (ert-deftest emacs-anki-ux-test-evil-and-context-menu ()
-  "Evil setup binds tabulated decks/browser maps and context menu populates actions."
+  "Evil setup mirrors all loaded maps cleanly and every context action is fboundp."
+  (require 'emacs-anki-mindmap)
+  (require 'emacs-anki-palace)
+  (require 'emacs-anki-ir-dashboard)
+  (require 'emacs-anki-lwt)
   (let ((states nil)
-        (bound-maps nil))
+        (evil-defs nil))
     (cl-letf (((symbol-function 'featurep) (lambda (f &rest _) (eq f 'evil)))
               ((symbol-function 'evil-set-initial-state)
                (lambda (mode state) (push (cons mode state) states)))
               ((symbol-function 'evil-define-key*)
-               (lambda (_state map &rest _bindings) (push map bound-maps))))
+               (lambda (_state map &rest bindings)
+                 (push (cons map bindings) evil-defs))))
       (emacs-anki-ux-setup-evil)
-      (should (assq 'emacs-anki-decks-mode states))
-      (should (assq 'emacs-anki-browser-mode states))
-      (should (assq 'emacs-anki-study-mode states))
-      (should (>= (length bound-maps) 3))))
-  ;; Context actions in Decks, Browser, Study, Org
-  (dolist (mode '(emacs-anki-decks-mode emacs-anki-browser-mode emacs-anki-study-mode org-mode))
+      ;; All 10 modes must be configured
+      (dolist (m '(emacs-anki-mode emacs-anki-decks-mode emacs-anki-browser-mode
+                   emacs-anki-study-mode emacs-anki-stats-mode emacs-anki-sync-mode
+                   emacs-anki-mindmap-mode emacs-anki-palace-mode
+                   emacs-anki-ir-dashboard-mode emacs-anki-lwt-lookup-mode))
+        (should (assq m states)))
+      ;; Every Evil binding must point to a real fboundp command and never bind j/k
+      (dolist (entry evil-defs)
+        (let ((pairs (cdr entry)))
+          (while pairs
+            (let ((key (pop pairs))
+                  (def (pop pairs)))
+              (should (fboundp def))
+              (should-not (member (key-description key) '("j" "k")))))))))
+  ;; Every single context action across ALL modes must be fboundp + commandp
+  (dolist (mode '(emacs-anki-mode emacs-anki-decks-mode emacs-anki-browser-mode
+                  emacs-anki-study-mode emacs-anki-mindmap-mode emacs-anki-palace-mode
+                  org-mode))
     (with-temp-buffer
       (funcall mode)
       (let* ((specs (emacs-anki-ux-context-action-specs))
              (menu (make-sparse-keymap "Test")))
         (should (>= (length specs) 5))
+        (dolist (spec specs)
+          (should (fboundp (cdr spec)))
+          (should (commandp (cdr spec))))
         (emacs-anki-ux-context-menu menu nil)
         (should (lookup-key menu [emacs-anki-submenu]))))))
 

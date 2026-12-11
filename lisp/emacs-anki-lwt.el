@@ -97,7 +97,7 @@ LWT-Term definition is durable in the Anki collection.")
 (defvar emacs-anki-lwt-lookup-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
-    (define-key map (kbd "q") 'kill-this-buffer)
+    (define-key map (kbd "q") #'quit-window)
     (define-key map (kbd "n") 'emacs-anki-lwt-lookup-next-entry)
     (define-key map (kbd "p") 'emacs-anki-lwt-lookup-prev-entry)
     (define-key map (kbd "TAB") 'emacs-anki-lwt-lookup-next-entry)

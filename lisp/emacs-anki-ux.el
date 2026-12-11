@@ -6,8 +6,9 @@
 ;; 1. Org document sync check (`emacs-anki-org-sync-check') comparing headings
 ;;    in the current Org buffer against Anki via batched `notes_info'.
 ;; 2. Evil-mode integration for `tabulated-list-mode' buffers (Decks, Browser)
-;;    and Study/Home/Stats/Sync/IR views, preserving `j'/`k' navigation while
-;;    keeping all `emacs-anki' action keys active in normal/motion state.
+;;    and Study/Home/Stats/Sync/Mindmap/Palace/IR/LWT views, programmatically
+;;    mirroring every real keymap binding while preserving Evil navigation
+;;    (`j'/`k'/`gg'/`G'/`gr'/`:') and handling lazy-loaded modules safely.
 ;; 3. Context-aware actions via both Emacs `context-menu-mode' (right click)
 ;;    and terminal-friendly keyboard dispatch (`emacs-anki-context-actions',
 ;;    bound to `a').
@@ -22,24 +23,29 @@
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function emacs-anki--rpc "emacs-anki" (api &optional args timeout))
 (declare-function emacs-anki-decks "emacs-anki" ())
-(declare-function emacs-anki-decks-start-study "emacs-anki" ())
-(declare-function emacs-anki-decks-toggle-collapse "emacs-anki" ())
-(declare-function emacs-anki-decks-browse-deck "emacs-anki" ())
-(declare-function emacs-anki-decks-create-deck "emacs-anki" (&optional name))
-(declare-function emacs-anki-decks-refresh "emacs-anki" ())
+(declare-function emacs-anki-decks-open-detail "emacs-anki" ())
+(declare-function emacs-anki-decks-browse "emacs-anki" ())
+(declare-function emacs-anki-decks-toggle-subtree "emacs-anki" ())
+(declare-function emacs-anki-decks-collapse-all "emacs-anki" ())
+(declare-function emacs-anki-decks-expand-all "emacs-anki" ())
+(declare-function emacs-anki-decks-create "emacs-anki" ())
+(declare-function emacs-anki-decks-custom-study "emacs-anki" ())
+(declare-function emacs-anki-refresh "emacs-anki" ())
 (declare-function emacs-anki-browser "emacs-anki" (&optional query))
 (declare-function emacs-anki-browser-open-card "emacs-anki" ())
-(declare-function emacs-anki-browser-edit-note "emacs-anki" ())
-(declare-function emacs-anki-browser-refresh "emacs-anki" ())
-(declare-function emacs-anki-browser-add-tags "emacs-anki" ())
-(declare-function emacs-anki-browser-remove-tags "emacs-anki" ())
-(declare-function emacs-anki-browser-suspend "emacs-anki" ())
-(declare-function emacs-anki-browser-unsuspend "emacs-anki" ())
-(declare-function emacs-anki-browser-bury "emacs-anki" ())
-(declare-function emacs-anki-browser-unbury "emacs-anki" ())
-(declare-function emacs-anki-browser-forget "emacs-anki" ())
-(declare-function emacs-anki-browser-reschedule "emacs-anki" ())
-(declare-function emacs-anki-browser-delete-notes "emacs-anki" ())
+(declare-function emacs-anki-browser-search "emacs-anki" ())
+(declare-function emacs-anki-browser-tags-add "emacs-anki" ())
+(declare-function emacs-anki-browser-tags-remove "emacs-anki" ())
+(declare-function emacs-anki-browser-set-flag "emacs-anki" ())
+(declare-function emacs-anki-browser-suspend-card "emacs-anki" ())
+(declare-function emacs-anki-browser-unsuspend-card "emacs-anki" ())
+(declare-function emacs-anki-browser-bury-card "emacs-anki" ())
+(declare-function emacs-anki-browser-unbury-card "emacs-anki" ())
+(declare-function emacs-anki-browser-forget-card "emacs-anki" ())
+(declare-function emacs-anki-browser-reschedule-card "emacs-anki" ())
+(declare-function emacs-anki-browser-set-due-date "emacs-anki" ())
+(declare-function emacs-anki-browser-study-selected "emacs-anki" ())
+(declare-function emacs-anki-open-org-note "emacs-anki" ())
 (declare-function emacs-anki-study "emacs-anki" (&optional deck))
 (declare-function emacs-anki-study-show-answer "emacs-anki" ())
 (declare-function emacs-anki-study-answer-again "emacs-anki" ())
@@ -47,18 +53,17 @@
 (declare-function emacs-anki-study-answer-good "emacs-anki" ())
 (declare-function emacs-anki-study-answer-easy "emacs-anki" ())
 (declare-function emacs-anki-study-undo "emacs-anki" ())
-(declare-function emacs-anki-study-replay-audio "emacs-anki" ())
+(declare-function emacs-anki-study-type-answer "emacs-anki" ())
 (declare-function emacs-anki-stop-audio "emacs-anki" ())
-(declare-function emacs-anki-study-edit-note "emacs-anki" ())
 (declare-function emacs-anki-study-bury-card "emacs-anki" ())
 (declare-function emacs-anki-study-suspend-card "emacs-anki" ())
-(declare-function emacs-anki-study-set-layout "emacs-anki" (&optional layout))
+(declare-function emacs-anki-study-set-flag "emacs-anki" ())
+(declare-function emacs-anki-study-layout-menu "emacs-anki" ())
 (declare-function emacs-anki-study-customize-style "emacs-anki" (&optional preset))
 (declare-function emacs-anki-stats "emacs-anki" ())
 (declare-function emacs-anki-sync "emacs-anki" ())
 (declare-function emacs-anki-home "emacs-anki" ())
 (declare-function emacs-anki-settings "emacs-anki" ())
-(declare-function emacs-anki-login-command "emacs-anki" ())
 (declare-function emacs-anki-mindmap-open "emacs-anki-mindmap" ())
 (declare-function emacs-anki-mindmap-action-at-point "emacs-anki-mindmap" ())
 (declare-function emacs-anki-mindmap-browse-at-point "emacs-anki-mindmap" ())
@@ -77,19 +82,21 @@
 (declare-function emacs-anki-palace-refresh "emacs-anki-palace" ())
 (declare-function emacs-anki-org-push-buffer "emacs-anki" ())
 (declare-function emacs-anki-org-push-subtree "emacs-anki" ())
-(declare-function emacs-anki-org-pull-buffer "emacs-anki" ())
+(declare-function emacs-anki-org-sync-buffer-async "emacs-anki" ())
+(declare-function emacs-anki-org-sync-dir "emacs-anki" (directory &optional sync))
+(declare-function emacs-anki-org-import-notes-async "emacs-anki" ())
 
+(defvar emacs-anki-mode-map)
 (defvar emacs-anki-decks-mode-map)
 (defvar emacs-anki-browser-mode-map)
 (defvar emacs-anki-study-mode-map)
-(defvar emacs-anki-home-mode-map)
 (defvar emacs-anki-stats-mode-map)
 (defvar emacs-anki-sync-mode-map)
 (defvar emacs-anki-ir-dashboard-mode-map)
 (defvar emacs-anki-mindmap-mode-map)
 (defvar emacs-anki-palace-mode-map)
-(defvar emacs-anki--study-card)
-(defvar emacs-anki--study-show-answer)
+(defvar emacs-anki-lwt-lookup-mode-map)
+(defvar emacs-anki--study-show-back)
 
 (defcustom emacs-anki-ux-enable-context-menu t
   "When non-nil, register `emacs-anki-ux-context-menu' in `context-menu-functions'."
@@ -213,26 +220,19 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
     (kill-new (number-to-string cid))
     (message "Copied Card ID: %d" cid)))
 
-(defun emacs-anki-ux-browser-set-flag (flag)
-  "Set FLAG (0..7) on the card at point in the browser."
-  (interactive
-   (list (string-to-number
-          (completing-read "Flag (0=Clear 1=Red 2=Orange 3=Green 4=Blue 5=Pink 6=Turquoise 7=Purple): "
-                           '("0" "1" "2" "3" "4" "5" "6" "7") nil t))))
-  (let ((cid (emacs-anki-ux--browser-current-card-id)))
-    (unless cid (user-error "No card at point"))
-    (emacs-anki--rpc "cards_set_flag" `((cardIds . (,cid)) (flag . ,flag)) 20)
-    (message "Set flag %d on card %d" flag cid)))
-
 (defun emacs-anki-ux-context-action-specs ()
-  "Return context-aware action specs `(LABEL . COMMAND)' for the current buffer."
+  "Return context-aware action specs `(LABEL . COMMAND)' for the current buffer.
+Every COMMAND listed here is a real interactive command."
   (cond
    ((derived-mode-p 'emacs-anki-decks-mode)
-    '(("Study Deck" . emacs-anki-decks-start-study)
-      ("Browse Deck" . emacs-anki-decks-browse-deck)
-      ("Toggle Collapse" . emacs-anki-decks-toggle-collapse)
-      ("Create Deck / Subdeck" . emacs-anki-decks-create-deck)
-      ("Refresh Decks" . emacs-anki-decks-refresh)
+    '(("Open / Study Deck" . emacs-anki-decks-open-detail)
+      ("Browse Deck" . emacs-anki-decks-browse)
+      ("Toggle Subdeck Collapse" . emacs-anki-decks-toggle-subtree)
+      ("Expand All Subdecks" . emacs-anki-decks-expand-all)
+      ("Collapse All Subdecks" . emacs-anki-decks-collapse-all)
+      ("Create Deck / Subdeck" . emacs-anki-decks-create)
+      ("Custom Study" . emacs-anki-decks-custom-study)
+      ("Refresh Decks" . emacs-anki-refresh)
       ("Statistics" . emacs-anki-stats)
       ("Sync Collection" . emacs-anki-sync)
       ("Mindmap" . emacs-anki-mindmap-open)
@@ -242,34 +242,37 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
       ("Settings" . emacs-anki-settings)))
    ((derived-mode-p 'emacs-anki-browser-mode)
     '(("Open Card Detail" . emacs-anki-browser-open-card)
-      ("Edit Note" . emacs-anki-browser-edit-note)
+      ("Open Org Note" . emacs-anki-open-org-note)
+      ("Search Browser" . emacs-anki-browser-search)
+      ("Study Selected Cards" . emacs-anki-browser-study-selected)
       ("Copy Card ID" . emacs-anki-ux-browser-copy-card-id)
-      ("Set Flag (0-7)" . emacs-anki-ux-browser-set-flag)
-      ("Add Tags" . emacs-anki-browser-add-tags)
-      ("Remove Tags" . emacs-anki-browser-remove-tags)
-      ("Suspend Card" . emacs-anki-browser-suspend)
-      ("Unsuspend Card" . emacs-anki-browser-unsuspend)
-      ("Bury Card" . emacs-anki-browser-bury)
-      ("Unbury Card" . emacs-anki-browser-unbury)
-      ("Forget / Reset Card" . emacs-anki-browser-forget)
-      ("Reschedule Card" . emacs-anki-browser-reschedule)
-      ("Delete Note" . emacs-anki-browser-delete-notes)
-      ("Refresh Browser" . emacs-anki-browser-refresh)))
+      ("Set Flag (0-7)" . emacs-anki-browser-set-flag)
+      ("Add Tags" . emacs-anki-browser-tags-add)
+      ("Remove Tags" . emacs-anki-browser-tags-remove)
+      ("Suspend Card" . emacs-anki-browser-suspend-card)
+      ("Unsuspend Card" . emacs-anki-browser-unsuspend-card)
+      ("Bury Card" . emacs-anki-browser-bury-card)
+      ("Unbury Card" . emacs-anki-browser-unbury-card)
+      ("Set Due Date" . emacs-anki-browser-set-due-date)
+      ("Reschedule Card" . emacs-anki-browser-reschedule-card)
+      ("Forget / Reset Card" . emacs-anki-browser-forget-card)
+      ("Refresh Browser" . emacs-anki-refresh)))
    ((derived-mode-p 'emacs-anki-study-mode)
     (append
-     (if (and (boundp 'emacs-anki--study-show-answer) emacs-anki--study-show-answer)
+     (if (and (boundp 'emacs-anki--study-show-back) emacs-anki--study-show-back)
          '(("Rate: Again (1)" . emacs-anki-study-answer-again)
            ("Rate: Hard (2)" . emacs-anki-study-answer-hard)
            ("Rate: Good (3)" . emacs-anki-study-answer-good)
            ("Rate: Easy (4)" . emacs-anki-study-answer-easy))
        '(("Show Answer" . emacs-anki-study-show-answer)))
      '(("Undo Last Answer" . emacs-anki-study-undo)
-       ("Replay Audio" . emacs-anki-study-replay-audio)
+       ("Type Answer" . emacs-anki-study-type-answer)
        ("Stop Audio" . emacs-anki-stop-audio)
-       ("Edit Current Note" . emacs-anki-study-edit-note)
+       ("Open Org Note" . emacs-anki-open-org-note)
+       ("Set Flag (0-7)" . emacs-anki-study-set-flag)
        ("Bury Card" . emacs-anki-study-bury-card)
        ("Suspend Card" . emacs-anki-study-suspend-card)
-       ("Switch Study Layout" . emacs-anki-study-set-layout)
+       ("Switch Study Layout" . emacs-anki-study-layout-menu)
        ("Customize Study UI Style" . emacs-anki-study-customize-style)
        ("Back to Decks" . emacs-anki-decks))))
    ((derived-mode-p 'emacs-anki-mindmap-mode)
@@ -291,9 +294,11 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
       ("Back to Decks" . emacs-anki-decks)))
    ((derived-mode-p 'org-mode)
     '(("Check Org Sync Status" . emacs-anki-org-sync-check)
+      ("Sync Buffer to Anki (Async)" . emacs-anki-org-sync-buffer-async)
+      ("Sync Directory to Anki (Async)" . emacs-anki-org-sync-dir)
       ("Push Buffer to Anki" . emacs-anki-org-push-buffer)
       ("Push Subtree to Anki" . emacs-anki-org-push-subtree)
-      ("Pull Notes from Anki" . emacs-anki-org-pull-buffer)
+      ("Import Notes from Anki (Async)" . emacs-anki-org-import-notes-async)
       ("Create Image Occlusion" . emacs-anki-image-occlusion-create)
       ("Open Memory Palace" . emacs-anki-palace-open)
       ("Open Decks" . emacs-anki-decks)
@@ -302,6 +307,9 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
     '(("Open Decks" . emacs-anki-decks)
       ("Open Dashboard Home" . emacs-anki-home)
       ("Open Card Browser" . emacs-anki-browser)
+      ("Mindmap" . emacs-anki-mindmap-open)
+      ("Open Memory Palace" . emacs-anki-palace-open)
+      ("Create Image Occlusion" . emacs-anki-image-occlusion-create)
       ("Statistics" . emacs-anki-stats)
       ("Sync Collection" . emacs-anki-sync)
       ("Settings" . emacs-anki-settings)))))
@@ -336,94 +344,75 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
              (boundp 'context-menu-functions))
     (add-hook 'context-menu-functions #'emacs-anki-ux-context-menu nil t)))
 
-;;; 3. Evil-Mode Compatibility for Tabulated & Anki Modes
+;;; 3. Evil-Mode Compatibility for ALL Tabulated & Anki Modes
+
+(defconst emacs-anki-ux--evil-reserved-keys
+  '("j" "k" "g" "G" ":" "C-d" "C-u" "C-f" "C-b" "v" "V")
+  "Evil navigation/visual keys preserved in non-study modes unless overridden.")
+
+(defconst emacs-anki-ux--evil-mode-maps
+  '((emacs-anki-mode . emacs-anki-mode-map)
+    (emacs-anki-decks-mode . emacs-anki-decks-mode-map)
+    (emacs-anki-browser-mode . emacs-anki-browser-mode-map)
+    (emacs-anki-study-mode . emacs-anki-study-mode-map)
+    (emacs-anki-stats-mode . emacs-anki-stats-mode-map)
+    (emacs-anki-sync-mode . emacs-anki-sync-mode-map)
+    (emacs-anki-mindmap-mode . emacs-anki-mindmap-mode-map)
+    (emacs-anki-palace-mode . emacs-anki-palace-mode-map)
+    (emacs-anki-ir-dashboard-mode . emacs-anki-ir-dashboard-mode-map)
+    (emacs-anki-lwt-lookup-mode . emacs-anki-lwt-lookup-mode-map))
+  "Alist of `(MAJOR-MODE . KEYMAP-SYMBOL)' mirrored into Evil normal/motion state.")
+
+(defun emacs-anki-ux--bind-evil-map (mode map-sym)
+  "Configure Evil normal/motion bindings for MODE from MAP-SYM.
+Mirrors every real `emacs-anki' command in MAP-SYM while preserving Evil
+navigation (`j', `k', `gg', `G', `:') and mapping `gr' to the mode's `g'
+refresh command."
+  (when (and (featurep 'evil) (boundp map-sym))
+    (let* ((map (symbol-value map-sym))
+           (reserved (if (memq mode '(emacs-anki-study-mode emacs-anki-mindmap-mode))
+                         '("j" "k" "g" ":" "C-d" "C-u" "C-f" "C-b")
+                       emacs-anki-ux--evil-reserved-keys))
+           (refresh-cmd (lookup-key map (kbd "g")))
+           (bindings nil))
+      (evil-set-initial-state mode 'normal)
+      ;; Mirror direct own bindings from MAP (skipping inherited parent maps)
+      (map-keymap
+       (lambda (ev def)
+         (when (and (symbolp def) (fboundp def)
+                    (not (memq def '(digit-argument negative-argument
+                                     previous-line next-line))))
+           (let ((kdesc (key-description (vector ev))))
+             (unless (or (member kdesc reserved)
+                         (string-prefix-p "<" kdesc))
+               (push def bindings)
+               (push (vector ev) bindings)))))
+       map)
+      ;; Always bind `gr' to refresh if the mode defines `g', and `q' to quit
+      (when (and (symbolp refresh-cmd) (fboundp refresh-cmd))
+        (push refresh-cmd bindings)
+        (push (kbd "gr") bindings))
+      (push #'quit-window bindings)
+      (push (kbd "q") bindings)
+      (when bindings
+        (apply #'evil-define-key* '(normal motion) map bindings)))))
 
 (defun emacs-anki-ux-setup-evil ()
-  "Configure Evil normal/motion state bindings for `emacs-anki' modes.
-Preserves `j'/`k'/`gg'/`G'/`/' navigation in `tabulated-list-mode' buffers
-while keeping `emacs-anki' action keys accessible."
+  "Configure Evil normal/motion state bindings for every loaded `emacs-anki' mode."
   (when (featurep 'evil)
-    (dolist (mode '(emacs-anki-decks-mode
-                    emacs-anki-browser-mode
-                    emacs-anki-study-mode
-                    emacs-anki-home-mode
-                    emacs-anki-stats-mode
-                    emacs-anki-sync-mode
-                    emacs-anki-ir-dashboard-mode
-                    emacs-anki-mindmap-mode
-                    emacs-anki-palace-mode
-                    emacs-anki-lwt-lookup-mode))
-      (evil-set-initial-state mode 'normal))
-    (when (boundp 'emacs-anki-decks-mode-map)
-      (evil-define-key* '(normal motion) emacs-anki-decks-mode-map
-        (kbd "RET") #'emacs-anki-decks-start-study
-        (kbd "TAB") #'emacs-anki-decks-toggle-collapse
-        "gr" #'emacs-anki-decks-refresh
-        "b" #'emacs-anki-browser
-        "B" #'emacs-anki-decks-browse-deck
-        "s" #'emacs-anki-stats
-        "y" #'emacs-anki-sync
-        "l" #'emacs-anki-login-command
-        "c" #'emacs-anki-settings
-        "a" #'emacs-anki-context-actions
-        "q" #'quit-window))
-    (when (boundp 'emacs-anki-browser-mode-map)
-      (evil-define-key* '(normal motion) emacs-anki-browser-mode-map
-        (kbd "RET") #'emacs-anki-browser-open-card
-        "e" #'emacs-anki-browser-edit-note
-        "gr" #'emacs-anki-browser-refresh
-        "t" #'emacs-anki-browser-add-tags
-        "T" #'emacs-anki-browser-remove-tags
-        "S" #'emacs-anki-browser-suspend
-        "U" #'emacs-anki-browser-unsuspend
-        "B" #'emacs-anki-browser-bury
-        "F" #'emacs-anki-browser-forget
-        "K" #'emacs-anki-browser-reschedule
-        "D" #'emacs-anki-browser-delete-notes
-        "a" #'emacs-anki-context-actions
-        "q" #'quit-window))
-    (when (boundp 'emacs-anki-study-mode-map)
-      (evil-define-key* '(normal motion) emacs-anki-study-mode-map
-        (kbd "SPC") #'emacs-anki-study-show-answer
-        (kbd "RET") #'emacs-anki-study-show-answer
-        "1" #'emacs-anki-study-answer-again
-        "2" #'emacs-anki-study-answer-hard
-        "3" #'emacs-anki-study-answer-good
-        "4" #'emacs-anki-study-answer-easy
-        "u" #'emacs-anki-study-undo
-        "r" #'emacs-anki-study-replay-audio
-        "e" #'emacs-anki-study-edit-note
-        "V" #'emacs-anki-study-customize-style
-        "a" #'emacs-anki-context-actions
-        "q" #'quit-window))
-    (when (boundp 'emacs-anki-mindmap-mode-map)
-      (evil-define-key* '(normal motion) emacs-anki-mindmap-mode-map
-        (kbd "RET") #'emacs-anki-mindmap-action-at-point
-        "B" #'emacs-anki-mindmap-browse-at-point
-        "v" #'emacs-anki-mindmap-toggle-grouping
-        "/" #'emacs-anki-mindmap-filter
-        "c" #'emacs-anki-mindmap-clear-filter
-        "x" #'emacs-anki-mindmap-export-svg
-        "gr" #'emacs-anki-mindmap-refresh
-        "a" #'emacs-anki-context-actions
-        "q" #'quit-window))
-    (when (boundp 'emacs-anki-palace-mode-map)
-      (evil-define-key* '(normal motion) emacs-anki-palace-mode-map
-        (kbd "RET") #'emacs-anki-palace-open-locus-at-point
-        "b" #'emacs-anki-palace-bind-at-point
-        "B" #'emacs-anki-palace-browse
-        "gr" #'emacs-anki-palace-refresh
-        "a" #'emacs-anki-context-actions
-        "q" #'quit-window))))
+    (dolist (pair emacs-anki-ux--evil-mode-maps)
+      (emacs-anki-ux--bind-evil-map (car pair) (cdr pair)))))
 
 (defun emacs-anki-ux-install ()
   "Wire context menus, keyboard context-action bindings, and Evil hooks."
-  (dolist (hook '(emacs-anki-decks-mode-hook
+  (dolist (hook '(emacs-anki-mode-hook
+                  emacs-anki-decks-mode-hook
                   emacs-anki-browser-mode-hook
                   emacs-anki-study-mode-hook
-                  emacs-anki-home-mode-hook
                   org-mode-hook))
     (add-hook hook #'emacs-anki-ux--install-context-menu))
+  (when (boundp 'emacs-anki-mode-map)
+    (define-key emacs-anki-mode-map (kbd "a") #'emacs-anki-context-actions))
   (when (boundp 'emacs-anki-decks-mode-map)
     (define-key emacs-anki-decks-mode-map (kbd "a") #'emacs-anki-context-actions))
   (when (boundp 'emacs-anki-browser-mode-map)
@@ -431,8 +420,18 @@ while keeping `emacs-anki' action keys accessible."
   (when (boundp 'emacs-anki-study-mode-map)
     (define-key emacs-anki-study-mode-map (kbd "V") #'emacs-anki-study-customize-style)
     (define-key emacs-anki-study-mode-map (kbd "C-c .") #'emacs-anki-context-actions))
+  ;; Bind Evil both when Evil loads after us AND when lazy modules load after Evil
   (with-eval-after-load 'evil
-    (emacs-anki-ux-setup-evil)))
+    (emacs-anki-ux-setup-evil))
+  (dolist (mod-pair '((emacs-anki-mindmap emacs-anki-mindmap-mode . emacs-anki-mindmap-mode-map)
+                      (emacs-anki-palace emacs-anki-palace-mode . emacs-anki-palace-mode-map)
+                      (emacs-anki-ir-dashboard emacs-anki-ir-dashboard-mode . emacs-anki-ir-dashboard-mode-map)
+                      (emacs-anki-lwt emacs-anki-lwt-lookup-mode . emacs-anki-lwt-lookup-mode-map)))
+    (let ((feat (nth 0 mod-pair))
+          (mode (nth 1 mod-pair))
+          (map-sym (cddr mod-pair)))
+      (with-eval-after-load feat
+        (emacs-anki-ux--bind-evil-map mode map-sym)))))
 
 (provide 'emacs-anki-ux)
 ;;; emacs-anki-ux.el ends here
