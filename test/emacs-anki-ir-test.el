@@ -744,6 +744,7 @@ in one of them."
              (emacs-anki-ir-test--fresh-emacs
               `(progn
                  (require 'emacs-anki-ir)
+                 (setq emacs-anki-backend 'anki-native)
                  ,emacs-anki-ir-test--stub-bridge
                  (let ((emacs-anki-ir-directory (make-temp-file "ir-dir" t)))
                    (cl-letf ,(emacs-anki-ir-test--stub-bindings)

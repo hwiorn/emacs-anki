@@ -415,5 +415,47 @@ the image display."
   (should-not (boundp 'emacs-anki-mindmap--rpc-calls))
   (should-not (fboundp 'emacs-anki-mindmap--record-rpc)))
 
+(ert-deftest emacs-anki-mindmap-test-cleans-html-and-cloze-markup ()
+  "Titles strip HTML tags/entities and format cloze syntax cleanly."
+  (should (equal (emacs-anki-mindmap--clean-markup
+                  "<b>Red-Black</b> {{c1::O(log n)::complexity}} &amp; more")
+                 "Red-Black [O(log n)] & more")))
+
+(ert-deftest emacs-anki-mindmap-test-dot-builds-subdeck-hierarchy-and-caps-branch ()
+  "DOT connects :: subdecks under Collection root and summarizes overflow."
+  (let* ((emacs-anki-mindmap-max-notes-per-branch 2)
+         (dot (emacs-anki-mindmap-render-dot
+               '(("CS::Algorithms" (("Basic" ("A" "B" "C"))))))))
+    (should (string-match-p "\"__root__\" -> \"CS\";" dot))
+    (should (string-match-p "\"CS\" -> \"CS::Algorithms\";" dot))
+    (should (string-match-p "label=\"Algorithms\"" dot))
+    (should (string-match-p "label=\"Basic (3)\"" dot))
+    (should (string-match-p "\\+1 more" dot))))
+
+(ert-deftest emacs-anki-mindmap-test-interactive-mode-actions-and-tag-view ()
+  "Interactive mindmap mode supports nested decks, RET study, and tag grouping."
+  (let* ((tree '(("CS::Algorithms" (("Basic" ("Dijkstra"))))))
+         (buf (emacs-anki-mindmap--render-text-buffer tree))
+         (studied nil))
+    (unwind-protect
+        (with-current-buffer buf
+          (should (derived-mode-p 'emacs-anki-mindmap-mode))
+          (should (string-match-p "^\\* CS\n\\*\\* Algorithms\n" (buffer-string)))
+          (goto-char (point-min))
+          (re-search-forward "^\\*\\* Algorithms")
+          (cl-letf (((symbol-function 'emacs-anki-study)
+                     (lambda (d) (setq studied d))))
+            (emacs-anki-mindmap-action-at-point)
+            (should (equal studied "CS::Algorithms")))
+          ;; Tag concept map view
+          (setq emacs-anki-mindmap--group-mode 'tag)
+          (emacs-anki-mindmap--render-text-buffer
+           nil
+           (list '(:note-id 101 :deck "CS::Algorithms" :model "Basic"
+                   :title "Dijkstra" :tags ("algorithms" "graph"))))
+          (should (string-match-p "^\\* #algorithms  \\[1 notes\\]" (buffer-string)))
+          (should (string-match-p "^\\* #graph  \\[1 notes\\]" (buffer-string))))
+      (kill-buffer buf))))
+
 (provide 'emacs-anki-mindmap-test)
 ;;; emacs-anki-mindmap-test.el ends here

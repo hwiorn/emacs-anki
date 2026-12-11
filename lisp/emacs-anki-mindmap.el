@@ -70,11 +70,43 @@ first ones and says so."
   "Return non-nil if the Graphviz `dot' binary is on `exec-path'."
   (and (executable-find "dot") t))
 
+(declare-function emacs-anki-study "emacs-anki" (&optional deck))
+(declare-function emacs-anki-browser "emacs-anki" (&optional query))
+(declare-function emacs-anki-context-actions "emacs-anki-ux" ())
+(declare-function emacs-anki-ux--install-context-menu "emacs-anki-ux" ())
+
+(defcustom emacs-anki-mindmap-max-notes-per-branch nil
+  "Maximum note leaves shown per branch in mindmap output (nil = unlimited)."
+  :type '(choice (const :tag "Unlimited" nil)
+                 (integer :tag "Max notes per branch"))
+  :group 'emacs-anki-mindmap)
+
+(defvar-local emacs-anki-mindmap--group-mode 'deck
+  "Buffer-local grouping mode (`deck' or `tag') for `*mindmap*'.")
+
+(defvar-local emacs-anki-mindmap--filter ""
+  "Buffer-local deck filter prefix for `*mindmap*'.")
+
+(defun emacs-anki-mindmap--clean-markup (text)
+  "Strip HTML tags, entities, and Anki cloze wrappers from TEXT."
+  (let ((s (or text "")))
+    (setq s (replace-regexp-in-string
+             "{{c[0-9]+::\\([^}:]+\\)\\(?:::[^}]*\\)?}}" "[\\1]" s))
+    (setq s (replace-regexp-in-string "<br\\s-*/?>" " " s))
+    (setq s (replace-regexp-in-string "<[^>]+>" "" s))
+    (setq s (replace-regexp-in-string "&nbsp;" " " s))
+    (setq s (replace-regexp-in-string "&amp;" "&" s))
+    (setq s (replace-regexp-in-string "&lt;" "<" s))
+    (setq s (replace-regexp-in-string "&gt;" ">" s))
+    (setq s (replace-regexp-in-string "&quot;" "\"" s))
+    (setq s (replace-regexp-in-string "&#39;" "'" s))
+    (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " s))))
+
 (defun emacs-anki-mindmap--title-of (note)
   "Return the title of NOTE, a `notes_info' row, per the defcustoms.
-The title is the value of the field with order 0, with line breaks and
-runs of whitespace collapsed to single spaces so it stays on one line,
-truncated to `emacs-anki-mindmap-title-max' characters."
+The title is the value of the field with order 0, with HTML/cloze markup
+stripped and whitespace collapsed to single spaces, truncated to
+`emacs-anki-mindmap-title-max' characters."
   (let* ((fields (alist-get 'fields note))
          (first-field (or (cl-find 0 fields
                                    :key (lambda (field)
@@ -82,7 +114,7 @@ truncated to `emacs-anki-mindmap-title-max' characters."
                           (car fields)))
          (value (alist-get 'value (cdr first-field)))
          (raw (if (stringp value)
-                  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " value))
+                  (emacs-anki-mindmap--clean-markup value)
                 "")))
     (if (> (length raw) emacs-anki-mindmap-title-max)
         (concat (substring raw 0 emacs-anki-mindmap-title-max) "…")
@@ -94,14 +126,12 @@ Stable order: the order of first appearance of each key in LIST is
 preserved.  `cl-group-by' from `cl-seq' would be cleaner but is not
 in `cl-lib'; the project does not require `cl-seq' anywhere else,
 so we inline a minimal version that depends only on `cl-lib'."
-  (let ((groups nil)
-        (order nil))
+  (let ((groups nil))
     (dolist (elem list)
       (let* ((key (funcall keyfn elem))
              (cell (assoc key groups)))
         (if cell
             (setcdr cell (cons elem (cdr cell)))
-          (push key order)
           (push (list key elem) groups))))
     (mapcar (lambda (cell)
               (cons (car cell) (nreverse (cdr cell))))
@@ -212,53 +242,282 @@ identifier is recorded in USED."
     id))
 
 (defun emacs-anki-mindmap-render-dot (tree)
-  "Render TREE (as returned by `emacs-anki-mindmap-build-tree') as dot source.
-The result is a complete Graphviz digraph, one node per (deck,
-model, title) triple.  Edges connect each title to its model and
-each model to its deck.  Notes that share a title under one deck and note
-type are separate nodes: a title node's identifier carries a running number
-from the second one on, and its label is always the title."
-  (with-temp-buffer
-    (insert "digraph mindmap {\n  rankdir=LR;\n  node [shape=box];\n")
-    (dolist (deck-group tree)
-      (let* ((deck (car deck-group))
-             (deck-id (emacs-anki-mindmap--dot-id deck))
-             (models (cadr deck-group)))
-        (insert (format "  %s;\n" deck-id))
-        (dolist (model-group models)
-          (let* ((model (car model-group))
-                 (model-id (emacs-anki-mindmap--dot-id deck model))
-                 (titles (cadr model-group))
-                 (used (make-hash-table :test 'equal)))
-            (insert (format "  %s;\n" model-id))
-            (insert (format "  %s -> %s;\n" deck-id model-id))
-            (dolist (title titles)
-              (let ((title-id (emacs-anki-mindmap--unused-dot-id deck model title used)))
-                (insert (format "  %s [label=%s];\n"
-                                title-id (emacs-anki-mindmap--dot-quote title)))
-                (insert (format "  %s -> %s;\n" model-id title-id))))))))
-    (insert "}\n")
-    (buffer-string)))
+  "Render TREE as a styled Graphviz DOT digraph.
+Connects hierarchical `::' subdecks under a Collection root hub with clean
+short labels and visual hierarchy styling while preserving unique quoted
+identifiers for duplicate note titles."
+  (let ((emitted-decks (make-hash-table :test 'equal))
+        (cap emacs-anki-mindmap-max-notes-per-branch))
+    (with-temp-buffer
+      (insert "digraph mindmap {\n"
+              "  rankdir=LR;\n"
+              "  splines=curved;\n"
+              "  nodesep=0.25;\n"
+              "  ranksep=0.55;\n"
+              "  graph [fontname=\"Helvetica\", pad=0.3, bgcolor=\"white\"];\n"
+              "  node [shape=box, style=\"filled,rounded\", fontname=\"Helvetica\", fontsize=11, margin=\"0.14,0.08\"];\n"
+              "  edge [color=\"#94a3b8\", arrowsize=0.65, penwidth=1.1];\n"
+              "  \"__root__\" [fillcolor=\"#1e293b\", color=\"#0f172a\", fontcolor=\"#f8fafc\", penwidth=1.4, label=\"Collection\"];\n")
+      (cl-labels
+          ((ensure-deck-chain (deck-name)
+             (let* ((parts (split-string deck-name "::" t))
+                    (parent "\"__root__\"")
+                    (accum nil))
+               (dolist (part parts)
+                 (setq accum (if accum (concat accum "::" part) part))
+                 (let ((qid (emacs-anki-mindmap--dot-id accum)))
+                   (unless (gethash accum emitted-decks)
+                     (puthash accum t emitted-decks)
+                     (insert (format "  %s;\n" qid))
+                     (insert (format "  %s [fillcolor=\"#dbeafe\", color=\"#3b82f6\", fontcolor=\"#1e3a8a\", label=%s];\n"
+                                     qid (emacs-anki-mindmap--dot-quote part)))
+                     (insert (format "  %s -> %s;\n" parent qid)))
+                   (setq parent qid))))))
+        (dolist (deck-group tree)
+          (let* ((deck (car deck-group))
+                 (deck-id (emacs-anki-mindmap--dot-id deck))
+                 (models (cadr deck-group)))
+            (ensure-deck-chain deck)
+            (dolist (model-group models)
+              (let* ((model (car model-group))
+                     (model-id (emacs-anki-mindmap--dot-id deck model))
+                     (titles (cadr model-group))
+                     (visible (if (and cap (> (length titles) cap))
+                                  (cl-subseq titles 0 cap)
+                                titles))
+                     (overflow (if (and cap (> (length titles) cap))
+                                   (- (length titles) cap)
+                                 0))
+                     (used (make-hash-table :test 'equal)))
+                (insert (format "  %s [fillcolor=\"#fef3c7\", color=\"#d97706\", fontcolor=\"#78350f\", label=%s];\n"
+                                model-id (emacs-anki-mindmap--dot-quote
+                                          (format "%s (%d)" model (length titles)))))
+                (insert (format "  %s -> %s;\n" deck-id model-id))
+                (dolist (title visible)
+                  (let ((title-id (emacs-anki-mindmap--unused-dot-id deck model title used)))
+                    (insert (format "  %s [label=%s];\n"
+                                    title-id (emacs-anki-mindmap--dot-quote title)))
+                    (insert (format "  %s [fillcolor=\"#f8fafc\", color=\"#cbd5e1\", fontcolor=\"#0f172a\"];\n"
+                                    title-id))
+                    (insert (format "  %s -> %s;\n" model-id title-id))))
+                (when (> overflow 0)
+                  (let ((more-id (emacs-anki-mindmap--dot-id deck model "__more__")))
+                    (insert (format "  %s [fillcolor=\"#f1f5f9\", color=\"#94a3b8\", fontcolor=\"#475569\", style=\"dashed,filled,rounded\", label=%s];\n"
+                                    more-id (emacs-anki-mindmap--dot-quote
+                                             (format "… +%d more" overflow))))
+                    (insert (format "  %s -> %s;\n" model-id more-id)))))))))
+      (insert "}\n")
+      (buffer-string))))
 
-(defun emacs-anki-mindmap--render-text-buffer (tree)
-  "Render TREE as an Org outline in the `*mindmap*' buffer and return it.
-Deck, note type and title are headings of level 1, 2 and 3.  The buffer
-is reused: its contents are replaced, not a new buffer made, each time.
-No external dependencies; this is the fallback when `dot' is not on PATH."
+(defvar emacs-anki-mindmap-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'emacs-anki-mindmap-action-at-point)
+    (define-key map (kbd "B") #'emacs-anki-mindmap-browse-at-point)
+    (define-key map (kbd "v") #'emacs-anki-mindmap-toggle-grouping)
+    (define-key map (kbd "/") #'emacs-anki-mindmap-filter)
+    (define-key map (kbd "c") #'emacs-anki-mindmap-clear-filter)
+    (define-key map (kbd "x") #'emacs-anki-mindmap-export-svg)
+    (define-key map (kbd "g") #'emacs-anki-mindmap-refresh)
+    (define-key map (kbd "n") #'next-line)
+    (define-key map (kbd "p") #'previous-line)
+    (define-key map (kbd "a") #'emacs-anki-context-actions)
+    (define-key map (kbd "q") #'quit-window)
+    map)
+  "Keymap for `emacs-anki-mindmap-mode'.")
+
+(define-derived-mode emacs-anki-mindmap-mode org-mode "Anki-Mindmap"
+  "Interactive hierarchical mindmap mode over an Anki collection.
+\\{emacs-anki-mindmap-mode-map}"
+  (setq buffer-read-only t)
+  (setq-local truncate-lines t)
+  (when (fboundp 'emacs-anki-ux--install-context-menu)
+    (emacs-anki-ux--install-context-menu)))
+
+(defun emacs-anki-mindmap--insert-line (text &rest props)
+  "Insert TEXT with text properties PROPS."
+  (let ((start (point)))
+    (insert text)
+    (when props
+      (add-text-properties start (point) props))))
+
+(defun emacs-anki-mindmap--render-tag-outline (records)
+  "Render tag-grouped outline for RECORDS in the current mindmap buffer."
+  (let ((by-tag (make-hash-table :test 'equal)))
+    (dolist (rec records)
+      (dolist (tag (or (plist-get rec :tags) '("untagged")))
+        (push rec (gethash tag by-tag))))
+    (let (tags)
+      (maphash (lambda (k _v) (push k tags)) by-tag)
+      (dolist (tag (sort tags #'string<))
+        (let ((recs (nreverse (gethash tag by-tag))))
+          (emacs-anki-mindmap--insert-line
+           (format "* #%s  [%d notes]\n" tag (length recs))
+           'emacs-anki-mindmap-kind 'tag
+           'emacs-anki-mindmap-tag tag)
+          (dolist (rec recs)
+            (emacs-anki-mindmap--insert-line
+             (format "** %s\n" (plist-get rec :title))
+             'emacs-anki-mindmap-kind 'note
+             'emacs-anki-mindmap-deck (plist-get rec :deck)
+             'emacs-anki-mindmap-note-id (plist-get rec :note-id))))))))
+
+(defun emacs-anki-mindmap--render-text-buffer (tree &optional records)
+  "Render TREE as an interactive Org outline in `*mindmap*' and return it.
+Supports hierarchical `::' subdeck nesting, Tag concept-map view, and
+direct Study (`RET') / Browser (`B') jump actions."
   (let ((buf (get-buffer-create "*mindmap*")))
     (with-current-buffer buf
-      (let ((inhibit-read-only t))
+      (let ((inhibit-read-only t)
+            (mode (or emacs-anki-mindmap--group-mode 'deck))
+            (flt (or emacs-anki-mindmap--filter emacs-anki-mindmap-deck-filter ""))
+            (emitted (make-hash-table :test 'equal)))
         (erase-buffer)
-        (dolist (deck-group tree)
-          (insert (format "* %s\n" (car deck-group)))
-          (dolist (model-group (cadr deck-group))
-            (insert (format "** %s\n" (car model-group)))
-            (dolist (title (cadr model-group))
-              (insert (format "*** %s\n" title)))))
-        (org-mode)
-        (goto-char (point-min)))
-      (setq buffer-read-only t))
+        (remove-overlays (point-min) (point-max))
+        (emacs-anki-mindmap-mode)
+        (setq emacs-anki-mindmap--group-mode mode
+              emacs-anki-mindmap--filter flt)
+        (setq-local header-line-format
+                    (format " [RET] study/open  [B] browse  [TAB] fold  [v] group:%s  [/] filter%s  [x] svg  [g] refresh  [a] actions  [q] quit"
+                            mode (if (string-empty-p flt) "" (format "=%s" flt))))
+        (if (and (eq mode 'tag) records)
+            (emacs-anki-mindmap--render-tag-outline records)
+          (dolist (deck-group tree)
+            (let* ((deck (car deck-group))
+                   (models (cadr deck-group))
+                   (total (cl-reduce #'+ models :key (lambda (m) (length (cadr m))) :initial-value 0))
+                   (parts (split-string deck "::" t))
+                   (depth 0)
+                   (accum nil))
+              (dolist (part parts)
+                (setq depth (1+ depth))
+                (setq accum (if accum (concat accum "::" part) part))
+                (unless (gethash accum emitted)
+                  (puthash accum t emitted)
+                  (let ((line-start (point)))
+                    (emacs-anki-mindmap--insert-line
+                     (format "%s %s\n" (make-string depth ?*) part)
+                     'emacs-anki-mindmap-kind 'deck
+                     'emacs-anki-mindmap-deck accum)
+                    (when (equal accum deck)
+                      (let ((ov (make-overlay line-start (1- (point)))))
+                        (overlay-put ov 'after-string
+                                     (propertize (format "  [%d notes]" total)
+                                                 'face 'shadow)))))))
+              (dolist (model-group models)
+                (emacs-anki-mindmap--insert-line
+                 (format "%s %s\n" (make-string (1+ depth) ?*) (car model-group))
+                 'emacs-anki-mindmap-kind 'model
+                 'emacs-anki-mindmap-deck deck)
+                (dolist (title (cadr model-group))
+                  (emacs-anki-mindmap--insert-line
+                   (format "%s %s\n" (make-string (+ depth 2) ?*) title)
+                   'emacs-anki-mindmap-kind 'note
+                   'emacs-anki-mindmap-deck deck))))))
+        (goto-char (point-min))))
     buf))
+
+(defun emacs-anki-mindmap-action-at-point ()
+  "Study the deck, browse the tag, or open the note at point in `*mindmap*'."
+  (interactive)
+  (let ((kind (get-text-property (line-beginning-position) 'emacs-anki-mindmap-kind))
+        (deck (get-text-property (line-beginning-position) 'emacs-anki-mindmap-deck))
+        (tag (get-text-property (line-beginning-position) 'emacs-anki-mindmap-tag))
+        (nid (get-text-property (line-beginning-position) 'emacs-anki-mindmap-note-id)))
+    (pcase kind
+      ('deck (emacs-anki-study deck))
+      ('model (emacs-anki-browser (format "deck:\"%s\"" deck)))
+      ('tag (emacs-anki-browser (if (equal tag "untagged") "tag:none" (format "tag:%s" tag))))
+      ('note (if nid
+                 (emacs-anki-browser (format "nid:%d" nid))
+               (emacs-anki-browser (format "deck:\"%s\"" deck))))
+      (_ (user-error "Move point to a deck, tag, or note heading")))))
+
+(defun emacs-anki-mindmap-browse-at-point ()
+  "Open Card Browser scoped to the deck or tag at point in `*mindmap*'."
+  (interactive)
+  (let ((deck (get-text-property (line-beginning-position) 'emacs-anki-mindmap-deck))
+        (tag (get-text-property (line-beginning-position) 'emacs-anki-mindmap-tag)))
+    (cond
+     (tag (emacs-anki-browser (if (equal tag "untagged") "tag:none" (format "tag:%s" tag))))
+     (deck (emacs-anki-browser (format "deck:\"%s\"" deck)))
+     (t (emacs-anki-browser "")))))
+
+(defun emacs-anki-mindmap--fetch-tag-records ()
+  "Fetch note records with tags for the Tag concept-map view."
+  (let* ((resp (emacs-anki--rpc "browser_search"
+                                `((query . ,(emacs-anki-mindmap--search-query))
+                                  (limit . ,emacs-anki-mindmap-card-limit))
+                                20))
+         (cards (append (alist-get 'cards resp) nil))
+         (deck-by-nid (make-hash-table :test 'eql))
+         (nids nil))
+    (dolist (c cards)
+      (let ((nid (alist-get 'noteId c)))
+        (when (and nid (not (gethash nid deck-by-nid)))
+          (puthash nid (or (alist-get 'deck c) "Default") deck-by-nid)
+          (push nid nids))))
+    (let ((notes (if nids
+                     (append (emacs-anki--rpc "notes_info" `((notes . ,(nreverse nids))) 20) nil)
+                   nil)))
+      (delq nil
+            (mapcar (lambda (n)
+                      (when (and (listp n) (alist-get 'noteId n))
+                        (let ((nid (alist-get 'noteId n)))
+                          (list :note-id nid
+                                :deck (gethash nid deck-by-nid "Default")
+                                :title (emacs-anki-mindmap--title-of n)
+                                :tags (append (alist-get 'tags n) nil)))))
+                    notes)))))
+
+(defun emacs-anki-mindmap-refresh ()
+  "Rebuild and re-render `*mindmap*' from the active Anki collection."
+  (interactive)
+  (let* ((emacs-anki-mindmap-deck-filter
+          (if (derived-mode-p 'emacs-anki-mindmap-mode)
+              (or emacs-anki-mindmap--filter "")
+            emacs-anki-mindmap-deck-filter))
+         (mode (if (derived-mode-p 'emacs-anki-mindmap-mode)
+                   emacs-anki-mindmap--group-mode
+                 'deck))
+         (records (when (eq mode 'tag) (emacs-anki-mindmap--fetch-tag-records)))
+         (tree (unless (eq mode 'tag) (emacs-anki-mindmap-build-tree))))
+    (emacs-anki-mindmap--render-text-buffer tree records)))
+
+(defun emacs-anki-mindmap-toggle-grouping ()
+  "Toggle `*mindmap*' between `deck' hierarchy and `tag' concept map."
+  (interactive)
+  (unless (derived-mode-p 'emacs-anki-mindmap-mode)
+    (user-error "Not in a mindmap buffer"))
+  (setq emacs-anki-mindmap--group-mode
+        (if (eq emacs-anki-mindmap--group-mode 'deck) 'tag 'deck))
+  (emacs-anki-mindmap-refresh)
+  (message "Mindmap grouping: %s" emacs-anki-mindmap--group-mode))
+
+(defun emacs-anki-mindmap-filter (deck-prefix)
+  "Filter `*mindmap*' to DECK-PREFIX (empty string clears the filter)."
+  (interactive "sFilter deck prefix (empty for all): ")
+  (unless (derived-mode-p 'emacs-anki-mindmap-mode)
+    (user-error "Not in a mindmap buffer"))
+  (setq emacs-anki-mindmap--filter (string-trim deck-prefix))
+  (emacs-anki-mindmap-refresh))
+
+(defun emacs-anki-mindmap-clear-filter ()
+  "Clear the active deck filter in `*mindmap*'."
+  (interactive)
+  (emacs-anki-mindmap-filter ""))
+
+(defun emacs-anki-mindmap-export-svg (outfile)
+  "Export the current mindmap as a styled Graphviz SVG file to OUTFILE."
+  (interactive "FSave mindmap SVG to: ")
+  (let* ((emacs-anki-mindmap-deck-filter
+          (if (derived-mode-p 'emacs-anki-mindmap-mode)
+              (or emacs-anki-mindmap--filter "")
+            emacs-anki-mindmap-deck-filter))
+         (tree (emacs-anki-mindmap-build-tree))
+         (res (emacs-anki-mindmap-render tree outfile)))
+    (if (stringp res)
+        (message "Exported mindmap SVG to %s" res)
+      (user-error "Graphviz `dot' is required to export SVG"))))
 
 (defun emacs-anki-mindmap-render (tree &optional outfile)
   "Render TREE to OUTFILE (an SVG) when `dot' is on PATH, else a text buffer.
@@ -268,19 +527,17 @@ file in `temporary-file-directory' and return its path.  When
   (if (not (emacs-anki-mindmap--dot-available-p))
       (emacs-anki-mindmap--render-text-buffer tree)
     (let* ((dot (emacs-anki-mindmap-render-dot tree))
-           (target (or outfile
-                       (expand-file-name
-                        (make-temp-name "emacs-anki-mindmap-")
-                        temporary-file-directory))))
-      (with-temp-file target
+           (dot-file (make-temp-file "emacs-anki-mindmap-" nil ".dot"))
+           (out (if outfile
+                    (concat (file-name-sans-extension outfile) ".svg")
+                  (concat (file-name-sans-extension dot-file) ".svg"))))
+      (with-temp-file dot-file
         (insert dot))
-      ;; Run `dot -Tsvg <target> -o <target-with-svg>'.
-      (let* ((out (concat (file-name-sans-extension target) ".svg"))
-             (rc (unwind-protect
-                     (call-process "dot" nil nil nil
-                                   (concat "-Tsvg") "-o" out target)
-                   (when (and (file-exists-p target) (not (equal target out)))
-                     (delete-file target)))))
+      (let ((rc (unwind-protect
+                    (call-process "dot" nil nil nil
+                                  "-Tsvg" "-o" out dot-file)
+                  (when (file-exists-p dot-file)
+                    (delete-file dot-file)))))
         (if (and (eq rc 0) (file-exists-p out))
             out
           (emacs-anki-mindmap--render-text-buffer tree))))))

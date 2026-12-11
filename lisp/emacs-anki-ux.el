@@ -59,6 +59,13 @@
 (declare-function emacs-anki-settings "emacs-anki" ())
 (declare-function emacs-anki-login-command "emacs-anki" ())
 (declare-function emacs-anki-mindmap-open "emacs-anki-mindmap" ())
+(declare-function emacs-anki-mindmap-action-at-point "emacs-anki-mindmap" ())
+(declare-function emacs-anki-mindmap-browse-at-point "emacs-anki-mindmap" ())
+(declare-function emacs-anki-mindmap-toggle-grouping "emacs-anki-mindmap" ())
+(declare-function emacs-anki-mindmap-filter "emacs-anki-mindmap" (deck-prefix))
+(declare-function emacs-anki-mindmap-clear-filter "emacs-anki-mindmap" ())
+(declare-function emacs-anki-mindmap-export-svg "emacs-anki-mindmap" (outfile))
+(declare-function emacs-anki-mindmap-refresh "emacs-anki-mindmap" ())
 (declare-function emacs-anki-org-push-buffer "emacs-anki" ())
 (declare-function emacs-anki-org-push-subtree "emacs-anki" ())
 (declare-function emacs-anki-org-pull-buffer "emacs-anki" ())
@@ -70,6 +77,7 @@
 (defvar emacs-anki-stats-mode-map)
 (defvar emacs-anki-sync-mode-map)
 (defvar emacs-anki-ir-dashboard-mode-map)
+(defvar emacs-anki-mindmap-mode-map)
 (defvar emacs-anki--study-card)
 (defvar emacs-anki--study-show-answer)
 
@@ -251,6 +259,15 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
        ("Suspend Card" . emacs-anki-study-suspend-card)
        ("Switch Study Layout" . emacs-anki-study-set-layout)
        ("Back to Decks" . emacs-anki-decks))))
+   ((derived-mode-p 'emacs-anki-mindmap-mode)
+    '(("Study Deck / Open Note" . emacs-anki-mindmap-action-at-point)
+      ("Browse Deck / Tag" . emacs-anki-mindmap-browse-at-point)
+      ("Toggle Grouping (Deck / Tag)" . emacs-anki-mindmap-toggle-grouping)
+      ("Filter by Deck Prefix" . emacs-anki-mindmap-filter)
+      ("Clear Filter" . emacs-anki-mindmap-clear-filter)
+      ("Export Styled SVG" . emacs-anki-mindmap-export-svg)
+      ("Refresh Mindmap" . emacs-anki-mindmap-refresh)
+      ("Back to Decks" . emacs-anki-decks)))
    ((derived-mode-p 'org-mode)
     '(("Check Org Sync Status" . emacs-anki-org-sync-check)
       ("Push Buffer to Anki" . emacs-anki-org-push-buffer)
@@ -309,7 +326,10 @@ while keeping `emacs-anki' action keys accessible."
                     emacs-anki-home-mode
                     emacs-anki-stats-mode
                     emacs-anki-sync-mode
-                    emacs-anki-ir-dashboard-mode))
+                    emacs-anki-ir-dashboard-mode
+                    emacs-anki-mindmap-mode
+                    emacs-anki-palace-mode
+                    emacs-anki-lwt-lookup-mode))
       (evil-set-initial-state mode 'normal))
     (when (boundp 'emacs-anki-decks-mode-map)
       (evil-define-key* '(normal motion) emacs-anki-decks-mode-map
@@ -350,6 +370,17 @@ while keeping `emacs-anki' action keys accessible."
         "u" #'emacs-anki-study-undo
         "r" #'emacs-anki-study-replay-audio
         "e" #'emacs-anki-study-edit-note
+        "a" #'emacs-anki-context-actions
+        "q" #'quit-window))
+    (when (boundp 'emacs-anki-mindmap-mode-map)
+      (evil-define-key* '(normal motion) emacs-anki-mindmap-mode-map
+        (kbd "RET") #'emacs-anki-mindmap-action-at-point
+        "B" #'emacs-anki-mindmap-browse-at-point
+        "v" #'emacs-anki-mindmap-toggle-grouping
+        "/" #'emacs-anki-mindmap-filter
+        "c" #'emacs-anki-mindmap-clear-filter
+        "x" #'emacs-anki-mindmap-export-svg
+        "gr" #'emacs-anki-mindmap-refresh
         "a" #'emacs-anki-context-actions
         "q" #'quit-window))))
 
