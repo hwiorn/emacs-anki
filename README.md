@@ -35,6 +35,12 @@ Captured from live `emacs-anki` sessions (GNU Emacs terminal UI running on the p
 ### Deck & Note Mindmap (`M-x emacs-anki-mindmap-open`)
 ![Deck Mindmap](docs/images/mindmap.png)
 
+### Sync Status (`M-x emacs-anki-sync`)
+![Sync Status](docs/images/sync.png)
+
+### Settings (`M-x emacs-anki-settings`)
+![Settings](docs/images/settings.png)
+
 ## Feature Flow
 
 - Entry screen (deck-first): `M-x emacs-anki`
@@ -160,9 +166,14 @@ UI notes:
 - Sync progress also updates in mode-line (`AnkiSync:*`).
 - Manual login validates credentials via `sync_login`; password is not persisted by default.
 - `auth-source` integration is enabled by default (`emacs-anki-use-auth-source`):
+  - prefer encrypted `~/.authinfo.gpg` over plain-text variables
   - successful login can store credentials (`emacs-anki-auth-source-save-on-login`)
-  - auto-sync can reuse auth-source credentials without prompting
-- Optional plain-text automation password remains available via `emacs-anki-sync-password` (takes precedence when set).
+  - once authenticated in a session (`emacs-anki--sync-auth-ready`), subsequent interactive syncs reuse the active bridge session without re-reading `auth-source` or re-sending the password
+- Credential & secret protection during sync:
+  - `sync_login` keeps the AnkiWeb `hkey` session token inside the Python bridge and returns `authenticated` + `endpoint` without exposing `hkey` over stdout JSON
+  - sync error messages and tracebacks redact passwords and `hkey` before reaching `*emacs-anki-sync*`
+  - credentialed RPC payloads (`sync_login`, `sync_start`, `sync_run`) wipe serialized JSON buffers with `clear-string` immediately after transmission and suppress error backtraces
+- Optional plain-text automation password remains available via `emacs-anki-sync-password` (not recommended for shared or version-controlled configs; prefer encrypted `auth-source`).
 - Auto-sync knobs:
   - `emacs-anki-auto-sync-on-startup`
   - `emacs-anki-auto-sync-interval`
