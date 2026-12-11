@@ -95,7 +95,9 @@ way to tell which request went wrong."
   "A successful login yields the key the rest of the protocol carries."
   (let (sent)
     (let ((emacs-anki-elisp-sync--transport
-           (lambda (_url body) (setq sent body) (cons 200 "{\"key\":\"HOSTKEY\"}"))))
+           (lambda (_url body)
+             (setq sent (emacs-anki-elisp-sync-test--payload (copy-sequence body)))
+             (cons 200 "{\"key\":\"HOSTKEY\"}"))))
       (should (equal (emacs-anki-elisp-sync-login "someone@example.com" "pw") "HOSTKEY"))
       ;; The credentials go in the payload, as the protocol requires.
       (should (string-match-p "someone@example.com" sent)))))
@@ -809,10 +811,13 @@ returned cons; the transport is the cdr."
               (cons 200 (or (cdr (assoc method replies)) "null")))))))
 
 (defun emacs-anki-elisp-sync-test--payload (body)
-  "Return the `data' part of multipart BODY, as a string."
-  (if (string-match "name=\"data\"[^\0]*?\r\n\r\n\\(\\(?:.\\|\n\\)*?\\)\r\n--" body)
-      (match-string 1 body)
-    body))
+  "Return the payload of BODY, decoding Sync v11 zstd or v10 multipart."
+  (cond
+   ((emacs-anki-elisp-sync--zstd-magic-p body)
+    (emacs-anki-elisp-sync--zstd-decompress body))
+   ((string-match "name=\"data\"[^\0]*?\r\n\r\n\\(\\(?:.\\|\n\\)*?\\)\r\n--" body)
+    (match-string 1 body))
+   (t body)))
 
 (ert-deftest emacs-anki-elisp-sync-test-start-asks-from-the-right-point ()
   "`start\\=' names the update number to start from and who is newer.

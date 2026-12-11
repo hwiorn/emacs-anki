@@ -18,6 +18,7 @@
 (require 'cl-lib)
 (require 'ucs-normalize)
 (require 'emacs-anki-backend)
+(require 'sqlite)
 (require 'emacs-anki-elisp-db)
 (require 'emacs-anki-elisp-queue)
 (require 'emacs-anki-elisp-sync-collect)
@@ -36,23 +37,41 @@
 
 (defvar emacs-anki-collection-path)
 
+(defcustom emacs-anki-elisp-default-collection-path
+  (expand-file-name "emacs-anki/collection.anki2" user-emacs-directory)
+  "Default schema-11 collection path when `emacs-anki-collection-path' is unset."
+  :type 'file
+  :group 'emacs-anki-backends)
+
+(defcustom emacs-anki-elisp-auto-create-collection (not noninteractive)
+  "When non-nil, auto-create `emacs-anki-elisp-default-collection-path' if unset."
+  :type 'boolean
+  :group 'emacs-anki-backends)
+
 (defvar emacs-anki-elisp--db nil
   "The collection this backend currently holds, or nil.
 Only one backend may hold a collection at a time; opening here is what makes
 that true for this side.")
 
+(defvar emacs-anki-elisp--undo-stack nil
+  "Stack of pre-answer card snapshots for `study_undo' in the pure Emacs backend.")
+
 (defun emacs-anki-elisp--collection-path ()
   "Return the collection path this backend should open.
 
-The bridge can discover a profile collection on its own; this backend cannot,
-because discovery means reading Anki's own profile database.  An unset path is
-therefore an error here rather than a search."
+When `emacs-anki-collection-path' is unset and
+`emacs-anki-elisp-auto-create-collection' is non-nil, initialize and return
+`emacs-anki-elisp-default-collection-path' so emacs-anki works out of the box
+without Python or desktop Anki."
   (let ((path (and (boundp 'emacs-anki-collection-path)
                    emacs-anki-collection-path)))
-    (when (or (null path) (string-empty-p path))
+    (cond
+     ((and (stringp path) (not (string-empty-p path))) path)
+     (emacs-anki-elisp-auto-create-collection
+      (emacs-anki-elisp-db-init-collection emacs-anki-elisp-default-collection-path))
+     (t
       (user-error "Set `emacs-anki-collection-path': the pure Emacs backend \
-cannot discover a collection on its own"))
-    path))
+cannot discover a collection on its own")))))
 
 (defun emacs-anki-elisp--db ()
   "Return the collection named by the configuration, opening it if needed.
@@ -98,6 +117,42 @@ deleted, and reads it as deck 1; so does this."
                                       db (or (alist-get 'curModel conf) 0)))
                            ""))
       (collectionPath . ,(emacs-anki-elisp-db-path db)))))
+
+(defun emacs-anki-elisp--deck-create (args)
+  "Answer `deck_create' for ARGS, creating the deck and any `::' parents."
+  (let* ((raw (alist-get 'name args))
+         (name (string-trim (if (stringp raw) raw ""))))
+    (when (string-empty-p name)
+      (user-error "name is required"))
+    (let* ((db (emacs-anki-elisp--db))
+           (decks (emacs-anki-elisp-db--col-json db "decks" 'array))
+           (parts (split-string name "::" t))
+           (prefix nil)
+           (target-id nil))
+      (dolist (part parts)
+        (setq prefix (if prefix (concat prefix "::" part) part))
+        (let ((existing (cl-find-if (lambda (entry)
+                                      (equal (alist-get 'name (cdr entry)) prefix))
+                                    decks)))
+          (if existing
+              (setq target-id (alist-get 'id (cdr existing)))
+            (let* ((now-ms (truncate (* (float-time) 1000)))
+                   (id now-ms))
+              (while (cl-find-if (lambda (e) (eql (alist-get 'id (cdr e)) id)) decks)
+                (setq id (1+ id)))
+              (setq decks
+                    (append decks
+                            (list (cons (intern (number-to-string id))
+                                        `((id . ,id)
+                                          (name . ,prefix)
+                                          (collapsed . :false)
+                                          (dyn . 0)
+                                          (conf . 1)
+                                          (mod . ,(truncate (float-time)))
+                                          (usn . -1))))))
+              (setq target-id id)))))
+      (emacs-anki-elisp-db-set-col-json db "decks" decks)
+      `((deckId . ,target-id) (name . ,name)))))
 
 (defun emacs-anki-elisp--deck-set-current (args)
   "Answer `deck_set_current' for ARGS, updating `curDeck' in `col.conf'.
@@ -851,8 +906,44 @@ review nobody can read back."
          (rating (alist-get ease emacs-anki-elisp--study-ratings)))
     (unless rating
       (user-error "Ease %s is not a button; Anki has 1 to 4" ease))
-    (emacs-anki-elisp-study-answer db card-id rating)
+    (let* ((handle (emacs-anki-elisp-db-handle db))
+           (snap (car (sqlite-select
+                       handle
+                       "select type, queue, due, ivl, factor, reps, lapses, left, mod, usn, data from cards where id = ?"
+                       (list card-id))))
+           (last-rev (or (caar (sqlite-select handle "select max(id) from revlog")) 0)))
+      (emacs-anki-elisp-study-answer db card-id rating)
+      (when snap
+        (push (list :path (emacs-anki-elisp-db-path db)
+                    :card-id card-id
+                    :card-row snap
+                    :after-rev last-rev)
+              emacs-anki-elisp--undo-stack)))
     (emacs-anki-elisp--study-next args)))
+
+(defun emacs-anki-elisp--study-undo (_args)
+  "Answer `study_undo', restoring the last answered card and removing its revlog."
+  (let* ((db (emacs-anki-elisp--db))
+         (path (emacs-anki-elisp-db-path db))
+         (entry (and emacs-anki-elisp--undo-stack
+                     (equal (plist-get (car emacs-anki-elisp--undo-stack) :path) path)
+                     (pop emacs-anki-elisp--undo-stack))))
+    (if (not entry)
+        nil
+      (let ((handle (emacs-anki-elisp-db-handle db))
+            (cid (plist-get entry :card-id))
+            (row (plist-get entry :card-row))
+            (after-rev (plist-get entry :after-rev)))
+        (with-sqlite-transaction handle
+          (sqlite-execute
+           handle
+           "update cards set type=?, queue=?, due=?, ivl=?, factor=?, reps=?, lapses=?, left=?, mod=?, usn=?, data=? where id=?"
+           (append row (list cid)))
+          (sqlite-execute
+           handle
+           "delete from revlog where cid = ? and id > ?"
+           (list cid after-rev)))
+        t))))
 
 ;;; Editing
 
@@ -1461,6 +1552,94 @@ See `emacs-anki-elisp-cards-set-due-date' for what is written."
     (emacs-anki-elisp-cards-unsuspend (emacs-anki-elisp--db) ids)
     `((count . ,(length ids)))))
 
+(defun emacs-anki-elisp--cards-bury (args)
+  "Answer `cards_bury' for ARGS, setting queue=-2 on cards (or sibling notes)."
+  (let* ((db (emacs-anki-elisp--db))
+         (handle (emacs-anki-elisp-db-handle db))
+         (ids (emacs-anki-elisp--card-ids args))
+         (as-note (alist-get 'asNote args))
+         (now (truncate (float-time)))
+         (target-ids
+          (if (not as-note)
+              ids
+            (let* ((ph (mapconcat (lambda (_) "?") ids ","))
+                   (nids (mapcar #'car (sqlite-select handle (format "select distinct nid from cards where id in (%s)" ph) ids)))
+                   (nph (mapconcat (lambda (_) "?") nids ",")))
+              (if nids
+                  (mapcar #'car (sqlite-select handle (format "select id from cards where nid in (%s)" nph) nids))
+                ids)))))
+    (with-sqlite-transaction handle
+      (dolist (cid target-ids)
+        (sqlite-execute handle "update cards set queue = -2, mod = ?, usn = -1 where id = ?"
+                        (list now cid))))
+    `((count . ,(length target-ids)))))
+
+(defun emacs-anki-elisp--cards-unbury (args)
+  "Answer `cards_unbury' for ARGS, restoring buried cards to their type queue."
+  (let* ((db (emacs-anki-elisp--db))
+         (handle (emacs-anki-elisp-db-handle db))
+         (ids (emacs-anki-elisp--card-ids args))
+         (now (truncate (float-time))))
+    (with-sqlite-transaction handle
+      (dolist (cid ids)
+        (sqlite-execute handle "update cards set queue = type, mod = ?, usn = -1 where id = ? and queue in (-2, -3)"
+                        (list now cid))))
+    `((count . ,(length ids)))))
+
+(defun emacs-anki-elisp--cards-forget (args)
+  "Answer `cards_forget' for ARGS, resetting cards back to new queue."
+  (let* ((db (emacs-anki-elisp--db))
+         (handle (emacs-anki-elisp-db-handle db))
+         (ids (emacs-anki-elisp--card-ids args))
+         (now (truncate (float-time)))
+         (conf (emacs-anki-elisp-db--col-json db "conf" 'array))
+         (pos (or (alist-get 'nextPos conf) 1)))
+    (with-sqlite-transaction handle
+      (dolist (cid ids)
+        (sqlite-execute
+         handle
+         "update cards set type = 0, queue = 0, ivl = 0, factor = 0, reps = 0, lapses = 0, left = 0, due = ?, mod = ?, usn = -1 where id = ?"
+         (list pos now cid))
+        (setq pos (1+ pos)))
+      (setf (alist-get 'nextPos conf) pos)
+      (emacs-anki-elisp-db-set-col-json db "conf" conf))
+    `((count . ,(length ids)))))
+
+(defun emacs-anki-elisp--cards-reschedule (args)
+  "Answer `cards_reschedule' for ARGS, setting review interval and due day."
+  (let* ((ids (emacs-anki-elisp--card-ids args))
+         (min-days (alist-get 'minDays args))
+         (max-days (alist-get 'maxDays args)))
+    (unless (and (integerp min-days) (integerp max-days)
+                 (>= min-days 0) (>= max-days min-days))
+      (user-error "minDays and maxDays must be non-negative integers with maxDays >= minDays"))
+    (let* ((db (emacs-anki-elisp--db))
+           (days-str (if (= min-days max-days)
+                         (format "%d!" min-days)
+                       (format "%d-%d!" min-days max-days))))
+      (emacs-anki-elisp-cards-set-due-date db ids days-str)
+      `((count . ,(length ids))
+        (minDays . ,min-days)
+        (maxDays . ,max-days)
+        (days . ,days-str)))))
+
+(defun emacs-anki-elisp--cards-set-flag (args)
+  "Answer `cards_set_flag' for ARGS, setting bottom 3 flag bits (0..7)."
+  (let* ((ids (emacs-anki-elisp--card-ids args))
+         (flag (alist-get 'flag args)))
+    (unless (and (integerp flag) (<= 0 flag) (<= flag 7))
+      (user-error "flag must be an integer between 0 and 7"))
+    (let* ((db (emacs-anki-elisp--db))
+           (handle (emacs-anki-elisp-db-handle db))
+           (now (truncate (float-time))))
+      (with-sqlite-transaction handle
+        (dolist (cid ids)
+          (sqlite-execute
+           handle
+           "update cards set flags = (flags & ~7) | ?, mod = ?, usn = -1 where id = ?"
+           (list flag now cid))))
+      `((count . ,(length ids)) (flag . ,flag)))))
+
 (defun emacs-anki-elisp--ir-card (db row due-p)
   "Return the incremental-reading entry for ROW, a card of DB, as the bridge does.
 ROW is (CARD-ID NOTE-ID TYPE QUEUE DUE).  `fields' maps each field's name to
@@ -1526,10 +1705,16 @@ uses.  A deck no card is in answers nil rather than refusing."
   '(("bridge_ping" . emacs-anki-elisp--ping)
     ("browser_card" . emacs-anki-elisp--browser-card)
     ("browser_search" . emacs-anki-elisp--browser-search)
+    ("cards_bury" . emacs-anki-elisp--cards-bury)
+    ("cards_forget" . emacs-anki-elisp--cards-forget)
+    ("cards_reschedule" . emacs-anki-elisp--cards-reschedule)
     ("cards_set_due_date" . emacs-anki-elisp--cards-set-due-date)
+    ("cards_set_flag" . emacs-anki-elisp--cards-set-flag)
     ("cards_suspend" . emacs-anki-elisp--cards-suspend)
+    ("cards_unbury" . emacs-anki-elisp--cards-unbury)
     ("cards_unsuspend" . emacs-anki-elisp--cards-unsuspend)
     ("config_get" . emacs-anki-elisp--config-get)
+    ("deck_create" . emacs-anki-elisp--deck-create)
     ("deck_set_current" . emacs-anki-elisp--deck-set-current)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("ir_all_cards" . emacs-anki-elisp--ir-all-cards)
@@ -1551,6 +1736,7 @@ uses.  A deck no card is in answers nil rather than refusing."
     ("stats_report" . emacs-anki-elisp--stats-report)
     ("study_answer" . emacs-anki-elisp--study-answer)
     ("study_next" . emacs-anki-elisp--study-next)
+    ("study_undo" . emacs-anki-elisp--study-undo)
     ("sync_login" . emacs-anki-elisp--sync-login)
     ("sync_run" . emacs-anki-elisp--sync-run)
     ("sync_start" . emacs-anki-elisp--sync-run))

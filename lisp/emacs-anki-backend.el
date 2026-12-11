@@ -73,18 +73,19 @@ run `emacs-anki-stop' before using the pure Emacs backend")))
   (emacs-anki-backend--release-native)
   (set-default symbol value))
 
-(defcustom emacs-anki-backend 'anki-native
+(defcustom emacs-anki-backend 'emacs-anki
   "Backend used to reach the Anki collection.
 
-`anki-native' runs the Python bridge against the official `anki' package.
-This is the default and is what every existing installation uses.
+`emacs-anki' is the default pure Emacs Lisp backend.  It needs no Python and
+no Anki installation, using Emacs's built-in SQLite directly against a local
+schema-11 collection (auto-created on first interactive launch if
+`emacs-anki-collection-path' is unset).
 
-`emacs-anki' uses the pure Emacs Lisp backend.  It needs no Python and no
-Anki installation, and it owns schema-11 collections -- the ones obtained
-over the legacy AnkiWeb sync path.  A collection created by desktop Anki is
-schema 18 and is not served by it; see `emacs-anki-elisp-db-open'."
-  :type '(choice (const :tag "Python bridge (official anki package)" anki-native)
-                 (const :tag "Pure Emacs Lisp (no Python)" emacs-anki))
+`anki-native' runs the Python bridge against the official `anki' package.
+Use it when opening a desktop Anki schema-18 collection directly or when
+you need `.apkg`/`.colpkg` import/export."
+  :type '(choice (const :tag "Pure Emacs Lisp (no Python, default)" emacs-anki)
+                 (const :tag "Python bridge (official anki package)" anki-native))
   :set #'emacs-anki-backend--set
   :group 'emacs-anki-backends)
 
@@ -123,10 +124,7 @@ that has never run against a real collection.")
   '(;; Both are zip containers.  Emacs can decompress gzip and cannot compress
     ;; anything at all, so writing an .apkg from Lisp is not possible.
     "export_file" "export_poll" "export_start"
-    "import_csv_metadata" "import_file"
-    ;; The bridge gets its undo stack from the Anki library.  Reproducing it
-    ;; means recording an inverse for every write, which is its own design.
-    "study_undo")
+    "import_csv_metadata" "import_file")
   "APIs the pure Emacs backend is not expected to serve.
 
 Distinct from \"not implemented yet\": these need something Emacs does not

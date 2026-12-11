@@ -49,12 +49,77 @@
 (define-error 'emacs-anki-sync-failed "A sync step did not complete")
 
 (defconst emacs-anki-elisp-sync-version 10
-  "Sync protocol version this client declares.
+  "Legacy v10 sync protocol version constant (kept for compatibility).")
 
-Ten, not eleven.  Eleven is where Anki moved to zstd in both directions and
-Emacs has no compressor.  Ten is the newest version reachable over the
-uncompressed path, and it is at or above the server's `SYNC_VERSION_MIN' of
-8, so the server does not refuse it as too old.")
+(defcustom emacs-anki-elisp-sync-protocol 'v11
+  "Sync protocol version used by the pure Emacs backend.
+
+`v11' uses Anki's modern Direct POST transport with the `anki-sync' JSON
+header and optional `zstd' compression (when the `zstd' binary is on PATH).
+`v10' uses the legacy uncompressed multipart (`c=0') transport."
+  :type '(choice (const :tag "Sync v11 (Direct POST + zstd, modern Anki)" v11)
+                 (const :tag "Sync v10 (Legacy uncompressed multipart)" v10))
+  :group 'emacs-anki-sync)
+
+(defcustom emacs-anki-elisp-sync-use-zstd t
+  "When non-nil and `zstd' is available, compress Sync v11 payloads with zstd."
+  :type 'boolean
+  :group 'emacs-anki-sync)
+
+(defvar emacs-anki-elisp-sync--request-headers nil
+  "When non-nil, overrides `url-request-extra-headers' for the current sync POST.")
+
+(defun emacs-anki-elisp-sync--active-version ()
+  "Return the numeric sync protocol version (11 or 10) currently configured."
+  (if (eq emacs-anki-elisp-sync-protocol 'v11) 11 emacs-anki-elisp-sync-version))
+
+(defun emacs-anki-elisp-sync--zstd-magic-p (bytes)
+  "Return non-nil when BYTES begins with the 4-byte Zstandard frame magic."
+  (and (stringp bytes)
+       (>= (length bytes) 4)
+       (= (aref bytes 0) #x28)
+       (= (aref bytes 1) #xb5)
+       (= (aref bytes 2) #x2f)
+       (= (aref bytes 3) #xfd)))
+
+(defun emacs-anki-elisp-sync--zstd-run (args bytes)
+  "Pipe unibyte BYTES through `zstd' with ARGS and return unibyte output."
+  (let ((zstd (executable-find "zstd")))
+    (unless zstd
+      (signal 'emacs-anki-sync-failed
+              (list "The `zstd' command is required for compressed Sync v11 payloads")))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert (if (multibyte-string-p bytes)
+                  (encode-coding-string bytes 'utf-8)
+                bytes))
+      (let* ((coding-system-for-read 'binary)
+             (coding-system-for-write 'binary)
+             (rc (apply #'call-process-region (point-min) (point-max)
+                        zstd t '(t nil) nil args)))
+        (unless (eq rc 0)
+          (signal 'emacs-anki-sync-failed
+                  (list (format "zstd %S failed with exit status %s" args rc))))
+        (buffer-string)))))
+
+(defun emacs-anki-elisp-sync--zstd-compress (bytes)
+  "Compress BYTES using Zstandard and return unibyte compressed bytes."
+  (emacs-anki-elisp-sync--zstd-run '("-q" "-c") bytes))
+
+(defun emacs-anki-elisp-sync--zstd-decompress (bytes)
+  "Decompress Zstandard-framed BYTES and return unibyte output."
+  (emacs-anki-elisp-sync--zstd-run '("-q" "-d" "-c") bytes))
+
+(defun emacs-anki-elisp-sync--v11-header (vars compressed)
+  "Build the JSON value for the Sync v11 `anki-sync' HTTP header.
+VARS is the alist of form variables (`k', `s'); COMPRESSED is non-nil when
+the request body is zstd-compressed (`c=1')."
+  (let ((hkey (or (cdr (assoc "k" vars)) ""))
+        (skey (or (cdr (assoc "s" vars)) "")))
+    (json-serialize `((v . 11)
+                      (k . ,hkey)
+                      (c . ,(if compressed 1 0))
+                      (s . ,skey)))))
 
 (defconst emacs-anki-elisp-sync--boundary "Anki-sync-boundary"
   "Multipart boundary.  Anki's own older client used this literal.")
@@ -332,8 +397,9 @@ the body it holds (`emacs-anki-elisp-sync--request-buffers')."
                                 (emacs-anki-elisp-sync--request-buffers body)))))
           (setq buf (let ((url-request-method "POST")
                           (url-request-extra-headers
-                           `(("Content-Type" . ,(concat "multipart/form-data; boundary="
-                                                        emacs-anki-elisp-sync--boundary))))
+                           (or emacs-anki-elisp-sync--request-headers
+                               `(("Content-Type" . ,(concat "multipart/form-data; boundary="
+                                                            emacs-anki-elisp-sync--boundary)))))
                           (url-request-data body)
                           (url-max-redirections 0)
                           (url-http-open-connections (make-hash-table :test 'equal)))
@@ -433,27 +499,58 @@ same call."
 (defun emacs-anki-elisp-sync--post (method vars payload)
   "Send PAYLOAD to sync METHOD with form VARS.  Return the reply body.
 
+Uses Sync v11 Direct POST (`anki-sync' JSON header + optional `zstd') when
+`emacs-anki-elisp-sync-protocol' is `v11', or legacy v10 multipart when `v10'.
+Automatically decompresses zstd-framed server replies.
+
 Signals `emacs-anki-sync-failed' carrying the server's own words when the
 server refuses -- contract rule `reports-refusal-reason' -- and a distinct
 message when nothing was reached at all, because a user told the server
 refused would go looking at their account instead of their network."
   (let* ((url (emacs-anki-elisp-sync-endpoint-url method))
-         (result (funcall emacs-anki-elisp-sync--transport
-                          url (emacs-anki-elisp-sync--multipart vars payload)))
-         (status (car result))
-         (reply (cdr result)))
-    (cond
-     ((eq status 0)
-      (signal 'emacs-anki-sync-failed
-              (list (format "The sync server could not be reached at %s" url))))
-     ((/= status 200)
-      (signal 'emacs-anki-sync-failed
-              (list (format "The sync server refused `%s' with HTTP %d: %s"
-                            method status
-                            (if (and reply (> (length reply) 0))
-                                (string-trim reply)
-                              "no message")))))
-     (t reply))))
+         (use-v11 (eq emacs-anki-elisp-sync-protocol 'v11))
+         (compress (and use-v11
+                        emacs-anki-elisp-sync-use-zstd
+                        (executable-find "zstd")
+                        (> (length (or payload "")) 0)))
+         (raw-bytes (if (multibyte-string-p (or payload ""))
+                        (encode-coding-string payload 'utf-8)
+                      (or payload "")))
+         (wire-body nil)
+         (result nil))
+    (unwind-protect
+        (progn
+          (setq wire-body (if use-v11
+                              (if compress
+                                  (emacs-anki-elisp-sync--zstd-compress raw-bytes)
+                                raw-bytes)
+                            (emacs-anki-elisp-sync--multipart vars payload)))
+          (let ((emacs-anki-elisp-sync--request-headers
+                 (if use-v11
+                     `(("Content-Type" . "application/octet-stream")
+                       ("anki-sync" . ,(emacs-anki-elisp-sync--v11-header vars compress)))
+                   nil)))
+            (setq result (funcall emacs-anki-elisp-sync--transport url wire-body))))
+      (when (equal method "hostKey")
+        (when (stringp raw-bytes) (ignore-errors (clear-string raw-bytes)))
+        (when (stringp wire-body) (ignore-errors (clear-string wire-body)))))
+    (let* ((status (car result))
+           (raw-reply (cdr result))
+           (reply (if (emacs-anki-elisp-sync--zstd-magic-p raw-reply)
+                      (emacs-anki-elisp-sync--zstd-decompress raw-reply)
+                    raw-reply)))
+      (cond
+       ((eq status 0)
+        (signal 'emacs-anki-sync-failed
+                (list (format "The sync server could not be reached at %s" url))))
+       ((/= status 200)
+        (signal 'emacs-anki-sync-failed
+                (list (format "The sync server refused `%s' with HTTP %d: %s"
+                              method status
+                              (if (and reply (> (length reply) 0))
+                                  (string-trim reply)
+                                "no message")))))
+       (t reply)))))
 
 (defun emacs-anki-elisp-sync--post-json (method vars payload &optional faithful)
   "Send PAYLOAD to sync METHOD and parse the reply as JSON.
@@ -550,7 +647,7 @@ carrying its own sentence, and when the clocks differ by more than
 anyway; naming the clock is the difference between a user fixing it in a
 minute and a user filing a bug."
   (let* ((payload (json-serialize
-                   `((v . ,emacs-anki-elisp-sync-version)
+                   `((v . ,(emacs-anki-elisp-sync--active-version))
                      (cv . ,(format "emacs-anki,%s,%s"
                                     (or (ignore-errors emacs-version) "?")
                                     (symbol-name system-type))))))

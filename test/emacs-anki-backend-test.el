@@ -24,9 +24,9 @@
 
 ;;; Selection
 
-(ert-deftest emacs-anki-backend-test-defaults-to-bridge ()
-  "An unconfigured installation still talks to the Python bridge."
-  (should (eq (default-value 'emacs-anki-backend) 'anki-native)))
+(ert-deftest emacs-anki-backend-test-defaults-to-native ()
+  "An unconfigured installation defaults to the pure Emacs Lisp backend."
+  (should (eq (default-value 'emacs-anki-backend) 'emacs-anki)))
 
 (ert-deftest emacs-anki-backend-test-bridge-path-unchanged ()
   "With the default backend, --rpc reaches --request with arguments intact."

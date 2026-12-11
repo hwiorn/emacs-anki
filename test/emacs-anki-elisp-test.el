@@ -761,8 +761,12 @@ idle.  No bridge process exists, which is the point."
 
 (defun emacs-anki-elisp-test--pushed-p (bodies)
   "Return non-nil when BODIES records the rows having gone up to the server."
-  (and (assoc "applyChunk" (car bodies))
-       (string-match-p "\"cards\":\\[\\[500," (cdr (assoc "applyChunk" (car bodies))))))
+  (let ((raw (cdr (assoc "applyChunk" (car bodies)))))
+    (when raw
+      (let ((decoded (if (emacs-anki-elisp-sync--zstd-magic-p raw)
+                         (emacs-anki-elisp-sync--zstd-decompress raw)
+                       raw)))
+        (string-match-p "\"cards\":\\[\\[500," decoded)))))
 
 (ert-deftest emacs-anki-elisp-test-periodic-auto-sync-fires-without-a-bridge-process ()
   "The periodic auto-sync used to need `emacs-anki--process-live-p', and the
@@ -2744,8 +2748,12 @@ now narrowed to the one path that still discards."
               (should (= (alist-get 'sent reply) 3)))
             (emacs-anki-elisp-close))
           (let* ((sent (nreverse (car bodies)))
-                 (chunk (cdr (assoc "applyChunk" sent)))
-                 (graves (cdr (assoc "applyGraves" sent))))
+                 (decode (lambda (b)
+                           (if (and b (emacs-anki-elisp-sync--zstd-magic-p b))
+                               (emacs-anki-elisp-sync--zstd-decompress b)
+                             b)))
+                 (chunk (funcall decode (cdr (assoc "applyChunk" sent))))
+                 (graves (funcall decode (cdr (assoc "applyGraves" sent)))))
             ;; The rows went up, carrying the server's number rather than -1.
             (should (string-match-p "\"cards\":\\[\\[500," chunk))
             (should (string-match-p "\"notes\":\\[\\[700," chunk))

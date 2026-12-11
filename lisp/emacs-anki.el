@@ -10010,6 +10010,10 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
 ;; Learn-with-Texts reader and push path
 (require 'emacs-anki-lwt)
 
+;; Evil compatibility, context actions, and Org document sync check
+(require 'emacs-anki-ux)
+(emacs-anki-ux-install)
+
 (provide 'emacs-anki)
 
 ;;; emacs-anki.el ends here

@@ -24,6 +24,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'sqlite)
 
 (defconst emacs-anki-elisp-db-schema-version 11
   "The collection schema version this backend owns.
@@ -41,7 +42,70 @@ collection's own `collapseTime' when it has one.")
                                     (:copier nil))
   "An open schema-11 collection."
   handle
-  path)
+  path
+  (json-cache (make-hash-table :test 'equal)))
+
+(defun emacs-anki-elisp-db-init-collection (path)
+  "Create a fresh schema-11 SQLite Anki collection at PATH if it does not exist.
+Creates parent directories and the sibling `collection.media' directory with
+Default deck and Basic/Cloze note types.  Returns PATH."
+  (let* ((expanded (expand-file-name path))
+         (dir (file-name-directory expanded))
+         (media-dir (expand-file-name
+                     (concat (file-name-sans-extension (file-name-nondirectory expanded))
+                             ".media")
+                     dir)))
+    (unless (file-directory-p dir)
+      (make-directory dir t))
+    (unless (file-directory-p media-dir)
+      (make-directory media-dir t))
+    (unless (file-exists-p expanded)
+      (let* ((handle (sqlite-open expanded))
+             (now (truncate (float-time)))
+             (decks (json-encode
+                     '(("1" . ((id . 1) (name . "Default")
+                               (collapsed . :json-false) (dyn . 0) (conf . 1))))))
+             (models
+              (json-encode
+               '(("100" . ((id . 100) (name . "Basic") (type . 0) (did . 1) (sortf . 0)
+                           (flds . [((name . "Front") (ord . 0) (sticky . :json-false))
+                                    ((name . "Back") (ord . 1) (sticky . :json-false))])
+                           (tmpls . [((name . "Card 1") (ord . 0)
+                                      (qfmt . "{{Front}}")
+                                      (afmt . "{{FrontSide}}<hr id=answer>{{Back}}"))])
+                           (req . [[0 "any" [0]]])))
+                 ("200" . ((id . 200) (name . "Cloze") (type . 1) (did . 1) (sortf . 0)
+                           (flds . [((name . "Text") (ord . 0) (sticky . :json-false))
+                                    ((name . "Back Extra") (ord . 1) (sticky . :json-false))])
+                           (tmpls . [((name . "Cloze") (ord . 0)
+                                      (qfmt . "{{cloze:Text}}")
+                                      (afmt . "{{cloze:Text}}<br>{{Back Extra}}"))])
+                           (req . [[0 "any" [0]]]))))))
+             (dconf (json-encode
+                     '(("1" . ((id . 1) (name . "Default")
+                               (new . ((perDay . 20) (delays . [1 10])))
+                               (rev . ((perDay . 200)))
+                               (lapse . ((delays . [10]))))))))
+             (conf (json-encode
+                    '((curDeck . 1) (curModel . 100) (nextPos . 1)
+                      (estTimes . t) (activeDecks . [1])))))
+        (unwind-protect
+            (with-sqlite-transaction handle
+              (sqlite-execute handle "CREATE TABLE col (id integer primary key, crt integer not null, mod integer not null, scm integer not null, ver integer not null, dty integer not null, usn integer not null, ls integer not null, conf text not null, models text not null, decks text not null, dconf text not null, tags text not null)")
+              (sqlite-execute handle "CREATE TABLE notes (id integer primary key, guid text not null, mid integer not null, mod integer not null, usn integer not null, tags text not null, flds text not null, sfld integer not null, csum integer not null, flags integer not null, data text not null)")
+              (sqlite-execute handle "CREATE TABLE cards (id integer primary key, nid integer not null, did integer not null, ord integer not null, mod integer not null, usn integer not null, type integer not null, queue integer not null, due integer not null, ivl integer not null, factor integer not null, reps integer not null, lapses integer not null, left integer not null, odue integer not null, odid integer not null, flags integer not null, data text not null)")
+              (sqlite-execute handle "CREATE TABLE revlog (id integer primary key, cid integer not null, usn integer not null, ease integer not null, ivl integer not null, lastIvl integer not null, factor integer not null, time integer not null, type integer not null)")
+              (sqlite-execute handle "CREATE TABLE graves (usn integer not null, oid integer not null, type integer not null)")
+              (sqlite-execute handle "CREATE INDEX ix_notes_usn ON notes (usn)")
+              (sqlite-execute handle "CREATE INDEX ix_cards_usn ON cards (usn)")
+              (sqlite-execute handle "CREATE INDEX ix_revlog_usn ON revlog (usn)")
+              (sqlite-execute handle "CREATE INDEX ix_cards_nid ON cards (nid)")
+              (sqlite-execute handle "CREATE INDEX ix_cards_sched ON cards (did, queue, due)")
+              (sqlite-execute handle "CREATE INDEX ix_revlog_cid ON revlog (cid)")
+              (sqlite-execute handle "INSERT INTO col VALUES (1, ?, ?, ?, 11, 0, 0, 0, ?, ?, ?, ?, '{}')"
+                              (list now now (* now 1000) conf models decks dconf)))
+          (sqlite-close handle))))
+    expanded))
 
 (defun emacs-anki-elisp-db-open (path)
   "Open the collection at PATH and return an `emacs-anki-elisp-db'.
@@ -103,15 +167,23 @@ signals on the first nested array it meets on the way out."
                                   (format "select %s from col" column)))))
     (if (or (null raw) (string-empty-p raw))
         nil
-      (condition-case err
-          (json-parse-string raw :object-type 'alist
-                             :array-type (or array-type 'list))
-        (error
-         ;; Name the column and the collection: the bare parser error says only
-         ;; that some JSON somewhere was malformed.
-         (user-error "Collection %s has unreadable JSON in col.%s: %s"
-                     (emacs-anki-elisp-db-path db) column
-                     (error-message-string err)))))))
+      (let* ((cache (emacs-anki-elisp-db-json-cache db))
+             (key (cons column (or array-type 'list)))
+             (hit (and cache (gethash key cache))))
+        (if (and hit (equal (car hit) raw))
+            (copy-tree (cdr hit) t)
+          (condition-case err
+              (let ((parsed (json-parse-string raw :object-type 'alist
+                                               :array-type (or array-type 'list))))
+                (when cache
+                  (puthash key (cons raw parsed) cache))
+                (copy-tree parsed t))
+            (error
+             ;; Name the column and the collection: the bare parser error says only
+             ;; that some JSON somewhere was malformed.
+             (user-error "Collection %s has unreadable JSON in col.%s: %s"
+                         (emacs-anki-elisp-db-path db) column
+                         (error-message-string err)))))))))
 
 (defun emacs-anki-elisp-db-decks (db)
   "Return DB's decks, keyed by deck id as a symbol."

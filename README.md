@@ -189,8 +189,9 @@ UI notes:
   - `lisp/emacs-anki-backend.el` - Backend router (`'anki-native` Python bridge vs `'emacs-anki` pure Elisp) enforcing sole collection ownership
   - `lisp/emacs-anki-stats-native.el` - Native HTML/text statistics renderer (`shr` / optional `xwidget-webkit`)
 - **Pure Emacs Lisp Backend** (`'emacs-anki`)
-  - `lisp/emacs-anki-elisp.el` - Pure-Elisp RPC dispatcher (31 of 52 APIs)
-  - `lisp/emacs-anki-elisp-db.el`, `lisp/emacs-anki-elisp-note.el`, `lisp/emacs-anki-elisp-search.el`, `lisp/emacs-anki-elisp-render.el`, `lisp/emacs-anki-elisp-schedule.el`, `lisp/emacs-anki-elisp-stats.el`, `lisp/emacs-anki-elisp-sync.el` - Direct SQLite schema-11 storage, FSRS scheduling, search, rendering, and sync v10 protocol
+  - `lisp/emacs-anki-elisp.el` - Pure-Elisp RPC dispatcher (38 of 52 APIs, default backend)
+  - `lisp/emacs-anki-elisp-db.el`, `lisp/emacs-anki-elisp-note.el`, `lisp/emacs-anki-elisp-search.el`, `lisp/emacs-anki-elisp-render.el`, `lisp/emacs-anki-elisp-schedule.el`, `lisp/emacs-anki-elisp-stats.el`, `lisp/emacs-anki-elisp-sync.el` - Direct SQLite schema-11 storage with JSON caching, FSRS scheduling, search, rendering, and Sync v11 (Direct POST + zstd) / v10 protocol
+  - `lisp/emacs-anki-ux.el` - Org document sync check (`emacs-anki-org-sync-check`), Evil-mode bindings for `tabulated-list-mode` and study views, and context actions (`context-menu-mode` + `a`)
 - **Study & Note-Type Extensions**
   - `lisp/emacs-anki-ovcloze.el`, `lisp/emacs-anki-cloze-overlapper.el`, `lisp/emacs-anki-lpcg.el`, `lisp/emacs-anki-mchoice.el` - Overlapping cloze, LPCG poetry/lyrics, and multiple-choice note types
   - `lisp/emacs-anki-image-occlusion.el`, `lisp/emacs-anki-io-editor.el`, `lisp/emacs-anki-io-ocr.el`, `lisp/emacs-anki-io-llm.el` - Built-in IO & IOE mask parsing, SVG compositing, GUI/Org editors, Tesseract OCR, and opt-in LLM auto-masking
@@ -208,11 +209,11 @@ UI notes:
 
 ## Requirements
 
-- **Emacs 29+** (with built-in SQLite support for the pure-Elisp backend)
-- **For the default `'anki-native` backend**:
-  - Python 3
-  - Official Python package: `anki` (`python3 -m pip install anki`)
+- **Emacs 29+** with built-in SQLite support (works out of the box with the default pure-Elisp `'emacs-anki` backend — no Python or desktop Anki required)
+- **Optional: `'anki-native` Python bridge backend** (for desktop Anki schema-18 collections or `.apkg`/`.colpkg` import/export):
+  - Python 3 + official `anki` package (`python3 -m pip install anki`)
 - **Optional external tools**:
+  - `zstd` for compressed Sync v11 payloads in the pure-Elisp backend
   - `dot` (Graphviz) for SVG mindmaps (`emacs-anki-mindmap-open`)
   - `tesseract` + language packs for Image Occlusion OCR auto-masking
 
@@ -223,13 +224,14 @@ UI notes:
 (add-to-list 'load-path "/path/to/emacs-anki/lisp/vendor")
 (require 'emacs-anki)
 
-;; Optional: Python bridge settings (default 'anki-native backend)
-(setq emacs-anki-python-command "python3")
-(setq emacs-anki-bridge-script "/path/to/emacs-anki/scripts/emacs_anki_bridge.py")
-(setq emacs-anki-collection-path "/path/to/collection.anki2")
+;; Works out of the box with zero external dependencies!
+;; By default, `emacs-anki-backend' is `'emacs-anki' (pure Emacs Lisp SQLite + FSRS),
+;; auto-initializing `~/.emacs.d/emacs-anki/collection.anki2' on first interactive launch.
 
-;; Or use the pure Emacs Lisp backend (no Python required, schema-11 SQLite):
-;; (setq emacs-anki-backend 'emacs-anki)
+;; Optional: switch to the Python bridge backend ('anki-native) for desktop Anki schema-18:
+;; (setq emacs-anki-backend 'anki-native)
+;; (setq emacs-anki-python-command "python3")
+;; (setq emacs-anki-bridge-script "/path/to/emacs-anki/scripts/emacs_anki_bridge.py")
 ;; (setq emacs-anki-collection-path "/path/to/collection.anki2")
 ```
 

@@ -1292,7 +1292,7 @@ its own tests."
       (should (equal (alist-get 'maxDays args nil nil #'equal) 4)))))
 
 (ert-deftest emacs-anki-login-calls-sync-login-and-saves-email ()
-  (let (api args)
+  (let ((emacs-anki-backend 'anki-native) api args)
     (setq emacs-anki-auth-email nil
           emacs-anki-use-auth-source nil)
     (cl-letf (((symbol-function 'emacs-anki--rpc)
@@ -1307,7 +1307,7 @@ its own tests."
       (should (equal emacs-anki-auth-email "user@example.com")))))
 
 (ert-deftest emacs-anki-login-command-reads-minibuffer-values ()
-  (let (api args)
+  (let ((emacs-anki-backend 'anki-native) api args)
     (setq emacs-anki-auth-email nil
           emacs-anki-use-auth-source nil)
     (cl-letf (((symbol-function 'read-string)
@@ -1389,7 +1389,7 @@ its own tests."
         (should (equal (nth 1 creds) ""))))))
 
 (ert-deftest emacs-anki-login-stores-auth-source-when-enabled ()
-  (let (stored)
+  (let ((emacs-anki-backend 'anki-native) stored)
     (setq emacs-anki-use-auth-source t
           emacs-anki-auth-source-save-on-login t)
     (cl-letf (((symbol-function 'emacs-anki--rpc) (lambda (&rest _) t))
@@ -1587,7 +1587,8 @@ its own tests."
       (should-not stopped))))
 
 (ert-deftest emacs-anki-sync-start-creates-async-job ()
-  (let ((emacs-anki-auth-email "sync@example.com")
+  (let ((emacs-anki-backend 'anki-native)
+        (emacs-anki-auth-email "sync@example.com")
         (emacs-anki-sync-password "pw")
         (emacs-anki-sync-full-sync-policy 'download)
         (emacs-anki--sync-running nil)
@@ -1773,7 +1774,8 @@ its own tests."
       (should (search-forward "Elapsed:" nil t)))))
 
 (ert-deftest emacs-anki-maybe-auto-sync-triggers-when-dirty ()
-  (let ((emacs-anki--sync-dirty t)
+  (let ((emacs-anki-backend 'anki-native)
+        (emacs-anki--sync-dirty t)
         (emacs-anki--sync-running nil)
         (emacs-anki--sync-last-dirty-at (- (float-time) 999))
         called)
