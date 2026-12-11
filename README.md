@@ -13,6 +13,28 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
   decks, burying and rescheduling, and `.apkg` import and export still need
   the bridge. See Backends.
 
+## Screenshots
+
+Captured from live `emacs-anki` sessions (GNU Emacs terminal UI running on the pure Emacs Lisp SQLite backend, plus Graphviz mindmap output):
+
+### Deck List (`M-x emacs-anki`)
+![Deck List](docs/images/decks.png)
+
+### Study Session (`M-x emacs-anki-study`)
+![Study Session](docs/images/study.png)
+
+### Card Browser (`M-x emacs-anki-browser`)
+![Card Browser](docs/images/browser.png)
+
+### Native Statistics (`M-x emacs-anki-stats`)
+![Native Statistics](docs/images/stats.png)
+
+### Dashboard Overview (`M-x emacs-anki-home`)
+![Dashboard Overview](docs/images/home.png)
+
+### Deck & Note Mindmap (`M-x emacs-anki-mindmap-open`)
+![Deck Mindmap](docs/images/mindmap.png)
+
 ## Feature Flow
 
 - Entry screen (deck-first): `M-x emacs-anki`
@@ -82,7 +104,7 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
     - `heading-body` (anki-helper style): heading title -> `Front`, subtree body -> `Back`; for Cloze, body -> `Text` and heading -> `Back Extra`
     - `ovcloze`: subtree body is segmented and exported to dedicated ovcloze model fields (`Title`, `Front`, `Original`, `Sequence`, `Full`, `Sources`, `Remarks`, `Settings`, `Extra`); the text is stored once, in `Original` — earlier versions also copied it into `Q1..Qn`, and those fields remain on existing note types but are no longer written
       - `Original` uses native `{{cN::...}}` cloze stream (unbounded card generation).
-- Display behavior: cards use a +1 sliding window (up to 20 visible rows); `[Beginning]` appears when the original start is visible, and `[End]` appears when the original end is visible.
+      - Display behavior: cards use a +1 sliding window (up to 20 visible rows); `[Beginning]` appears when the original start is visible, and `[End]` appears when the original end is visible.
       - `paragraph` + `line_end=paragraph` renders paragraph blocks.
       - `line` renders per-line units (whitespace-only lines are skipped as segments, but blank-line gaps are preserved visually).
       - Segmentation/options: `ANKI_OVERLAP_MODE` (`auto` / `list` / `line` / `unordered` / `paragraph`), `ANKI_OVERLAP_LINE_END` (`line` / `punctuation` / `paragraph`), `ANKI_OVERLAP_CONTEXT`, `ANKI_OVERLAP_TEMPLATE_STYLE` (`anki` / `emacs-anki` / `overlapper`)
@@ -109,10 +131,9 @@ Terminal-first Emacs frontend for Anki with optional GUI enhancements.
       - Multi-line: `>>>`, `<<<`, `<><`
       - List/multiple-choice markers preserved for import-like authoring: `>>1.`, `<<1.`, `<>1.`, `>>A)`
 - Export (async): `M-x emacs-anki-export-file` (formats: `apkg`, `colpkg`, `notes_txt`, `cards_txt`)
-- Export (advanced, async): `M-x emacs-anki-export-file-advanced`
+- Export (advanced, async): `M-x emacs-anki-export-file-advanced` (format-specific media/scheduling/legacy and text-column toggles)
 - Advanced import: `M-x emacs-anki-import-file-advanced` (update policy, scheduling/deck-config toggles, CSV delimiter/dupe/deck/tags)
 - CSV metadata preview: `M-x emacs-anki-import-csv-preview` (column labels, parsed preview rows, detected delimiter enum)
-- Advanced export: `M-x emacs-anki-export-file-advanced` (format-specific media/scheduling/legacy and text-column toggles)
   - Format selection guide:
     - Import: `emacs-anki-import-file` prompts format (`auto`, `package`, `csv/text`); `auto` resolves by extension (`.apkg/.colpkg/.zip` => package, others => CSV/text)
     - Export: `emacs-anki-export-file` always prompts format (`apkg`, `colpkg`, `notes_txt`, `cards_txt`)
@@ -152,36 +173,53 @@ UI notes:
 
 ## Architecture
 
-- `lisp/emacs-anki.el` - Emacs UI, process client, flow orchestration
-- `lisp/emacs-anki-ovcloze.el` - ovcloze segmentation, window-shift rendering, ovcloze note-type template spec
-- `lisp/emacs-anki-cloze-overlapper.el` - overlapper export helpers and overlapper note-type template spec
-- `lisp/emacs-anki-lpcg.el` - lpcg export helpers and lpcg note-type template spec
-- `scripts/emacs_anki_bridge.py` - persistent Python JSON bridge
-- `docs/research.md` - research notes
-- `docs/architecture.md` - architecture and flow design
+- **Core UI & Dispatch**
+  - `lisp/emacs-anki.el` - Emacs UI (decks, home, study, browser, editor, stats, sync, Org push/pull), RPC client, transient/mouse menus
+  - `lisp/emacs-anki-backend.el` - Backend router (`'anki-native` Python bridge vs `'emacs-anki` pure Elisp) enforcing sole collection ownership
+  - `lisp/emacs-anki-stats-native.el` - Native HTML/text statistics renderer (`shr` / optional `xwidget-webkit`)
+- **Pure Emacs Lisp Backend** (`'emacs-anki`)
+  - `lisp/emacs-anki-elisp.el` - Pure-Elisp RPC dispatcher (31 of 52 APIs)
+  - `lisp/emacs-anki-elisp-db.el`, `lisp/emacs-anki-elisp-note.el`, `lisp/emacs-anki-elisp-search.el`, `lisp/emacs-anki-elisp-render.el`, `lisp/emacs-anki-elisp-schedule.el`, `lisp/emacs-anki-elisp-stats.el`, `lisp/emacs-anki-elisp-sync.el` - Direct SQLite schema-11 storage, FSRS scheduling, search, rendering, and sync v10 protocol
+- **Study & Note-Type Extensions**
+  - `lisp/emacs-anki-ovcloze.el`, `lisp/emacs-anki-cloze-overlapper.el`, `lisp/emacs-anki-lpcg.el`, `lisp/emacs-anki-mchoice.el` - Overlapping cloze, LPCG poetry/lyrics, and multiple-choice note types
+  - `lisp/emacs-anki-image-occlusion.el`, `lisp/emacs-anki-io-editor.el`, `lisp/emacs-anki-io-ocr.el`, `lisp/emacs-anki-io-llm.el` - Built-in IO & IOE mask parsing, SVG compositing, GUI/Org editors, Tesseract OCR, and opt-in LLM auto-masking
+  - `lisp/emacs-anki-ir*.el` - Incremental Reading engine, dashboard, and Org/PDF/EPUB/EWW source backends
+  - `lisp/emacs-anki-lwt*.el` - Learning With Texts (LWT) vocabulary familiarity highlights, dictionaries, and card capture
+  - `lisp/emacs-anki-palace*.el`, `lisp/emacs-anki-mindmap.el`, `lisp/emacs-anki-connect.el`, `lisp/emacs-anki-controller.el` - Memory Palace, Graphviz/text Mindmap, AnkiConnect-compatible HTTP endpoint, and Linux gamepad controller
+  - `lisp/vendor/` - Optional vendored helpers (`enlight.el`, `fsrs.el`, `grid.el`)
+- **Python Bridge & Scripts**
+  - `scripts/emacs_anki_bridge.py` - Persistent Python JSON-lines bridge to the official `anki` package
+  - `scripts/emacs-anki-controller-helper.py` - Linux evdev/joystick reader helper
+  - `scripts/run_vanilla.sh` - Isolated vanilla Emacs server/client runner
+- **Documentation**
+  - `docs/architecture.md` - Architecture and flow design
+  - `docs/research.md` - Research notes
 
 ## Requirements
 
-- Emacs 29+
-- Python 3
-- Python package: `anki`
-
-Install dependency:
-
-```bash
-python3 -m pip install anki
-```
+- **Emacs 29+** (with built-in SQLite support for the pure-Elisp backend)
+- **For the default `'anki-native` backend**:
+  - Python 3
+  - Official Python package: `anki` (`python3 -m pip install anki`)
+- **Optional external tools**:
+  - `dot` (Graphviz) for SVG mindmaps (`emacs-anki-mindmap-open`)
+  - `tesseract` + language packs for Image Occlusion OCR auto-masking
 
 ## Setup
 
 ```elisp
 (add-to-list 'load-path "/path/to/emacs-anki/lisp")
+(add-to-list 'load-path "/path/to/emacs-anki/lisp/vendor")
 (require 'emacs-anki)
 
-;; optional
+;; Optional: Python bridge settings (default 'anki-native backend)
 (setq emacs-anki-python-command "python3")
 (setq emacs-anki-bridge-script "/path/to/emacs-anki/scripts/emacs_anki_bridge.py")
 (setq emacs-anki-collection-path "/path/to/collection.anki2")
+
+;; Or use the pure Emacs Lisp backend (no Python required, schema-11 SQLite):
+;; (setq emacs-anki-backend 'emacs-anki)
+;; (setq emacs-anki-collection-path "/path/to/collection.anki2")
 ```
 
 If `emacs-anki-collection-path` is empty, the bridge auto-discovers common Anki profile locations.
@@ -697,11 +735,11 @@ The command refuses by name, before OCR runs, if `tesseract` or the
 configured language is missing (`tesseract --list-langs` lists what is
 installed), if `ANKI_IO_IMAGE` is not a recognized image file extension, or
 if an existing `#+begin_io_masks` block exists but cannot be read as masks
-At the default page segmentation mode (12) every recognized line is its own
-mask, so a label that wraps onto two lines gives two masks; join them by
-writing one `rect` covering both in the block.  Mode 6 merges wrapped labels
-but also joins table rows, captions and stacked labels into one mask.
-(a distinct refusal from there being no block at all). `emacs-anki-io-ocr-psm`
+(a distinct refusal from there being no block at all). At the default page
+segmentation mode (12) every recognized line is its own mask, so a label
+that wraps onto two lines gives two masks; join them by writing one `rect`
+covering both in the block. Mode 6 merges wrapped labels but also joins
+table rows, captions and stacked labels into one mask. `emacs-anki-io-ocr-psm`
 defaults to `12`, "sparse text with OSD" — this needs `osd.traineddata`
 installed alongside your language pack, or tesseract itself fails at run
 time. Limits: only the language packs you install are recognized — this
@@ -954,20 +992,22 @@ SYNC_USER1=me:secret SYNC_BASE=~/ankisync SYNC_HOST=127.0.0.1 SYNC_PORT=27701 \
 (setq emacs-anki-sync-endpoint "http://127.0.0.1:27701/")
 ```
 
-### What syncing does, and does not, do
+### What pure-Elisp syncing does, and does not, do
 
-- **Downloads.** With no collection, or when the server's copy is the one to
-  take, it fetches. The file is verified before it replaces anything, and
-  written beside the target and renamed, so an interrupted transfer cannot
-  leave half a collection where a whole one was.
-- **Does not upload.** A collection edited in Emacs cannot be sent back yet.
-  Nothing here can lose data on the server, because there is no path that
-  writes to it -- not because uploading is disabled somewhere.
-- **Does not sync incrementally.** When both sides have changed it says so
-  and stops. It will not stand in a full download for an incremental sync:
-  that would discard what you changed here.
-- **Does not sync media.** Images and audio resolve only if the files are
-  already present.
+- **Bidirectional incremental sync.** Exchanges chunks, graves, and sanity
+  checks with the server over Anki's uncompressed multipart sync v10 protocol
+  (`c=0`), falling back to verified atomic full-collection download or upload
+  when needed.
+- **Bidirectional media sync.** Syncs media additions and deletions
+  (`mediaChanges`, `downloadFiles`, `uploadChanges`, `mediaSanity`) in the
+  media directory beside the collection.
+- **Does not use sync v11 zstd/protobuf compression.** Requires a server that
+  still accepts uncompressed multipart v10 (verified end-to-end against Anki's
+  self-hosted sync server; AnkiWeb remains gated until
+  `scripts/verify-ankiweb-sync-path.el` passes against a live account).
+- **Refuses schema > 11 collections.** Collections upgraded by newer Anki
+  clients require either the `'anki-native` Python bridge or a schema-11
+  export.
 
 ## License
 
