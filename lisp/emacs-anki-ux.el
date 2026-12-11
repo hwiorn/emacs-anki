@@ -67,6 +67,14 @@
 (declare-function emacs-anki-mindmap-clear-filter "emacs-anki-mindmap" ())
 (declare-function emacs-anki-mindmap-export-svg "emacs-anki-mindmap" (outfile))
 (declare-function emacs-anki-mindmap-refresh "emacs-anki-mindmap" ())
+(declare-function emacs-anki-image-occlusion-create "emacs-anki-image-occlusion" ())
+(declare-function emacs-anki-palace-open "emacs-anki-palace" (palace-name))
+(declare-function emacs-anki-palace-open-locus-at-point "emacs-anki-palace" ())
+(declare-function emacs-anki-palace-bind-at-point "emacs-anki-palace" ())
+(declare-function emacs-anki-palace-browse "emacs-anki-palace" ())
+(declare-function emacs-anki-palace-next-locus "emacs-anki-palace" ())
+(declare-function emacs-anki-palace-prev-locus "emacs-anki-palace" ())
+(declare-function emacs-anki-palace-refresh "emacs-anki-palace" ())
 (declare-function emacs-anki-org-push-buffer "emacs-anki" ())
 (declare-function emacs-anki-org-push-subtree "emacs-anki" ())
 (declare-function emacs-anki-org-pull-buffer "emacs-anki" ())
@@ -79,6 +87,7 @@
 (defvar emacs-anki-sync-mode-map)
 (defvar emacs-anki-ir-dashboard-mode-map)
 (defvar emacs-anki-mindmap-mode-map)
+(defvar emacs-anki-palace-mode-map)
 (defvar emacs-anki--study-card)
 (defvar emacs-anki--study-show-answer)
 
@@ -227,6 +236,8 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
       ("Statistics" . emacs-anki-stats)
       ("Sync Collection" . emacs-anki-sync)
       ("Mindmap" . emacs-anki-mindmap-open)
+      ("Open Memory Palace" . emacs-anki-palace-open)
+      ("Create Image Occlusion" . emacs-anki-image-occlusion-create)
       ("Dashboard Home" . emacs-anki-home)
       ("Settings" . emacs-anki-settings)))
    ((derived-mode-p 'emacs-anki-browser-mode)
@@ -270,11 +281,21 @@ Returns an alist of `total', `synced', `unpushed', `missing', and `items'."
       ("Export Styled SVG" . emacs-anki-mindmap-export-svg)
       ("Refresh Mindmap" . emacs-anki-mindmap-refresh)
       ("Back to Decks" . emacs-anki-decks)))
+   ((derived-mode-p 'emacs-anki-palace-mode)
+    '(("Open Locus in Browser" . emacs-anki-palace-open-locus-at-point)
+      ("Bind Item at Locus" . emacs-anki-palace-bind-at-point)
+      ("Browse Whole Palace" . emacs-anki-palace-browse)
+      ("Next Locus" . emacs-anki-palace-next-locus)
+      ("Previous Locus" . emacs-anki-palace-prev-locus)
+      ("Refresh Palace" . emacs-anki-palace-refresh)
+      ("Back to Decks" . emacs-anki-decks)))
    ((derived-mode-p 'org-mode)
     '(("Check Org Sync Status" . emacs-anki-org-sync-check)
       ("Push Buffer to Anki" . emacs-anki-org-push-buffer)
       ("Push Subtree to Anki" . emacs-anki-org-push-subtree)
       ("Pull Notes from Anki" . emacs-anki-org-pull-buffer)
+      ("Create Image Occlusion" . emacs-anki-image-occlusion-create)
+      ("Open Memory Palace" . emacs-anki-palace-open)
       ("Open Decks" . emacs-anki-decks)
       ("Open Card Browser" . emacs-anki-browser)))
    (t
@@ -384,6 +405,14 @@ while keeping `emacs-anki' action keys accessible."
         "c" #'emacs-anki-mindmap-clear-filter
         "x" #'emacs-anki-mindmap-export-svg
         "gr" #'emacs-anki-mindmap-refresh
+        "a" #'emacs-anki-context-actions
+        "q" #'quit-window))
+    (when (boundp 'emacs-anki-palace-mode-map)
+      (evil-define-key* '(normal motion) emacs-anki-palace-mode-map
+        (kbd "RET") #'emacs-anki-palace-open-locus-at-point
+        "b" #'emacs-anki-palace-bind-at-point
+        "B" #'emacs-anki-palace-browse
+        "gr" #'emacs-anki-palace-refresh
         "a" #'emacs-anki-context-actions
         "q" #'quit-window))))
 

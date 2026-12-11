@@ -421,13 +421,23 @@ PALACE itself is left as it was."
 
 ;;; The palace buffer
 
+(declare-function emacs-anki-browser "emacs-anki" (&optional query))
+(declare-function emacs-anki-context-actions "emacs-anki-ux" ())
+(declare-function emacs-anki-ux--install-context-menu "emacs-anki-ux" ())
+
 (defvar-local emacs-anki-palace--palace nil
   "The palace this buffer is showing.")
 
 (defvar emacs-anki-palace-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'emacs-anki-palace-open-locus-at-point)
     (define-key map (kbd "b") #'emacs-anki-palace-bind-at-point)
+    (define-key map (kbd "B") #'emacs-anki-palace-browse)
+    (define-key map (kbd "n") #'emacs-anki-palace-next-locus)
+    (define-key map (kbd "p") #'emacs-anki-palace-prev-locus)
     (define-key map (kbd "g") #'emacs-anki-palace-refresh)
+    (define-key map (kbd "a") #'emacs-anki-context-actions)
+    (define-key map (kbd "q") #'quit-window)
     map)
   "Keymap for `emacs-anki-palace-mode'.")
 
@@ -435,7 +445,9 @@ PALACE itself is left as it was."
   "Major mode for walking a memory palace.
 \\{emacs-anki-palace-mode-map}"
   :group 'emacs-anki-palace
-  (setq truncate-lines t))
+  (setq truncate-lines t)
+  (when (fboundp 'emacs-anki-ux--install-context-menu)
+    (emacs-anki-ux--install-context-menu)))
 
 (defun emacs-anki-palace--buffer-name (palace-name)
   "Return the buffer name for the palace called PALACE-NAME."
@@ -482,8 +494,81 @@ cut, because a walk that stops short reads as a finished one."
         (line (line-number-at-pos)))
     (erase-buffer)
     (insert (emacs-anki-palace-render emacs-anki-palace--palace))
+    (setq-local header-line-format
+                " [RET] open locus  [b] bind item  [n/p] next/prev  [B] browse palace  [g] refresh  [a] actions  [q] quit")
     (goto-char (point-min))
     (forward-line (1- line))))
+
+(defun emacs-anki-palace-next-locus ()
+  "Move point to the next distinct locus in the palace buffer."
+  (interactive)
+  (let ((cur (get-text-property (point) 'emacs-anki-palace-locus))
+        (found nil))
+    (save-excursion
+      (while (and (not found) (zerop (forward-line 1)))
+        (let ((idx (get-text-property (point) 'emacs-anki-palace-locus)))
+          (when (and idx (not (eql idx cur)))
+            (setq found (point))))))
+    (if found (goto-char found) (message "At last locus"))))
+
+(defun emacs-anki-palace-prev-locus ()
+  "Move point to the previous distinct locus in the palace buffer."
+  (interactive)
+  (let ((cur (get-text-property (point) 'emacs-anki-palace-locus))
+        (found nil))
+    (save-excursion
+      (while (and (not found) (zerop (forward-line -1)))
+        (let ((idx (get-text-property (point) 'emacs-anki-palace-locus)))
+          (when (and idx (not (eql idx cur)))
+            (while (and (zerop (forward-line -1))
+                        (eql (get-text-property (point) 'emacs-anki-palace-locus) idx)))
+            (unless (eql (get-text-property (point) 'emacs-anki-palace-locus) idx)
+              (forward-line 1))
+            (setq found (point))))))
+    (if found (goto-char found) (message "At first locus"))))
+
+(defun emacs-anki-palace-open-locus-at-point ()
+  "Open the locus card at point in the Anki Card Browser."
+  (interactive)
+  (unless (derived-mode-p 'emacs-anki-palace-mode)
+    (user-error "This buffer is not showing a palace"))
+  (let* ((idx (get-text-property (point) 'emacs-anki-palace-locus))
+         (locus (and idx (cl-find idx (emacs-anki-palace-loci emacs-anki-palace--palace)
+                                  :key (lambda (l) (plist-get l :index)))))
+         (nid (and locus (plist-get locus :note-id))))
+    (cond
+     (nid (emacs-anki-browser (format "nid:%d" nid)))
+     (idx (emacs-anki-palace-browse))
+     (t (user-error "Move point to a locus line")))))
+
+(defun emacs-anki-palace-browse ()
+  "Open the Card Browser scoped to the current memory palace."
+  (interactive)
+  (unless (derived-mode-p 'emacs-anki-palace-mode)
+    (user-error "This buffer is not showing a palace"))
+  (let ((name (plist-get emacs-anki-palace--palace :name)))
+    (emacs-anki-browser
+     (format "\"note:%s\" \"PalaceName:%s\"" emacs-anki-palace-note-type name))))
+
+(defun emacs-anki-palace--list-names ()
+  "Return sorted unique palace names currently stored in the collection."
+  (condition-case nil
+      (let* ((resp (emacs-anki--rpc "browser_search"
+                                    `((query . ,(format "\"note:%s\"" emacs-anki-palace-note-type))
+                                      (limit . ,emacs-anki-palace-locus-limit))
+                                    10))
+             (rows (append (alist-get 'rows resp nil nil #'equal) nil))
+             (nids (delete-dups (delq nil (mapcar (lambda (r) (alist-get 'noteId r nil nil #'equal)) rows))))
+             (notes (when nids (append (emacs-anki--rpc "notes_info" `((notes . ,nids)) 10) nil)))
+             (names nil))
+        (dolist (n notes)
+          (let* ((fields (alist-get 'fields n))
+                 (pfield (alist-get 'PalaceName fields))
+                 (val (and pfield (string-trim (or (alist-get 'value pfield) "")))))
+            (when (and val (not (string-empty-p val)))
+              (cl-pushnew val names :test #'equal))))
+        (sort names #'string<))
+    (error nil)))
 
 (defun emacs-anki-palace-refresh ()
   "Read this palace out of the collection again and redraw it."
@@ -498,7 +583,12 @@ cut, because a walk that stops short reads as a finished one."
 ;;;###autoload
 (defun emacs-anki-palace-open (palace-name)
   "Open the palace called PALACE-NAME and walk its loci in order."
-  (interactive (list (string-trim (read-string "Palace: "))))
+  (interactive
+   (let ((names (emacs-anki-palace--list-names)))
+     (list (string-trim
+            (if names
+                (completing-read "Palace: " names nil nil)
+              (read-string "Palace: "))))))
   (when (string-empty-p palace-name)
     (user-error "No palace named"))
   (let ((palace (emacs-anki-palace-from-notes

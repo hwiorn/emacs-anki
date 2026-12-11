@@ -291,5 +291,28 @@ palaces\".  Each pair below differs only in what the wildcard would match."
     (should (equal (emacs-anki-palace-test--locus-names "Back\\slash") '("backslash")))
     (should (equal (emacs-anki-palace-test--locus-names "Back\\\\slash") '("double")))))
 
+(ert-deftest emacs-anki-palace-test-navigation-and-open-locus ()
+  "Palace buffer supports next/prev locus navigation, RET open, and header guide."
+  (let ((palace '(:name "Home" :setting "Oak hallway"
+                  :loci ((:index 1 :name "Door" :concept "A" :symbol "Red" :note-id 101)
+                         (:index 2 :name "Kitchen" :concept "B" :symbol "" :note-id 102))))
+        (browsed nil))
+    (with-temp-buffer
+      (emacs-anki-palace-mode)
+      (setq emacs-anki-palace--palace palace)
+      (emacs-anki-palace--draw)
+      (should (stringp header-line-format))
+      (goto-char (point-min))
+      (emacs-anki-palace-next-locus)
+      (should (= (get-text-property (point) 'emacs-anki-palace-locus) 1))
+      (emacs-anki-palace-next-locus)
+      (should (= (get-text-property (point) 'emacs-anki-palace-locus) 2))
+      (cl-letf (((symbol-function 'emacs-anki-browser)
+                 (lambda (q) (setq browsed q))))
+        (emacs-anki-palace-open-locus-at-point)
+        (should (equal browsed "nid:102")))
+      (emacs-anki-palace-prev-locus)
+      (should (= (get-text-property (point) 'emacs-anki-palace-locus) 1)))))
+
 (provide 'emacs-anki-palace-test)
 ;;; emacs-anki-palace-test.el ends here
