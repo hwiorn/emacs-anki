@@ -807,10 +807,21 @@ url.el's, and is answered with `emacs-anki-io-llm-test--foreign-entry'."
 
 (defun emacs-anki-io-llm-test--pooled (url)
   "Return the processes url.el's global pool holds for the host and port of URL.
-url.el marks a finished connection free more than once, so each is listed once."
-  (let ((parsed (url-generic-parse-url url)))
-    (delete-dups (copy-sequence (gethash (cons (url-host parsed) (url-port parsed))
-                                         url-http-open-connections)))))
+url.el marks a finished connection free more than once, so each is listed once.
+Supports both Emacs 29/30 `(HOST . PORT)' keys and Emacs 31+ `(HOST PORT THREAD)'
+keys in `url-http-open-connections'."
+  (let* ((parsed (url-generic-parse-url url))
+         (host (url-host parsed))
+         (port (url-port parsed))
+         (procs nil))
+    (maphash (lambda (key val)
+               (when (or (equal key (cons host port))
+                         (and (listp key)
+                              (equal (car key) host)
+                              (equal (cadr key) port)))
+                 (setq procs (append procs (copy-sequence val)))))
+             url-http-open-connections)
+    (delete-dups procs)))
 
 (ert-deftest emacs-anki-io-llm-test-wire-requests-leave-no-dead-connection-in-the-global-pool ()
   "url.el marks a connection free in the pool that is current when the reply is

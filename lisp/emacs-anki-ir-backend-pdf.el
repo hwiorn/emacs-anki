@@ -14,6 +14,7 @@
 (defvar emacs-anki-ir--session)
 (declare-function emacs-anki-ir-session-current-card "emacs-anki-ir-state")
 (declare-function emacs-anki-ir--rpc "emacs-anki-ir")
+(declare-function pdf-view-active-region "pdf-view" (&optional deactivate-p))
 
 ;; pdf-tools functions used (checked at runtime, not compile-time):
 ;; pdf-view-goto-page, pdf-view-current-page, pdf-view-active-region-text

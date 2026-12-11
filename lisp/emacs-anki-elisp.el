@@ -99,6 +99,26 @@ deleted, and reads it as deck 1; so does this."
                            ""))
       (collectionPath . ,(emacs-anki-elisp-db-path db)))))
 
+(defun emacs-anki-elisp--deck-set-current (args)
+  "Answer `deck_set_current' for ARGS, updating `curDeck' in `col.conf'.
+Returns t when the named deck exists, nil when it does not, and signals
+`user-error' when no deck name is given."
+  (let* ((raw (alist-get 'deck args))
+         (name (string-trim (if (stringp raw) raw ""))))
+    (when (string-empty-p name)
+      (user-error "deck is required"))
+    (let* ((db (emacs-anki-elisp--db))
+           (match (cl-find-if (lambda (entry)
+                                (equal (alist-get 'name (cdr entry)) name))
+                              (emacs-anki-elisp-db-decks db))))
+      (if (not match)
+          nil
+        (let* ((did (alist-get 'id (cdr match)))
+               (conf (emacs-anki-elisp-db--col-json db "conf" 'array)))
+          (setf (alist-get 'curDeck conf) did)
+          (emacs-anki-elisp-db-set-col-json db "conf" conf)
+          t)))))
+
 (defun emacs-anki-elisp--deck-tree-flat (_args)
   "Answer `deck_tree_flat' in the shape the deck table reads.
 
@@ -1475,6 +1495,7 @@ uses.  A deck no card is in answers nil rather than refusing."
     ("cards_suspend" . emacs-anki-elisp--cards-suspend)
     ("cards_unsuspend" . emacs-anki-elisp--cards-unsuspend)
     ("config_get" . emacs-anki-elisp--config-get)
+    ("deck_set_current" . emacs-anki-elisp--deck-set-current)
     ("deck_tree_flat" . emacs-anki-elisp--deck-tree-flat)
     ("ir_all_cards" . emacs-anki-elisp--ir-all-cards)
     ("ir_due_cards" . emacs-anki-elisp--ir-due-cards)

@@ -350,8 +350,9 @@ positive area of its own, so a standalone one is caught afterward by
     ;; the cards -- still follow reading order; and a union can reach a box
     ;; kept elsewhere, so it absorbs those too until it overlaps nothing.
     (dolist (box boxes)
-      (let ((cell (cl-member-if (lambda (k) (emacs-anki-io-ocr--boxes-overlap-p box k))
-                                (cdr kept))))
+      (let ((cell (cl-loop for tail on (cdr kept)
+                           when (emacs-anki-io-ocr--boxes-overlap-p box (car tail))
+                           return tail)))
         (if (null cell)
             (nconc kept (list box))
           (setcar cell (emacs-anki-io-ocr--union-box (car cell) box))

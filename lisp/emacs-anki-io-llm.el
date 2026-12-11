@@ -406,7 +406,7 @@ sentinel being silenced here, so the connection is removed from the pool first
       (when (and (processp process)
                  (let ((owner (process-buffer process)))
                    (or (eq owner buffer) (not (buffer-live-p owner)))))
-        (url-http-idle-sentinel process nil)
+        (url-http-idle-sentinel process "")
         (set-process-sentinel process #'ignore)
         (set-process-filter process #'ignore)
         (delete-process process))

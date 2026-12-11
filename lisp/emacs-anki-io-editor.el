@@ -6,6 +6,7 @@
 (require 'subr-x)
 (require 'xml)
 
+(declare-function image-size "image" (spec &optional pixels frame))
 (declare-function emacs-anki--image-max-width-pixels "emacs-anki" ())
 (declare-function emacs-anki-io--file-uri "emacs-anki-image-occlusion" (path))
 (declare-function emacs-anki-io--can-show-images-p "emacs-anki-image-occlusion" ())

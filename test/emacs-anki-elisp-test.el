@@ -3324,5 +3324,19 @@ it here forever."
             (emacs-anki-elisp-close)))
       (delete-directory dir t))))
 
+(ert-deftest emacs-anki-elisp-test-deck-set-current ()
+  "deck_set_current switches curDeck by deck name, returns nil if unknown."
+  (emacs-anki-elisp-test--with-collection _path
+    (should (equal (alist-get 'currentDeck (emacs-anki-elisp-dispatch "config_get"))
+                   "JP::Core"))
+    (should (eq (emacs-anki-elisp-dispatch "deck_set_current" '((deck . "Banana"))) t))
+    (should (equal (alist-get 'currentDeck (emacs-anki-elisp-dispatch "config_get"))
+                   "Banana"))
+    (should-not (emacs-anki-elisp-dispatch "deck_set_current" '((deck . "No::Such::Deck"))))
+    (should (equal (alist-get 'currentDeck (emacs-anki-elisp-dispatch "config_get"))
+                   "Banana"))
+    (should-error (emacs-anki-elisp-dispatch "deck_set_current" '((deck . "  ")))
+                  :type 'user-error)))
+
 (provide 'emacs-anki-elisp-test)
 ;;; emacs-anki-elisp-test.el ends here

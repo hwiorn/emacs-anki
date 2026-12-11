@@ -55,7 +55,7 @@ every whole request; ON-CONNECT, when given, with (CLIENT) as each connection
 is accepted."
   (let ((server (make-network-process
                  :name (symbol-name name) :server t :host (or host "127.0.0.1") :service t
-                 :family 'ipv4 :noquery t :coding 'binary
+                 :family (unless (equal host "localhost") 'ipv4) :noquery t :coding 'binary
                  :log (lambda (_server client _message)
                         (push client emacs-anki-elisp-sync-wire-test--processes)
                         (process-put client :request "")
@@ -239,12 +239,12 @@ thirty, is off: with it on this reached the second host."
         ((b-url b (lambda (client _request)
                     (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b"))
                 (lambda (_client) (cl-incf connections))
-                "127.0.0.2")
+                "localhost")
          (url a (lambda (client _request)
                   (emacs-anki-elisp-sync-wire-test--redirect client "307 Temporary Redirect" b-url))))
       (let ((failure (should-error (emacs-anki-elisp-sync-wire-test--post url nil body)
                                    :type 'emacs-anki-sync-failed)))
-        (should (string-search "127.0.0.2" (error-message-string failure)))
+        (should (string-search "localhost" (error-message-string failure)))
         (should-not (string-search emacs-anki-elisp-sync-wire-test--body
                                    (format "%S" failure)))
         (should (string-match-p "\\`\0+\\'" body)))
@@ -301,11 +301,11 @@ is not sent the body."
       (should-not (emacs-anki-elisp-sync-wire-test--seen 'b)))))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-a-redirect-to-a-host-the-user-listed-is-followed ()
-  (let ((emacs-anki-elisp-sync-redirect-hosts '("127.0.0.2")))
+  (let ((emacs-anki-elisp-sync-redirect-hosts '("localhost")))
     (emacs-anki-elisp-sync-wire-test--with-wire
         ((b-url b (lambda (client _request)
                     (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b"))
-                nil "127.0.0.2")
+                nil "localhost")
          (url a (lambda (client _request)
                   (emacs-anki-elisp-sync-wire-test--redirect client "308 Permanent Redirect" b-url))))
       (should (equal (emacs-anki-elisp-sync-wire-test--post url) '(200 . "from-b")))
@@ -386,10 +386,21 @@ let a chain run for as long as the server cares to keep redirecting."
 
 (defun emacs-anki-elisp-sync-wire-test--pooled (url)
   "Return the processes url.el's global pool holds for the host and port of URL.
-url.el marks a finished connection free more than once, so each is listed once."
-  (let ((parsed (url-generic-parse-url url)))
-    (delete-dups (copy-sequence (gethash (cons (url-host parsed) (url-port parsed))
-                                         url-http-open-connections)))))
+url.el marks a finished connection free more than once, so each is listed once.
+Supports both Emacs 29/30 `(HOST . PORT)' keys and Emacs 31+ `(HOST PORT THREAD)'
+keys in `url-http-open-connections'."
+  (let* ((parsed (url-generic-parse-url url))
+         (host (url-host parsed))
+         (port (url-port parsed))
+         (procs nil))
+    (maphash (lambda (key val)
+               (when (or (equal key (cons host port))
+                         (and (listp key)
+                              (equal (car key) host)
+                              (equal (cadr key) port)))
+                 (setq procs (append procs (copy-sequence val)))))
+             url-http-open-connections)
+    (delete-dups procs)))
 
 (ert-deftest emacs-anki-elisp-sync-wire-test-requests-leave-no-dead-connection-in-the-global-pool ()
   "url.el marks a connection free in the pool that is current when the reply is
@@ -517,7 +528,7 @@ body and the credential in it."
         ((b-url b (lambda (client _request)
                     (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "from-b"))
                 (lambda (_client) (cl-incf connections))
-                "127.0.0.2")
+                "localhost")
          (url a (lambda (&rest _) nil)
               (lambda (client)
                 (set-process-filter
@@ -762,16 +773,17 @@ one another request left in url.el's pool, and url.el writes the body from its
 sentinel after the bindings are gone.  The first request here is another
 caller's, which leaves its connection to the server in the pool."
   (let ((answers (list 0)) events
+        (caller-buf (current-buffer))
         (body (concat emacs-anki-elisp-sync-wire-test--body
                       (make-string (* 16 1024 1024) ?x))))
     (emacs-anki-elisp-sync-wire-test--with-wire
         ((final-url final (lambda (client _request)
                             (emacs-anki-elisp-sync-wire-test--reply client "200 OK" nil "final"))
-                    nil "127.0.0.4")
+                    nil "127.0.0.1")
          (hop-url hop (lambda (client _request)
                         (emacs-anki-elisp-sync-wire-test--redirect
                          client "302 Found" (concat final-url "/elsewhere")))
-                  nil "127.0.0.3")
+                  nil "127.0.0.1")
          (url a (lambda (&rest _) nil)
               (emacs-anki-elisp-sync-wire-test--slow-reader answers)))
       (with-current-buffer (url-retrieve-synchronously url t t 5)
@@ -779,11 +791,12 @@ caller's, which leaves its connection to the server in the pool."
         (kill-buffer))
       (run-at-time 0.3 nil
                    (lambda ()
-                     (url-retrieve (concat hop-url "/poll")
-                                   (lambda (reply-events)
-                                     (setq events reply-events)
-                                     (kill-buffer (current-buffer)))
-                                   nil t t)))
+                     (with-current-buffer caller-buf
+                       (url-retrieve (concat hop-url "/poll")
+                                     (lambda (reply-events)
+                                       (setq events reply-events)
+                                       (kill-buffer (current-buffer)))
+                                     nil t t))))
       (let ((emacs-anki-elisp-sync--timeout 30)
             (emacs-anki-sync-endpoint (replace-regexp-in-string "/sync/meta\\'" "/" url)))
         (should (equal (emacs-anki-elisp-sync--url-transport url body)

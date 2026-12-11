@@ -1286,6 +1286,16 @@ deck OVERRIDE and its last-used deck LAST-DECK (either may be nil)."
           (if last-deck (number-to-string last-deck) "null")
           (if override (number-to-string override) "null")))
 
+(defun emacs-anki-elisp-note-test--three-card-models (last-deck)
+  "Return a 3-template Basic notetype with last-used deck LAST-DECK (or nil)."
+  (format (concat "{\"7\":{\"id\":7,\"name\":\"Basic\",\"type\":0,\"sortf\":0,"
+                  "\"did\":%s,"
+                  "\"flds\":[{\"name\":\"Front\",\"ord\":0},{\"name\":\"Back\",\"ord\":1},"
+                  "{\"name\":\"Add Reverse\",\"ord\":2}],"
+                  "\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
+                  "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")
+          (if last-deck (number-to-string last-deck) "null")))
+
 (defun emacs-anki-elisp-note-test--reverse-card (db)
   "Return (did due) of note 200's reverse card in DB."
   (car (sqlite-select (emacs-anki-elisp-db-handle db)
@@ -1317,10 +1327,7 @@ with siblings in two decks the new card goes to `lastDeck', and with no
   (dolist (case '(("{\"_nt_7_lastDeck\":6}" . 6) ("{}" . 1)))
     (emacs-anki-elisp-note-test--with db
       (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?, conf = ?"
-                      (list (concat
-                             (substring (emacs-anki-elisp-note-test--placement-models nil 4) 0 -2)
-                             ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
-                             "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")
+                      (list (emacs-anki-elisp-note-test--three-card-models 4)
                             (car case)))
       (sqlite-execute (emacs-anki-elisp-db-handle db)
                       "insert into cards (id,nid,did,ord,mod,usn,type,queue,due,ivl,factor,\
@@ -1377,10 +1384,7 @@ no `curModel' at all, `models.current()' raises, so the note is refused."
   "A new sibling lends its position even when it is not the first card."
   (emacs-anki-elisp-note-test--with db
     (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
-                    (list (concat
-                           (substring (emacs-anki-elisp-note-test--placement-models nil nil) 0 -2)
-                           ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
-                           "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")))
+                    (list (emacs-anki-elisp-note-test--three-card-models nil)))
     (sqlite-execute (emacs-anki-elisp-db-handle db)
                     "update cards set type = 2, queue = 2, due = 500 where id = 100")
     (sqlite-execute (emacs-anki-elisp-db-handle db)
@@ -1398,10 +1402,7 @@ Its `due' there is the filtered deck's order, not a new-card position, and
 its `did' is the filtered deck, which cannot take a new card."
   (emacs-anki-elisp-note-test--with db
     (sqlite-execute (emacs-anki-elisp-db-handle db) "update col set models = ?"
-                    (list (concat
-                           (substring (emacs-anki-elisp-note-test--placement-models nil nil) 0 -2)
-                           ",\"tmpls\":[{\"ord\":0},{\"ord\":1},{\"ord\":2}],"
-                           "\"req\":[[0,\"any\",[0]],[1,\"any\",[1]],[2,\"any\",[2]]]}}")))
+                    (list (emacs-anki-elisp-note-test--three-card-models nil)))
     (sqlite-execute (emacs-anki-elisp-db-handle db)
                     "update cards set did = 5, odid = 3, due = -100000, odue = 33 where id = 100")
     (emacs-anki-elisp-note-update db 200 :fields '(("Add Reverse" . "y")))

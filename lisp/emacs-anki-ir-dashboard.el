@@ -549,7 +549,9 @@ alongside the notes in a split window (preserving any side windows)."
             (user-error "Org heading not found for ID: %s" org-id)
           (pop-to-buffer (find-file-noselect (car location)))
           (goto-char (cdr location))
-          (org-show-subtree)
+          (if (fboundp 'org-fold-show-subtree)
+              (org-fold-show-subtree)
+            (with-no-warnings (org-show-subtree)))
           ;; Check for a #+SOURCE: PDF keyword in the file and open it
           ;; alongside the org notes without disturbing any side windows.
           (save-excursion
@@ -558,7 +560,7 @@ alongside the notes in a split window (preserving any side windows)."
               (let ((source (string-trim (match-string 1))))
                 (when (and (equal (file-name-extension source) "pdf")
                            (file-exists-p source))
-                  (let ((pdf-win (split-window-left)))
+                  (let ((pdf-win (split-window-right)))
                     (set-window-buffer pdf-win
                                        (find-file-noselect source))))))))))))
 
@@ -789,11 +791,11 @@ alongside the notes in a split window (preserving any side windows)."
     (insert indent icon " " (propertize title 'face face) "\n")))
 
 (defun emacs-anki-ir-dashboard--collect-org-children (parent-org-id &optional parent-depth known-ids)
-  "Return a list of `emacs-anki-ir-dashboard-item' for direct child headings of PARENT-ORG-ID.
+  "Return `emacs-anki-ir-dashboard-item' list for direct children of PARENT-ORG-ID.
 Uses org heading hierarchy (v2): direct child headings that have ANKI_NOTE_TYPE
-\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in the dashboard tree.
-Extracts are skipped, since the IR Meta tree already shows them, and so is any
-heading whose ID is in KNOWN-IDS."
+\(Cloze or Basic\) are collected.  PARENT-DEPTH is the depth of the parent in
+the dashboard tree.  Extracts are skipped, since the IR Meta tree already shows
+them, and so is any heading whose ID is in KNOWN-IDS."
   (let ((marker (org-id-find parent-org-id 'marker))
         (child-depth (1+ (or parent-depth 0)))
         results)

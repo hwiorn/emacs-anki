@@ -24,6 +24,11 @@
 (require 'emacs-anki-ir-register)
 (require 'emacs-anki-backend)
 
+(declare-function emacs-anki-ir-dashboard-sidebar-open "emacs-anki-ir-dashboard" ())
+(declare-function emacs-anki-ir-dashboard-sidebar-refresh "emacs-anki-ir-dashboard" ())
+(declare-function emacs-anki-ir-dashboard-sidebar-close "emacs-anki-ir-dashboard" ())
+(declare-function emacs-anki-ir-dashboard--refresh-data "emacs-anki-ir-dashboard" ())
+
 ;;; RPC wrapper
 
 (defconst emacs-anki-ir--session-apis
@@ -150,7 +155,7 @@ Downcases, replaces non-alphanumeric runs with hyphens, trims, truncates to 60."
   "Create an IR meta card in Anki and return the card ID.
 Stores all scheduling state in Anki fields.
 ORG-ID is the org-id UUID.  IR-TYPE is \"article\" or \"extract\".
-TITLE is the display title.  FIELDS-EXTRA is an optional alist of additional fields.
+TITLE is the display title.  FIELDS-EXTRA is an optional alist of extra fields.
 Signals a `user-error' when ORG-ID is nil or empty: a meta card without it
 is skipped by every queue build, so it would only look like a created item."
   (when (or (null org-id) (string-empty-p org-id))
@@ -436,7 +441,8 @@ Lisp stack and leave the session half started."
 
 (defun emacs-anki-ir--notes-buffer ()
   "Return the org notes buffer for the current IR session card.
-For PDF sources, this is the per-article org file.  For org sources, it's the source itself."
+For PDF sources, this is the per-article org file.  For org sources, it is the
+source itself."
   (when emacs-anki-ir--session
     (let* ((card (emacs-anki-ir-session-current-card emacs-anki-ir--session))
            (org-id (alist-get 'OrgID (alist-get 'fields card))))
@@ -495,7 +501,9 @@ moving on to another card is left to `emacs-anki-ir--advance'."
             (setf (emacs-anki-ir-session-current-buffer session) buf)
             (switch-to-buffer buf)
             (goto-char marker)
-            (org-show-subtree)
+            (if (fboundp 'org-fold-show-subtree)
+                (org-fold-show-subtree)
+              (with-no-warnings (org-show-subtree)))
             (recenter 0)
             (setf (emacs-anki-ir-session-current-backend session)
                   (emacs-anki-ir-backend--current))
@@ -1350,7 +1358,9 @@ Uses org heading hierarchy (parent = enclosing heading)."
   (condition-case nil
       (progn
         (org-up-heading-safe)
-        (org-show-subtree)
+        (if (fboundp 'org-fold-show-subtree)
+            (org-fold-show-subtree)
+          (with-no-warnings (org-show-subtree)))
         (recenter))
     (error (user-error "No parent -- this is a top-level heading"))))
 

@@ -276,27 +276,34 @@ file in `temporary-file-directory' and return its path.  When
         (insert dot))
       ;; Run `dot -Tsvg <target> -o <target-with-svg>'.
       (let* ((out (concat (file-name-sans-extension target) ".svg"))
-             (rc (call-process "dot" nil nil nil
-                               (concat "-Tsvg") "-o" out target)))
+             (rc (unwind-protect
+                     (call-process "dot" nil nil nil
+                                   (concat "-Tsvg") "-o" out target)
+                   (when (and (file-exists-p target) (not (equal target out)))
+                     (delete-file target)))))
         (if (and (eq rc 0) (file-exists-p out))
             out
           (emacs-anki-mindmap--render-text-buffer tree))))))
 
 (defun emacs-anki-mindmap-open ()
   "Build, render, and display the mindmap of the current Anki collection.
-When `dot' is available, render to an SVG file and display it in
-the current buffer via `shr-render-region' (terminal + GUI).
-Otherwise, switch to the `*mindmap*' text-tree buffer."
+When `dot' is available on a graphic display (or in batch), render to an
+SVG file and display it in `*mindmap-svg*'.  In a terminal session or when
+`dot' is unavailable, switch to the `*mindmap*' text-tree buffer."
   (interactive)
   (let* ((tree (emacs-anki-mindmap-build-tree))
-         (out (emacs-anki-mindmap-render tree)))
+         (out (if (and (not noninteractive) (not (display-graphic-p)))
+                  (emacs-anki-mindmap--render-text-buffer tree)
+                (emacs-anki-mindmap-render tree))))
     (if (stringp out)
         (progn
           (switch-to-buffer (get-buffer-create "*mindmap-svg*"))
           (let ((inhibit-read-only t))
             (erase-buffer)
-            (insert-file-contents out)
-            (shr-render-region (point-min) (point-max)))
+            (if (and (display-graphic-p) (image-type-available-p 'svg))
+                (insert-image (create-image out 'svg))
+              (insert-file-contents out)
+              (shr-render-region (point-min) (point-max))))
           (current-buffer))
       (switch-to-buffer out)
       out)))

@@ -9,8 +9,11 @@ import sys
 import threading
 import zlib
 
+import importlib.util
 import scripts.emacs_anki_bridge as emacs_anki_bridge_module
 from scripts.emacs_anki_bridge import Bridge
+
+_HAS_ANKI = importlib.util.find_spec("anki") is not None
 
 
 class _FakeChanges:
@@ -144,6 +147,7 @@ class BridgeDeckTests(unittest.TestCase):
         self.assertEqual(result["deckId"], 77)
         self.assertEqual(result["name"], "Lang::JP")
 
+    @unittest.skipUnless(_HAS_ANKI, "anki package is not installed")
     def test_filtered_deck_create_sets_search_terms_and_rebuilds(self):
         class _SearchTerm:
             def __init__(self):
@@ -435,6 +439,7 @@ class BridgeStudyCardTypeTests(unittest.TestCase):
         self.assertEqual(prompt, "")
         self.assertEqual(expected, "")
 
+    @unittest.skipUnless(_HAS_ANKI, "anki package is not installed")
     def test_import_csv_metadata_returns_preview(self):
         class _Row:
             def __init__(self, vals):
@@ -631,6 +636,7 @@ class BridgeBrowserCardTests(unittest.TestCase):
             self.assertEqual(result["deckId"], None)
             self.assertEqual(result["count"], 8)
 
+    @unittest.skipUnless(_HAS_ANKI, "anki package is not installed")
     def test_colpkg_export_captures_count_before_close_and_resets_handle(self):
         class _FakeCol:
             def __init__(self):

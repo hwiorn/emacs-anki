@@ -12,6 +12,7 @@
 (declare-function emacs-anki--media-base-url "emacs-anki" ())
 (declare-function emacs-anki--rpc "emacs-anki" (method &optional args timeout))
 (declare-function emacs-anki--image-max-width-pixels "emacs-anki" ())
+(declare-function image-size "image" (spec &optional pixels frame))
 (declare-function emacs-anki-io-editor-open "emacs-anki-io-editor"
   (image-path &optional masks mode callback))
 
@@ -186,7 +187,7 @@ to it, so no card was made (PNG, JPEG, GIF, BMP and WebP can be read)"
 
 (defun emacs-anki-io--generate-uuid ()
   "Generate a unique ID string."
-  (secure-hash 'md5 (format "%s%s%s%s" (emacs-pid) (float-time) (random most-positive-fixnum) (cl-gensym))))
+  (secure-hash 'md5 (format "%s%s%s%s" (emacs-pid) (float-time) (random most-positive-fixnum) (gensym))))
 
 ;;; Data Model
 

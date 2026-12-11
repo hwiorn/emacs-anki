@@ -4073,7 +4073,7 @@ and gets nil, which leaves the window in charge."
 
 (defun emacs-anki--string-max-line-width (text)
   (if (and (featurep 'enlight) (fboundp 'enlight--longest-line-length))
-      (enlight--longest-line-length text)
+      (max 1 (enlight--longest-line-length text))
     (apply #'max (cons 1 (mapcar #'string-width (split-string text "\n"))))))
 
 (defun emacs-anki--study-question-panel-string (front &optional pane-width)
@@ -6020,7 +6020,8 @@ missed it, leaking the marker into the HTML pushed to Anki (M1, round
 leaves a genuine mid-line occurrence -- part of the user's own content,
 not something this module wrote -- untouched (MINOR-2, bug b)."
   (replace-regexp-in-string
-   (concat "\\(^\\|<pre\\b[^>]*>\\)" (regexp-quote emacs-anki--org-import-leading-star-marker))
+   (concat "\\(^\\|<pre\\b[^>]*>\\(?:<code\\b[^>]*>\\)?\\)"
+           (regexp-quote emacs-anki--org-import-leading-star-marker))
    "\\1" (or text "")))
 
 (defun emacs-anki--org-field-name-to-string (name)
@@ -9901,7 +9902,7 @@ FORMAT is one of apkg, colpkg, notes_txt, cards_txt."
       (insert (format "Backend      : %s\n\n"
                       (pcase emacs-anki-backend
                         ('anki-native "Python bridge (anki package)")
-                        ('emacs-anki "pure Emacs Lisp (schema 11, reads only)")
+                        ('emacs-anki "pure Emacs Lisp (schema 11, SQLite + FSRS)")
                         (other (format "%s" other)))))
       (insert "Flow\n")
       (insert "  d  Decks -> RET for deck detail -> RET to Study\n")

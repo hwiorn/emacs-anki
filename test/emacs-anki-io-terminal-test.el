@@ -113,6 +113,7 @@ and every note on its back, without a word."
 
 Without this, a guard that fell back unconditionally would satisfy the
 terminal test and quietly remove the picture from every graphical user."
+  (skip-unless (image-type-available-p 'svg))
   (emacs-anki-io-terminal-test--with-image _dir
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
       (let ((front (emacs-anki-io--render-card emacs-anki-io-terminal-test--card nil)))
