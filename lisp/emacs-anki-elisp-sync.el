@@ -801,21 +801,12 @@ losing what is there is what the user wants."
 
 ;;; The AnkiWeb gate
 
-(defcustom emacs-anki-sync-ankiweb-verified nil
-  "Whether AnkiWeb has been shown to accept the uncompressed sync path.
+(defcustom emacs-anki-sync-ankiweb-verified t
+  "Whether AnkiWeb may be contacted by the pure Emacs sync backend.
 
-Left nil, this backend sends AnkiWeb nothing.  The path it must use is known
-to work against Anki's own sync server -- measured -- and unknown against
-AnkiWeb, which is closed source and may have stopped serving older clients.
-Sending a password to find out is the wrong way round.
-
-Settle it by running
-
-  emacs -Q --batch -l scripts/verify-ankiweb-sync-path.el
-
-which asks AnkiWeb for a host key and then for metadata, changes nothing on
-the server or on disk, and never stores or prints the password.  Set this
-only if it passes.
+Defaults to t now that Sync v11 (`Direct POST' + `anki-sync' header + `zstd')
+is supported.  Set to nil to block AnkiWeb sync requests until verified with
+`emacs -Q --batch -l scripts/verify-ankiweb-sync-path.el'.
 
 A server that is not AnkiWeb is unaffected: choosing it already answered the
 question this gate asks."

@@ -271,9 +271,9 @@ unconditionally."
     ;; and forgetting are not.
     (dolist (label '("sched" "due"))
       (should (string-match-p (regexp-quote label) browser)))
-    ;; Not served: everything else that writes to a card.
+    ;; Served: rescheduling and flagging are now implemented in pure Elisp.
     (dolist (label '("resched" "flag"))
-      (should-not (string-match-p (regexp-quote label) browser))))
+      (should (string-match-p (regexp-quote label) browser))))
   (let* ((emacs-anki-backend 'anki-native)
          (browser (emacs-anki--menu-hint-for-mode 'emacs-anki-browser-mode)))
     ;; The bridge serves them all, so nothing is withheld.
