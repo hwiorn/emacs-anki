@@ -45,6 +45,44 @@ to locate the buffer; the LWT module owns the contents."
   :type 'string
   :group 'emacs-anki-lwt)
 
+(defcustom emacs-anki-lwt-deck "LWT"
+  "Target Anki deck for newly pushed `LWT-Term' notes."
+  :type 'string
+  :group 'emacs-anki-lwt)
+
+(defface emacs-anki-lwt-status-1-face
+  '((((background dark)) (:background "#4c1d24" :foreground "#fecdd3" :underline t))
+    (t (:background "#ffe4e6" :foreground "#9f1239" :underline t)))
+  "Face for LWT status 1 (unknown / new) terms in reading buffers."
+  :group 'emacs-anki-lwt)
+
+(defface emacs-anki-lwt-status-2-face
+  '((((background dark)) (:background "#431407" :foreground "#fed7aa"))
+    (t (:background "#ffedd5" :foreground "#9a3412")))
+  "Face for LWT status 2 (hard / learning) terms in reading buffers."
+  :group 'emacs-anki-lwt)
+
+(defface emacs-anki-lwt-status-3-face
+  '((((background dark)) (:background "#422006" :foreground "#fef08a"))
+    (t (:background "#fef9c3" :foreground "#854d0e")))
+  "Face for LWT status 3 (learning) terms in reading buffers."
+  :group 'emacs-anki-lwt)
+
+(defface emacs-anki-lwt-status-4-face
+  '((((background dark)) (:background "#083344" :foreground "#a5f3fc"))
+    (t (:background "#cffafe" :foreground "#155e75")))
+  "Face for LWT status 4 (familiar) terms in reading buffers."
+  :group 'emacs-anki-lwt)
+
+(defface emacs-anki-lwt-status-5-face
+  '((((background dark)) (:background "#052e16" :foreground "#bbf7d0"))
+    (t (:background "#dcfce7" :foreground "#166534")))
+  "Face for LWT status 5 (known) terms in reading buffers."
+  :group 'emacs-anki-lwt)
+
+(defvar-local emacs-anki-lwt-lookup--pushed-notes nil
+  "Alist mapping entry index -> Anki noteId already pushed in this lookup buffer.")
+
 ;; Buffer-local state.  Stored on the lookup buffer's `default-directory'
 ;; side via buffer-local variables; `setq' inside `with-current-buffer'
 ;; makes them buffer-local automatically.  Read by the navigation
@@ -419,71 +457,58 @@ Inert when the buffer is in the `no entry for SURFACE' state
 at point cannot be located."
   (let* ((entries emacs-anki-lwt-lookup--entries)
          (idx (or (emacs-anki-lwt-lookup--current-entry-index) 0))
-         (entry (and entries (nth idx entries))))
+         (entry (and entries (nth idx entries)))
+         (existing-id (alist-get idx emacs-anki-lwt-lookup--pushed-notes)))
     (when entry
-      (unless emacs-anki-lwt--notetype-registered
-        ;; The spec shape matches the elisp backend's
-        ;; `emacs-anki-elisp--note-type-spec-from-args' / `parse-spec'
-        ;; contract (alist, name + fields + templates).  The default
-        ;; `Card 1' template references `{{Front}}', which is not a
-        ;; LWT-Term field, so we provide two complementary templates:
-        ;; `Recognition' (front = Word, back = Translation) and
-        ;; `Recall' (front = Translation, back = Word).  One note
-        ;; exercises both directions; audio, hint, context-aware
-        ;; cloze are deferred to a follow-up spec.
-        (emacs-anki--rpc
-         "note_type_ensure"
-         (list (cons 'noteTypeSpec
-                     (list (cons 'name "LWT-Term")
-                           (cons 'fields
-                                 ["Word" "Reading" "Translation"
-                                  "Context" "Status" "Session"])
-                           (cons 'templates
-                                 [((name . "Recognition")
-                                   (qfmt . "{{Word}}")
-                                   (afmt . "{{Translation}}"))
-                                  ((name . "Recall")
-                                   (qfmt . "{{Translation}}")
-                                   (afmt . "{{Word}}"))])))))
-        (setq emacs-anki-lwt--notetype-registered t))
-      (let* ((fields
-              (list (cons 'Word        (or (alist-get :word entry) ""))
-                    (cons 'Reading     (or (alist-get :reading entry) ""))
-                    (cons 'Translation (or (alist-get :translation entry) ""))
-                    (cons 'Context     (or (alist-get :context entry) ""))
-                    (cons 'Status      status)
-                    ;; The `Session' field carries the source buffer's
-                    ;; `emacs-anki-lwt-session-id' (e.g.
-                    ;; `file.txt@20261012120000') so the Anki-side
-                    ;; note is tied to the document the user was
-                    ;; reading when they pushed it.  The lookup buffer
-                    ;; is `*LWT-Lookup*' (no file of its own), so
-                    ;; computing the id there would lose the source
-                    ;; file; we look it up in the source buffer the
-                    ;; lookup captured at open time
-                    ;; (`emacs-anki-lwt-lookup--source-buffer').  The
-                    ;; fallback to the lookup buffer's own context
-                    ;; covers the (not exercised by the entry
-                    ;; points) edge case of a lookup opened with no
-                    ;; current buffer.
-                    (cons 'Session
-                          (let ((source emacs-anki-lwt-lookup--source-buffer))
-                            (if (and source (buffer-live-p source))
-                                (with-current-buffer source
-                                  (emacs-anki-lwt-session-id))
-                              (emacs-anki-lwt-session-id))))))
-             (created (emacs-anki--rpc
-                       "note_create"
-                       (list (cons 'deck "LWT")
-                             (cons 'noteType "LWT-Term")
-                             (cons 'fields fields))))
-             (note-id (alist-get 'noteId created)))
-        (when note-id
-          (emacs-anki-lwt-status-update note-id status)
-          (emacs-anki-ir-register-term note-id)
-          (let ((inhibit-read-only t))
-            (goto-char (point-max))
-            (insert (format "\ncard #%d created\n" note-id))))))))
+      (if existing-id
+          (progn
+            (emacs-anki-lwt-status-update existing-id status)
+            (let ((inhibit-read-only t))
+              (goto-char (point-max))
+              (insert (format "\ncard #%d updated to status %d\n" existing-id status))))
+        (unless emacs-anki-lwt--notetype-registered
+          (emacs-anki--rpc
+           "note_type_ensure"
+           (list (cons 'noteTypeSpec
+                       (list (cons 'name "LWT-Term")
+                             (cons 'fields
+                                   ["Word" "Reading" "Translation"
+                                    "Context" "Status" "Session"])
+                             (cons 'templates
+                                   [((name . "Recognition")
+                                     (qfmt . "{{Word}}")
+                                     (afmt . "{{Translation}}"))
+                                    ((name . "Recall")
+                                     (qfmt . "{{Translation}}")
+                                     (afmt . "{{Word}}"))])))))
+          (setq emacs-anki-lwt--notetype-registered t))
+        (let* ((fields
+                (list (cons 'Word        (or (alist-get :word entry) ""))
+                      (cons 'Reading     (or (alist-get :reading entry) ""))
+                      (cons 'Translation (or (alist-get :translation entry) ""))
+                      (cons 'Context     (or (alist-get :context entry)
+                                             emacs-anki-lwt-lookup--context-hint
+                                             ""))
+                      (cons 'Status      status)
+                      (cons 'Session
+                            (let ((source emacs-anki-lwt-lookup--source-buffer))
+                              (if (and source (buffer-live-p source))
+                                  (with-current-buffer source
+                                    (emacs-anki-lwt-session-id))
+                                (emacs-anki-lwt-session-id))))))
+               (created (emacs-anki--rpc
+                         "note_create"
+                         (list (cons 'deck emacs-anki-lwt-deck)
+                               (cons 'noteType "LWT-Term")
+                               (cons 'fields fields))))
+               (note-id (alist-get 'noteId created)))
+          (when note-id
+            (setf (alist-get idx emacs-anki-lwt-lookup--pushed-notes) note-id)
+            (emacs-anki-lwt-status-update note-id status)
+            (emacs-anki-ir-register-term note-id)
+            (let ((inhibit-read-only t))
+              (goto-char (point-max))
+              (insert (format "\ncard #%d created\n" note-id)))))))))
 
 (defun emacs-anki-lwt-push-term ()
   "Push the entry at point in `*LWT-Lookup*' to Anki with status 1.
@@ -579,6 +604,85 @@ was opened from, and writes it to the note."
                       (buffer-name)))
          (stamp (format-time-string "%Y%m%d%H%M%S")))
     (concat source "@" stamp)))
+
+;;; In-Buffer Vocabulary Familiarity Highlighting
+
+(defun emacs-anki-lwt--status-face (status)
+  "Return the highlight face for LWT familiarity STATUS (1..5)."
+  (pcase status
+    (1 'emacs-anki-lwt-status-1-face)
+    (2 'emacs-anki-lwt-status-2-face)
+    (3 'emacs-anki-lwt-status-3-face)
+    (4 'emacs-anki-lwt-status-4-face)
+    (_ 'emacs-anki-lwt-status-5-face)))
+
+(defun emacs-anki-lwt--fetch-term-statuses ()
+  "Fetch all `LWT-Term' notes from Anki as a hash table of `WORD -> PLIST'."
+  (let* ((resp (emacs-anki--rpc "browser_search"
+                                '((query . "\"note:LWT-Term\"") (limit . 2000))
+                                20))
+         (rows (append (or (alist-get 'rows resp nil nil #'equal)
+                           (alist-get 'cards resp nil nil #'equal))
+                       nil))
+         (nids (delete-dups (delq nil (mapcar (lambda (r) (alist-get 'noteId r nil nil #'equal)) rows))))
+         (notes (when nids (append (emacs-anki--rpc "notes_info" `((notes . ,nids)) 20) nil)))
+         (table (make-hash-table :test #'equal)))
+    (dolist (note notes)
+      (when (listp note)
+        (let* ((fields (alist-get 'fields note))
+               (word (string-trim (or (alist-get 'value (alist-get 'Word fields)) "")))
+               (reading (string-trim (or (alist-get 'value (alist-get 'Reading fields)) "")))
+               (trans (string-trim (or (alist-get 'value (alist-get 'Translation fields)) "")))
+               (st-str (string-trim (or (alist-get 'value (alist-get 'Status fields)) "1")))
+               (status (max 1 (min 5 (or (and (string-match-p "\\`[1-5]\\'" st-str)
+                                              (string-to-number st-str))
+                                         1)))))
+          (unless (string-empty-p word)
+            (puthash word (list :status status :reading reading :translation trans
+                                :note-id (alist-get 'noteId note))
+                     table)))))
+    table))
+
+;;;###autoload
+(defun emacs-anki-lwt-clear-highlights ()
+  "Remove all LWT familiarity highlight overlays from the current buffer."
+  (interactive)
+  (remove-overlays (point-min) (point-max) 'emacs-anki-lwt-highlight t))
+
+;;;###autoload
+(defun emacs-anki-lwt-highlight-buffer ()
+  "Highlight all known `LWT-Term' vocabulary in the current buffer by status."
+  (interactive)
+  (emacs-anki-lwt-clear-highlights)
+  (let ((table (emacs-anki-lwt--fetch-term-statuses))
+        (words nil)
+        (count 0))
+    (maphash (lambda (w _info) (push w words)) table)
+    (when words
+      ;; Longest-first prevents shorter substrings from shadowing longer terms.
+      (setq words (sort words (lambda (a b) (> (length a) (length b)))))
+      (let ((re (regexp-opt words))
+            (case-fold-search t))
+        (save-excursion
+          (goto-char (point-min))
+          (while (re-search-forward re nil t)
+            (let* ((match (match-string-no-properties 0))
+                   (info (or (gethash match table)
+                             (gethash (downcase match) table))))
+              (when info
+                (let* ((status (plist-get info :status))
+                       (ov (make-overlay (match-beginning 0) (match-end 0))))
+                  (overlay-put ov 'emacs-anki-lwt-highlight t)
+                  (overlay-put ov 'face (emacs-anki-lwt--status-face status))
+                  (overlay-put ov 'help-echo
+                               (format "[LWT %d] %s%s — %s"
+                                       status match
+                                       (let ((r (plist-get info :reading)))
+                                         (if (string-empty-p r) "" (format " (%s)" r)))
+                                       (plist-get info :translation)))
+                  (setq count (1+ count)))))))))
+    (message "LWT highlighted %d term occurrence(s)" count)
+    count))
 
 (provide 'emacs-anki-lwt)
 ;;; emacs-anki-lwt.el ends here

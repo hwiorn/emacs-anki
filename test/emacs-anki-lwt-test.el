@@ -1028,5 +1028,38 @@ source identifier is required to be stable)."
              (src2 (substring id2 0 (or (string-match sep id2) (length id2)))))
         (should (string= src1 src2))))))
 
+(ert-deftest emacs-anki-lwt-test-highlight-buffer-overlays-by-status ()
+  "LWT highlight applies status-coded overlays and clears them cleanly."
+  (with-temp-buffer
+    (insert "Studying 復習 and spaced repetition in Emacs.\n")
+    (cl-letf (((symbol-function 'emacs-anki--rpc)
+               (lambda (api _args &optional _timeout)
+                 (pcase api
+                   ("browser_search" '((rows . (((noteId . 1)) ((noteId . 2))))))
+                   ("notes_info"
+                    '(((noteId . 1)
+                       (fields . ((Word . ((value . "復習")))
+                                  (Reading . ((value . "ふくしゅう")))
+                                  (Translation . ((value . "review")))
+                                  (Status . ((value . "1"))))))
+                      ((noteId . 2)
+                       (fields . ((Word . ((value . "spaced repetition")))
+                                  (Reading . ((value . "")))
+                                  (Translation . ((value . "SRS")))
+                                  (Status . ((value . "5"))))))))
+                   (_ nil)))))
+      (should (= (emacs-anki-lwt-highlight-buffer) 2))
+      (let ((ovs (cl-remove-if-not
+                  (lambda (o) (overlay-get o 'emacs-anki-lwt-highlight))
+                  (overlays-in (point-min) (point-max)))))
+        (should (= (length ovs) 2))
+        (should (cl-some (lambda (o) (eq (overlay-get o 'face) 'emacs-anki-lwt-status-1-face)) ovs))
+        (should (cl-some (lambda (o) (eq (overlay-get o 'face) 'emacs-anki-lwt-status-5-face)) ovs)))
+      (emacs-anki-lwt-clear-highlights)
+      (should (= (length (cl-remove-if-not
+                          (lambda (o) (overlay-get o 'emacs-anki-lwt-highlight))
+                          (overlays-in (point-min) (point-max))))
+                 0)))))
+
 (provide 'emacs-anki-lwt-test)
 ;;; emacs-anki-lwt-test.el ends here

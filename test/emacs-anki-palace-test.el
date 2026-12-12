@@ -314,5 +314,37 @@ palaces\".  Each pair below differs only in what the wildcard would match."
       (emacs-anki-palace-prev-locus)
       (should (= (get-text-property (point) 'emacs-anki-palace-locus) 1)))))
 
+(ert-deftest emacs-anki-palace-test-walk-mode-unbind-and-cjk-padding ()
+  "Walk mode hides concepts until SPC reveal, unbind clears locus, CJK aligns."
+  ;; CJK string-width padding: "현관" has display width 4, padded to 24 -> 20 spaces
+  (should (= (string-width (emacs-anki-palace--pad-right "현관" 24)) 24))
+  (let ((palace '(:name "Home" :setting "Oak hallway"
+                  :loci ((:index 1 :name "현관" :concept "Red-Black Tree" :symbol "Red door" :note-id 101)
+                         (:index 2 :name "Kitchen" :concept "Dijkstra" :symbol "Path" :note-id 102))))
+        (updated nil))
+    (with-temp-buffer
+      (emacs-anki-palace-mode)
+      (setq emacs-anki-palace--palace palace)
+      (emacs-anki-palace--draw)
+      ;; Toggle walk/recall mode -> concepts masked
+      (emacs-anki-palace-toggle-walk-mode)
+      (should emacs-anki-palace--walk-mode)
+      (should-not (string-search "Red-Black Tree" (buffer-string)))
+      (should (string-search "press SPC to reveal" (buffer-string)))
+      ;; Move to locus 1 and reveal with SPC
+      (goto-char (point-min))
+      (emacs-anki-palace-next-locus)
+      (emacs-anki-palace-reveal-at-point)
+      (should (string-search "Red-Black Tree" (buffer-string)))
+      (should-not (string-search "Dijkstra" (buffer-string)))
+      ;; Unbind locus 1
+      (cl-letf (((symbol-function 'emacs-anki--rpc)
+                 (lambda (api args &optional _timeout)
+                   (when (equal api "note_update") (setq updated args))
+                   t)))
+        (emacs-anki-palace-unbind-at-point)
+        (should (= (alist-get 'noteId updated) 101))
+        (should (string-search "(nothing bound)" (buffer-string)))))))
+
 (provide 'emacs-anki-palace-test)
 ;;; emacs-anki-palace-test.el ends here

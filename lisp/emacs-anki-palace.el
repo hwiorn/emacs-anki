@@ -389,20 +389,70 @@ PALACE itself is left as it was."
 
 ;;; Rendering
 
+(defface emacs-anki-palace-header-face
+  '((t :inherit bold :height 1.1))
+  "Face for the Palace header line."
+  :group 'emacs-anki-palace)
+
+(defface emacs-anki-palace-index-face
+  '((t :inherit font-lock-constant-face :weight bold))
+  "Face for locus numbers."
+  :group 'emacs-anki-palace)
+
+(defface emacs-anki-palace-locus-face
+  '((t :inherit font-lock-keyword-face :weight bold))
+  "Face for locus names."
+  :group 'emacs-anki-palace)
+
+(defface emacs-anki-palace-concept-face
+  '((t :inherit default :weight semi-bold))
+  "Face for bound concepts."
+  :group 'emacs-anki-palace)
+
+(defface emacs-anki-palace-symbol-face
+  '((t :inherit font-lock-doc-face))
+  "Face for mnemonic symbols."
+  :group 'emacs-anki-palace)
+
+(defface emacs-anki-palace-empty-face
+  '((t :inherit shadow :slant italic))
+  "Face for empty loci or masked recall placeholders."
+  :group 'emacs-anki-palace)
+
+(defvar-local emacs-anki-palace--walk-mode nil
+  "When non-nil, hide concepts/symbols until revealed with SPC.")
+
+(defvar-local emacs-anki-palace--revealed-loci nil
+  "List of locus indices revealed during the current walk/recall session.")
+
+(defun emacs-anki-palace--pad-right (text width)
+  "Pad TEXT on the right with spaces to display WIDTH using `string-width'."
+  (let* ((s (or text ""))
+         (pad (max 0 (- width (string-width s)))))
+    (if (> pad 0) (concat s (make-string pad ?\s)) s)))
+
 (defun emacs-anki-palace--locus-lines (locus)
   "Return the lines LOCUS contributes to the rendered walk."
   (let* ((index (plist-get locus :index))
-         (item (let ((concept (plist-get locus :concept)))
-                 (if (or (null concept) (string-empty-p concept))
-                     "(nothing bound)"
-                   concept)))
-         (symbol (plist-get locus :symbol))
-         (head (propertize (format "%4d. %-24s %s"
-                                   index (plist-get locus :name) item)
+         (concept (plist-get locus :concept))
+         (empty-p (or (null concept) (string-empty-p concept)))
+         (hidden-p (and emacs-anki-palace--walk-mode
+                        (not empty-p)
+                        (not (memq index emacs-anki-palace--revealed-loci))))
+         (item (cond
+                (empty-p (propertize "(nothing bound)" 'face 'emacs-anki-palace-empty-face))
+                (hidden-p (propertize "[ ??? — press SPC to reveal ]" 'face 'emacs-anki-palace-empty-face))
+                (t (propertize concept 'face 'emacs-anki-palace-concept-face))))
+         (symbol (unless hidden-p (plist-get locus :symbol)))
+         (idx-str (propertize (format "%4d." index) 'face 'emacs-anki-palace-index-face))
+         (name-str (propertize (emacs-anki-palace--pad-right (plist-get locus :name) 24)
+                               'face 'emacs-anki-palace-locus-face))
+         (head (propertize (concat idx-str " " name-str " " item)
                            'emacs-anki-palace-locus index)))
     (if (or (null symbol) (string-empty-p symbol))
         (list head)
-      (list head (propertize (format "%30s %s" "" symbol)
+      (list head (propertize (concat (make-string 31 ?\s)
+                                     (propertize symbol 'face 'emacs-anki-palace-symbol-face))
                              'emacs-anki-palace-locus index)))))
 
 (defun emacs-anki-palace-render (palace)
@@ -410,9 +460,10 @@ PALACE itself is left as it was."
   (let ((setting (plist-get palace :setting)))
     (mapconcat
      #'identity
-     (append (list (format "Palace: %s" (plist-get palace :name)))
+     (append (list (propertize (format "Palace: %s" (plist-get palace :name))
+                               'face 'emacs-anki-palace-header-face))
              (unless (or (null setting) (string-empty-p setting))
-               (list (format "Setting: %s" setting)))
+               (list (propertize (format "Setting: %s" setting) 'face 'shadow)))
              (list "")
              (apply #'append
                     (mapcar #'emacs-anki-palace--locus-lines
@@ -431,7 +482,11 @@ PALACE itself is left as it was."
 (defvar emacs-anki-palace-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") #'emacs-anki-palace-open-locus-at-point)
+    (define-key map (kbd "SPC") #'emacs-anki-palace-reveal-at-point)
+    (define-key map (kbd "w") #'emacs-anki-palace-toggle-walk-mode)
     (define-key map (kbd "b") #'emacs-anki-palace-bind-at-point)
+    (define-key map (kbd "u") #'emacs-anki-palace-unbind-at-point)
+    (define-key map (kbd "+") #'emacs-anki-palace-add-locus)
     (define-key map (kbd "B") #'emacs-anki-palace-browse)
     (define-key map (kbd "n") #'emacs-anki-palace-next-locus)
     (define-key map (kbd "p") #'emacs-anki-palace-prev-locus)
@@ -495,9 +550,115 @@ cut, because a walk that stops short reads as a finished one."
     (erase-buffer)
     (insert (emacs-anki-palace-render emacs-anki-palace--palace))
     (setq-local header-line-format
-                " [RET] open locus  [b] bind item  [n/p] next/prev  [B] browse palace  [g] refresh  [a] actions  [q] quit")
+                (format " [w] walk:%s  [SPC] reveal  [b/u] bind/unbind  [+] add locus  [RET] open  [B] browse  [g] refresh  [a] actions  [q] quit"
+                        (if emacs-anki-palace--walk-mode "ON" "off")))
     (goto-char (point-min))
     (forward-line (1- line))))
+
+(defun emacs-anki-palace-toggle-walk-mode ()
+  "Toggle interactive walk/recall quiz mode (hide concepts until revealed)."
+  (interactive)
+  (unless (derived-mode-p 'emacs-anki-palace-mode)
+    (user-error "This buffer is not showing a palace"))
+  (setq emacs-anki-palace--walk-mode (not emacs-anki-palace--walk-mode)
+        emacs-anki-palace--revealed-loci nil)
+  (emacs-anki-palace--draw)
+  (message "Palace walk/recall mode: %s" (if emacs-anki-palace--walk-mode "ON (press SPC to reveal)" "OFF")))
+
+(defun emacs-anki-palace-reveal-at-point ()
+  "In walk mode, reveal the locus at point (or advance if already revealed)."
+  (interactive)
+  (unless (derived-mode-p 'emacs-anki-palace-mode)
+    (user-error "This buffer is not showing a palace"))
+  (let ((idx (get-text-property (point) 'emacs-anki-palace-locus)))
+    (cond
+     ((null idx) (emacs-anki-palace-next-locus))
+     ((not emacs-anki-palace--walk-mode) (emacs-anki-palace-next-locus))
+     ((memq idx emacs-anki-palace--revealed-loci) (emacs-anki-palace-next-locus))
+     (t
+      (push idx emacs-anki-palace--revealed-loci)
+      (emacs-anki-palace--draw)))))
+
+(defun emacs-anki-palace-unbind-at-point ()
+  "Clear the bound concept and symbol from the locus at point."
+  (interactive)
+  (unless (derived-mode-p 'emacs-anki-palace-mode)
+    (user-error "This buffer is not showing a palace"))
+  (let* ((idx (or (get-text-property (point) 'emacs-anki-palace-locus)
+                  (user-error "Move point to a locus line")))
+         (locus (emacs-anki-palace-locus emacs-anki-palace--palace idx))
+         (nid (plist-get locus :note-id)))
+    (unless nid
+      (user-error "Locus %d has no Anki note id to update" idx))
+    (emacs-anki--rpc "note_update"
+                     `((noteId . ,nid)
+                       (fields . (("Concept" . "") ("Symbol" . ""))))
+                     20)
+    (plist-put locus :concept "")
+    (plist-put locus :symbol "")
+    (emacs-anki-palace--draw)
+    (message "Cleared locus %d (%s)" idx (plist-get locus :name))))
+
+(defun emacs-anki-palace-add-locus (locus-name &optional deck)
+  "Append a new locus named LOCUS-NAME to the current memory palace."
+  (interactive "sNew locus name: ")
+  (unless (derived-mode-p 'emacs-anki-palace-mode)
+    (user-error "This buffer is not showing a palace"))
+  (let* ((trimmed (string-trim (or locus-name "")))
+         (palace emacs-anki-palace--palace)
+         (pname (plist-get palace :name))
+         (setting (or (plist-get palace :setting) ""))
+         (loci (emacs-anki-palace-loci palace))
+         (next-idx (1+ (apply #'max 0 (mapcar (lambda (l) (plist-get l :index)) loci))))
+         (target-deck (or deck "Default")))
+    (when (string-empty-p trimmed)
+      (user-error "Locus name cannot be empty"))
+    (emacs-anki--rpc "note_type_ensure" `((spec . ,(emacs-anki-palace-note-type-spec))) 20)
+    (emacs-anki--rpc "note_create"
+                     `((deck . ,target-deck)
+                       (noteType . ,emacs-anki-palace-note-type)
+                       (fields . (("LocusName" . ,trimmed)
+                                  ("PalaceName" . ,pname)
+                                  ("Setting" . ,setting)
+                                  ("LocusIndex" . ,(number-to-string next-idx))
+                                  ("Concept" . "")
+                                  ("Symbol" . ""))))
+                     20)
+    (emacs-anki-palace-refresh)
+    (message "Added locus %d: %s" next-idx trimmed)))
+
+;;;###autoload
+(defun emacs-anki-palace-create (palace-name setting loci-csv &optional deck)
+  "Interactively create a memory palace PALACE-NAME without writing Org first.
+SETTING describes the environment; LOCI-CSV lists comma-separated loci."
+  (interactive
+   (list (string-trim (read-string "New palace name: "))
+         (string-trim (read-string "Setting (optional): "))
+         (read-string "Initial loci (comma-separated, e.g. Front Door, Hallway, Kitchen): ")))
+  (when (string-empty-p palace-name)
+    (user-error "Palace name cannot be empty"))
+  (let* ((loci (delq nil (mapcar (lambda (s)
+                                   (let ((tr (string-trim s)))
+                                     (unless (string-empty-p tr) tr)))
+                                 (split-string (or loci-csv "") ","))))
+         (target-deck (or deck "Default"))
+         (idx 0))
+    (unless loci
+      (user-error "Provide at least one locus name"))
+    (emacs-anki--rpc "note_type_ensure" `((spec . ,(emacs-anki-palace-note-type-spec))) 20)
+    (dolist (loc loci)
+      (setq idx (1+ idx))
+      (emacs-anki--rpc "note_create"
+                       `((deck . ,target-deck)
+                         (noteType . ,emacs-anki-palace-note-type)
+                         (fields . (("LocusName" . ,loc)
+                                    ("PalaceName" . ,palace-name)
+                                    ("Setting" . ,setting)
+                                    ("LocusIndex" . ,(number-to-string idx))
+                                    ("Concept" . "")
+                                    ("Symbol" . ""))))
+                       20))
+    (emacs-anki-palace-open palace-name)))
 
 (defun emacs-anki-palace-next-locus ()
   "Move point to the next distinct locus in the palace buffer."
