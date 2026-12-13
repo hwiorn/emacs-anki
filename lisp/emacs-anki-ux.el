@@ -21,6 +21,7 @@
 
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 (declare-function evil-set-initial-state "evil-core" (mode state))
+(declare-function evil-normalize-keymaps "evil-core" (&optional state))
 (declare-function emacs-anki--rpc "emacs-anki" (api &optional args timeout))
 (declare-function emacs-anki-decks "emacs-anki" ())
 (declare-function emacs-anki-decks-open-detail "emacs-anki" ())
@@ -367,15 +368,30 @@ Every COMMAND listed here is a real interactive command."
 (defconst emacs-anki-ux--evil-mode-maps
   '((emacs-anki-mode . emacs-anki-mode-map)
     (emacs-anki-decks-mode . emacs-anki-decks-mode-map)
+    (emacs-anki-deck-mode . emacs-anki-deck-mode-map)
     (emacs-anki-browser-mode . emacs-anki-browser-mode-map)
+    (emacs-anki-card-mode . emacs-anki-card-mode-map)
     (emacs-anki-study-mode . emacs-anki-study-mode-map)
     (emacs-anki-stats-mode . emacs-anki-stats-mode-map)
     (emacs-anki-sync-mode . emacs-anki-sync-mode-map)
+    (emacs-anki-plugins-mode . emacs-anki-plugins-mode-map)
     (emacs-anki-mindmap-mode . emacs-anki-mindmap-mode-map)
     (emacs-anki-palace-mode . emacs-anki-palace-mode-map)
     (emacs-anki-ir-dashboard-mode . emacs-anki-ir-dashboard-mode-map)
-    (emacs-anki-lwt-lookup-mode . emacs-anki-lwt-lookup-mode-map))
+    (emacs-anki-lwt-lookup-mode . emacs-anki-lwt-lookup-mode-map)
+    (emacs-anki-io-editor-mode . emacs-anki-io-editor-mode-map))
   "Alist of `(MAJOR-MODE . KEYMAP-SYMBOL)' mirrored into Evil normal/motion state.")
+
+(defun emacs-anki-ux--evil-skip-key-p (kdesc)
+  "Return non-nil when key description KDESC is a non-keyboard event to skip."
+  (or (string-prefix-p "<mouse-" kdesc)
+      (string-prefix-p "<down-mouse-" kdesc)
+      (string-prefix-p "<drag-mouse-" kdesc)
+      (string-prefix-p "<double-mouse-" kdesc)
+      (string-prefix-p "<triple-mouse-" kdesc)
+      (string-prefix-p "<wheel-" kdesc)
+      (member kdesc '("<mouse-movement>" "<menu-bar>" "<tool-bar>"
+                      "<header-line>" "<mode-line>" "<remap>"))))
 
 (defun emacs-anki-ux--bind-evil-map (mode map-sym)
   "Configure Evil normal/motion bindings for MODE from MAP-SYM.
@@ -384,10 +400,15 @@ navigation (`j', `k', `gg', `G', `:') and mapping `gr' to the mode's `g'
 refresh command."
   (when (and (featurep 'evil) (boundp map-sym))
     (let* ((map (symbol-value map-sym))
-           (reserved (if (memq mode '(emacs-anki-study-mode emacs-anki-mindmap-mode))
-                         '("j" "k" "g" ":" "C-d" "C-u" "C-f" "C-b")
-                       emacs-anki-ux--evil-reserved-keys))
-           (refresh-cmd (lookup-key map (kbd "g")))
+           (reserved (cond
+                      ((eq mode 'emacs-anki-io-editor-mode)
+                       '("j" "k" ":"))
+                      ((memq mode '(emacs-anki-study-mode emacs-anki-mindmap-mode))
+                       '("j" "k" "g" ":" "C-d" "C-u" "C-f" "C-b"))
+                      (t emacs-anki-ux--evil-reserved-keys)))
+           (refresh-cmd (and (not (eq mode 'emacs-anki-io-editor-mode))
+                             (lookup-key map (kbd "g"))))
+           (own-q (lookup-key map (kbd "q")))
            (bindings nil))
       (evil-set-initial-state mode 'normal)
       ;; Mirror direct own bindings from MAP (skipping inherited parent maps)
@@ -398,24 +419,40 @@ refresh command."
                                      previous-line next-line))))
            (let ((kdesc (key-description (vector ev))))
              (unless (or (member kdesc reserved)
-                         (string-prefix-p "<" kdesc))
+                         (emacs-anki-ux--evil-skip-key-p kdesc))
                (push def bindings)
                (push (vector ev) bindings)))))
        map)
-      ;; Always bind `gr' to refresh if the mode defines `g', and `q' to quit
+      ;; Always bind `gr' to refresh if the mode defines `g'
       (when (and (symbolp refresh-cmd) (fboundp refresh-cmd))
         (push refresh-cmd bindings)
         (push (kbd "gr") bindings))
-      (push #'quit-window bindings)
-      (push (kbd "q") bindings)
+      ;; Bind `q' to `quit-window' unless the mode already defines its own `q'
+      (unless (and (symbolp own-q) (fboundp own-q) (not (eq own-q #'quit-window)))
+        (push #'quit-window bindings)
+        (push (kbd "q") bindings))
       (when bindings
-        (apply #'evil-define-key* '(normal motion) map bindings)))))
+        (apply #'evil-define-key* '(normal motion) map bindings)
+        (when (fboundp 'evil-normalize-keymaps)
+          (evil-normalize-keymaps))))))
+
+(defun emacs-anki-ux--bind-evil-minor-modes ()
+  "Bind Evil normal/motion keys for `emacs-anki' minor modes that shadow Evil."
+  (when (and (featurep 'evil)
+             (boundp 'emacs-anki-ir-reading-mode-map)
+             (fboundp 'emacs-anki-ir-menu))
+    (evil-define-key* '(normal motion)
+                      (symbol-value 'emacs-anki-ir-reading-mode-map)
+                      (kbd "`") #'emacs-anki-ir-menu)
+    (when (fboundp 'evil-normalize-keymaps)
+      (evil-normalize-keymaps))))
 
 (defun emacs-anki-ux-setup-evil ()
   "Configure Evil normal/motion state bindings for every loaded `emacs-anki' mode."
   (when (featurep 'evil)
     (dolist (pair emacs-anki-ux--evil-mode-maps)
-      (emacs-anki-ux--bind-evil-map (car pair) (cdr pair)))))
+      (emacs-anki-ux--bind-evil-map (car pair) (cdr pair)))
+    (emacs-anki-ux--bind-evil-minor-modes)))
 
 (defun emacs-anki-ux-install ()
   "Wire context menus, keyboard context-action bindings, and Evil hooks."
@@ -440,12 +477,15 @@ refresh command."
   (dolist (mod-pair '((emacs-anki-mindmap emacs-anki-mindmap-mode . emacs-anki-mindmap-mode-map)
                       (emacs-anki-palace emacs-anki-palace-mode . emacs-anki-palace-mode-map)
                       (emacs-anki-ir-dashboard emacs-anki-ir-dashboard-mode . emacs-anki-ir-dashboard-mode-map)
-                      (emacs-anki-lwt emacs-anki-lwt-lookup-mode . emacs-anki-lwt-lookup-mode-map)))
+                      (emacs-anki-lwt emacs-anki-lwt-lookup-mode . emacs-anki-lwt-lookup-mode-map)
+                      (emacs-anki-io-editor emacs-anki-io-editor-mode . emacs-anki-io-editor-mode-map)))
     (let ((feat (nth 0 mod-pair))
           (mode (nth 1 mod-pair))
           (map-sym (cddr mod-pair)))
       (with-eval-after-load feat
-        (emacs-anki-ux--bind-evil-map mode map-sym)))))
+        (emacs-anki-ux--bind-evil-map mode map-sym))))
+  (with-eval-after-load 'emacs-anki-ir
+    (emacs-anki-ux--bind-evil-minor-modes)))
 
 (provide 'emacs-anki-ux)
 ;;; emacs-anki-ux.el ends here

@@ -135,22 +135,30 @@
   (require 'emacs-anki-mindmap)
   (require 'emacs-anki-palace)
   (require 'emacs-anki-ir-dashboard)
+  (require 'emacs-anki-ir)
   (require 'emacs-anki-lwt)
+  (require 'emacs-anki-io-editor)
   (let ((states nil)
-        (evil-defs nil))
+        (evil-defs nil)
+        (normalized 0))
     (cl-letf (((symbol-function 'featurep) (lambda (f &rest _) (eq f 'evil)))
               ((symbol-function 'evil-set-initial-state)
                (lambda (mode state) (push (cons mode state) states)))
               ((symbol-function 'evil-define-key*)
                (lambda (_state map &rest bindings)
-                 (push (cons map bindings) evil-defs))))
+                 (push (cons map bindings) evil-defs)))
+              ((symbol-function 'evil-normalize-keymaps)
+               (lambda () (cl-incf normalized))))
       (emacs-anki-ux-setup-evil)
-      ;; All 10 modes must be configured
-      (dolist (m '(emacs-anki-mode emacs-anki-decks-mode emacs-anki-browser-mode
+      ;; All 14 major modes must be configured
+      (dolist (m '(emacs-anki-mode emacs-anki-decks-mode emacs-anki-deck-mode
+                   emacs-anki-browser-mode emacs-anki-card-mode
                    emacs-anki-study-mode emacs-anki-stats-mode emacs-anki-sync-mode
-                   emacs-anki-mindmap-mode emacs-anki-palace-mode
-                   emacs-anki-ir-dashboard-mode emacs-anki-lwt-lookup-mode))
+                   emacs-anki-plugins-mode emacs-anki-mindmap-mode emacs-anki-palace-mode
+                   emacs-anki-ir-dashboard-mode emacs-anki-lwt-lookup-mode
+                   emacs-anki-io-editor-mode))
         (should (assq m states)))
+      (should (> normalized 0))
       ;; Every Evil binding must point to a real fboundp command and never bind j/k
       (dolist (entry evil-defs)
         (let ((pairs (cdr entry)))
@@ -158,7 +166,33 @@
             (let ((key (pop pairs))
                   (def (pop pairs)))
               (should (fboundp def))
-              (should-not (member (key-description key) '("j" "k")))))))))
+              (should-not (member (key-description key) '("j" "k")))))))
+      ;; Card, IO-Editor, and IR reading minor mode key bindings must be mirrored
+      (let* ((card-pairs (cdr (assq emacs-anki-card-mode-map evil-defs)))
+             (io-pairs (cdr (assq emacs-anki-io-editor-mode-map evil-defs)))
+             (ir-pairs (cdr (assq emacs-anki-ir-reading-mode-map evil-defs)))
+             (find-key (lambda (plist k)
+                         (let ((cur plist) (found nil))
+                           (while (and cur (not found))
+                             (let ((key (pop cur))
+                                   (def (pop cur)))
+                               (when (equal (key-description key) k)
+                                 (setq found def))))
+                           found))))
+        (should (eq (funcall find-key card-pairs "e") #'emacs-anki-card-edit))
+        (should (eq (funcall find-key card-pairs "o") #'emacs-anki-open-org-note))
+        (should (eq (funcall find-key io-pairs "r") #'emacs-anki-io-editor-tool-rect))
+        (should (eq (funcall find-key io-pairs "g") #'emacs-anki-io-editor-group))
+        (should (eq (funcall find-key io-pairs "0") #'emacs-anki-io-editor-zoom-reset))
+        (should (eq (funcall find-key ir-pairs "`") #'emacs-anki-ir-menu))))
+    ;; Special keyboard keys (<tab>, <backtab>, <return>) must not be skipped,
+    ;; while mouse/menu/bar events must be skipped.
+    (should-not (emacs-anki-ux--evil-skip-key-p "<tab>"))
+    (should-not (emacs-anki-ux--evil-skip-key-p "<backtab>"))
+    (should-not (emacs-anki-ux--evil-skip-key-p "<return>"))
+    (should (emacs-anki-ux--evil-skip-key-p "<mouse-1>"))
+    (should (emacs-anki-ux--evil-skip-key-p "<down-mouse-1>"))
+    (should (emacs-anki-ux--evil-skip-key-p "<menu-bar>")))
   ;; Every single context action across ALL modes must be fboundp + commandp
   (dolist (mode '(emacs-anki-mode emacs-anki-decks-mode emacs-anki-browser-mode
                   emacs-anki-study-mode emacs-anki-mindmap-mode emacs-anki-palace-mode
