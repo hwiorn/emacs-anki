@@ -87,6 +87,58 @@ Detailed guides live under `docs/`:
 
 ---
 
+## Agent Skills
+
+This repository ships two Agent Skills under [`skills/`](skills/) compatible with Claude Code, Gemini CLI / Antigravity, Codex, and other tools following the Agent Skills (`SKILL.md`) specification:
+
+| Skill | Path | Purpose |
+|---|---|---|
+| `emacs-anki-org` | [`skills/emacs-anki-org/SKILL.md`](skills/emacs-anki-org/SKILL.md) | Author Org-mode flashcard files for all supported `ANKI_STYLE` formats (`heading-body`, `field-headings`, `Cloze`, `ovcloze`, `overlap`, `lpcg`, `mchoice`, `image-occlusion`, `palace`, Incremental Reading) and 2-stage diagnostic level tests + adaptive remediation decks |
+| `emacs-anki-control` | [`skills/emacs-anki-control/SKILL.md`](skills/emacs-anki-control/SKILL.md) | Directly inspect, search, edit, push/pull, and sync live `emacs-anki` collections via **Emacs MCP**, **`emacsclient --eval`**, **AnkiConnect HTTP v6** (`127.0.0.1:8765`), or the **Python Bridge** (`scripts/emacs_anki_bridge.py`) |
+
+### Install via `skills` CLI (Recommended)
+
+```bash
+# Install both skills from GitHub
+npx skills add hwiorn/emacs-anki
+
+# Or install a single skill
+npx skills add hwiorn/emacs-anki --skill emacs-anki-org
+npx skills add hwiorn/emacs-anki --skill emacs-anki-control
+```
+
+### Manual Installation (Symlink or Copy)
+
+Clone the repository and symlink (or copy) each skill directory into your agent's global skills folder:
+
+```bash
+# Replace /path/to/emacs-anki with your local clone path
+
+# Claude Code
+mkdir -p ~/.claude/skills
+ln -s /path/to/emacs-anki/skills/emacs-anki-org ~/.claude/skills/emacs-anki-org
+ln -s /path/to/emacs-anki/skills/emacs-anki-control ~/.claude/skills/emacs-anki-control
+
+# Gemini CLI / Antigravity
+mkdir -p ~/.gemini/skills
+ln -s /path/to/emacs-anki/skills/emacs-anki-org ~/.gemini/skills/emacs-anki-org
+ln -s /path/to/emacs-anki/skills/emacs-anki-control ~/.gemini/skills/emacs-anki-control
+
+# Codex
+mkdir -p ~/.codex/skills
+ln -s /path/to/emacs-anki/skills/emacs-anki-org ~/.codex/skills/emacs-anki-org
+ln -s /path/to/emacs-anki/skills/emacs-anki-control ~/.codex/skills/emacs-anki-control
+
+# Generic Agent Skills directory
+mkdir -p ~/.agents/skills
+ln -s /path/to/emacs-anki/skills/emacs-anki-org ~/.agents/skills/emacs-anki-org
+ln -s /path/to/emacs-anki/skills/emacs-anki-control ~/.agents/skills/emacs-anki-control
+```
+
+To install per-project instead of globally, symlink into `.claude/skills/`, `.gemini/skills/`, or `.agents/skills/` inside your target repository.
+
+---
+
 ## Verification
 
 ```bash
